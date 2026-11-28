@@ -136,6 +136,8 @@ class EditorStorage {
     _savedAssetKeys.removeWhere((key) => key.startsWith('$id/'));
   }
 
+  Future<Uint8List?> pickScriptFile() => pickEditorScriptFile();
+
   Future<EditorProject?> importProject() async {
     final file = await pickEditorFile();
     if (file == null) return null;

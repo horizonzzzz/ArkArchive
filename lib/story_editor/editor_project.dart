@@ -756,32 +756,70 @@ class EditorProject {
     final beats = <StoryBeat>[];
     final scenes = <EditorScene>[];
     var commands = <EditCommand>[];
+    String? background;
+
+    String short(String value, [int length = 14]) =>
+        value.length <= length ? value : '${value.substring(0, length)}…';
+    String beatTitle(List<EditCommand> items) {
+      final option = items.where((c) => c.tag == 'decision').firstOrNull;
+      if (option != null) {
+        return '选项 · ${option.args['option'] ?? option.args['name'] ?? '分支'}';
+      }
+      final dialogue = items
+          .where((c) => const {'dialogue', 'dialog', 'aside'}.contains(c.tag))
+          .firstOrNull;
+      if (dialogue != null) {
+        final text = dialogue.args['text'] ?? dialogue.args['name'] ?? '';
+        final speaker = dialogue.args['name'] ?? '';
+        return '${speaker.isEmpty || dialogue.tag == 'aside' ? '' : '$speaker：'}${short(text)}';
+      }
+      final subtitle = items.where((c) => c.tag == 'subtitle').firstOrNull;
+      if (subtitle != null) return '字幕 · ${short(subtitle.args['text'] ?? '')}';
+      final scene = items
+          .where((c) => c.tag == 'background' || c.tag == 'image')
+          .firstOrNull;
+      if (scene != null) return '场景 · ${scene.args['image'] ?? ''}';
+      final first = items.first;
+      return '动作 · ${rawTagNames[first.tag] ?? editorFields[first.tag]?.$1 ?? first.tag}';
+    }
+
     void flushScene() {
       if (beats.isEmpty) return;
       scenes.add(
-        EditorScene('第 ${scenes.length + 1} 段', List.unmodifiable(beats)),
+        EditorScene('第 ${scenes.length + 1} 幕', List.unmodifiable(beats)),
       );
       beats.clear();
     }
 
-    String? background;
     void flush() {
       if (commands.isEmpty) return;
-      beats.add(StoryBeat('分镜 ${beats.length + 1}', commands));
+      beats.add(StoryBeat(beatTitle(commands), commands));
       commands = [];
-      if (beats.length == 30) flushScene();
+      if (beats.length >= 30) flushScene();
     }
 
     for (final command in script.commands) {
-      if (command.tag == 'background' && command.value('image').isNotEmpty) {
-        final next = command.value('image');
-        if (background != null &&
-            next != background &&
-            beats.length >= 8 &&
-            commands.isEmpty) {
-          flushScene();
-        }
-        background = next;
+      final nextBackground = command.tag == 'background'
+          ? command.value('image')
+          : '';
+      final changedBackground =
+          nextBackground.isNotEmpty &&
+          background != null &&
+          nextBackground != background;
+      final blackTransition = commands.any(
+        (c) => c.tag == 'blocker' && c.args['a'] == '1',
+      );
+      if (command.tag == 'label' && command.value('name').trim().isNotEmpty) {
+        flush();
+        flushScene();
+      } else if (changedBackground && blackTransition && commands.isNotEmpty) {
+        flush();
+        flushScene();
+      } else if (changedBackground && beats.length >= 8 && commands.isEmpty) {
+        flushScene();
+      }
+      if (nextBackground.isNotEmpty) {
+        background = nextBackground;
       }
       commands.add(EditCommand.fromScript(command));
       if (const [
@@ -797,7 +835,7 @@ class EditorProject {
     flush();
     flushScene();
     if (scenes.isEmpty) {
-      scenes.add(const EditorScene('第 1 段', [StoryBeat('分镜 1')]));
+      scenes.add(const EditorScene('第 1 幕', [StoryBeat('空分镜')]));
     }
     return EditorProject.create(title)
         .copyWith(scenes: List.unmodifiable(scenes));
@@ -881,6 +919,22 @@ const _fx = [
   _fade,
   _block,
 ];
+
+const rawTagNames = <String, String>{
+  'backgroundtween': '背景运镜',
+  'imagetween': '插图运镜',
+  'camerashake': '镜头震动',
+  'cameraeffect': '镜头滤镜',
+  'showitem': '展示道具',
+  'hideitem': '隐藏道具',
+  'sticker': '浮层文字',
+  'charactercutin': '角色立绘切入',
+  'interlude': '幕间转场',
+  'decision': '分支选项',
+  'label': '跳转标签',
+  'warp': '跳转至标签',
+  'predicate': '分支条件',
+};
 
 const editorFields = <String, (String, List<EditorField>)>{
   'dialogue': (

@@ -10,6 +10,7 @@ import '../app/archive_widgets.dart';
 import '../story_player/data/asset_store.dart';
 import '../story_player/ui/story_stage.dart';
 import 'editor_board.dart';
+import 'editor_import.dart';
 import 'editor_inspector.dart';
 import 'editor_materials.dart';
 import 'editor_platform.dart';
@@ -538,12 +539,36 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   Future<void> _import() async {
+    final kind = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: const Text('导入'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const ListTile(title: Text('导入作品（.json）')),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const ListTile(title: Text('导入剧本文本')),
+          ),
+        ],
+      ),
+    );
+    if (kind == null || !mounted) return;
     try {
-      final next = await widget.storage.importProject();
+      final next = kind
+          ? await showDialog<EditorProject>(
+              context: context,
+              builder: (_) => EditorScriptImportDialog(
+                pickFile: widget.storage.pickScriptFile,
+              ),
+            )
+          : await widget.storage.importProject();
       if (next == null || !mounted) return;
-      _open(next.copyWith(id: newProjectId()), save: true);
-    } catch (e) {
-      _message('导入失败，请确认文件完整后重试');
+      _open(kind ? next : next.copyWith(id: newProjectId()), save: true);
+    } catch (_) {
+      if (mounted) _message('导入失败，请确认文件完整后重试');
     }
   }
 
@@ -3846,10 +3871,39 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     final multiMode = _selectedCommands.length > 1;
     return [
       if (beat.commands.isEmpty)
-        const ListTile(
-          key: ValueKey('empty-command'),
-          title: Text('暂无演出指令'),
-          leading: Icon(Icons.movie_outlined),
+        Padding(
+          key: const ValueKey('empty-command'),
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            children: [
+              const Icon(Icons.movie_outlined, size: 36),
+              const SizedBox(height: 8),
+              const Text('从背景、对白或其他演出指令开始这一幕。'),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => _addCommandAt('dialogue', null),
+                    icon: const Icon(Icons.chat_bubble_outline),
+                    label: const Text('写第一句对白'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _addCommandAt('background', null),
+                    icon: const Icon(Icons.image_outlined),
+                    label: const Text('选一张背景图'),
+                  ),
+                  TextButton.icon(
+                    onPressed: _showCommandChooser,
+                    icon: const Icon(Icons.add),
+                    label: const Text('添加其他指令'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       for (final (i, entry) in beat.commands.indexed)
         Column(
@@ -3889,7 +3943,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                   title: GestureDetector(
                     behavior: HitTestBehavior.translucent,
                     onLongPress: () => _toggleMultiCommand(i),
-                    child: Text(editorFields[entry.tag]?.$1 ?? '原始指令'),
+                    child: Text(
+                      rawTagNames[entry.tag] ??
+                          editorFields[entry.tag]?.$1 ??
+                          '原始指令',
+                    ),
                   ),
                   subtitle: GestureDetector(
                     behavior: HitTestBehavior.translucent,

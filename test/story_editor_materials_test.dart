@@ -104,4 +104,68 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('素材选择器按分类筛选并显示中文名与规范键', (tester) async {
+    final store = AssetStore(
+      cache: MemoryCache(),
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('story_variables.json')) {
+          return http.Response('{}', 200);
+        }
+        if (request.url.path.endsWith('character.json')) {
+          return http.Response('{}', 200);
+        }
+        if (request.url.path.endsWith('background.json')) {
+          return http.Response(
+            jsonEncode({'bg_corridor': 1, 'bg_lungmen_n': 1}),
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      }),
+    );
+    addTearDown(store.close);
+    final resources = EditorPreviewResources(store);
+    addTearDown(resources.dispose);
+    (String, EditorAsset?)? selected;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                selected = await showDialog<(String, EditorAsset?)>(
+                  context: context,
+                  builder: (_) => EditorMaterialPicker(
+                    field: const EditorField('bg', '背景', FieldType.background),
+                    current: '',
+                    resources: resources,
+                    assets: const {},
+                    storage: _Storage(),
+                  ),
+                );
+              },
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('罗德岛走廊'), findsOneWidget);
+    expect(find.text('bg_corridor'), findsOneWidget);
+    expect(find.text('龙门夜景街角'), findsOneWidget);
+    await tester.tap(find.text('城邦·街景'));
+    await tester.pump();
+    expect(find.text('龙门夜景街角'), findsOneWidget);
+    expect(find.text('罗德岛走廊'), findsNothing);
+    await tester.tap(find.text('龙门夜景街角'));
+    await tester.pumpAndSettle();
+    expect(selected?.$1, 'bg_lungmen_n');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

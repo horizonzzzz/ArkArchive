@@ -42,3 +42,26 @@ Future<(String, Uint8List)?> pickEditorFile({bool? image}) async {
   }
   return (file.name, await file.readAsBytes());
 }
+
+const maxEditorScriptBytes = 1024 * 1024;
+
+Future<Uint8List?> pickEditorScriptFile() async {
+  final file = await openFile(
+    acceptedTypeGroups: [
+      const XTypeGroup(
+        label: '剧本文本',
+        extensions: ['txt'],
+        mimeTypes: ['text/plain'],
+        uniformTypeIdentifiers: ['public.plain-text'],
+      ),
+    ],
+  );
+  if (file == null) return null;
+  if (!file.name.toLowerCase().endsWith('.txt')) {
+    throw const FormatException('请选择 .txt 剧本文件');
+  }
+  if (await file.length() > maxEditorScriptBytes) {
+    throw const FormatException('剧本文本不能超过 1 MiB');
+  }
+  return file.readAsBytes();
+}

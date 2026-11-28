@@ -113,6 +113,8 @@ void main() {
       await tester.tap(find.byTooltip('本地作品'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('导入'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('导入作品（.json）'));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
       expect(storage.projects, hasLength(2));

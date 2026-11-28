@@ -4,12 +4,15 @@ import 'dart:math' as math;
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/character_archive_data.dart';
+
 import 'dart:ui' as ui;
 
 import '../story_player/data/media_catalog.dart';
 import 'editor_platform.dart';
 import 'editor_preview.dart';
 import 'editor_project.dart';
+import 'editor_material_index.dart';
 import '../story_player/fx/fx_loader.dart';
 import '../story_player/fx/fx_painter.dart';
 import '../story_player/fx/fx_simulation.dart';
@@ -139,10 +142,12 @@ class _FxThumbnailState extends State<_FxThumbnail> {
 
 class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
   String query = '';
+  String category = '全部';
   int page = 0;
   static const _pageSize = 24;
   MediaCatalog? catalog;
   List<String> effects = const [];
+  CharacterIndex? characters;
   List<String> cgImages = const [];
   bool loading = true;
   Object? error;
@@ -169,6 +174,13 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
         effects = await widget.resources.effects();
       } else {
         catalog = await widget.resources.prts();
+        if (widget.field.type == FieldType.character) {
+          try {
+            characters = await CharacterRepository().loadIndex();
+          } catch (_) {
+            // 人物中文索引缺失时仍可按规范资源键选择。
+          }
+        }
         if (widget.field.type == FieldType.cg) {
           cgImages = await widget.resources.cgImages();
         }
@@ -181,53 +193,71 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
   List<(String, String)> get matches {
     final items = <(String, String)>[];
-    if (widget.field.type == FieldType.fx) {
+    final type = widget.field.type;
+    EditorMaterialDetails describe(String key) => EditorMaterialIndex.describe(
+      type: type,
+      key: key,
+      characters: characters,
+    );
+    if (type == FieldType.fx) {
       items.addAll(effects.map((value) => (value, value)));
-    } else if (widget.field.type == FieldType.cg) {
-      items.addAll(cgImages.map((key) => (key, key)));
+    } else if (type == FieldType.cg) {
+      items.addAll(cgImages.map((key) => (key, describe(key).label)));
     } else if (catalog != null) {
       final c = catalog!;
-      if (image && widget.field.type == FieldType.character) {
+      if (type == FieldType.character) {
         for (final entry in c.characters.entries) {
           final key = entry.key;
-          items.add((key, key));
+          items.add((key, describe(key).label));
           final variants = (entry.value as Map)['array'] as List? ?? const [];
           for (final (i, raw) in variants.indexed) {
             if (raw is! Map) continue;
             final alias = raw['alias'];
             final index = (raw['index'] as int? ?? i) + 1;
             final body = (raw['body'] as int? ?? 0) + 1;
-            final name = alias is String && alias.isNotEmpty
+            final variant = alias is String && alias.isNotEmpty
                 ? '$key@$alias'
                 : '$key#$index${body > 1 ? '\$$body' : ''}';
-            items.add((name, name));
+            items.add((variant, describe(variant).label));
           }
         }
-      } else if (widget.field.type == FieldType.background) {
-        items.addAll(c.backgroundPpu.keys.map((key) => (key, key)));
+      } else if (type == FieldType.background) {
+        items.addAll(
+          c.backgroundPpu.keys.map((key) => (key, describe(key).label)),
+        );
       } else if (!image) {
         for (final value in c.variables.entries) {
           final key = '\$${value.key}';
           final uri = c.audio(key);
           if (uri == null) continue;
           final music = uri.path.toLowerCase().contains('/music/');
-          if (music == (widget.field.type == FieldType.music)) {
+          if (music == (type == FieldType.music)) {
             items.add((key, '${value.key} · ${value.value}'));
           }
         }
       }
     }
-    final local = widget.field.type == FieldType.fx
+    final local = type == FieldType.fx
         ? const <(String, String)>[]
         : widget.assets.values
-              .where((a) => a.isImage == image)
-              .map((a) => (a.key, '本地 · ${a.name}'));
-    final needle = query.trim().toLowerCase();
-    final combined = [...local, ...items].where(
-      (entry) =>
-          needle.isEmpty ||
-          '${entry.$1} ${entry.$2}'.toLowerCase().contains(needle),
-    );
+              .where((asset) => asset.isImage == image)
+              .map((asset) => (asset.key, '本地 · ${asset.name}'));
+    final combined = [...local, ...items].where((entry) {
+      final details = describe(entry.$1);
+      final inCategory = EditorMaterialIndex.inCategory(
+        type: type,
+        key: entry.$1,
+        category: category,
+        characters: characters,
+      );
+      return inCategory &&
+          (EditorMaterialIndex.matches(
+                query: query,
+                key: entry.$1,
+                details: details,
+              ) ||
+              entry.$2.toLowerCase().contains(query.trim().toLowerCase()));
+    });
     return combined.toSet().toList()..sort((a, b) => a.$2.compareTo(b.$2));
   }
 
@@ -319,8 +349,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
                     textAlign: TextAlign.center,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  if (key.startsWith('local_'))
-                    Text(key, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  Text(key, maxLines: 1, overflow: TextOverflow.ellipsis),
                 ],
               ),
             ),
@@ -333,6 +362,9 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       selected: key == widget.current,
       leading: _thumbnail(key, local),
       title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: label == key
+          ? null
+          : Text(key, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: IconButton(
         tooltip: playing == key ? '停止试听' : '试听',
         onPressed: () => _play(key),
@@ -430,6 +462,29 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
                   query = v;
                   page = 0;
                 }),
+              ),
+            ),
+            SizedBox(
+              height: 44,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                children: [
+                  for (final value in EditorMaterialIndex.categories(
+                    widget.field.type,
+                  ))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: ChoiceChip(
+                        label: Text(value),
+                        selected: category == value,
+                        onSelected: (_) => setState(() {
+                          category = value;
+                          page = 0;
+                        }),
+                      ),
+                    ),
+                ],
               ),
             ),
             if (loading)

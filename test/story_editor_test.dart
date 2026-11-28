@@ -231,6 +231,17 @@ void main() {
     expect(roundTrip.value('focus'), '2');
     expect(roundTrip.value('blackstart'), '0.2');
   });
+  test('valid label after a completed beat begins a new scene', () {
+    final project = EditorProject.fromScript(
+      'label split',
+      StoryScript.parse(
+        '[name="阿米娅"]第一镜\n[label(name="second")]\n[name="阿米娅"]第二镜',
+      ),
+    );
+    expect(project.scenes, hasLength(2));
+    expect(project.scenes.map((scene) => scene.beats.length), [1, 1]);
+  });
+
   test('official imports split long stories into manageable scenes', () {
     final script = StoryScript.parse(
       List.generate(61, (i) => '[name="阿米娅"] 台词 $i').join('\n'),
@@ -240,6 +251,8 @@ void main() {
     expect(project.scenes.map((scene) => scene.beats.length), [30, 30, 1]);
     expect(project.compile().script.commands, hasLength(61));
     expect(project.validateIssues(), isEmpty);
+    expect(project.scenes.first.title, '第 1 幕');
+    expect(project.scenes.first.beats.first.title, '阿米娅：台词 0');
   });
   test('official import keeps command order when splitting on background', () {
     final script = StoryScript.parse(
@@ -263,5 +276,17 @@ void main() {
         ),
       ),
     );
+  });
+  test('black transition plus a new background starts a new scene', () {
+    final project = EditorProject.fromScript(
+      '转场',
+      StoryScript.parse(
+        '[Background(image="room_a")]\n[name="阿米娅"] 开始\n[blocker(a=1)]\n[Background(image="room_b")]\n[name="阿米娅"] 继续',
+      ),
+    );
+
+    expect(project.scenes, hasLength(2));
+    expect(project.scenes.map((scene) => scene.title), ['第 1 幕', '第 2 幕']);
+    expect(project.compile().script.commands, hasLength(5));
   });
 }
