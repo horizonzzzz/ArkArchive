@@ -424,6 +424,23 @@ class EditorProject {
     ],
   );
 
+  static EditorProject example() => EditorProject.create('三镜对白示例').copyWith(
+    scenes: const [
+      EditorScene('初次会面', [
+        StoryBeat('走廊相遇', [
+          EditCommand('background', {'name': 'bg_corridor'}),
+          EditCommand('dialogue', {'name': '阿米娅', 'text': '你终于到了。'}),
+        ]),
+        StoryBeat('确认来意', [
+          EditCommand('dialogue', {'name': '博士', 'text': '这里是罗德岛吗？'}),
+        ]),
+        StoryBeat('开始行动', [
+          EditCommand('dialogue', {'name': '阿米娅', 'text': '是的，欢迎回来。我们出发吧。'}),
+        ]),
+      ]),
+    ],
+  );
+
   final String id, title;
   final List<EditorScene> scenes;
   final Map<String, EditorAsset> assets;

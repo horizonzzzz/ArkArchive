@@ -16,6 +16,8 @@ class EditorScriptView extends StatefulWidget {
     required this.onBatchReplaceSpeaker,
     required this.onJumpToRow,
     required this.onExportScript,
+    required this.onAppendDialogue,
+    required this.onAppendDialogues,
   });
 
   final EditorProject project;
@@ -28,6 +30,9 @@ class EditorScriptView extends StatefulWidget {
   onBatchReplaceSpeaker;
   final void Function(ScriptRowRef row) onJumpToRow;
   final void Function(String format) onExportScript;
+  final void Function(int sceneIndex) onAppendDialogue;
+  final void Function(int sceneIndex, List<(String, String)> dialogues)
+  onAppendDialogues;
 
   @override
   State<EditorScriptView> createState() => EditorScriptViewState();
@@ -35,6 +40,8 @@ class EditorScriptView extends StatefulWidget {
 
 class EditorScriptViewState extends State<EditorScriptView> {
   final TextEditingController _search = TextEditingController();
+  final TextEditingController _pasteDialoguesController =
+      TextEditingController();
   final TextEditingController _batchSpeaker = TextEditingController();
   bool _onlyCurrentScene = false;
 
@@ -49,6 +56,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
   @override
   void dispose() {
     _search.dispose();
+    _pasteDialoguesController.dispose();
     _batchSpeaker.dispose();
     super.dispose();
   }
@@ -87,6 +95,85 @@ class EditorScriptViewState extends State<EditorScriptView> {
     }
   }
 
+  void _appendDialogue() {
+    final sceneIndex = widget.activeScene;
+    if (sceneIndex < 0 || sceneIndex >= widget.project.scenes.length) return;
+    commitPendingEdits();
+    final beatIndex = widget.project.scenes[sceneIndex].beats.length;
+    final rowId = '$sceneIndex:$beatIndex:0';
+    _search.clear();
+    _onlyCurrentScene = true;
+    widget.onAppendDialogue(sceneIndex);
+    setState(() => _activeCell = (rowId, false));
+  }
+
+  Future<void> _pasteDialogues() async {
+    _pasteDialoguesController.clear();
+    final dialogues = await showDialog<List<(String, String)>>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('粘贴多行对白'),
+        content: SizedBox(
+          width: 520,
+          child: TextFormField(
+            key: const ValueKey('script-dialogue-paste-input'),
+            minLines: 6,
+            maxLines: 12,
+            controller: _pasteDialoguesController,
+            decoration: const InputDecoration(
+              hintText: '每行一条，格式：说话人：台词',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('script-dialogue-paste-confirm'),
+            onPressed: () {
+              final parsed = _parseDialoguePaste(
+                _pasteDialoguesController.text,
+              );
+              if (parsed.isNotEmpty) Navigator.pop(context, parsed);
+            },
+            child: const Text('导入对白'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || dialogues == null || dialogues.isEmpty) return;
+
+    final sceneIndex = widget.activeScene;
+    if (sceneIndex < 0 || sceneIndex >= widget.project.scenes.length) return;
+    commitPendingEdits();
+    final beatIndex = widget.project.scenes[sceneIndex].beats.length;
+    final rowId = '$sceneIndex:$beatIndex:0';
+    _search.clear();
+    _onlyCurrentScene = true;
+    widget.onAppendDialogues(sceneIndex, dialogues);
+    setState(() => _activeCell = (rowId, false));
+  }
+
+  List<(String, String)> _parseDialoguePaste(String source) => [
+    for (final line in source.split(RegExp(r'\r?\n')))
+      if (line.trim().isNotEmpty)
+        (
+          line.contains('：')
+              ? line.substring(0, line.indexOf('：')).trim()
+              : line.contains(':')
+              ? line.substring(0, line.indexOf(':')).trim()
+              : '',
+          line.contains('：')
+              ? line.substring(line.indexOf('：') + 1).trim()
+              : line.contains(':')
+              ? line.substring(line.indexOf(':') + 1).trim()
+              : line.trim(),
+        ),
+  ];
+
   Widget _editableCell(ScriptRowRef row, {required bool speaker}) {
     final id = _rowId(row);
     final key = (id, speaker);
@@ -109,6 +196,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
     void finish() {
       if (!mounted || _activeCell != key) return;
       _commitEdit(id);
+
       setState(() => _activeCell = null);
     }
 
@@ -289,6 +377,18 @@ class EditorScriptViewState extends State<EditorScriptView> {
                     ],
                   ),
                 ),
+              ),
+              FilledButton.icon(
+                key: const ValueKey('script-append-dialogue'),
+                onPressed: _appendDialogue,
+                icon: const Icon(Icons.add),
+                label: const Text('追加新对白'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('script-paste-dialogues'),
+                onPressed: _pasteDialogues,
+                icon: const Icon(Icons.content_paste),
+                label: const Text('粘贴多行对白'),
               ),
             ],
           ),

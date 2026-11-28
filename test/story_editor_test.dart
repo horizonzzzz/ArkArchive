@@ -242,6 +242,22 @@ void main() {
     expect(project.scenes.map((scene) => scene.beats.length), [1, 1]);
   });
 
+  test('example project starts with three editable dialogue beats', () {
+    final project = EditorProject.example();
+
+    expect(project.title, '三镜对白示例');
+    expect(project.beatCount, 3);
+    expect(project.scenes.single.beats.map((beat) => beat.title), [
+      '走廊相遇',
+      '确认来意',
+      '开始行动',
+    ]);
+    expect(
+      project.scenes.single.beats.expand((beat) => beat.commands),
+      hasLength(4),
+    );
+  });
+
   test('official imports split long stories into manageable scenes', () {
     final script = StoryScript.parse(
       List.generate(61, (i) => '[name="阿米娅"] 台词 $i').join('\n'),

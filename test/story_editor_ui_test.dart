@@ -35,6 +35,24 @@ class _Drafts extends EditorStorage {
 }
 
 void main() {
+  testWidgets('空作品列表可打开并保存三镜对白示例', (tester) async {
+    final storage = _Drafts();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(storage: storage, store: AssetStore()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('体验三镜示例'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    expect(find.text('三镜对白示例'), findsOneWidget);
+    expect(storage.projects.values.single.beatCount, 3);
+  });
+
   for (final size in [
     const Size(1440, 900),
     const Size(390, 844),
@@ -93,7 +111,18 @@ void main() {
         dialogue,
       );
 
-      await select('全屏试播', '全屏：从头播放');
+      if (size.width <= 600) {
+        await select('作品操作', '试播范围：从头播放');
+      } else {
+        await tester.tap(find.byTooltip('选择试播范围'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('从头播放'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(
+        size.width <= 600 ? find.byTooltip('全屏试播') : find.text('全屏试播'),
+      );
+      await tester.pump(const Duration(seconds: 1));
       final stage = tester.widget<StoryStage>(
         find.descendant(
           of: find.byType(Dialog),

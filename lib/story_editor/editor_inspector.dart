@@ -68,12 +68,15 @@ class EditorInspector extends StatefulWidget {
     required this.activeIndex,
     required this.formVersion,
     required this.onUpdateCommand,
+    this.focusField,
     required this.onUpdateMany,
     required this.onReplaceSource,
     required this.onPickMedia,
     this.onDropMedia,
     required this.onResetCommand,
     required this.onFocusTypingEnd,
+    this.allowDialogueContinuation = true,
+    required this.onContinueDialogue,
   });
 
   final EditorProject project;
@@ -81,6 +84,7 @@ class EditorInspector extends StatefulWidget {
   final Set<int> selectedIndices;
   final int activeIndex;
   final int formVersion;
+  final String? focusField;
   final void Function(Map<String, String> values, {String? typing})
   onUpdateCommand;
   final void Function(Set<int> indices, Map<String, String> values)
@@ -91,6 +95,8 @@ class EditorInspector extends StatefulWidget {
   onDropMedia;
   final VoidCallback onResetCommand;
   final void Function(String fieldKey) onFocusTypingEnd;
+  final VoidCallback onContinueDialogue;
+  final bool allowDialogueContinuation;
 
   @override
   State<EditorInspector> createState() => _EditorInspectorState();
@@ -333,6 +339,15 @@ class _EditorInspectorState extends State<EditorInspector> {
           for (final group in _FieldGroup.values)
             if (byGroup[group] != null && byGroup[group]!.isNotEmpty)
               _buildGroupSection(context, group, byGroup[group]!, current),
+        ],
+        if (current.tag == 'dialogue' && widget.allowDialogueContinuation) ...[
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            key: const ValueKey('continue-dialogue'),
+            onPressed: widget.onContinueDialogue,
+            icon: const Icon(Icons.keyboard_return),
+            label: const Text('完成并写下一句（Ctrl+Enter）'),
+          ),
         ],
       ],
     );
@@ -762,6 +777,7 @@ class _EditorInspectorState extends State<EditorInspector> {
       },
       child: TextFormField(
         initialValue: value,
+        autofocus: widget.focusField == field.key && field.key == 'text',
         minLines: field.type == FieldType.multiline ? 3 : 1,
         maxLines: field.type == FieldType.multiline ? 6 : 1,
         keyboardType: field.type == FieldType.number

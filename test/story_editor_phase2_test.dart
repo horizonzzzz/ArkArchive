@@ -813,6 +813,69 @@ void main() {
       expect(storage.projects.values.single.beatCount, 4);
     });
 
+    testWidgets('Ctrl+Enter 在台词输入框追加并聚焦下一句', (tester) async {
+      final storage = await _pumpEditor(tester, _phase2Project());
+      await tester.tap(find.text('对白：保持冷静，注意航线。'));
+      await tester.pumpAndSettle();
+      final fields = find.byType(TextFormField);
+      await tester.tap(fields.last);
+      await tester.enterText(fields.last, '保持冷静，准备出发。');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      final commands =
+          storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands[2].value('text'), '保持冷静，准备出发。');
+      expect(commands[3].tag, 'dialogue');
+      expect(commands[3].value('name'), '凯尔希');
+    });
+
+    testWidgets('连续对白快捷入口插入下一句并继承说话人', (tester) async {
+      final storage = await _pumpEditor(tester, _phase2Project());
+      await tester.tap(find.text('对白：保持冷静，注意航线。'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('continue-dialogue')));
+      await tester.pumpAndSettle();
+
+      final commands =
+          storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands, hasLength(6));
+      expect(commands[3].tag, 'dialogue');
+      expect(commands[3].value('name'), '凯尔希');
+      expect(commands[3].value('text'), isEmpty);
+      expect(find.byType(TextFormField), findsWidgets);
+    });
+
+    testWidgets('剧本台粘贴多行对白批量追加并继承说话人', (tester) async {
+      final storage = await _pumpEditor(tester, _phase2Project());
+      await tester.tap(find.text('剧本台'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('script-paste-dialogues')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('script-dialogue-paste-input')),
+        '阿米娅：先走一步\n：注意前方\n陈:收到:继续',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('script-dialogue-paste-confirm')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.pump(const Duration(milliseconds: 600));
+
+      final beats = storage.projects.values.single.scenes[0].beats;
+      expect(beats, hasLength(5));
+      expect(beats[2].commands.single.value('name'), '阿米娅');
+      expect(beats[2].commands.single.value('text'), '先走一步');
+      expect(beats[3].commands.single.value('name'), '阿米娅');
+      expect(beats[3].commands.single.value('text'), '注意前方');
+      expect(beats[4].commands.single.value('name'), '陈');
+      expect(beats[4].commands.single.value('text'), '收到:继续');
+    });
+
     testWidgets('剧本台搜索、仅当前幕、行内改台词、批量替换说话人与导出 SRT', (tester) async {
       final storage = await _pumpEditor(tester, _phase2Project());
 
@@ -849,6 +912,19 @@ void main() {
           .where((r) => r.isDialogue)
           .toList();
       expect(rows.every((r) => r.speaker == '全员广播'), isTrue);
+
+      final beforeAppend = storage.projects.values.single.beatCount;
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('script-append-dialogue')),
+      );
+      await tester.tap(find.byKey(const ValueKey('script-append-dialogue')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(storage.projects.values.single.beatCount, beforeAppend + 1);
+      expect(
+        collectScriptRows(storage.projects.values.single).last.speaker,
+        '全员广播',
+      );
 
       // 导出 SRT 验证字节输出
       await tester.tap(find.text('导出台本'));

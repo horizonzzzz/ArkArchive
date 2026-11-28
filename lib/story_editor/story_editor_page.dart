@@ -82,6 +82,10 @@ class _SelectAllCommandsIntent extends Intent {
   const _SelectAllCommandsIntent();
 }
 
+class _ContinueDialogueIntent extends Intent {
+  const _ContinueDialogueIntent();
+}
+
 class _CommandPaletteIntent extends Intent {
   const _CommandPaletteIntent();
 }
@@ -151,6 +155,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   bool _loaded = false;
   bool _playing = false, _loop = false;
   int _speed = 1;
+  _PreviewMode _lastPreviewMode = _PreviewMode.fromBeat;
   _EditorWorkspace _workspace = _EditorWorkspace.stage;
   final _stageKey = GlobalKey();
   TrackAddress? _timelineSource;
@@ -295,6 +300,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     final targetScene = sceneIndex ?? _scene;
     final targetBeat = beatIndex ?? _beat;
     final targetCmd = selected ?? _command;
+    final selectionChanged =
+        targetScene != _scene || targetBeat != _beat || targetCmd != _command;
     setState(() {
       _project = next;
       _timelineSource = null;
@@ -315,7 +322,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         _selectedCommands.removeWhere((i) => i < 0 || i >= len);
         if (_command >= len) _command = len - 1;
       }
-      if (typing == null) _formVersion++;
+      if (typing == null || selectionChanged) _formVersion++;
       _typing = typing;
     });
     _queueSave(next);
@@ -1015,6 +1022,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           onFocusTypingEnd: (fieldKey) {
             if (_typing == fieldKey) _typing = null;
           },
+          allowDialogueContinuation: false,
+          onContinueDialogue: _continueDialogue,
           onResetCommand: () {
             final definition = editorFields[current.tag];
             if (current.raw != null || definition == null) return;
@@ -1656,6 +1665,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           ],
         ),
     ];
+
     var changed = 0;
     for (final row in rows) {
       if (!row.isDialogue) continue;
@@ -1673,6 +1683,66 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     }
     _change(project.copyWith(scenes: scenes));
     _toast('已批量替换 $changed 条对白的说话人');
+  }
+
+  void _appendDialogue(int sceneIndex) {
+    if (sceneIndex < 0 || sceneIndex >= project.scenes.length) return;
+
+    final scene = project.scenes[sceneIndex];
+    final speaker =
+        scene.beats
+            .expand((beat) => beat.commands)
+            .where((command) => command.tag == 'dialogue')
+            .map((command) => command.value('name'))
+            .where((name) => name.isNotEmpty)
+            .lastOrNull ??
+        '';
+    final beats = [
+      ...scene.beats,
+      StoryBeat('新对白', [
+        EditCommand('dialogue', {'name': speaker, 'text': ''}),
+      ]),
+    ];
+    final scenes = [...project.scenes]
+      ..[sceneIndex] = scene.copyWith(beats: beats);
+    _change(
+      project.copyWith(scenes: scenes),
+      sceneIndex: sceneIndex,
+      beatIndex: beats.length - 1,
+      selected: 0,
+    );
+    setState(() => _workspace = _EditorWorkspace.script);
+  }
+
+  void _appendDialogues(int sceneIndex, List<(String, String)> dialogues) {
+    if (sceneIndex < 0 || sceneIndex >= project.scenes.length) return;
+    final scene = project.scenes[sceneIndex];
+    var speaker =
+        scene.beats
+            .expand((beat) => beat.commands)
+            .where((command) => command.tag == 'dialogue')
+            .map((command) => command.value('name'))
+            .where((name) => name.isNotEmpty)
+            .lastOrNull ??
+        '';
+    final beats = [...scene.beats];
+    for (final (lineSpeaker, text) in dialogues) {
+      if (lineSpeaker.isNotEmpty) speaker = lineSpeaker;
+      beats.add(
+        StoryBeat('对白', [
+          EditCommand('dialogue', {'name': speaker, 'text': text}),
+        ]),
+      );
+    }
+    final scenes = [...project.scenes]
+      ..[sceneIndex] = scene.copyWith(beats: beats);
+    _change(
+      project.copyWith(scenes: scenes),
+      sceneIndex: sceneIndex,
+      beatIndex: beats.length - dialogues.length,
+      selected: 0,
+    );
+    setState(() => _workspace = _EditorWorkspace.script);
   }
 
   Future<void> _exportScriptFormat(String format) async {
@@ -2067,6 +2137,35 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   Future<void> _insertCommand(int index) =>
       _showCommandChooser(insertAt: index + 1);
 
+  bool _continueDialogue() {
+    final beat = this.beat;
+    if (_command < 0 ||
+        _command >= beat.commands.length ||
+        beat.commands[_command].tag != 'dialogue') {
+      return false;
+    }
+    final previousDialogue = beat.commands
+        .take(_command + 1)
+        .where((command) => command.tag == 'dialogue')
+        .lastOrNull;
+    final commands = [...beat.commands];
+    final index = _command + 1;
+    commands.insert(
+      index,
+      EditCommand('dialogue', {
+        'name': previousDialogue?.value('name') ?? '',
+        'text': '',
+      }),
+    );
+    _change(
+      _withCommands(commands),
+      selected: index,
+      selectedSet: {index},
+      typing: 'text',
+    );
+    return true;
+  }
+
   void _updateCommand(
     Map<String, String> values, {
     String? typing,
@@ -2125,6 +2224,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   Future<void> _preview(_PreviewMode mode) async {
     if (_busy) return;
+    _lastPreviewMode = mode;
     setState(() => _busy = true);
     PreparedStage? prepared;
     try {
@@ -2340,6 +2440,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                   label: const Text('新建作品'),
                 ),
                 OutlinedButton.icon(
+                  onPressed: () => _open(EditorProject.example(), save: true),
+                  icon: const Icon(Icons.auto_stories_outlined),
+                  label: const Text('体验三镜示例'),
+                ),
+                OutlinedButton.icon(
                   onPressed: _import,
                   icon: const Icon(Icons.upload_file),
                   label: const Text('导入作品'),
@@ -2440,6 +2545,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             const _CommandPaletteIntent(),
         const SingleActivator(LogicalKeyboardKey.keyK, meta: true):
             const _CommandPaletteIntent(),
+        const SingleActivator(LogicalKeyboardKey.enter, control: true):
+            const _ContinueDialogueIntent(),
+        const SingleActivator(LogicalKeyboardKey.enter, meta: true):
+            const _ContinueDialogueIntent(),
         // P1-4：导航历史 Alt+← / Alt+→
         const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
             const _NavHistoryIntent(-1),
@@ -2448,6 +2557,16 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       },
       child: Actions(
         actions: {
+          _ContinueDialogueIntent: CallbackAction<_ContinueDialogueIntent>(
+            onInvoke: (_) {
+              if (!_busy &&
+                  _workspace == _EditorWorkspace.stage &&
+                  focusInTextField()) {
+                _continueDialogue();
+              }
+              return null;
+            },
+          ),
           _TogglePlayIntent: _GuardedAction<_TogglePlayIntent>(
             blocked: () =>
                 focusInTextField() || _workspace != _EditorWorkspace.stage,
@@ -2709,6 +2828,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             workspace: _EditorWorkspace.stage,
           ),
           onExportScript: _exportScriptFormat,
+          onAppendDialogue: _appendDialogue,
+          onAppendDialogues: _appendDialogues,
         );
       } else if (wide) {
         centerContent = Row(
@@ -3373,26 +3494,42 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           onPressed: _busy || _redo.isEmpty ? null : () => _history(redo: true),
           icon: const Icon(Icons.redo),
         ),
-        PopupMenuButton<_PreviewMode>(
-          tooltip: '全屏试播',
-          enabled: !_busy,
-          icon: const Icon(Icons.play_arrow),
-          onSelected: _preview,
-          itemBuilder: (_) => const [
-            ArchivePopupMenuItem(
-              value: _PreviewMode.beat,
-              child: Text('全屏：仅当前分镜'),
-            ),
-            ArchivePopupMenuItem(
-              value: _PreviewMode.fromBeat,
-              child: Text('全屏：从当前分镜开始'),
-            ),
-            ArchivePopupMenuItem(
-              value: _PreviewMode.full,
-              child: Text('全屏：从头播放'),
-            ),
-          ],
-        ),
+        if (compact)
+          IconButton(
+            tooltip: '全屏试播',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            onPressed: _busy ? null : () => _preview(_lastPreviewMode),
+            icon: const Icon(Icons.play_arrow),
+          )
+        else
+          FilledButton.tonalIcon(
+            onPressed: _busy ? null : () => _preview(_lastPreviewMode),
+            icon: const Icon(Icons.play_arrow),
+            label: const Text('全屏试播'),
+          ),
+        if (!compact)
+          PopupMenuButton<_PreviewMode>(
+            tooltip: '选择试播范围',
+            enabled: !_busy,
+            icon: const Icon(Icons.arrow_drop_down),
+            onSelected: (mode) => setState(() => _lastPreviewMode = mode),
+            itemBuilder: (_) => const [
+              ArchivePopupMenuItem(
+                value: _PreviewMode.beat,
+                child: Text('仅当前分镜'),
+              ),
+              ArchivePopupMenuItem(
+                value: _PreviewMode.fromBeat,
+                child: Text('从当前分镜开始'),
+              ),
+              ArchivePopupMenuItem(
+                value: _PreviewMode.full,
+                child: Text('从头播放'),
+              ),
+            ],
+          ),
         PopupMenuButton<String>(
           tooltip: '作品操作',
           enabled: !_busy,
@@ -3402,6 +3539,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                 if (widget.onPlayProject != null) {
                   await widget.onPlayProject!(project);
                 }
+              case 'range_beat':
+                setState(() => _lastPreviewMode = _PreviewMode.beat);
+              case 'range_from':
+                setState(() => _lastPreviewMode = _PreviewMode.fromBeat);
+              case 'range_full':
+                setState(() => _lastPreviewMode = _PreviewMode.full);
               case 'assets':
                 await _assets();
               case 'export':
@@ -3435,6 +3578,20 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
               child: const Text('播放作品'),
             ),
             const ArchivePopupMenuItem(value: 'assets', child: Text('作品素材管理')),
+            if (compact) ...[
+              const ArchivePopupMenuItem(
+                value: 'range_beat',
+                child: Text('试播范围：仅当前分镜'),
+              ),
+              const ArchivePopupMenuItem(
+                value: 'range_from',
+                child: Text('试播范围：从当前分镜开始'),
+              ),
+              const ArchivePopupMenuItem(
+                value: 'range_full',
+                child: Text('试播范围：从头播放'),
+              ),
+            ],
             const ArchivePopupMenuItem(
               value: 'export',
               child: Text('导出作品（含上传素材）'),
@@ -3998,6 +4155,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       activeIndex: _command,
       selectedIndices: _selectedCommands,
       formVersion: _formVersion,
+      focusField: _typing,
       onUpdateCommand: (values, {String? typing}) =>
           _updateCommand(values, typing: typing),
       onUpdateMany: (indices, values) => _updateManyCommands(indices, values),
@@ -4009,8 +4167,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       },
       onPickMedia: _pick,
       onFocusTypingEnd: (fieldKey) {
-        if (_typing == fieldKey) _typing = null;
+        if (_typing == fieldKey) setState(() => _typing = null);
       },
+
+      onContinueDialogue: _continueDialogue,
       onResetCommand: _resetCurrentCommand,
     );
   }
