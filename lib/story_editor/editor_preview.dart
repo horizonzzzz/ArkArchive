@@ -14,6 +14,7 @@ import '../story_player/runtime/just_audio_output.dart';
 import '../story_player/runtime/story_engine.dart';
 import '../story_player/script.dart';
 import 'editor_platform.dart';
+import 'editor_prts_bundle.dart';
 import 'editor_project.dart';
 
 const _imageFields = {FieldType.background, FieldType.cg, FieldType.character};
@@ -24,8 +25,22 @@ bool isMediaField(FieldType type) =>
     _audioFields.contains(type) ||
     type == FieldType.fx;
 
+bool needsPrts(StoryCommand c) {
+  final fields = editorFields[c.tag]?.$2;
+  if (fields == null) {
+    return const {'character', 'interlude', 'charactercutin'}.contains(c.tag);
+  }
+  return fields.any((f) {
+    final key = c.value(f.key);
+    if (key.isEmpty || key.startsWith('local_')) return false;
+    return f.type == FieldType.character ||
+        key.startsWith(r'$') ||
+        (_imageFields.contains(f.type) && !key.startsWith('local_'));
+  });
+}
+
 class EditorCatalog extends MediaCatalog {
-  EditorCatalog(MediaCatalog? prts, this.local)
+  EditorCatalog(MediaCatalog? prts, this.local, {this.embedded = const {}})
     : super(
         variables: prts?.variables ?? const {},
         characters: prts?.characters ?? const {},
@@ -34,6 +49,19 @@ class EditorCatalog extends MediaCatalog {
       );
 
   final Map<String, EditorAsset> local;
+  final Map<Uri, PrtsAsset> embedded;
+  late final _offlineAudio = {
+    for (final asset in embedded.values)
+      if (asset.kind == 'audio' && asset.bytes != null)
+        for (final key in {asset.sourceKey, ...asset.audioKeys})
+          key.trim().toLowerCase(): asset.uri,
+  };
+  late final _offlineCharacters = {
+    for (final asset in embedded.values)
+      if (asset.kind == 'image' && asset.bytes != null)
+        for (final entry in asset.characterArt.entries)
+          entry.key: (asset.uri, entry.value),
+  };
 
   @override
   Uri image(String key, {bool cg = false, String kind = ''}) =>
@@ -43,12 +71,31 @@ class EditorCatalog extends MediaCatalog {
   String? characterBase(String key) =>
       local[key]?.isImage == true ? key : super.characterBase(key);
   @override
-  Uri? audio(String key) => local[key]?.uri ?? super.audio(key);
+  Uri? audio(String key) =>
+      local[key]?.uri ??
+      super.audio(key) ??
+      _offlineAudio[key.trim().toLowerCase()];
 
   @override
   CharacterArt? character(String key) {
     final asset = local[key];
-    if (asset == null) return super.character(key);
+    if (asset == null) {
+      final resolved = super.character(key);
+      if (resolved != null) return resolved;
+      final saved = _offlineCharacters[key.trim().toLowerCase()];
+      if (saved == null) return null;
+      final (uri, art) = saved;
+      final g = art.geometry;
+      return CharacterArt(
+        body: uri,
+        size: ui.Size(g[0], g[1]),
+        position: ui.Offset(g[2], g[3]),
+        face: art.face,
+        faceRect: art.face == null
+            ? null
+            : ui.Rect.fromLTWH(g[4], g[5], g[6], g[7]),
+      );
+    }
     if (!asset.isImage) return null;
     final scale = (720 / asset.height).clamp(0.0, 1.0);
     final size = ui.Size(asset.width * scale, asset.height * scale);
@@ -85,7 +132,7 @@ class PreparedStage {
 class EditorPreviewResources extends ChangeNotifier {
   EditorPreviewResources(this.store);
   final AssetStore store;
-  final _textures = <Uri, Future<ui.Image>>{};
+  final _textures = <(Uri, String?), Future<ui.Image>>{};
   final _assets = <String, Future<FxAsset>>{};
   final _thumbnailValues =
       <({String key, bool cg, bool isCharacter}), ImageProvider?>{};
@@ -278,9 +325,14 @@ class EditorPreviewResources extends ChangeNotifier {
     return names;
   }();
 
-  Future<ui.Image> _texture(Uri uri, Future<Uint8List> Function() load) {
+  Future<ui.Image> _texture(
+    Uri uri,
+    Future<Uint8List> Function() load, {
+    String? digest,
+  }) async {
     if (_closed) throw StateError('预览已关闭');
-    return _textures.putIfAbsent(uri, () async {
+    final key = (uri, digest);
+    final pending = _textures.putIfAbsent(key, () async {
       final codec = await ui.instantiateImageCodec(await load());
       try {
         final image = (await codec.getNextFrame()).image;
@@ -293,6 +345,92 @@ class EditorPreviewResources extends ChangeNotifier {
         codec.dispose();
       }
     });
+    try {
+      return await pending;
+    } catch (_) {
+      if (identical(_textures[key], pending)) _textures.remove(key);
+      rethrow;
+    }
+  }
+
+  /// 仅清点编译后的实际引用；不使用导入清单中的 URL 发起下载。
+  Future<({List<PrtsAsset> assets, int videos, List<String> warnings})>
+  collectPrtsDependencies(EditorProject project) async {
+    final script = project.compile().script;
+    final warnings = <String>[];
+    final local = {for (final asset in project.assets.values) asset.uri};
+    final assets = <Uri, PrtsAsset>{};
+    final videos = <Uri>{};
+    MediaCatalog? base;
+    if (script.commands.any(needsPrts)) {
+      try {
+        base = await prts();
+      } catch (_) {
+        warnings.add('PRTS 素材目录不可用，无法清点依赖目录解析的引用。');
+      }
+    }
+    final catalog = EditorCatalog(
+      base,
+      project.assets,
+      embedded: project.prtsAssets,
+    );
+    catalog.collect(
+      script,
+      warnings,
+      onReference: (_, ref) {
+        final audio = ref.kind == AssetKind.music || ref.kind == AssetKind.sfx;
+        for (final file in ref.files) {
+          final uri = file.uri;
+          if (ref.kind == AssetKind.video) {
+            videos.add(uri);
+          } else if (!local.contains(uri) && PrtsAsset.isPrtsUri(uri)) {
+            var asset =
+                assets[uri] ??
+                PrtsAsset(
+                  uri: uri,
+                  kind: audio ? 'audio' : 'image',
+                  sourceKey: file.sourceKey,
+                );
+            if (audio && file.sourceKey != asset.sourceKey) {
+              asset = asset.withReference(audioKey: file.sourceKey);
+            }
+            if (ref.kind == AssetKind.character) {
+              final art = catalog.character(file.sourceKey);
+              final face = art?.face;
+              final rect = art?.faceRect;
+              if (art != null &&
+                  art.body == uri &&
+                  (face == null ||
+                      (rect != null && PrtsAsset.isPrtsUri(face)))) {
+                asset = asset.withReference(
+                  characterKey: file.sourceKey.trim().toLowerCase(),
+                  art: PrtsCharacterArt([
+                    art.size.width,
+                    art.size.height,
+                    art.position.dx,
+                    art.position.dy,
+                    if (rect != null) ...[
+                      rect.left,
+                      rect.top,
+                      rect.width,
+                      rect.height,
+                    ],
+                  ], face: face),
+                );
+              }
+            }
+            assets[uri] = asset;
+          } else if (!local.contains(uri)) {
+            warnings.add('非 PRTS 目录资源不打包：${file.sourceKey}');
+          }
+        }
+      },
+    );
+    return (
+      assets: assets.values.toList(),
+      videos: videos.length,
+      warnings: warnings,
+    );
   }
 
   Future<PreparedStage> prepare(
@@ -314,23 +452,6 @@ class EditorPreviewResources extends ChangeNotifier {
       RegExp(r'^第 (\d+) 行'),
       (m) => locations[int.parse(m[1]!)] ?? m[0]!,
     );
-    bool needsPrts(StoryCommand c) {
-      final fields = editorFields[c.tag]?.$2;
-      if (fields == null) {
-        return const {
-          'character',
-          'interlude',
-          'charactercutin',
-        }.contains(c.tag);
-      }
-      return fields.any((f) {
-        final key = c.value(f.key);
-        if (key.isEmpty || key.startsWith('local_')) return false;
-        return f.type == FieldType.character ||
-            key.startsWith(r'$') ||
-            (_imageFields.contains(f.type) && !key.startsWith('local_'));
-      });
-    }
 
     MediaCatalog? base;
     if (script.commands.any(needsPrts)) {
@@ -341,7 +462,11 @@ class EditorPreviewResources extends ChangeNotifier {
       }
     }
     if (!active() || _closed) throw StateError('预览已关闭');
-    final catalog = EditorCatalog(base, project.assets);
+    final catalog = EditorCatalog(
+      base,
+      project.assets,
+      embedded: project.prtsAssets,
+    );
     if (base != null && !identical(_resolvedPrts, base)) {
       _resolvedPrts = base;
       notifyListeners();
@@ -349,6 +474,7 @@ class EditorPreviewResources extends ChangeNotifier {
     final local = {for (final a in project.assets.values) a.uri: a};
     Future<Uint8List> bytes(Uri u) async =>
         local[u]?.bytes ??
+        project.prtsAssets[u]?.bytes ??
         await store.loadTransient(u, story: project.derivedFrom);
     final textures = <Uri, ui.Image>{};
     final imageRefs = <Uri, Set<String>>{};
@@ -376,6 +502,7 @@ class EditorPreviewResources extends ChangeNotifier {
             textures[entry.key] = await _texture(
               entry.key,
               () => bytes(entry.key),
+              digest: project.prtsAssets[entry.key]?.sha256,
             );
           } catch (_) {
             if (!_closed && _missingTextures.add(entry.key)) {

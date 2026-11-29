@@ -4,8 +4,28 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:arknights_story_player/story_editor/editor_project.dart';
 import 'package:arknights_story_player/story_player/script.dart';
+import 'package:arknights_story_player/story_editor/editor_prts_bundle.dart';
 
 void main() {
+  test('PRTS assets embed and survive draft blob round-trip', () async {
+    final asset = PrtsAsset(
+      uri: Uri.parse('https://torappu.prts.wiki/assets/avg/background/bg.png'),
+      kind: 'image',
+      sourceKey: 'bg',
+    ).withBytes(Uint8List.fromList([1, 2, 3]));
+    final project = EditorProject.create('PRTS')
+        .copyWith(prtsAssets: {asset.uri: asset});
+    final embedded = EditorProject.decode(project.export(embedPrts: true));
+    expect(embedded.prtsAssets[asset.uri]!.bytes, orderedEquals([1, 2, 3]));
+    final draft = project.encodeDraft();
+    expect(utf8.decode(draft), isNot(contains('data')));
+    final restored = await EditorProject.decodeDraft(
+      draft,
+      (key) async => key.endsWith(asset.storageKey) ? asset.bytes : null,
+    );
+    expect(restored.prtsAssets[asset.uri]!.sha256, asset.sha256);
+  });
+
   test('dialogue escaping survives editor export and import', () {
     const original = '引号 "回声"\n第二行\t反斜杠 \\ 尾端\r\n';
     const dialogue = EditCommand('dialogue', {'name': '阿米娅', 'text': original});

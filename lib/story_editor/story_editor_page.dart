@@ -16,6 +16,7 @@ import 'editor_materials.dart';
 import 'editor_platform.dart';
 import 'editor_preview.dart';
 import 'editor_project.dart';
+import 'editor_prts_bundle.dart';
 import 'editor_script.dart';
 import 'editor_stage.dart';
 import 'editor_structure.dart';
@@ -650,17 +651,221 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         );
         if (!mounted || !proceed.proceed) return;
       }
-      final bytes = scriptOnly
-          ? utf8.encode(current.compile().source)
-          : current.export();
-      await widget.storage.exportFile(
-        current.title,
-        scriptOnly ? 'txt' : 'json',
-        Uint8List.fromList(bytes),
+      if (scriptOnly) {
+        await widget.storage.exportFile(
+          current.title,
+          'txt',
+          Uint8List.fromList(utf8.encode(current.compile().source)),
+        );
+        return;
+      }
+      final selected = await _confirmProjectExport(current);
+      if (!mounted || selected == null) return;
+      final bytes = current.export(
+        prtsManifest: selected.assets,
+        embedPrts: selected.embed,
       );
-    } catch (e) {
-      _message('导出失败，请检查存储空间后重试');
+      if (selected.embed && _project?.id == current.id) {
+        final bundled = {
+          ...project.prtsAssets,
+          for (final asset in selected.assets)
+            if (asset.bytes != null) asset.uri: asset,
+        };
+        final draftBytes =
+            project.assets.values.fold<int>(
+              0,
+              (sum, a) => sum + a.bytes.length,
+            ) +
+            bundled.values.fold<int>(
+              0,
+              (sum, a) => sum + (a.bytes?.length ?? 0),
+            );
+        if (draftBytes <= maxProjectBytes &&
+            selected.assets.any((a) => a.bytes != null)) {
+          final next = project.copyWith(prtsAssets: bundled);
+          if (mounted) setState(() => _project = next);
+          _queueSave(next);
+        }
+      }
+      await widget.storage.exportFile(current.title, 'json', bytes);
+    } on FormatException catch (e) {
+      if (mounted) _message(e.message);
+    } catch (_) {
+      if (mounted) _message('导出失败，请检查存储空间后重试');
     }
+  }
+
+  Future<({List<PrtsAsset> assets, bool embed})?> _confirmProjectExport(
+    EditorProject current,
+  ) async {
+    final manifest = await _resources.collectPrtsDependencies(current);
+    final assets = manifest.assets;
+
+    final cached = await Future.wait(
+      assets.map(
+        (asset) async =>
+            current.prtsAssets[asset.uri]?.bytes?.length ??
+            await widget.store.cachedSize(
+              asset.uri,
+              story: current.derivedFrom,
+            ) ??
+            0,
+      ),
+    );
+    if (!mounted) return null;
+    final localBytes = current.assets.values.fold<int>(
+      0,
+      (n, a) => n + a.bytes.length,
+    );
+    final localEncoded = current.assets.values.fold<int>(
+      0,
+      (n, a) => n + base64Size(a.bytes.length),
+    );
+    final ready = cached.where((n) => n > 0).length;
+    final readyEncoded = cached
+        .where((n) => n <= maxPrtsAssetBytes)
+        .fold<int>(0, (sum, n) => sum + base64Size(n));
+    String mib(int size) => (size / (1024 * 1024)).toStringAsFixed(1);
+    var embed = false;
+    var packing = false;
+    var tooLarge = false;
+    var done = 0;
+
+    var failures = 0;
+    var encoded = localEncoded;
+    final bundled = <PrtsAsset>[];
+    const notice =
+        '打包内嵌的 PRTS 官方素材仅供同人衍生作品的私人点对点分享与个人跨设备迁移，'
+        '不得拆包二次分发、用于商业用途或上传至公共素材库/公开传播。';
+    return showDialog<({List<PrtsAsset> assets, bool embed})>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialog) => StatefulBuilder(
+        builder: (dialog, refresh) => PopScope(
+          canPop: !packing,
+          child: AlertDialog(
+            title: const Text('导出作品'),
+            scrollable: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '本地上传素材 ${current.assets.length} 项（${mib(localBytes)} MiB）',
+                ),
+                Text(
+                  'PRTS 引用 ${assets.length} 项（缓存就绪 $ready / 需拉取 ${assets.length - ready}）',
+                ),
+                if (manifest.videos > 0)
+                  Text('视频 ${manifest.videos} 项需在线，不打包。'),
+                if (manifest.warnings.isNotEmpty) Text(manifest.warnings.first),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('同时打包引用的 PRTS 素材'),
+                  value: embed,
+                  onChanged:
+                      packing || assets.isEmpty || done > 0 || failures > 0
+                      ? null
+                      : (value) => refresh(() {
+                          embed = value;
+                          tooLarge = false;
+                          done = 0;
+                          failures = 0;
+                          encoded = localEncoded;
+                          bundled.clear();
+                        }),
+                ),
+                const Text(notice),
+                Text(
+                  '素材编码体积预估：${mib(done == 0 ? localEncoded + (embed ? readyEncoded : 0) : encoded)} MiB'
+                  '${embed && ready < assets.length && done == 0 ? '（不含待拉取项）' : ''}',
+                ),
+                if (packing) ...[
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(value: done / assets.length),
+                  Text(
+                    '正在打包：成功 ${done - failures} / 失败 $failures / 共 ${assets.length}',
+                  ),
+                ],
+                if (!packing && failures > 0 && !tooLarge)
+                  Text('$failures 项未能打包，接收方仍需联网。'),
+                if (tooLarge ||
+                    localEncoded + (embed ? readyEncoded : 0) > maxProjectBytes)
+                  const Text('作品文件超过 96 MiB，请关闭打包或减少素材。'),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: packing ? null : () => Navigator.pop(dialog),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed:
+                    packing ||
+                        tooLarge ||
+                        localEncoded + (embed ? readyEncoded : 0) >
+                            maxProjectBytes
+                    ? null
+                    : () async {
+                        if (!embed || done == assets.length) {
+                          Navigator.pop(dialog, (
+                            assets: embed ? bundled : assets,
+                            embed: embed,
+                          ));
+                          return;
+                        }
+                        refresh(() => packing = true);
+                        for (final asset in assets) {
+                          var entry = asset;
+                          try {
+                            final saved = current.prtsAssets[asset.uri];
+                            entry = saved?.bytes != null
+                                ? asset.withStoredBytes(saved!)
+                                : asset.withBytes(
+                                    await widget.store.loadTransient(
+                                      asset.uri,
+                                      story: current.derivedFrom,
+                                    ),
+                                  );
+                          } catch (_) {
+                            failures++;
+                          }
+                          if (!dialog.mounted) return;
+                          encoded += base64Size(entry.bytes?.length ?? 0);
+                          if (encoded > maxProjectBytes) {
+                            refresh(() {
+                              tooLarge = true;
+                              packing = false;
+                              bundled.clear();
+                              done = 0;
+                              failures = 0;
+                              encoded = localEncoded;
+                            });
+                            return;
+                          }
+                          bundled.add(entry);
+                          refresh(() => done++);
+                        }
+                        if (failures == 0) {
+                          Navigator.pop(dialog, (assets: bundled, embed: true));
+                        } else {
+                          refresh(() => packing = false);
+                        }
+                      },
+                child: Text(
+                  embed && done == assets.length && failures > 0
+                      ? '继续导出'
+                      : embed
+                      ? '打包并导出'
+                      : '导出作品',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   /// 校验/警告对话框：可定位问题提供「前往」，返回是否继续导出与跳转目标。
@@ -2399,6 +2604,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         title: name,
         scenes: original.scenes,
         assets: original.assets,
+        prtsAssets: original.prtsAssets,
         derivedFrom: original.derivedFrom ?? original.id,
       ),
       save: true,

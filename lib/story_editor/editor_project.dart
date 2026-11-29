@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import '../story_player/script.dart';
+import 'editor_prts_bundle.dart';
 
 const maxAssetBytes = 32 * 1024 * 1024;
 const maxProjectBytes = 96 * 1024 * 1024;
@@ -412,6 +413,7 @@ class EditorProject {
     required this.title,
     required this.scenes,
     this.assets = const {},
+    this.prtsAssets = const {},
     DateTime? updatedAt,
     this.derivedFrom,
     this.lastPosition,
@@ -424,6 +426,7 @@ class EditorProject {
     ],
   );
 
+  final Map<Uri, PrtsAsset> prtsAssets;
   static EditorProject example() => EditorProject.create('三镜对白示例').copyWith(
     scenes: const [
       EditorScene('初次会面', [
@@ -460,6 +463,7 @@ class EditorProject {
     String? title,
     List<EditorScene>? scenes,
     Map<String, EditorAsset>? assets,
+    Map<Uri, PrtsAsset>? prtsAssets,
     DateTime? updatedAt,
     String? derivedFrom,
     EditorPosition? lastPosition,
@@ -468,6 +472,7 @@ class EditorProject {
     title: title ?? this.title,
     scenes: scenes ?? this.scenes,
     assets: assets ?? this.assets,
+    prtsAssets: prtsAssets ?? this.prtsAssets,
     updatedAt: updatedAt ?? DateTime.now(),
     derivedFrom: derivedFrom ?? this.derivedFrom,
     lastPosition: lastPosition ?? this.lastPosition,
@@ -609,7 +614,11 @@ class EditorProject {
     );
   }
 
-  Map<String, Object> toJson({bool inlineAssets = true}) => {
+  Map<String, Object> toJson({
+    bool inlineAssets = true,
+    Iterable<PrtsAsset>? prtsManifest,
+    bool embedPrts = false,
+  }) => {
     'version': 1,
     if (!inlineAssets) 'draftAssets': 1,
     'id': id,
@@ -632,6 +641,16 @@ class EditorProject {
     'assets': [
       for (final asset in assets.values) asset.toJson(inline: inlineAssets),
     ],
+    'prtsAssets': [
+      for (final asset
+          in inlineAssets
+              ? (prtsManifest ?? prtsAssets.values)
+              : prtsAssets.values.where((asset) => asset.bytes != null))
+        asset.toJson(
+          inline: inlineAssets && embedPrts,
+          includeDigest: !inlineAssets || embedPrts,
+        ),
+    ],
     'updatedAt': updatedAt.toIso8601String(),
     // ignore: use_null_aware_elements
     if (derivedFrom != null) 'derivedFrom': derivedFrom!,
@@ -639,8 +658,34 @@ class EditorProject {
     if (lastPosition != null) 'lastPosition': lastPosition!.toJson(),
   };
 
-  Uint8List export() =>
-      utf8.encode(jsonEncode({...toJson(), 'script': compile().source}));
+  Uint8List export({
+    Iterable<PrtsAsset>? prtsManifest,
+    bool embedPrts = false,
+  }) {
+    final bytes = utf8.encode(
+      jsonEncode({
+        ...toJson(prtsManifest: prtsManifest, embedPrts: embedPrts),
+        'script': compile().source,
+      }),
+    );
+    if (bytes.length > maxProjectBytes) {
+      throw const FormatException('作品文件超过 96 MiB');
+    }
+    return bytes;
+  }
+
+  static Iterable<Map<String, dynamic>> _prtsEntries(
+    Map<String, dynamic> data,
+  ) sync* {
+    final entries = data['prtsAssets'] ?? const [];
+    if (entries is! List) throw const FormatException('PRTS 素材列表无效');
+    for (final entry in entries) {
+      if (entry is! Map<String, dynamic>) {
+        throw const FormatException('PRTS 素材结构无效');
+      }
+      yield entry;
+    }
+  }
 
   Uint8List encodeDraft() =>
       utf8.encode(jsonEncode(toJson(inlineAssets: false)));
@@ -673,6 +718,22 @@ class EditorProject {
       final key = value['key'];
       if (key is! String || !_assetKey.hasMatch(key)) {
         throw const FormatException('草稿素材标识无效');
+      }
+      final blob = await loadAsset('$draftId/$key');
+      if (blob == null ||
+          blob.length > maxAssetBytes ||
+          (totalBytes += blob.length) > maxProjectBytes) {
+        throw FormatException('草稿素材缺失或超过体积限制：$key');
+      }
+      blobs[key] = blob;
+    }
+    final seen = <String>{};
+    for (final entry in _prtsEntries(data)) {
+      final key = PrtsAsset.keyFor(PrtsAsset.parseUri(entry['uri']));
+      if (!seen.add(key) ||
+          entry.containsKey('data') ||
+          entry['sha256'] is! String) {
+        throw const FormatException('草稿 PRTS 素材登记无效');
       }
       final blob = await loadAsset('$draftId/$key');
       if (blob == null ||
@@ -718,6 +779,19 @@ class EditorProject {
         }
         assets[asset.key] = asset;
       }
+      final prtsAssets = <Uri, PrtsAsset>{};
+      for (final entry in _prtsEntries(data)) {
+        final uri = PrtsAsset.parseUri(entry['uri']);
+        final asset = PrtsAsset.fromJson(
+          entry,
+          bytes: blobs[PrtsAsset.keyFor(uri)],
+          draft: data['draftAssets'] == 1,
+        );
+        if (prtsAssets.containsKey(uri)) {
+          throw const FormatException('作品包含重复 PRTS 素材');
+        }
+        prtsAssets[uri] = asset;
+      }
       String title(dynamic value) {
         if (value is! String || value.trim().isEmpty || value.length > 120) {
           throw const FormatException('标题无效');
@@ -760,6 +834,7 @@ class EditorProject {
         title: title(data['title']),
         scenes: scenes,
         assets: assets,
+        prtsAssets: prtsAssets,
         updatedAt: DateTime.tryParse(data['updatedAt'] as String? ?? ''),
         derivedFrom: data['derivedFrom'] as String?,
         lastPosition: EditorPosition.fromJson(data['lastPosition']),

@@ -17,6 +17,7 @@ class EditorStorage {
   Future<web.Cache>? _cache;
   Future<web.Cache>? _assetCache;
   final _savedAssetKeys = <String>{};
+  final _savedPrtsDigests = <String, String?>{};
   Future<web.Cache> get _drafts =>
       _cache ??= web.window.caches.open(_prefix).toDart;
   Future<web.Cache> get _assets =>
@@ -30,7 +31,7 @@ class EditorStorage {
     final parts = key.split('/');
     if (parts.length != 2 ||
         !RegExp(r'^[a-f0-9]{32}$').hasMatch(parts.first) ||
-        !RegExp(r'^local_[a-f0-9]{64}$').hasMatch(parts.last)) {
+        !RegExp(r'^(local|prts)_[a-f0-9]{64}$').hasMatch(parts.last)) {
       return null;
     }
     final response = await (await _assets)
@@ -114,6 +115,19 @@ class EditorStorage {
           .toDart;
       _savedAssetKeys.add(cacheKey);
     }
+    for (final asset in project.prtsAssets.values) {
+      final bytes = asset.bytes;
+      if (bytes == null) continue;
+      final key = '${project.id}/${asset.storageKey}';
+      if (_savedPrtsDigests[key] == asset.sha256) continue;
+      await cache
+          .put(
+            _assetKey(project.id, asset.storageKey).toJS,
+            web.Response(bytes.toJS),
+          )
+          .toDart;
+      _savedPrtsDigests[key] = asset.sha256;
+    }
     final response = web.Response(project.encodeDraft().toJS);
     response.headers.set(
       'X-Edited-At',
@@ -134,6 +148,7 @@ class EditorStorage {
       if (request.url.startsWith(prefix)) await cache.delete(request).toDart;
     }
     _savedAssetKeys.removeWhere((key) => key.startsWith('$id/'));
+    _savedPrtsDigests.removeWhere((key, _) => key.startsWith('$id/'));
   }
 
   Future<Uint8List?> pickScriptFile() => pickEditorScriptFile();

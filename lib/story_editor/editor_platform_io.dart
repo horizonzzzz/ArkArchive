@@ -17,6 +17,7 @@ Future<Uint8List> _encodeDraft(Map<String, Object> metadata) =>
 class EditorStorage {
   static final _validId = RegExp(r'^[a-f0-9]{32}$');
   final _savedAssetKeys = <String>{};
+  final _savedPrtsDigests = <String, String?>{};
   Future<Directory> get _root async {
     final support = await getApplicationSupportDirectory();
     return Directory('${support.path}/story-editor-v1').create(recursive: true);
@@ -34,7 +35,7 @@ class EditorStorage {
     final parts = key.split('/');
     if (parts.length != 2 ||
         !_validId.hasMatch(parts.first) ||
-        !RegExp(r'^local_[a-f0-9]{64}$').hasMatch(parts.last)) {
+        !RegExp(r'^(local|prts)_[a-f0-9]{64}$').hasMatch(parts.last)) {
       return null;
     }
     final file = File('${(await _assetsRoot(parts.first)).path}/${parts.last}');
@@ -114,6 +115,17 @@ class EditorStorage {
       await file.writeAsBytes(asset.bytes, flush: true);
       _savedAssetKeys.add(cacheKey);
     }
+    for (final asset in project.prtsAssets.values) {
+      final bytes = asset.bytes;
+      if (bytes == null) continue;
+      final key = '${project.id}/${asset.storageKey}';
+      if (_savedPrtsDigests[key] == asset.sha256) continue;
+      final file = File('${assets.path}/${asset.storageKey}');
+      final temp = File('${file.path}.tmp');
+      await temp.writeAsBytes(bytes, flush: true);
+      await temp.rename(file.path);
+      _savedPrtsDigests[key] = asset.sha256;
+    }
     final metadata = project.toJson(inlineAssets: false);
     final bytes = await _encodeDraft(metadata);
     final file = File('${(await _root).path}/${project.id}.json');
@@ -132,6 +144,7 @@ class EditorStorage {
     final assets = Directory('${root.path}/assets/$id');
     if (await assets.exists()) await assets.delete(recursive: true);
     _savedAssetKeys.removeWhere((key) => key.startsWith('$id/'));
+    _savedPrtsDigests.removeWhere((key, _) => key.startsWith('$id/'));
   }
 
   Future<Uint8List?> pickScriptFile() => pickEditorScriptFile();

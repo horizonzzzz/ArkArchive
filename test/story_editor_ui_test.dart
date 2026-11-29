@@ -137,6 +137,11 @@ void main() {
       expect(store.completedStories, isEmpty);
 
       await select('作品操作', '导出作品（含上传素材）');
+      expect(storage.exported, isNull);
+      final confirmExport = find.widgetWithText(FilledButton, '导出作品');
+      expect(confirmExport, findsOneWidget);
+      await tester.tap(confirmExport);
+      await tester.pumpAndSettle();
       expect(storage.exported, isNotNull);
       // 导入入口统一到「我的作品」对话框（P0-6）。
       await tester.tap(find.byTooltip('本地作品'));

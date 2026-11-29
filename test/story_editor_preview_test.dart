@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:arknights_story_player/story_editor/editor_preview.dart';
+import 'package:arknights_story_player/story_editor/editor_prts_bundle.dart';
 import 'package:arknights_story_player/story_editor/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
@@ -13,6 +14,60 @@ import 'story_export_test.dart' show MemoryCache;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'embedded PRTS background previews without requesting its URL',
+    () async {
+      final png = Uint8List.sublistView(
+        await rootBundle.load('assets/images/slide_mask.png'),
+      );
+      final background = Uri.parse(
+        'https://torappu.prts.wiki/assets/avg/background/test.png',
+      );
+      final requests = <Uri>[];
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient((request) async {
+          requests.add(request.url);
+          if (MediaCatalog.tableUris.contains(request.url)) {
+            return http.Response('{}', 200);
+          }
+          return http.Response('not found', 404);
+        }),
+      );
+      addTearDown(store.close);
+      final resources = EditorPreviewResources(store);
+      addTearDown(resources.dispose);
+      final asset = PrtsAsset(
+        uri: background,
+        kind: 'image',
+        sourceKey: 'test',
+      ).withBytes(png);
+      final project = EditorProject.create('离线预览').copyWith(
+        prtsAssets: {background: asset},
+        scenes: [
+          EditorScene('第一幕', [
+            StoryBeat('背景', [
+              const EditCommand('background', {
+                'image': 'test',
+                'fadetime': '0',
+              }),
+            ]),
+          ]),
+        ],
+      );
+      final compiled = project.compile();
+      final prepared = await resources.prepare(
+        project,
+        compiled,
+        end: compiled.script.commands.length,
+        audible: false,
+        active: () => true,
+      );
+      addTearDown(prepared.dispose);
+      expect(prepared.textures[background]?.width, 128);
+      expect(requests, isNot(contains(background)));
+    },
+  );
 
   test('素材、FX、舞台状态和缓存隔离可跨作品导出导入', () async {
     final png = Uint8List.sublistView(

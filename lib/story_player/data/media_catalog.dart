@@ -37,7 +37,12 @@ enum AssetKind {
 
 /// 单个资源文件的导出描述：来源地址与导出目录内的相对路径。
 class AssetFile {
-  const AssetFile(this.uri, this.exportPath, {this.alternates = const []});
+  const AssetFile(
+    this.uri,
+    this.exportPath, {
+    this.alternates = const [],
+    this.sourceKey = '',
+  });
 
   /// 主来源地址；缓存命中优先，未命中走网络。
   final Uri uri;
@@ -47,6 +52,7 @@ class AssetFile {
 
   /// 主地址取不到时的备用地址（仅脚本镜像使用）。
   final List<Uri> alternates;
+  final String sourceKey;
 }
 
 /// 一次指令引用产生的资源描述；同一曲目前奏与循环体、同一立绘的
@@ -336,7 +342,11 @@ class MediaCatalog {
     }
     return AssetRef(AssetKind.character, base, [
       for (final uri in art.assets)
-        AssetFile(uri, _assetExportPath(uri, dir: 'characters')),
+        AssetFile(
+          uri,
+          _assetExportPath(uri, dir: 'characters'),
+          sourceKey: name,
+        ),
     ], group: base);
   }
 
@@ -371,7 +381,7 @@ class MediaCatalog {
       final name = uri.pathSegments.last;
       emit(
         AssetRef(kind, _stripExtension(name), [
-          AssetFile(uri, _imageExportPath(kind, uri)),
+          AssetFile(uri, _imageExportPath(kind, uri), sourceKey: key),
         ]),
       );
     }
@@ -449,7 +459,13 @@ class MediaCatalog {
           final uri = audio(c.value(key));
           if (uri != null) {
             if (!files.any((file) => file.uri == uri)) {
-              files.add(AssetFile(uri, _assetExportPath(uri, dir: 'audio')));
+              files.add(
+                AssetFile(
+                  uri,
+                  _assetExportPath(uri, dir: 'audio'),
+                  sourceKey: c.value(key),
+                ),
+              );
             }
             first ??= uri;
           } else {
