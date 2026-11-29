@@ -428,7 +428,7 @@ class EditorProject {
     scenes: const [
       EditorScene('初次会面', [
         StoryBeat('走廊相遇', [
-          EditCommand('background', {'name': 'bg_corridor'}),
+          EditCommand('background', {'image': 'bg_corridor'}),
           EditCommand('dialogue', {'name': '阿米娅', 'text': '你终于到了。'}),
         ]),
         StoryBeat('确认来意', [
@@ -774,6 +774,7 @@ class EditorProject {
     final scenes = <EditorScene>[];
     var commands = <EditCommand>[];
     String? background;
+    String? sceneSubtitle;
 
     String short(String value, [int length = 14]) =>
         value.length <= length ? value : '${value.substring(0, length)}…';
@@ -802,10 +803,15 @@ class EditorProject {
 
     void flushScene() {
       if (beats.isEmpty) return;
+      final title = '第 ${scenes.length + 1} 幕';
       scenes.add(
-        EditorScene('第 ${scenes.length + 1} 幕', List.unmodifiable(beats)),
+        EditorScene(
+          sceneSubtitle == null ? title : '$title · $sceneSubtitle',
+          List.unmodifiable(beats),
+        ),
       );
       beats.clear();
+      sceneSubtitle = null;
     }
 
     void flush() {
@@ -829,6 +835,7 @@ class EditorProject {
       if (command.tag == 'label' && command.value('name').trim().isNotEmpty) {
         flush();
         flushScene();
+        sceneSubtitle = command.value('name').trim();
       } else if (changedBackground && blackTransition && commands.isNotEmpty) {
         flush();
         flushScene();
@@ -837,6 +844,7 @@ class EditorProject {
       }
       if (nextBackground.isNotEmpty) {
         background = nextBackground;
+        sceneSubtitle ??= nextBackground;
       }
       commands.add(EditCommand.fromScript(command));
       if (const [

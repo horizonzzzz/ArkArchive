@@ -44,9 +44,9 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
     await tester.tap(find.text('体验三镜示例'));
-    await tester.pumpAndSettle();
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
 
     expect(find.text('三镜对白示例'), findsOneWidget);

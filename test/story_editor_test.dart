@@ -240,6 +240,10 @@ void main() {
     );
     expect(project.scenes, hasLength(2));
     expect(project.scenes.map((scene) => scene.beats.length), [1, 1]);
+    expect(project.scenes.map((scene) => scene.title), [
+      '第 1 幕',
+      '第 2 幕 · second',
+    ]);
   });
 
   test('example project starts with three editable dialogue beats', () {
@@ -252,10 +256,12 @@ void main() {
       '确认来意',
       '开始行动',
     ]);
-    expect(
-      project.scenes.single.beats.expand((beat) => beat.commands),
-      hasLength(4),
-    );
+    final commands = project.scenes.single.beats
+        .expand((beat) => beat.commands)
+        .toList();
+    expect(commands, hasLength(4));
+    expect(commands.first.tag, 'background');
+    expect(commands.first.args['image'], 'bg_corridor');
   });
 
   test('official imports split long stories into manageable scenes', () {
@@ -282,6 +288,10 @@ void main() {
     final project = EditorProject.fromScript('背景切换', script);
 
     expect(project.scenes.map((scene) => scene.beats.length), [8, 1]);
+    expect(project.scenes.map((scene) => scene.title), [
+      '第 1 幕 · room_a',
+      '第 2 幕 · room_b',
+    ]);
     expect(
       project.compile().script.commands.map(
         (command) => (command.tag, command.value('image'), command.text),
@@ -302,7 +312,10 @@ void main() {
     );
 
     expect(project.scenes, hasLength(2));
-    expect(project.scenes.map((scene) => scene.title), ['第 1 幕', '第 2 幕']);
+    expect(project.scenes.map((scene) => scene.title), [
+      '第 1 幕 · room_a',
+      '第 2 幕 · room_b',
+    ]);
     expect(project.compile().script.commands, hasLength(5));
   });
 }

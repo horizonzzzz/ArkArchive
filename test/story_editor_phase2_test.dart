@@ -857,7 +857,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('script-dialogue-paste-input')),
-        '阿米娅：先走一步\n：注意前方\n陈:收到:继续',
+        '阿米娅：先走一步\n：注意前方\n陈:收到:继续\n继续前进',
       );
       await tester.tap(
         find.byKey(const ValueKey('script-dialogue-paste-confirm')),
@@ -867,13 +867,15 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
 
       final beats = storage.projects.values.single.scenes[0].beats;
-      expect(beats, hasLength(5));
+      expect(beats, hasLength(6));
       expect(beats[2].commands.single.value('name'), '阿米娅');
       expect(beats[2].commands.single.value('text'), '先走一步');
       expect(beats[3].commands.single.value('name'), '阿米娅');
       expect(beats[3].commands.single.value('text'), '注意前方');
       expect(beats[4].commands.single.value('name'), '陈');
       expect(beats[4].commands.single.value('text'), '收到:继续');
+      expect(beats[5].commands.single.value('name'), '陈');
+      expect(beats[5].commands.single.value('text'), '继续前进');
     });
 
     testWidgets('剧本台搜索、仅当前幕、行内改台词、批量替换说话人与导出 SRT', (tester) async {

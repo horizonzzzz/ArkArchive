@@ -121,7 +121,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
             maxLines: 12,
             controller: _pasteDialoguesController,
             decoration: const InputDecoration(
-              hintText: '每行一条，格式：说话人：台词',
+              hintText: '每行一条，格式：说话人：台词；省略说话人时沿用上一位',
               border: OutlineInputBorder(),
             ),
           ),
