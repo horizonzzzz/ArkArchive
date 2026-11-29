@@ -211,10 +211,7 @@ Future<_Repository> _mount(
         ),
         child: child!,
       ),
-      home: StoryLauncher(
-        repository: repo,
-        editorStorage: editorStorage,
-      ),
+      home: StoryLauncher(repository: repo, editorStorage: editorStorage),
     ),
   );
   await tester.pumpAndSettle();
@@ -1139,6 +1136,13 @@ void main() {
     expect(find.text('剧本台'), findsOneWidget);
     expect(find.textContaining('结构树'), findsOneWidget);
     expect(find.text('指令属性'), findsOneWidget);
+    await tester.tap(find.text('系统设置').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('创作').last);
+    await tester.pumpAndSettle();
+    expect(find.text('我的作品'), findsOneWidget);
+
+    expect(find.byTooltip('本地作品'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

@@ -146,7 +146,11 @@ Future<_MemoryStorage> _pumpEditor(
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: StoryEditorPage(storage: storage, store: store ?? AssetStore()),
+        body: StoryEditorPage(
+          storage: storage,
+          store: store ?? AssetStore(),
+          incoming: project,
+        ),
       ),
     ),
   );

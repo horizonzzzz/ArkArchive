@@ -53,6 +53,26 @@ void main() {
     expect(storage.projects.values.single.beatCount, 3);
   });
 
+  testWidgets('有作品时先显示列表，选择作品后进入编辑台', (tester) async {
+    final storage = _Drafts();
+    final project = EditorProject.create('我的测试作品');
+    storage.projects[project.id] = project;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(storage: storage, store: AssetStore()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('我的作品'), findsOneWidget);
+    expect(find.text('我的测试作品'), findsOneWidget);
+    expect(find.byTooltip('本地作品'), findsNothing);
+    await tester.tap(find.text('我的测试作品'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('本地作品'), findsOneWidget);
+  });
   for (final size in [
     const Size(1440, 900),
     const Size(390, 844),
@@ -68,7 +88,11 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: StoryEditorPage(storage: storage, store: store),
+            body: StoryEditorPage(
+              storage: storage,
+              store: store,
+              incoming: initial,
+            ),
           ),
         ),
       );
@@ -143,10 +167,10 @@ void main() {
       await tester.tap(confirmExport);
       await tester.pumpAndSettle();
       expect(storage.exported, isNotNull);
-      // 导入入口统一到「我的作品」对话框（P0-6）。
+      // 从作品目录直接进入导入流程。
       await tester.tap(find.byTooltip('本地作品'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('导入'));
+      await tester.tap(find.text('导入作品'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('导入作品（.json）'));
       await tester.pump(const Duration(milliseconds: 500));

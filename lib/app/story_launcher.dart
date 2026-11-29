@@ -1254,6 +1254,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                         storage: _editorStorage,
                                         store: _repository.store,
                                         incoming: _editorIncoming,
+                                        active: _page == 4,
                                         onPlayProject: _playEditorProject,
                                       ),
                                     )

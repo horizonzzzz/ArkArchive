@@ -59,7 +59,11 @@ Future<EditorProject> _open(WidgetTester tester, EditorProject project) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: StoryEditorPage(storage: storage, store: AssetStore()),
+        body: StoryEditorPage(
+          storage: storage,
+          store: AssetStore(),
+          incoming: project,
+        ),
       ),
     ),
   );
@@ -403,31 +407,24 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: StoryEditorPage(storage: storage, store: AssetStore()),
+          body: StoryEditorPage(
+            storage: storage,
+            store: AssetStore(),
+            incoming: old,
+          ),
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    // 我的作品列表：最新修改的作品排在第一位。
+    // 按钮直接返回目录，列表展示最近修改的作品。
     await tester.tap(find.byTooltip('本地作品'));
     await tester.pumpAndSettle();
-    expect(
-      (tester
-                  .widget<ListTile>(
-                    find
-                        .descendant(
-                          of: find.byType(AlertDialog),
-                          matching: find.byType(ListTile),
-                        )
-                        .first,
-                  )
-                  .title
-              as Text)
-          .data,
-      '新作品',
-    );
-    tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+    expect(find.text('我的作品'), findsOneWidget);
+    expect(find.text('新作品'), findsOneWidget);
+    expect(find.text('播放头验证'), findsOneWidget);
+    expect(find.byTooltip('本地作品'), findsNothing);
+    await tester.tap(find.text('播放头验证'));
     await tester.pumpAndSettle();
 
     // 宽屏指令列表支持拖动重排（无嵌套滚动，验证重排链路本身）。
@@ -461,7 +458,11 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: StoryEditorPage(storage: storage, store: AssetStore()),
+          body: StoryEditorPage(
+            storage: storage,
+            store: AssetStore(),
+            incoming: project,
+          ),
         ),
       ),
     );
@@ -696,7 +697,11 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: StoryEditorPage(storage: storage, store: AssetStore()),
+          body: StoryEditorPage(
+            storage: storage,
+            store: AssetStore(),
+            incoming: project,
+          ),
         ),
       ),
     );

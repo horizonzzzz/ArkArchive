@@ -117,11 +117,13 @@ class StoryEditorPage extends StatefulWidget {
     required this.store,
     this.incoming,
     this.onPlayProject,
+    this.active = true,
   });
   final EditorStorage storage;
   final AssetStore store;
   final EditorProject? incoming;
   final Future<void> Function(EditorProject project)? onPlayProject;
+  final bool active;
 
   @override
   State<StoryEditorPage> createState() => _StoryEditorPageState();
@@ -167,6 +169,16 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     setState(() => _workspace = target);
   }
 
+  void _returnToWorks() {
+    _scriptKey.currentState?.commitPendingEdits();
+    _flush();
+    setState(() {
+      _project = null;
+      _playing = false;
+      _workspace = _EditorWorkspace.stage;
+    });
+  }
+
   final _scriptKey = GlobalKey<EditorScriptViewState>();
   late final _resources = EditorPreviewResources(widget.store);
   EditorProject get project => _project!;
@@ -205,6 +217,15 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   @override
   void didUpdateWidget(StoryEditorPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.active && !widget.active) {
+      _scriptKey.currentState?.commitPendingEdits();
+      _flush();
+      setState(() {
+        _project = null;
+        _playing = false;
+        _workspace = _EditorWorkspace.stage;
+      });
+    }
     final incoming = widget.incoming;
     if (incoming != null && incoming != oldWidget.incoming) {
       _open(incoming, save: true);
@@ -220,7 +241,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         _loaded = true;
       });
       if (_project != null) return;
-      final next = widget.incoming ?? list.firstOrNull;
+      final next = widget.incoming;
       if (next != null) _open(next, save: widget.incoming != null);
     } catch (e) {
       if (!mounted || _project != null) return;
@@ -2611,6 +2632,80 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     );
   }
 
+  Widget _worksState() {
+    final drafts = _drafts.values.toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            Text('我的作品', style: Theme.of(context).textTheme.headlineSmall),
+            const SizedBox(height: 16),
+            for (final draft in drafts)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.auto_stories_outlined),
+                  title: Text(draft.title),
+                  subtitle: Text(
+                    '${draft.scenes.length} 幕 · 最近修改 ${draft.updatedAt.toLocal().toString().split('.').first}',
+                  ),
+                  trailing: PopupMenuButton<String>(
+                    tooltip: '作品操作',
+                    onSelected: (action) async {
+                      switch (action) {
+                        case 'play':
+                          if (widget.onPlayProject != null) {
+                            await widget.onPlayProject!(draft);
+                          }
+                        case 'rename':
+                          await _renameProject(draft);
+                        case 'duplicate':
+                          await _duplicateProject(draft);
+                        case 'delete':
+                          await _deleteProject(draft);
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'play',
+                        enabled: widget.onPlayProject != null,
+                        child: const Text('播放'),
+                      ),
+                      const PopupMenuItem(value: 'rename', child: Text('重命名')),
+                      const PopupMenuItem(
+                        value: 'duplicate',
+                        child: Text('复制'),
+                      ),
+                      const PopupMenuItem(value: 'delete', child: Text('删除')),
+                    ],
+                  ),
+                  onTap: () => _open(draft),
+                ),
+              ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              children: [
+                FilledButton.icon(
+                  onPressed: _newProject,
+                  icon: const Icon(Icons.add),
+                  label: const Text('新建作品'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _import,
+                  icon: const Icon(Icons.upload_file),
+                  label: const Text('导入作品'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _emptyState() => Center(
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 520),
@@ -2672,7 +2767,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   Widget build(BuildContext context) {
     if (_project == null) {
       return _loaded
-          ? _emptyState()
+          ? _drafts.isEmpty
+                ? _emptyState()
+                : _worksState()
           : const Center(child: CircularProgressIndicator());
     }
     // 播放头快捷键的默认焦点。文本框聚焦时方向键/空格交还给文本编辑
@@ -3585,7 +3682,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           visualDensity: compact
               ? VisualDensity.compact
               : VisualDensity.standard,
-          onPressed: _busy ? null : _projects,
+          onPressed: _busy ? null : _returnToWorks,
           icon: const Icon(Icons.folder_open),
         ),
         Expanded(
