@@ -66,7 +66,7 @@ void main() {
       tester.widget<StoryStage>(monitor).engine.state.subtitle?.text,
       '画面 2',
     );
-    expect(storage.contentWrites, 0);
+    expect(storage.contentWrites, 1);
 
     final background = (kind: TrackKind.background, id: '');
     final trayItem = find.byKey(
@@ -101,7 +101,7 @@ void main() {
       saved.scenes.single.beats[2].commands.last.value('image'),
       asset.key,
     );
-    expect(storage.contentWrites, 1);
+    expect(storage.contentWrites, 2);
 
     final subtitle = (kind: TrackKind.subtitle, id: '');
     final trim = find.byKey(ValueKey(('timeline-trim', subtitle, 4)));

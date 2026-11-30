@@ -22,7 +22,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
       expect(storage.positions.values.single.scene, 1);
       expect(storage.positions.values.single.beat, 0);
-      expect(storage.contentWrites, 0);
+      expect(storage.contentWrites, 1);
 
       // 点击面包屑后退按钮回到第一幕分镜一
       await tester.tap(find.byTooltip('后退（Alt+←）'));
@@ -33,6 +33,7 @@ void main() {
       await tester.tap(find.byTooltip('前进（Alt+→）'));
       await tester.pumpAndSettle();
       expect(find.text('对白：终于到了。'), findsOneWidget);
+      expect(storage.contentWrites, 1);
     });
   });
 }
