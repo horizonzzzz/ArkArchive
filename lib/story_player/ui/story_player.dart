@@ -7,7 +7,8 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
-import '../../app/app_theme.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
+
 import '../data/asset_store.dart';
 import '../data/media_catalog.dart';
 import '../data/playback_progress.dart';
@@ -1127,6 +1128,7 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
     );
     if (mounted && confirmed == true) await engine.skipVideo(session);
   }
+
   Future<void> _continueFromArchive() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1526,7 +1528,8 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                   _overlayButton(
                                     tooltip: '资源与指令诊断',
                                     icon: Icons.info_outline,
-                                    onPressed: () => _showLog(diagnostics: true),
+                                    onPressed: () =>
+                                        _showLog(diagnostics: true),
                                     badge: engine.warnings.isNotEmpty,
                                   ),
                                   _overlayButton(
@@ -1549,7 +1552,8 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                   _overlayButton(
                                     tooltip: '跳过视频',
                                     icon: Icons.skip_next,
-                                    onPressed: () => _confirmSkipVideo(videoSession),
+                                    onPressed: () =>
+                                        _confirmSkipVideo(videoSession),
                                   ),
                               ],
                             ),

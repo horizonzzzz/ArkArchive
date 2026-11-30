@@ -5,24 +5,24 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../app/archive_widgets.dart';
+import 'package:arknights_story_player/app/theme/archive_widgets.dart';
 
-import '../story_player/data/asset_store.dart';
-import '../story_player/ui/story_stage.dart';
-import 'editor_board.dart';
-import 'editor_import.dart';
-import 'editor_inspector.dart';
-import 'editor_materials.dart';
-import 'editor_platform.dart';
-import 'editor_preview.dart';
-import 'editor_project.dart';
-import 'editor_prts_bundle.dart';
-import 'editor_script.dart';
-import 'editor_stage.dart';
-import 'editor_structure.dart';
-import 'editor_timeline.dart';
-import 'editor_timeline_materials.dart';
-import 'editor_timeline_view.dart';
+import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/ui/story_stage.dart';
+import 'package:arknights_story_player/story_editor/workspaces/editor_board.dart';
+import 'package:arknights_story_player/story_editor/panels/editor_import.dart';
+import 'package:arknights_story_player/story_editor/panels/editor_inspector.dart';
+import 'package:arknights_story_player/story_editor/panels/editor_materials.dart';
+import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
+import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
+import 'package:arknights_story_player/story_editor/workspaces/editor_script.dart';
+import 'package:arknights_story_player/story_editor/workspaces/editor_stage.dart';
+import 'package:arknights_story_player/story_editor/panels/editor_structure.dart';
+import 'package:arknights_story_player/story_editor/timeline/editor_timeline.dart';
+import 'package:arknights_story_player/story_editor/timeline/editor_timeline_materials.dart';
+import 'package:arknights_story_player/story_editor/timeline/editor_timeline_view.dart';
 
 enum _PreviewMode { beat, fromBeat, full }
 

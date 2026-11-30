@@ -172,12 +172,12 @@
 
 | 模块文件 | 改造内容摘要 | 关联问题 |
 | :--- | :--- | :--- |
-| `lib/story_editor/editor_project.dart` | ① 新增内置 3 分镜示例作品工厂方法；② `fromScript()` 统一使用 `第 N 幕` 并实现基于对白/选项/背景中文名的语义标题生成；③ `editorFields` 补齐 `backgroundtween`、`imagetween`、`camerashake`、`cameraeffect`；④ 新增 `rawTagNames` 中文映射与分支引用收集器 `analyzeBranches()`；⑤ 统计 PRTS 引用素材清单 `collectPrtsDependencies()`。 | `A0`, `B2`, `B3`, `B4`, `B1`, `U1` |
-| `lib/story_editor/editor_materials.dart` | ① 增加分类筛选胶囊条；② 为 `background` / `cg` 接入中文场景名映射索引（支持中/英文双向搜索）；③ 卡片主标题优先中文名、副标题显示原始 key。 | `A1` |
-| `lib/story_editor/editor_inspector.dart` | ① 对白表单底部新增「完成并写下一句（`Ctrl+Enter`）」与说话人快捷切换胶囊；② 支持 `backgroundtween`/`imagetween`/`camerashake`/`cameraeffect` 结构化控件渲染；③ 遇到 `decision`/`warp`/`label` 时内联显示引用有效性状态。 | `A2`, `B3`, `B4` |
-| `lib/story_editor/editor_script.dart` | ① 表格底部与行尾增加「＋ 追加对白」与回车流；② 支持粘贴多行「`说话人：台词`」批量导入。 | `A2` |
-| `lib/story_editor/editor_timeline_view.dart` | ① 窄屏（`< 600px`）重定位替换：下线窄屏可拖拽轨道，切换为 ≥ 44dp 触控标准的只读槽位概览卡与显式动作按钮（桌面与 `≥ 600px` 平板保留完整多轨编辑）；② 保留与检查器双向同步的区间高亮。 | `A5`, `U5` |
-| `lib/story_editor/editor_platform_io.dart`<br>`lib/story_editor/editor_platform_web.dart` | ① 新增 `.arkzip` 轻量 ZIP 打包与解包读写；② 支持导出时按依赖清单读取本地缓存/按需拉取 PRTS 素材打入导出包；③ 支持 `.txt` 脚本文件读取。 | `A3`, `B0`, `B1` |
+| `lib/story_editor/project/editor_project.dart` | ① 新增内置 3 分镜示例作品工厂方法；② `fromScript()` 统一使用 `第 N 幕` 并实现基于对白/选项/背景中文名的语义标题生成；③ `editorFields` 补齐 `backgroundtween`、`imagetween`、`camerashake`、`cameraeffect`；④ 新增 `rawTagNames` 中文映射与分支引用收集器 `analyzeBranches()`；⑤ 统计 PRTS 引用素材清单 `collectPrtsDependencies()`。 | `A0`, `B2`, `B3`, `B4`, `B1`, `U1` |
+| `lib/story_editor/panels/editor_materials.dart` | ① 增加分类筛选胶囊条；② 为 `background` / `cg` 接入中文场景名映射索引（支持中/英文双向搜索）；③ 卡片主标题优先中文名、副标题显示原始 key。 | `A1` |
+| `lib/story_editor/panels/editor_inspector.dart` | ① 对白表单底部新增「完成并写下一句（`Ctrl+Enter`）」与说话人快捷切换胶囊；② 支持 `backgroundtween`/`imagetween`/`camerashake`/`cameraeffect` 结构化控件渲染；③ 遇到 `decision`/`warp`/`label` 时内联显示引用有效性状态。 | `A2`, `B3`, `B4` |
+| `lib/story_editor/workspaces/editor_script.dart` | ① 表格底部与行尾增加「＋ 追加对白」与回车流；② 支持粘贴多行「`说话人：台词`」批量导入。 | `A2` |
+| `lib/story_editor/timeline/editor_timeline_view.dart` | ① 窄屏（`< 600px`）重定位替换：下线窄屏可拖拽轨道，切换为 ≥ 44dp 触控标准的只读槽位概览卡与显式动作按钮（桌面与 `≥ 600px` 平板保留完整多轨编辑）；② 保留与检查器双向同步的区间高亮。 | `A5`, `U5` |
+| `lib/story_editor/platform/editor_platform_io.dart`<br>`lib/story_editor/platform/editor_platform_web.dart` | ① 新增 `.arkzip` 轻量 ZIP 打包与解包读写；② 支持导出时按依赖清单读取本地缓存/按需拉取 PRTS 素材打入导出包；③ 支持 `.txt` 脚本文件读取。 | `A3`, `B0`, `B1` |
 | `lib/story_editor/story_editor_page.dart` | ① `_EditorWorkspace` 扩展为 `{ stage, board, script, deliver }` 四工作区；② 空分镜渲染三起点引导卡；③ 统一「作品/剧脚本文本」分流导入对话框；④ R1 在现有导出确认弹窗挂载 PRTS 依赖提示与打包开关，R2 迁入交付台并附私人分享版权说明；⑤ 修正顶栏 `play_arrow` 与传输条全屏图标语义；⑥ 列表项为 `raw` 指令展示中文标签与参数摘要；⑦ 收敛「作品操作」菜单。 | `A0`, `A3`, `A4`, `B0`, `B1`, `B3`, `U2`, `U3`, `U4` |
 
 ---

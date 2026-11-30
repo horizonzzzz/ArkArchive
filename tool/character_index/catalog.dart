@@ -4,7 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 
-import 'package:arknights_story_player/app/character_archive_paths.dart';
+import 'package:arknights_story_player/app/character/character_archive_paths.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 
 const professions = <String, String>{

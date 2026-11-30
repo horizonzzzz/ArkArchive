@@ -36,3 +36,8 @@ CG 候选项来自 PRTS 的剧情资源索引；首次打开 CG 选择器时分�
 ## 当前边界
 
 整段轨道拖移、关键帧曲线、分支图、草稿分层版本历史、Web 只读交互包与 MP4 视频导出归属后续阶段。
+
+
+## 维护与验收
+
+代码目录导航见 [`code-structure.md`](code-structure.md)，其中记录编辑器模块边界与目录整理基线。修改编辑器模块后运行 `flutter analyze` 和 `flutter test test/story_editor/`；手动创建作品、保存草稿、重新打开并确认内容恢复，以验证平台存储链路。

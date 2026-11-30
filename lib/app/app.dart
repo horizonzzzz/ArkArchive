@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'app_theme.dart';
-import 'story_launcher.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/app/home/story_launcher.dart';
 
 class MyApp extends StatefulWidget {
   const MyApp({super.key});

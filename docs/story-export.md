@@ -15,10 +15,10 @@
 | `lib/story_player/data/export_target_desktop.dart` | 桌面写入端：目录创建、原子写、打开文件夹 |
 | `lib/story_player/data/export_target_android.dart` | Android 写入端：zip 流式打包、系统分享 |
 | `lib/story_player/data/story_repository.dart` | `packageEntry` 清单构建；脚本缓存优先加载 |
-| `lib/app/story_export_page.dart` | 资源浏览器对话框：分类、缩略图、大图、音频行、任务视图 |
-| `lib/app/audio_preview.dart` | `AudioPreviewBackend` + 30 秒试听控制器 |
-| `lib/app/export_job.dart` | 导出任务的可观察状态，菜单与对话框共享 |
-| `lib/app/story_launcher.dart` | 菜单入口、任务生命周期、后台继续与完成提示 |
+| `lib/app/export/story_export_page.dart` | 资源浏览器对话框：分类、缩略图、大图、音频行、任务视图 |
+| `lib/app/export/audio_preview.dart` | `AudioPreviewBackend` + 30 秒试听控制器 |
+| `lib/app/export/export_job.dart` | 导出任务的可观察状态，菜单与对话框共享 |
+| `lib/app/home/story_launcher.dart` | 菜单入口、任务生命周期、后台继续与完成提示 |
 
 ## 清单模型与合并规则
 
@@ -65,8 +65,8 @@
 ## 修改后的验证
 
 ```sh
-flutter test test/story_export_test.dart test/story_export_page_test.dart
-flutter test test/data_test.dart test/product_ui_test.dart
+flutter test test/story_player/data/story_export_test.dart test/app/story_export_page_test.dart
+flutter test test/story_player/data/media_catalog_test.dart test/app/product_ui_test.dart
 ```
 
 重点覆盖：BGM 与立绘合并、`collect` 与 `dependencies` 投影一致、已缓存条目导出发起的网络请求数、单文件失败不中断、取消清理目录、重名目录序号、试听切歌与后端广播流契约、桌面/Android 菜单与底栏入口差异、Android zip 后端（条目名清洗、manifest 在包内、分享调用、取消清理、序号）。跨平台构建按当前环境验证并在提交说明记录未验证的平台。

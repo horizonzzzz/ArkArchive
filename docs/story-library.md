@@ -9,11 +9,11 @@
 | 位置 | 职责 |
 | --- | --- |
 | `lib/app/app.dart` | `MaterialApp`、应用标题和主题入口 |
-| `lib/app/story_launcher.dart` | `StoryLauncher`、主导航、剧情馆、播放准备与缓存任务协调 |
+| `lib/app/home/story_launcher.dart` | `StoryLauncher`、主导航、剧情馆、播放准备与缓存任务协调 |
 | `lib/story_player/data/story_repository.dart` | `StoryRepository`、目录模型、脚本加载和预加载 |
-| `lib/app/activity_images.dart` | 章节活动 ID 与展示图片的映射 |
-| `lib/app/app_theme.dart`、`lib/app/archive_widgets.dart` | 全站主题和公共组件 |
-| `lib/app/archive_motion.dart` | 页面及列表过渡、减少动态效果适配 |
+| `lib/app/home/activity_images.dart` | 章节活动 ID 与展示图片的映射 |
+| `lib/app/theme/app_theme.dart`、`lib/app/theme/archive_widgets.dart` | 全站主题和公共组件 |
+| `lib/app/theme/archive_motion.dart` | 页面及列表过渡、减少动态效果适配 |
 
 ## 目录与标识约定
 
@@ -53,10 +53,10 @@
 目录、入口与页面状态改动优先运行：
 
 ```sh
-flutter test test/data_test.dart test/product_ui_test.dart test/archive_motion_test.dart
+flutter test test/story_player/data/story_repository_test.dart test/app/product_ui_test.dart test/app/archive_motion_test.dart
 ```
 
-涉及人物入口或续播时，还需运行 `test/character_replay_test.dart` 和 `test/playback_progress_widget_test.dart`。在窄屏与桌面宽度分别检查搜索、分类分页、空结果、播放失败后重试，以及播放器返回后的页面状态；不把历史截图作为当前布局的验收结果。
+涉及人物入口或续播时，还需运行 `test/app/character_replay_test.dart` 和 `test/story_player/ui/playback_progress_widget_test.dart`。在窄屏与桌面宽度分别检查搜索、分类分页、空结果、播放失败后重试，以及播放器返回后的页面状态；不把历史截图作为当前布局的验收结果。
 
 ## 历史依据与边界
 

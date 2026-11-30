@@ -67,8 +67,8 @@
 解释器和演出变更优先运行：
 
 ```sh
-flutter test test/script_test.dart test/engine_test.dart test/alignment_runtime_test.dart test/alignment_painter_test.dart test/slide_mask_test.dart
-flutter test test/story_player_layout_test.dart test/story_fast_forward_test.dart test/playback_progress_test.dart test/playback_progress_widget_test.dart
+flutter test test/story_player/script_test.dart test/story_player/runtime/engine_test.dart test/story_player/runtime/engine_runtime_test.dart test/story_player/ui/stage_painter_test.dart test/story_player/slide_mask_test.dart
+flutter test test/story_player/ui/story_player_layout_test.dart test/story_player/runtime/story_fast_forward_test.dart test/story_player/runtime/playback_progress_test.dart test/story_player/ui/playback_progress_widget_test.dart
 ```
 
 布局回归应挂载完整 `StoryPlayer`，只测 `StoryStage` 无法发现外层约束造成的零宽度。演出回归应检查动画中间帧、取消和重播；仅测最终状态不能确认淡出或循环正确。
@@ -76,7 +76,7 @@ flutter test test/story_player_layout_test.dart test/story_fast_forward_test.dar
 可显式运行真实脚本资源检查：
 
 ```sh
-flutter test test/reference_live_test.dart --dart-define=STORY_REFERENCE_URL=https://torappu.prts.wiki/gamedata/latest/story/activities/act55side/level_act55side_01_end.txt
+flutter test test/story_player/reference_live_test.dart --dart-define=STORY_REFERENCE_URL=https://torappu.prts.wiki/gamedata/latest/story/activities/act55side/level_act55side_01_end.txt
 ```
 
 此检查下载静态依赖、解码图片并报告指令覆盖，默认不联网；它不能证明动态演出和音频听感正确。历史视觉参照为 [PRTS TL-1 行动后](https://prts.wiki/w/TL-1_%E5%BA%B8%E4%BF%97%E7%9A%84%E5%AE%9E%E8%B7%B5/END)。应用原生解释脚本，不下载执行 PRTS 播放器 JavaScript；参考端构建文件名会变化。
@@ -105,14 +105,14 @@ flutter test test/reference_live_test.dart --dart-define=STORY_REFERENCE_URL=htt
 ```sh
 uv run --no-project --with pillow python tool/fx/avg_fx_extract.py <解包目录> assets/fx-runtime/particle --project-particles --shaders ".temp/unpacked-avg-shaders/TT_[uc]shaders.ab.json"
 uv run --no-project python tool/fx/test_avg_fx_extract.py
-flutter test test/fx_test.dart
+flutter test test/story_player/fx/fx_test.dart
 ```
 
 ```sh
 uv run --no-project python tool/fx/avg_fx_extract.py .temp/unpacked-fire-smoke assets/fx-runtime/particle
 uv run --no-project python tool/fx/avg_fx_extract.py .temp/unpacked-smoke assets/fx-runtime/particle
 uv run --no-project python tool/fx/test_avg_fx_extract.py
-flutter test test/fx_test.dart
+flutter test test/story_player/fx/fx_test.dart
 flutter run -d windows
 ```
 

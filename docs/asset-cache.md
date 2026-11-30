@@ -11,8 +11,8 @@
 | `lib/story_player/data/story_repository.dart` | 单篇下载事务、完整缓存索引、删除与清空 |
 | `lib/story_player/data/file_cache.dart`、`lib/story_player/data/file_cache_io.dart`、`lib/story_player/data/file_cache_web.dart` | 平台后端选择、原生文件与 Web CacheStorage |
 | `lib/story_player/data/cache_control.dart` | 暂停、恢复与取消检查点 |
-| `lib/app/cache_job.dart`、`lib/app/cache_page.dart` | 任务状态与缓存管理界面 |
-| `lib/app/story_launcher.dart` | 任务队列、网络确认、目录操作和播放作用域 |
+| `lib/app/cache/cache_job.dart`、`lib/app/cache/cache_page.dart` | 任务状态与缓存管理界面 |
+| `lib/app/home/story_launcher.dart` | 任务队列、网络确认、目录操作和播放作用域 |
 
 `MediaCatalog` 通过共享缓存加载 `story_variables.json`、`assets/avg/character.json` 和 `assets/avg/background.json`。资源基础地址为 `https://torappu.prts.wiki/assets/`，背景在 `avg/background/`，CG 在 `avg/images/`；立绘按元数据拼接路径并逐段编码。切入图使用 `media.prts.wiki` 的文件名及 MD5 分桶规则，不能把所有图片统一拼成一个目录。
 
@@ -59,14 +59,14 @@ Web 使用持久的 CacheStorage：共享缓存名为 `story-assets-v1`，每篇
 ## 修改后的验证
 
 ```sh
-flutter test test/data_test.dart test/cache_page_test.dart test/cache_regression_test.dart test/file_cache_io_test.dart
-flutter test --platform chrome test/web_cache_test.dart
+flutter test test/story_player/data/asset_store_test.dart test/story_player/data/cache_control_test.dart test/app/cache_page_test.dart test/app/cache_regression_test.dart test/story_player/data/file_cache_io_test.dart
+flutter test --platform chrome test/story_player/data/web_cache_test.dart
 ```
 
 Web 测试需要可用的 Chrome。涉及音频资源时可显式联网运行：
 
 ```sh
-flutter test test/cache_audio_live_test.dart --dart-define=CACHE_AUDIO_LIVE=true
+flutter test test/app/cache_audio_live_test.dart --dart-define=CACHE_AUDIO_LIVE=true
 ```
 
 重点覆盖两篇共享相同 URL 的并行下载、在线试看与离线下载并行、写入失败、暂停后取消、删除一篇后另一篇仍可播放、迁移失败回滚，以及清空后设置和进度仍在。联网音频检查不替代真实平台的解码和播放验收。

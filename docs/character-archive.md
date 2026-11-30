@@ -17,14 +17,14 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `lib/app/character_archive_data.dart` | 人物模型、包内数据读取、搜索筛选与排序 |
-| `lib/app/character_archive_page.dart`、`character_detail_page.dart`、`character_archive_widgets.dart` | 列表、详情和共享组件 |
-| `lib/app/character_archive_paths.dart` | 客户端与构建器共用的详情路径规则 |
-| `lib/app/character_replay.dart` | 校验节选并定位剧情指令 |
-| `lib/app/story_launcher.dart`、`story_player.dart` | 导航集成、回放入口与进度保护 |
+| `lib/app/character/character_archive_data.dart` | 人物模型、包内数据读取、搜索筛选与排序 |
+| `lib/app/character/character_archive_page.dart`、`character_detail_page.dart`、`character_archive_widgets.dart` | 列表、详情和共享组件 |
+| `lib/app/character/character_archive_paths.dart` | 客户端与构建器共用的详情路径规则 |
+| `lib/app/character/character_replay.dart` | 校验节选并定位剧情指令 |
+| `lib/app/home/story_launcher.dart`、`story_player.dart` | 导航集成、回放入口与进度保护 |
 | `tool/character_index/` | `build.dart` 构建、`catalog.dart` 归属与扫描、`artwork.dart` 图片验证、`bundle.dart` 打包、`draft_npc.dart` 起草 NPC |
 | `assets/characters/` | 已验收的包内文本快照 |
-| `test/character_*_test.dart` | 构建、真实资源、界面与回放回归测试 |
+| `test/tool/character_index_tool_test.dart`、`test/app/character_*_test.dart` | 构建、真实资源、界面与回放回归测试 |
 
 构建输出为 `index.json`、`details/*.json`、`report.json` 及人工复核 CSV；打包只保留索引、详情和 `manifest.json`。manifest 记录索引及逐个详情的 SHA-256，版本由内容决定，与生成时间无关。报告和构建目录不是线上数据服务。
 
@@ -109,7 +109,7 @@ dart run tool/character_index/build.dart --help
 ## 回归检查与后续开发
 
 ```sh
-flutter test test/character_index_test.dart test/character_index_build_test.dart test/character_index_assets_test.dart test/character_archive_test.dart test/character_replay_test.dart
+flutter test test/tool/character_index_tool_test.dart test/app/character_archive_test.dart test/app/character_replay_test.dart
 flutter analyze --fatal-infos
 ```
 

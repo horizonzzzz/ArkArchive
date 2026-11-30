@@ -6,11 +6,11 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `lib/app/settings_page.dart` | 播放偏好、缓存设置、关于、版本检查和更新操作 |
+| `lib/app/home/settings_page.dart` | 播放偏好、缓存设置、关于、版本检查和更新操作 |
 | `lib/story_player/data/playback_settings.dart` | 偏好默认值、JSON 解析及范围校验 |
 | `lib/story_player/data/asset_store.dart` | 设置和观看进度持久化、串行写入 |
-| `lib/app/app_update.dart` | 项目链接、Release API 与订阅备用通道、版本比较、代理多源下载、sha256 校验与取消 |
-| `lib/app/app_update_io.dart`、`lib/app/app_update_stub.dart` | 下载路径、Android ABI 探测、sha256 计算、平台文件操作与 Android 安装通道 |
+| `lib/app/update/app_update.dart` | 项目链接、Release API 与订阅备用通道、版本比较、代理多源下载、sha256 校验与取消 |
+| `lib/app/update/app_update_io.dart`、`lib/app/update/app_update_stub.dart` | 下载路径、Android ABI 探测、sha256 计算、平台文件操作与 Android 安装通道 |
 | `.github/workflows/build.yml` | 构建矩阵、签名、产物与 tag 发布 |
 | `packaging/windows/installer.iss`、`packaging/linux/package.sh` | Windows 安装器与 Linux 包装 |
 
@@ -68,9 +68,9 @@
 ## 修改后的验证
 
 ```sh
-flutter test test/settings_platform_test.dart test/settings_about_test.dart test/app_update_test.dart
+flutter test test/app/settings_platform_test.dart test/app/app_update_page_test.dart test/app/app_update_test.dart
 ```
 
-偏好改动还需回归 `test/data_test.dart`，检查重启读取、无效 JSON 和清空缓存后保留。更新改动覆盖相等/新旧版本、无可用产物、多个候选、ABI 探测失败、下载取消与错误恢复，以及备用通道、代理多源回退、sha256 校验与下载源提示。静态测试不能替代设备上的系统安装器、真实代理连通、打开文件和 Android 同签名升级验收。
+偏好改动还需回归 `test/story_player/data/cache_control_test.dart`，检查重启读取、无效 JSON 和清空缓存后保留。更新改动覆盖相等/新旧版本、无可用产物、多个候选、ABI 探测失败、下载取消与错误恢复，以及备用通道、代理多源回退、sha256 校验与下载源提示。静态测试不能替代设备上的系统安装器、真实代理连通、打开文件和 Android 同签名升级验收。
 
 历史入口：`2a74af6` 引入关于与更新，`1834c44` 调整 Android 更新体验。真实产物名称始终以工作流、包装脚本及实际 Release 为准；变更后同步用户首页对应说明。
