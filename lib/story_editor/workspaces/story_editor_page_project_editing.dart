@@ -1,0 +1,427 @@
+// ignore_for_file: invalid_use_of_protected_member
+
+part of '../story_editor_page.dart';
+
+extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
+  Future<void> _handleInheritedStageDrag(StageInheritedRequest req) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('「${req.label}」继承自前序分镜'),
+        content: Text(
+          '该对象由「${project.scenes[req.sourceScene].title} / '
+          '${project.scenes[req.sourceScene].beats[req.sourceBeat].title}」继承而来。\n'
+          '你可以直接跳到来源指令修改（会影响后续所有继承该状态的分镜），或在当前分镜插入一条覆盖指令。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(dialog, 'goto'),
+            child: const Text('跳转到来源指令'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, 'override'),
+            child: const Text('在当前分镜插入覆盖指令'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'goto') {
+      _navigateTo(
+        req.sourceScene,
+        req.sourceBeat,
+        commandIndex: req.sourceCommand,
+      );
+      return;
+    }
+    final insertAt = _command < 0
+        ? beat.commands.length
+        : (_command + 1).clamp(0, beat.commands.length);
+    final sourceBeatCommands =
+        project.scenes[req.sourceScene].beats[req.sourceBeat].commands;
+    final sourceCmd =
+        req.sourceCommand >= 0 && req.sourceCommand < sourceBeatCommands.length
+        ? sourceBeatCommands[req.sourceCommand]
+        : EditCommand(req.tag, {
+            if (req.slot.isNotEmpty) 'slot': req.slot,
+            if (req.keyName.isNotEmpty)
+              (req.tag == 'charslot' ? 'name' : 'image'): req.keyName,
+          });
+    final next = [...beat.commands]
+      ..insert(insertAt, sourceCmd.withArgs(req.values));
+    _change(_withCommands(next), selected: insertAt);
+    _toast('已在当前分镜插入覆盖指令');
+  }
+
+  Future<void> _sceneActionAt(int si, String action) async {
+    if (si < 0 || si >= project.scenes.length) return;
+    final original = project;
+    final targetScene = project.scenes[si];
+    if (action == 'add' || action == 'rename') {
+      final name = await _title(
+        action == 'add' ? '新建幕' : '重命名幕',
+        action == 'add'
+            ? '第 ${project.scenes.length + 1} 幕'
+            : targetScene.title,
+      );
+      if (!mounted || name == null || !identical(original, project)) return;
+      if (action == 'add') {
+        _change(
+          project.copyWith(
+            scenes: [
+              ...project.scenes,
+              EditorScene(name, const [StoryBeat('分镜 1')]),
+            ],
+          ),
+          sceneIndex: project.scenes.length,
+          beatIndex: 0,
+          selected: -1,
+        );
+      } else {
+        _change(_withScene(targetScene.copyWith(title: name), si));
+      }
+      return;
+    }
+    final scenes = [...project.scenes];
+    if (action == 'delete') {
+      if (scenes.length == 1) return;
+      scenes.removeAt(si);
+      final nextScene = math.min(_scene == si ? si : _scene, scenes.length - 1);
+      _change(
+        project.copyWith(scenes: scenes),
+        sceneIndex: nextScene,
+        beatIndex: 0,
+        selected: -1,
+      );
+    } else if (action == 'duplicate') {
+      scenes.insert(
+        si + 1,
+        targetScene.copyWith(
+          title: '${targetScene.title} 副本'.characters.take(120).toString(),
+        ),
+      );
+      _change(
+        project.copyWith(scenes: scenes),
+        sceneIndex: si + 1,
+        beatIndex: 0,
+        selected: -1,
+      );
+    } else if (action == 'up' || action == 'down') {
+      final target = si + (action == 'up' ? -1 : 1);
+      if (target < 0 || target >= scenes.length) return;
+      scenes.insert(target, scenes.removeAt(si));
+      _change(project.copyWith(scenes: scenes), sceneIndex: target);
+    }
+  }
+
+  Future<void> _beatActionAt(int si, int bi, String action) async {
+    if (si < 0 || si >= project.scenes.length) return;
+    final targetScene = project.scenes[si];
+    if (bi < 0 || bi >= targetScene.beats.length) return;
+    final targetBeat = targetScene.beats[bi];
+    final beats = [...targetScene.beats];
+    if (action == 'add' || action == 'duplicate') {
+      final index = bi + 1;
+      beats.insert(
+        index,
+        action == 'add'
+            ? StoryBeat('分镜 ${beats.length + 1}')
+            : targetBeat.copyWith(
+                title: '${targetBeat.title} 副本'.characters.take(120).toString(),
+              ),
+      );
+      _change(
+        _withScene(targetScene.copyWith(beats: beats), si),
+        sceneIndex: si,
+        beatIndex: index,
+        selected: -1,
+      );
+    } else if (action == 'rename') {
+      final original = project;
+      final name = await _title('重命名分镜', targetBeat.title);
+      if (mounted && name != null && identical(original, project)) {
+        _change(
+          _withBeat(
+            targetBeat.copyWith(title: name),
+            sceneIndex: si,
+            beatIndex: bi,
+          ),
+        );
+      }
+    } else if (action == 'delete') {
+      if (beats.length == 1) return;
+      beats.removeAt(bi);
+      _change(
+        _withScene(targetScene.copyWith(beats: beats), si),
+        sceneIndex: si,
+        beatIndex: math.min(bi, beats.length - 1),
+        selected: -1,
+      );
+    } else if (action == 'up' || action == 'down') {
+      final target = bi + (action == 'up' ? -1 : 1);
+      if (target < 0 || target >= beats.length) return;
+      beats.insert(target, beats.removeAt(bi));
+      _change(
+        _withScene(targetScene.copyWith(beats: beats), si),
+        sceneIndex: si,
+        beatIndex: target,
+      );
+    }
+  }
+
+  void _addBeatToScene(int si) {
+    if (si < 0 || si >= project.scenes.length) return;
+    final targetScene = project.scenes[si];
+    final beats = [
+      ...targetScene.beats,
+      StoryBeat('分镜 ${targetScene.beats.length + 1}'),
+    ];
+    _change(
+      _withScene(targetScene.copyWith(beats: beats), si),
+      sceneIndex: si,
+      beatIndex: beats.length - 1,
+      selected: -1,
+    );
+  }
+
+  void _moveBeatTo(BeatRef from, int toScene, int toBeat) {
+    if (from.scene < 0 ||
+        from.scene >= project.scenes.length ||
+        toScene < 0 ||
+        toScene >= project.scenes.length) {
+      return;
+    }
+    final scenes = [
+      for (final s in project.scenes) s.copyWith(beats: [...s.beats]),
+    ];
+    final srcBeats = scenes[from.scene].beats;
+    if (from.beat < 0 || from.beat >= srcBeats.length) return;
+    if (from.scene != toScene && srcBeats.length <= 1) {
+      _toast('每一幕至少需要保留一个分镜');
+      return;
+    }
+    final moved = srcBeats.removeAt(from.beat);
+    final dstBeats = scenes[toScene].beats;
+    final insertAt = toBeat.clamp(0, dstBeats.length);
+    dstBeats.insert(insertAt, moved);
+    _change(
+      project.copyWith(scenes: scenes),
+      sceneIndex: toScene,
+      beatIndex: insertAt,
+      selected: -1,
+    );
+  }
+
+  void _duplicateBeats(List<BeatRef> refs) {
+    if (refs.isEmpty) return;
+    final scenes = [
+      for (final s in project.scenes) s.copyWith(beats: [...s.beats]),
+    ];
+    final sorted = [...refs]
+      ..sort((a, b) {
+        final s = b.scene.compareTo(a.scene);
+        return s != 0 ? s : b.beat.compareTo(a.beat);
+      });
+    for (final ref in sorted) {
+      if (ref.scene >= scenes.length) continue;
+      final list = scenes[ref.scene].beats;
+      if (ref.beat >= list.length) continue;
+      final orig = list[ref.beat];
+      list.insert(
+        ref.beat + 1,
+        orig.copyWith(
+          title: '${orig.title} 副本'.characters.take(120).toString(),
+        ),
+      );
+    }
+    _change(project.copyWith(scenes: scenes));
+    _toast('已复制 ${sorted.length} 个分镜');
+  }
+
+  void _deleteBeats(List<BeatRef> refs) {
+    if (refs.isEmpty) return;
+    final scenes = [
+      for (final s in project.scenes) s.copyWith(beats: [...s.beats]),
+    ];
+    final sorted = [...refs]
+      ..sort((a, b) {
+        final s = b.scene.compareTo(a.scene);
+        return s != 0 ? s : b.beat.compareTo(a.beat);
+      });
+    var deleted = 0;
+    for (final ref in sorted) {
+      if (ref.scene >= scenes.length) continue;
+      final list = scenes[ref.scene].beats;
+      if (list.length <= 1 || ref.beat >= list.length) continue;
+      list.removeAt(ref.beat);
+      deleted++;
+    }
+    if (deleted == 0) {
+      _toast('每一幕至少需要保留一个分镜');
+      return;
+    }
+    final nextScene = _scene.clamp(0, scenes.length - 1);
+    final nextBeat = _beat.clamp(0, scenes[nextScene].beats.length - 1);
+    _change(
+      project.copyWith(scenes: scenes),
+      sceneIndex: nextScene,
+      beatIndex: nextBeat,
+      selected: -1,
+    );
+    _toast('已删除 $deleted 个分镜');
+  }
+
+  Future<void> _markScene(int si) async {
+    if (si < 0 || si >= project.scenes.length) return;
+    final target = project.scenes[si];
+    final next = await showMarkerDialog(
+      context,
+      targetTitle: target.title,
+      initial: target.marker,
+    );
+    if (!mounted || next == null) return;
+    final marker = next.clear
+        ? const EditorMarker()
+        : (next.marker ?? const EditorMarker());
+    _change(_withScene(target.copyWith(marker: marker), si));
+  }
+
+  Future<void> _markBeat(int si, int bi) async {
+    if (si < 0 ||
+        si >= project.scenes.length ||
+        bi < 0 ||
+        bi >= project.scenes[si].beats.length) {
+      return;
+    }
+    final target = project.scenes[si].beats[bi];
+    final next = await showMarkerDialog(
+      context,
+      targetTitle: target.title,
+      initial: target.marker,
+    );
+    if (!mounted || next == null) return;
+    final marker = next.clear
+        ? const EditorMarker()
+        : (next.marker ?? const EditorMarker());
+    _change(
+      _withBeat(
+        target.copyWith(marker: marker),
+        sceneIndex: si,
+        beatIndex: bi,
+      ),
+    );
+  }
+
+  void _editScriptRow(ScriptRowRef row, {String? speaker, String? text}) {
+    if (row.sceneIndex >= project.scenes.length) return;
+    final s = project.scenes[row.sceneIndex];
+    if (row.beatIndex >= s.beats.length) return;
+    final b = s.beats[row.beatIndex];
+    if (row.commandIndex >= b.commands.length) return;
+    final cmd = b.commands[row.commandIndex];
+    final nextCmd = cmd.withArgs({'name': ?speaker, 'text': ?text});
+    final nextCommands = [...b.commands]..[row.commandIndex] = nextCmd;
+    _change(
+      _withBeat(
+        b.copyWith(commands: nextCommands),
+        sceneIndex: row.sceneIndex,
+        beatIndex: row.beatIndex,
+      ),
+      typing: 'script:${row.sceneIndex}:${row.beatIndex}:${row.commandIndex}',
+    );
+  }
+
+  void _batchReplaceScriptSpeaker(List<ScriptRowRef> rows, String speaker) {
+    if (rows.isEmpty) return;
+    final scenes = [
+      for (final s in project.scenes)
+        s.copyWith(
+          beats: [
+            for (final b in s.beats) b.copyWith(commands: [...b.commands]),
+          ],
+        ),
+    ];
+
+    var changed = 0;
+    for (final row in rows) {
+      if (!row.isDialogue) continue;
+      if (row.sceneIndex >= scenes.length) continue;
+      final b = scenes[row.sceneIndex].beats[row.beatIndex];
+      if (row.commandIndex >= b.commands.length) continue;
+      b.commands[row.commandIndex] = b.commands[row.commandIndex].withArgs({
+        'name': speaker,
+      });
+      changed++;
+    }
+    if (changed == 0) {
+      _toast('所选行中没有可批量修改说话人的对白');
+      return;
+    }
+    _change(project.copyWith(scenes: scenes));
+    _toast('已批量替换 $changed 条对白的说话人');
+  }
+
+  void _appendDialogue(int sceneIndex) {
+    if (sceneIndex < 0 || sceneIndex >= project.scenes.length) return;
+
+    final scene = project.scenes[sceneIndex];
+    final speaker =
+        scene.beats
+            .expand((beat) => beat.commands)
+            .where((command) => command.tag == 'dialogue')
+            .map((command) => command.value('name'))
+            .where((name) => name.isNotEmpty)
+            .lastOrNull ??
+        '';
+    final beats = [
+      ...scene.beats,
+      StoryBeat('新对白', [
+        EditCommand('dialogue', {'name': speaker, 'text': ''}),
+      ]),
+    ];
+    final scenes = [...project.scenes]
+      ..[sceneIndex] = scene.copyWith(beats: beats);
+    _change(
+      project.copyWith(scenes: scenes),
+      sceneIndex: sceneIndex,
+      beatIndex: beats.length - 1,
+      selected: 0,
+    );
+    setState(() => _workspace = _EditorWorkspace.script);
+  }
+
+  void _appendDialogues(int sceneIndex, List<(String, String)> dialogues) {
+    if (sceneIndex < 0 || sceneIndex >= project.scenes.length) return;
+    final scene = project.scenes[sceneIndex];
+    var speaker =
+        scene.beats
+            .expand((beat) => beat.commands)
+            .where((command) => command.tag == 'dialogue')
+            .map((command) => command.value('name'))
+            .where((name) => name.isNotEmpty)
+            .lastOrNull ??
+        '';
+    final beats = [...scene.beats];
+    for (final (lineSpeaker, text) in dialogues) {
+      if (lineSpeaker.isNotEmpty) speaker = lineSpeaker;
+      beats.add(
+        StoryBeat('对白', [
+          EditCommand('dialogue', {'name': speaker, 'text': text}),
+        ]),
+      );
+    }
+    final scenes = [...project.scenes]
+      ..[sceneIndex] = scene.copyWith(beats: beats);
+    _change(
+      project.copyWith(scenes: scenes),
+      sceneIndex: sceneIndex,
+      beatIndex: beats.length - dialogues.length,
+      selected: 0,
+    );
+    setState(() => _workspace = _EditorWorkspace.script);
+  }
+}

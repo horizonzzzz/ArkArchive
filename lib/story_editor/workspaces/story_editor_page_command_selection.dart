@@ -1,0 +1,263 @@
+// ignore_for_file: invalid_use_of_protected_member
+
+part of '../story_editor_page.dart';
+
+extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
+  EditorProject _withCommands(List<EditCommand> next) =>
+      _withBeat(beat.copyWith(commands: next));
+
+  void _selectBeat(int index, {int? sceneIndex}) =>
+      _navigateTo(sceneIndex ?? _scene, index, commandIndex: -1);
+
+  // —— 播放头与传输控制（P0-1 / P0-2）——
+
+  /// 当前分镜的停顿点，不为绘制传输条编译全作品。
+  List<int> _stopIndexes() {
+    final stops = <int>[];
+    for (final (i, command) in beat.commands.indexed) {
+      final isStop = switch (command.tag) {
+        'dialogue' => command.value('text').isNotEmpty,
+        'aside' || 'multiline' || 'endtip' => command.raw != null,
+        'decision' => command.value('options').isNotEmpty,
+        _ => false,
+      };
+      if (isStop) stops.add(i);
+    }
+    return stops;
+  }
+
+  int get _beatLength => beat.commands.length;
+
+  void _selectCommand(int index) {
+    if (_beatLength == 0) return;
+    final clamped = index.clamp(-1, _beatLength - 1);
+    setState(() {
+      _command = clamped;
+      _selectedCommands
+        ..clear()
+        ..addAll(clamped >= 0 ? [clamped] : const []);
+      _selectionAnchor = clamped >= 0 ? clamped : null;
+      _typing = null;
+      _formVersion++;
+    });
+  }
+
+  /// 多选点击：支持单击、Shift 连续区间选、Ctrl/⌘ 增减单条（P0-3）。
+  void _onTapCommandRow(int index) {
+    final keys = HardwareKeyboard.instance.logicalKeysPressed;
+    final shift =
+        keys.contains(LogicalKeyboardKey.shiftLeft) ||
+        keys.contains(LogicalKeyboardKey.shiftRight);
+    final ctrl =
+        keys.contains(LogicalKeyboardKey.controlLeft) ||
+        keys.contains(LogicalKeyboardKey.controlRight) ||
+        keys.contains(LogicalKeyboardKey.metaLeft) ||
+        keys.contains(LogicalKeyboardKey.metaRight);
+    if (shift && _selectionAnchor != null) {
+      final start = math.min(_selectionAnchor!, index);
+      final end = math.max(_selectionAnchor!, index);
+      setState(() {
+        _selectedCommands
+          ..clear()
+          ..addAll([for (var i = start; i <= end; i++) i]);
+        _command = index;
+        _typing = null;
+        _formVersion++;
+      });
+      return;
+    }
+    if (ctrl) {
+      _toggleMultiCommand(index);
+      return;
+    }
+    _selectCommand(index);
+  }
+
+  /// 长按或 Ctrl 点击增减选中（含移动端轻量多选）。
+  void _toggleMultiCommand(int index) {
+    if (index < 0 || index >= _beatLength) return;
+    setState(() {
+      if (_selectedCommands.contains(index)) {
+        _selectedCommands.remove(index);
+        if (_command == index) {
+          _command = _selectedCommands.isEmpty ? -1 : _selectedCommands.last;
+        }
+      } else {
+        _selectedCommands.add(index);
+        _command = index;
+        _selectionAnchor ??= index;
+      }
+      _typing = null;
+      _formVersion++;
+    });
+  }
+
+  void _selectAllCommands() {
+    if (_beatLength == 0) return;
+    setState(() {
+      _selectedCommands
+        ..clear()
+        ..addAll([for (var i = 0; i < _beatLength; i++) i]);
+      _command = _beatLength - 1;
+      _selectionAnchor = 0;
+      _typing = null;
+      _formVersion++;
+    });
+  }
+
+  void _invertCommandSelection() {
+    if (_beatLength == 0) return;
+    setState(() {
+      final next = <int>{
+        for (var i = 0; i < _beatLength; i++)
+          if (!_selectedCommands.contains(i)) i,
+      };
+      _selectedCommands
+        ..clear()
+        ..addAll(next);
+      _command = next.isEmpty ? -1 : next.last;
+      _selectionAnchor = next.isEmpty ? null : next.first;
+      _typing = null;
+      _formVersion++;
+    });
+  }
+
+  void _clearMultiSelection() {
+    setState(() {
+      _selectedCommands.clear();
+      if (_command >= 0 && _command < _beatLength) {
+        _selectedCommands.add(_command);
+      }
+      _selectionAnchor = _command >= 0 ? _command : null;
+      _formVersion++;
+    });
+  }
+
+  List<int> _effectiveSelectedSorted() {
+    if (_selectedCommands.isNotEmpty) {
+      final sorted =
+          _selectedCommands.where((i) => i >= 0 && i < _beatLength).toList()
+            ..sort();
+      if (sorted.isNotEmpty) return sorted;
+    }
+    if (_command >= 0 && _command < _beatLength) return [_command];
+    return const [];
+  }
+
+  void _copySelectedCommands({bool cut = false}) {
+    final indices = _effectiveSelectedSorted();
+    if (indices.isEmpty) return;
+    _sharedCommandClipboard = [for (final i in indices) beat.commands[i]];
+    if (cut) {
+      final removeSet = indices.toSet();
+      final next = [
+        for (var i = 0; i < beat.commands.length; i++)
+          if (!removeSet.contains(i)) beat.commands[i],
+      ];
+      _change(
+        _withCommands(next),
+        selected: next.isEmpty ? -1 : math.min(indices.first, next.length - 1),
+      );
+      _toast('已剪切 ${indices.length} 条指令');
+    } else {
+      _toast('已复制 ${indices.length} 条指令');
+    }
+  }
+
+  void _pasteClipboardCommands() {
+    if (_sharedCommandClipboard.isEmpty) {
+      _toast('剪贴板为空');
+      return;
+    }
+    final insertAt = _command < 0
+        ? beat.commands.length
+        : (_command + 1).clamp(0, beat.commands.length);
+    final next = [...beat.commands]
+      ..insertAll(insertAt, _sharedCommandClipboard);
+    final pastedSet = {
+      for (var i = 0; i < _sharedCommandClipboard.length; i++) insertAt + i,
+    };
+    _change(
+      _withCommands(next),
+      selected: insertAt + _sharedCommandClipboard.length - 1,
+      selectedSet: pastedSet,
+    );
+    _toast('已粘贴 ${_sharedCommandClipboard.length} 条指令');
+  }
+
+  void _duplicateSelectedCommands() {
+    final indices = _effectiveSelectedSorted();
+    if (indices.isEmpty) return;
+    final copies = [for (final i in indices) beat.commands[i]];
+    final insertAt = indices.last + 1;
+    final next = [...beat.commands]..insertAll(insertAt, copies);
+    final dupSet = {for (var i = 0; i < copies.length; i++) insertAt + i};
+    _change(
+      _withCommands(next),
+      selected: insertAt + copies.length - 1,
+      selectedSet: dupSet,
+    );
+    _toast('已复制 ${copies.length} 条指令');
+  }
+
+  void _deleteSelectedCommands() {
+    final indices = _effectiveSelectedSorted();
+    if (indices.isEmpty) return;
+    final removeSet = indices.toSet();
+    final next = [
+      for (var i = 0; i < beat.commands.length; i++)
+        if (!removeSet.contains(i)) beat.commands[i],
+    ];
+    _change(
+      _withCommands(next),
+      selected: next.isEmpty ? -1 : math.min(indices.first, next.length - 1),
+    );
+    _toast('已删除 ${indices.length} 条指令');
+  }
+
+  void _applyBatchSpeaker(String speaker) {
+    final indices = _effectiveSelectedSorted();
+    if (indices.isEmpty) return;
+    final next = [...beat.commands];
+    var changed = 0;
+    for (final i in indices) {
+      final cmd = next[i];
+      if (cmd.raw == null && (cmd.tag == 'dialogue' || cmd.tag == 'dialog')) {
+        next[i] = cmd.withArgs({'name': speaker});
+        changed++;
+      }
+    }
+    if (changed == 0) {
+      _toast('所选指令中没有可修改说话人的对白');
+      return;
+    }
+    _change(_withCommands(next), selectedSet: indices.toSet());
+    _toast('已更新 $changed 条对白的说话人');
+  }
+
+  void _updateManyCommands(Set<int> indices, Map<String, String> values) {
+    if (indices.isEmpty) return;
+    final next = [...beat.commands];
+    for (final i in indices) {
+      if (i < 0 || i >= next.length) continue;
+      if (next[i].raw != null) continue;
+      next[i] = next[i].withArgs(values);
+    }
+    _change(_withCommands(next), selectedSet: indices);
+  }
+
+  void _resetCurrentCommand() {
+    final current = command;
+    if (current == null || current.raw != null) return;
+    final definition = editorFields[current.tag];
+    if (definition == null) return;
+    final defaults = EditCommand(current.tag, {
+      for (final field in definition.$2)
+        if (field.initial.isNotEmpty) field.key: field.initial,
+    });
+    _change(
+      _withCommands([...beat.commands]..[_command] = defaults),
+      selected: _command,
+    );
+  }
+}

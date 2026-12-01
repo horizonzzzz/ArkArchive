@@ -7,7 +7,7 @@
 | 位置 | 职责 |
 | --- | --- |
 | `lib/story_player/script.dart` | `StoryScript.parse`、命令参数与原始行号 |
-| `lib/story_player/runtime/story_engine.dart` | 指令注册、执行队列、动画、分支、暂停和跳转 |
+| `lib/story_player/runtime/story_engine.dart` | 指令注册、执行队列、动画、分支、暂停和跳转；内置处理器分在同目录的 `story_engine_scene_commands.dart`、`story_engine_character_commands.dart`、`story_engine_overlay_commands.dart` |
 | `lib/story_player/runtime/story_video.dart`、`lib/story_player/runtime/video_player_output.dart` | 视频输出接口、Noop 降级与 video_player 平台实现 |
 | `lib/story_player/stage_state.dart` | 舞台、对白、立绘和效果状态 |
 | `lib/story_player/ui/story_stage.dart`、`lib/story_player/ui/stage_painter.dart` | 舞台布局、文本和图层绘制 |

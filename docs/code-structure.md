@@ -16,6 +16,7 @@
 
 - `lib/story_editor/story_editor_page.dart`：编辑器页面编排入口。
 - `lib/story_editor/project/`：作品模型、PRTS 包与素材索引。
+- 编辑器页面按 `part` 分为 `story_editor_page_widgets.dart`（界面构建）、`story_editor_project_flows.dart`（作品列表与导入/导出流程）、`story_editor_page_navigation.dart`（导航与时间线）、`story_editor_page_command_selection.dart`（指令选择与批量操作）和 `story_editor_page_project_editing.dart`（幕/分镜/剧本编辑）；页面状态与生命周期仍由入口文件管理。
 - `lib/story_editor/platform/`：文件选择、存储及平台条件实现。
 - `lib/story_editor/preview/`：编辑器预览资源与目录适配。
 - `lib/story_editor/timeline/`：时间线模型、视图与素材操作。
@@ -49,3 +50,10 @@
 ## 阶段 2 回归记录
 
 迁移后 `flutter analyze` 通过；完整 `flutter test` 共 512 项，506 passed、3 skipped、3 failed。导航历史恢复和编排台拖放撤销两项与阶段 0 基线相同；另有“常驻播放遇选项沿默认分支推进，不卡在选项等待”失败（预期 `选哪个？`，实际 `选定之后`），单独运行仍可复现。当前未改动播放器/编辑器业务逻辑，因此不能据此归因于目录迁移；需后续独立排查。阶段 1 曾观察到的播放器布局点击测试失败未在本次完整运行中出现，说明有测试波动风险。
+
+
+## 阶段 3–5 结构优化
+
+阶段 3 将 `story_editor_page.dart` 的页面构建、作品流程、导航/时间线、指令选择和项目/剧本编辑拆到同目录 `workspaces/` 的 part 文件；状态、生命周期与入口编排仍留在页面主体。阶段 4 将 `StoryEngine` 内置场景、人物和浮层指令处理器拆到三个 `part` 文件，注册表和执行引擎主体仍留在 `story_engine.dart`。
+
+阶段 5 不预拆以下稳定大文件，只在具体需求触及时再评估职责拆分：`lib/app/home/story_launcher.dart`、`lib/story_player/ui/story_player.dart`、`lib/story_editor/workspaces/editor_stage.dart`、`lib/story_player/ui/stage_painter.dart`、`lib/app/export/story_export_page.dart`、`lib/story_editor/workspaces/editor_board.dart`、`lib/story_editor/project/editor_project.dart`、`lib/app/home/settings_page.dart`。
