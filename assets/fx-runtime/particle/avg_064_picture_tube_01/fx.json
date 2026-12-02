@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "name": "avg_064_picture_tube_01",
+  "duration": 2.0,
+  "isLoop": true,
+  "emitters": [
+    {
+      "name": "wenli",
+      "kind": "mesh",
+      "position": [
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1470.4000244140625,
+        1000.0
+      ],
+      "rotation": 0.0,
+      "material": {
+        "main": "purple_fire_05.png",
+        "tint": [
+          0.5,
+          0.5,
+          0.5,
+          0.5
+        ],
+        "mainColor": [
+          0.5,
+          0.5,
+          0.5,
+          0.5
+        ],
+        "uvScroll": [
+          0,
+          0
+        ],
+        "srcBlend": 1.0,
+        "dstBlend": 1.0
+      },
+      "sorting": 5
+    }
+  ],
+  "sourceSha256": "0011000547193cc6f370ce483ce74a523b3673f9144e6623aad4ee2da9f03deb"
+}

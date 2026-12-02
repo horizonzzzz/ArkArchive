@@ -209,6 +209,10 @@ class ExtractTest(unittest.TestCase):
             self.assertEqual(Image.open(target / 'alpha.png').getpixel((0, 0)), (100, 0, 0, 255))
             self.assertEqual(result['srcBlend'], 5)
 
+            shader['m_ParsedForm']['m_Name'] = 'Torappu/Particles/Ram/Disturb(CustomData)'
+            bake_material(material, shader, [], 'root', tree,
+                          root / 'source.json', target, 'ram.png', 0)
+            self.assertTrue((target / 'ram.png').is_file())
     def test_particle_dissolve_scrolls_mask_and_repeats_without_clamping(self):
         from importlib import import_module
         Image = import_module('PIL.Image')
@@ -231,6 +235,7 @@ class ExtractTest(unittest.TestCase):
             self.assertEqual(result['frames']['count'], 60)
             self.assertTrue(result['frames']['loop'])
             self.assertEqual(result['tint'], [.5, .4, .3, .2])
+
             self.assertEqual(result['colorMultiplier'], 2)
             atlas = Image.open(root / 'atlas.png')
             self.assertNotEqual(atlas.getpixel((0, 0))[3], atlas.getpixel((12, 6))[3])

@@ -157,7 +157,8 @@ def bake_material(material, shader, tracks, path, tree, source, target, filename
     from importlib import import_module
     Image = import_module('PIL.Image')
     shader_name = shader['m_ParsedForm']['m_Name']
-    supported = {'Torappu/Particles/Dissolve/Dissolve Add', 'Torappu/Particles/Dissolve/Dissolve AB', 'Torappu/Particles/Dissolve/Dissolve AB Double', 'Torappu/Particles/Dissolve/Dissolve AB UVTween', 'Torappu/Particles/Additive', 'Torappu/Particles/AlphaBlend'}
+    # shortcut: Ram/Disturb 只烘焙本地 MainTex/Dissolve，不还原缺失的 RamTex 屏幕扭曲；补齐依赖后再升级。
+    supported = {'Torappu/Particles/Dissolve/Dissolve Add', 'Torappu/Particles/Dissolve/Dissolve AB', 'Torappu/Particles/Dissolve/Dissolve AB Double', 'Torappu/Particles/Dissolve/Dissolve AB UVTween', 'Torappu/Particles/Additive', 'Torappu/Particles/AlphaBlend', 'Torappu/Particles/Ram/Disturb(CustomData)'}
     if shader_name not in supported:
         raise ValueError(f'尚未实现材质转换：{shader_name}')
     props = dict(material['m_SavedProperties']['m_TexEnvs'])

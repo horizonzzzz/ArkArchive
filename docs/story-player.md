@@ -187,3 +187,18 @@ uv run --no-project --with pillow python tool/fx/avg_fx_extract.py .temp/unpacke
 
 睁眼/闭眼资源没有可直接绘制的粒子，而是相机后处理。运行时以共享 `FxSimulation` 时钟，在 1.5 秒内对舞台内容施加高斯模糊与径向暗角：睁眼逐渐清晰，闭眼逐渐模糊并压暗边缘；暂停与 seek 遵循现有特效时钟。该近似不会重建 Unity 的 HGMobileBlur、景深或原始遮罩材质，若原版使用非线性动画曲线，变化节奏也会不同。
 
+
+## act56side 局部近似特效
+
+`$eb_lensSpeedLines_soft → avg_common_lensspeedlines_02` 与 `$eb_picturetube → avg_064_picture_tube_01` 使用 `.temp/Windows/` 中当前 Windows 资源生成。两包的共享依赖未能从现有解包结果解析，因此它们是局部近似，不代表 Android 资源已同步，也不应视为原版完整复现。
+
+速度线保留包内 `Lens_plane_01` 的真实网格（601 个顶点、3132 个索引）及本地贴图，经 `Torappu/Particles/Ram/Disturb(CustomData)` 路径烘焙为 35 帧图集；外部 `RamTex` 和共享粒子材质缺失，烘焙不会产生屏幕扭曲，也不包含该粒子节点。显像管保留本地 `purple_fire_05.png`，但 `wenli` 网格是外部引用、共享粒子材质不可用；当前转换结果用普通贴图四边形替代网格与粒子层，并适度提高了材质透明度以保证可见，原始形状和动态扰动均未还原。
+
+从解包目录重建这两项的命令如下；速度线需 shader typetree，显像管不传 prefab，避免引用缺失的外部 Mesh：
+
+```bash
+uv run --no-project --with pillow python tool/fx/avg_fx_extract.py .temp/unpacked-act56-fx/avg_common_lensspeedlines_02 assets/fx-runtime/particle --prefab AVG_Common_LensSpeedLines_02 --shaders .temp/unpacked-act56-fx/shared-shaders/TT_[uc]shaders.ab.json
+uv run --no-project --with pillow python tool/fx/avg_fx_extract.py .temp/unpacked-act56-fx/avg_064_picture_tube_01 assets/fx-runtime/particle
+```
+
+显像管导出后，`fx.json` 中 `emitters[0].material.tint[3]` 与 `mainColor[3]` 手动设为 `0.5`，避免原材质的极低合成透明度（约 `0.086 × 0.063`）使近似四边形几乎不可见。

@@ -71,6 +71,18 @@ void main() {
       const ui.Offset(-80 * math.pi / 180, -80 * math.pi / 180),
       const ui.Rect.fromLTRB(200, 320, 1100, 675),
     ),
+    (
+      'avg_common_lensspeedlines_02',
+      ui.Offset.zero,
+      ui.Offset.zero,
+      const ui.Rect.fromLTRB(0, 0, 1280, 720),
+    ),
+    (
+      'avg_064_picture_tube_01',
+      ui.Offset.zero,
+      ui.Offset.zero,
+      const ui.Rect.fromLTRB(0, 0, 1280, 720),
+    ),
   ]) {
     test('$name 在剧情指定位置的舞台内可见', () async {
       final store = AssetStore();
@@ -85,20 +97,26 @@ void main() {
       });
       await decodeTextures(loader, asset, textures);
       final simulation = FxSimulation(asset, seed: 455);
+      final group =
+          name == 'avg_common_lensspeedlines_02' ||
+              name == 'avg_064_picture_tube_01'
+          ? 'bgeffect'
+          : 'effect';
       final effect = StageEffect(
         simulation,
-        group: 'effect',
+        group: group,
         layer: 1,
         offset: offset,
         rotation3D: rotation3D,
       );
+      final usesSubtleOpacity = name == 'avg_064_picture_tube_01';
       var visiblePixels = 0;
       for (var frame = 0; frame < 12; frame++) {
         simulation.advance(1 / 60);
         final recorder = ui.PictureRecorder();
         final canvas = ui.Canvas(recorder)
           ..drawColor(const ui.Color(0xff4c4c4c), ui.BlendMode.src);
-        paintEffects(canvas, [effect], textures, 'effect', afterBlocker: true);
+        paintEffects(canvas, [effect], textures, group, afterBlocker: true);
         final picture = recorder.endRecording();
         final image = await picture.toImage(1280, 720);
         picture.dispose();
@@ -106,7 +124,14 @@ void main() {
         image.dispose();
         for (var y = visibleArea.top.toInt(); y < visibleArea.bottom; y++) {
           for (var x = visibleArea.left.toInt(); x < visibleArea.right; x++) {
-            if (pixels.getUint8((y * 1280 + x) * 4) > 150) visiblePixels++;
+            final pixel = (y * 1280 + x) * 4;
+            if (pixels.getUint8(pixel) > 150 ||
+                (usesSubtleOpacity &&
+                    ((pixels.getUint8(pixel) - 0x4c).abs() > 8 ||
+                        (pixels.getUint8(pixel + 1) - 0x4c).abs() > 8 ||
+                        (pixels.getUint8(pixel + 2) - 0x4c).abs() > 8))) {
+              visiblePixels++;
+            }
           }
         }
       }
