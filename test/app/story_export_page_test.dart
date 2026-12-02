@@ -364,9 +364,9 @@ void main() {
     await tester.tap(find.byType(Checkbox).first);
     await tester.pumpAndSettle();
     expect(find.textContaining('已选 3 项'), findsOneWidget);
-    expect(find.text('导出 3 项'), findsOneWidget);
+    expect(find.text('导出素材 (3)'), findsOneWidget);
 
-    await tester.tap(find.text('导出 3 项'));
+    await tester.tap(find.text('导出素材 (3)'));
     await tester.pumpAndSettle();
     expect(started, hasLength(1));
     expect(started.single.$2, hasLength(3));
@@ -499,11 +499,8 @@ void main() {
     final repository = await _seededRepository();
     addTearDown(repository.store.close);
     // 默认 android 平台。
-    await _mountDialog(tester, repository);
-    expect(
-      find.textContaining('打包为 慈悲灯塔_14-1 余火 行动前.zip，完成后通过系统分享保存'),
-      findsOneWidget,
-    );
+    await _mountDialog(tester, repository, size: const Size(390, 844));
+    expect(find.text('打包 zip 后系统分享'), findsOneWidget);
     expect(find.text('更改'), findsNothing);
     expect(find.textContaining('保存到'), findsNothing);
   });
@@ -513,29 +510,42 @@ void main() {
     addTearDown(repository.store.close);
     // 手机竖屏：分类改为顶部横向标签，条目网格独占整宽。
     await _mountDialog(tester, repository, size: const Size(390, 844));
-    expect(find.text('图片 1'), findsOneWidget);
-    expect(find.text('立绘 1'), findsOneWidget);
-    expect(find.text('音频 1'), findsOneWidget);
-    expect(find.text('脚本 1'), findsOneWidget);
-    // 旧的双栏侧栏不再出现（其标题是独立的「图片」等文本）。
-    expect(find.text('图片'), findsNothing);
+    for (final label in ['图片', '立绘', '音频', '脚本']) {
+      expect(find.text(label), findsOneWidget);
+    }
     final grid = tester.getSize(find.byType(GridView));
-    expect(grid.width, greaterThan(250));
+    expect(grid.width, 390);
+    expect(grid.height, greaterThan(450));
+    expect(find.text('类型：全部'), findsOneWidget);
+    await tester.tap(find.byTooltip('筛选素材类型'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('CG'));
+    await tester.pumpAndSettle();
+    expect(find.text('类型：CG'), findsOneWidget);
+    expect(find.text('该剧情没有此类素材'), findsOneWidget);
+    expect(find.text('导出素材 (4)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('窄屏底栏提供全选与清空，统计在同一位置', (tester) async {
+  testWidgets('窄屏底栏用三态复选框全选与清空', (tester) async {
     final repository = await _seededRepository();
     addTearDown(repository.store.close);
     await _mountDialog(tester, repository, size: const Size(390, 844));
-    expect(find.text('全选'), findsOneWidget);
-    expect(find.textContaining('已选 4 项'), findsOneWidget);
-    await tester.tap(find.text('清空'));
+    final all = find.widgetWithText(InkWell, '全选');
+    Checkbox dockCheckbox() => tester.widget(
+      find.byWidgetPredicate((widget) => widget is Checkbox && widget.tristate),
+    );
+    expect(dockCheckbox().value, isTrue);
+    await tester.tap(find.byType(Checkbox).first);
     await tester.pumpAndSettle();
+    expect(dockCheckbox().value, isNull);
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(dockCheckbox().value, isTrue);
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(dockCheckbox().value, isFalse);
     expect(find.text('未选择素材'), findsOneWidget);
-    await tester.tap(find.text('全选'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('已选 4 项'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -543,10 +553,12 @@ void main() {
     final repository = await _seededRepository();
     addTearDown(repository.store.close);
     await _mountDialog(tester, repository);
-    // 侧栏标题与底部操作仍在；紧凑标签不出现。
     expect(find.text('图片'), findsOneWidget);
-    expect(find.text('图片 1'), findsNothing);
     expect(find.text('全选'), findsOneWidget);
+    expect(find.byTooltip('筛选素材类型'), findsNothing);
+    await tester.tap(find.text('CG'));
+    await tester.pumpAndSettle();
+    expect(find.text('该剧情没有此类素材'), findsOneWidget);
   });
 
   testWidgets('Android 完成视图提供分享并调用系统分享', (tester) async {
@@ -578,8 +590,8 @@ void main() {
     await _mountDialog(tester, repository, existingJob: job);
 
     expect(find.text('素材已导出'), findsOneWidget);
-    // zip 名出现在结果位置行与底栏目的地提示两处。
-    expect(find.textContaining('慈悲灯塔_14-1 余火 行动前.zip'), findsNWidgets(2));
+    // 新版底栏只保留一个 zip 目标提示。
+    expect(find.textContaining('慈悲灯塔_14-1 余火 行动前.zip'), findsOneWidget);
     await tester.tap(find.text('分享'));
     await tester.pumpAndSettle();
     expect(backend.opened, ['慈悲灯塔_14-1 余火 行动前.zip']);
