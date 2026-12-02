@@ -40,7 +40,7 @@ class _BeatVisualSummary {
   int get characterCount => characters.length;
 }
 
-/// 编排台：故事板卡片墙（P1-1 / F1）与移动端轻分镜切换（§4.2）。
+/// 编排台：故事板卡片墙（P1-1）与移动端轻分镜切换。
 class EditorBoardView extends StatefulWidget {
   const EditorBoardView({
     super.key,
@@ -380,7 +380,7 @@ class _EditorBoardViewState extends State<EditorBoardView> {
   void _onBoardPointerDown(PointerDownEvent event) {
     if (_marqueePointer != null) return;
     // 仅鼠标左键框选；触摸/触控笔不在框选范围（触控笔在默认 dragDevices
-    // 内，同时框选会与列表滚动冲突，且 §4.2 移动端本就无多选）。
+    // 内，同时框选会与列表滚动冲突，且移动端本就无多选）。
     if (event.kind != PointerDeviceKind.mouse) return;
     if ((event.buttons & kPrimaryButton) == 0) return;
     if (_isOnScrollbar(event.position)) return;
@@ -504,7 +504,7 @@ class _EditorBoardViewState extends State<EditorBoardView> {
     return _buildDesktopBoard(context);
   }
 
-  /// §4.2 移动端轻量化分镜切换：不做多选批量，点击卡片直回演出台。
+  /// 移动端轻量化分镜切换：不做多选批量，点击卡片直回演出台。
   Widget _buildMobileSwitcher(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return ListView(

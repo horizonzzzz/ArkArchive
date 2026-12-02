@@ -275,7 +275,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 剧本台工具栏（对齐原型 #view-script）
+        // 剧本台工具栏
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(

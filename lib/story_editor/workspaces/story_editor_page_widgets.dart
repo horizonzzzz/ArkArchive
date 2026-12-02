@@ -98,7 +98,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     );
   }
 
-  /// 常驻传输条（P0-2 & §4.2）：宽屏单行；窄屏紧凑双行避免位置标签截断。
+  /// 常驻传输条（P0-2）：宽屏单行；窄屏紧凑双行避免位置标签截断。
   Widget _transportBar({bool compact = false}) {
     final length = _beatLength;
     final disabled = _busy || length == 0;
@@ -252,7 +252,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     );
   }
 
-  /// 移动端底部检查器抽屉（§4.2：peek / half / full 可拖拽抽屉）。
+  /// 移动端底部检查器抽屉（peek / half / full 可拖拽抽屉）。
   Future<void> _openMobileInspectorSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -492,7 +492,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             icon: const Icon(Icons.bolt),
           ),
         ] else ...[
-          // §4.2 移动端轻量化：仅保留演出台与分镜切换，不上桌面式剧本表格。
+          // 移动端轻量化：仅保留演出台与分镜切换，不上桌面式剧本表格。
           tabButton(
             _EditorWorkspace.stage,
             compact ? '演出' : '演出台',
