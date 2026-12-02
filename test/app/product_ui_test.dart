@@ -187,43 +187,43 @@ void main() {
     await repo.store.loadSettings();
     expect(repo.store.playbackSettings.lightTheme, isFalse);
   });
-  testWidgets('主线章节使用对应背景，缺少映射时保持原样', (tester) async {
+  testWidgets('主线章节使用文字卡片，缺少封面时保持原样', (tester) async {
     await _mount(
       tester,
       repository: _Repository(
         groups: const [
-          StoryGroup('慈悲灯塔', [_main], id: 'main_14', entryType: 'MAINLINE'),
-          StoryGroup('黑暗时代·上', [_main], id: 'main_0', entryType: 'MAINLINE'),
+          StoryGroup('慈悲灯塔', [_main], id: 'main_0', entryType: 'MAINLINE'),
+          StoryGroup('黑暗时代·上', [_main], id: 'main_1', entryType: 'MAINLINE'),
         ],
       ),
     );
-    expect(find.byType(ShaderMask), findsOneWidget);
+    expect(find.byType(ShaderMask), findsNothing);
     expect(find.byKey(const ValueKey('chapter-慈悲灯塔')), findsOneWidget);
     expect(find.byKey(const ValueKey('chapter-黑暗时代·上')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
-  testWidgets('活动背景不影响按钮交互，未匹配的分组保持原样', (tester) async {
+  testWidgets('已映射的活动显示封面，未映射分组保持原样', (tester) async {
     await _mount(
       tester,
       repository: _Repository(
         groups: const [
-          StoryGroup('骑兵与猎人', [_side], id: '1stact', entryType: 'ACTIVITY'),
+          StoryGroup('星星不愿入睡', [_side], id: 'act56side', entryType: 'ACTIVITY'),
+          StoryGroup('密录测试', [_main], id: 'story_deepcl_set_1'),
           StoryGroup('没有封面的档案', [_main]),
         ],
       ),
     );
+
+    await tester.pumpAndSettle();
     expect(find.byType(ShaderMask), findsOneWidget);
-    final image = tester.widget<Image>(
-      find.descendant(
-        of: find.byType(ShaderMask),
-        matching: find.byType(Image),
-      ),
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('chapter-密录测试')).first,
     );
-    expect(image.fit, BoxFit.fitHeight);
-    expect(image.alignment, Alignment.centerRight);
+    await tester.pumpAndSettle();
+    expect(find.byType(ShaderMask), findsOneWidget);
     expect(find.byKey(const ValueKey('chapter-没有封面的档案')), findsOneWidget);
     expect(tester.takeException(), isNull);
-    await tester.tap(find.byKey(const ValueKey('chapter-骑兵与猎人')));
+    await tester.tap(find.byKey(const ValueKey('chapter-星星不愿入睡')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('chapter-header')), findsOneWidget);
   });

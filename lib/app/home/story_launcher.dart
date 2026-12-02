@@ -57,6 +57,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
   final _categoryPageController = PageController();
   List<StoryGroup>? _groups;
   StoryGroup? _activeGroup;
+  final Map<String, String> _activityCovers = {};
+
+  Future<CharacterIndex>? _characterIndex;
   String? _indexError;
   String? _playError;
   StoryEntry? _opening;
@@ -935,6 +938,31 @@ class _StoryLauncherState extends State<StoryLauncher> {
     }
   }
 
+  Future<void> _loadGroupCovers(List<StoryGroup> groups) async {
+    for (final group in groups) {
+      final mappedCover = activityImages[group.id];
+      if (mappedCover != null) _activityCovers[group.id] = mappedCover;
+    }
+    if (mounted) setState(() {});
+
+    try {
+      _characterIndex ??= CharacterRepository().loadIndex();
+      final characters = await _characterIndex;
+      if (characters == null) return;
+      for (final group in groups) {
+        if (!group.id.startsWith('story_')) continue;
+        final setIndex = group.id.lastIndexOf('_set_');
+        if (setIndex <= 6) continue;
+        final code = group.id.substring(6, setIndex);
+        final character = characters.people
+            .where((person) => person.id.endsWith('_$code'))
+            .firstOrNull;
+        if (character != null) _activityCovers[group.id] = character.portraitUrl;
+      }
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
   Future<void> _loadIndex() async {
     setState(() => _indexError = null);
     try {
@@ -944,6 +972,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
         _groups = groups;
         _restoreCachedDetails(groups);
       });
+      unawaited(_loadGroupCovers(groups));
       unawaited(_repository.restoreCachedMetadata(groups).catchError((_) {}));
       unawaited(_refreshCacheInfo());
     } catch (e) {
@@ -1773,28 +1802,36 @@ class _StoryLauncherState extends State<StoryLauncher> {
       padding: EdgeInsets.zero,
       child: Stack(
         children: [
-          if (activityImages[group.id] case final imageUrl?)
+          if (_activityCovers[group.id] case final imageUrl? when imageUrl.isNotEmpty)
             Positioned.fill(
-              child: LayoutBuilder(
-                builder: (context, constraints) => Align(
-                  alignment: Alignment.centerRight,
-                  child: IgnorePointer(
-                    child: ShaderMask(
-                      blendMode: BlendMode.dstIn,
-                      shaderCallback: (bounds) => const LinearGradient(
-                        colors: [
-                          Colors.transparent,
-                          Color(0x33000000),
-                          Color(0xB3000000),
-                        ],
-                        stops: [0.1, 0.55, 1.0],
-                      ).createShader(bounds),
-                      child: Image.network(
-                        imageUrl,
-                        height: constraints.maxHeight,
-                        fit: BoxFit.fitHeight,
-                        alignment: Alignment.centerRight,
-                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              child: ClipRect(
+                child: LayoutBuilder(
+                  builder: (context, constraints) => Align(
+                    alignment: group.id.startsWith('story_')
+                        ? Alignment.topRight
+                        : Alignment.centerRight,
+                    child: IgnorePointer(
+                      child: ShaderMask(
+                        blendMode: BlendMode.dstIn,
+                        shaderCallback: (bounds) => const LinearGradient(
+                          colors: [
+                            Colors.transparent,
+                            Color(0x33000000),
+                            Color(0xB3000000),
+                          ],
+                          stops: [0.1, 0.55, 1.0],
+                        ).createShader(bounds),
+                        child: Transform.scale(
+                          scale: group.id.startsWith('story_') ? 2 : 1,
+                          alignment: Alignment.topRight,
+                          child: Image.network(
+                            imageUrl,
+                            height: constraints.maxHeight,
+                            fit: BoxFit.fitHeight,
+                            alignment: Alignment.centerRight,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                        ),
                       ),
                     ),
                   ),

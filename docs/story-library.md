@@ -11,7 +11,7 @@
 | `lib/app/app.dart` | `MaterialApp`、应用标题和主题入口 |
 | `lib/app/home/story_launcher.dart` | `StoryLauncher`、主导航、剧情馆、播放准备与缓存任务协调 |
 | `lib/story_player/data/story_repository.dart` | `StoryRepository`、目录模型、脚本加载和预加载 |
-| `lib/app/home/activity_images.dart` | 章节活动 ID 与展示图片的映射 |
+| `lib/app/home/activity_images.dart` | 按剧情组 ID 映射活动封面 |
 | `lib/app/theme/app_theme.dart`、`lib/app/theme/archive_widgets.dart` | 全站主题和公共组件 |
 | `lib/app/theme/archive_motion.dart` | 页面及列表过渡、减少动态效果适配 |
 
@@ -20,6 +20,7 @@
 - 主目录读取 `https://torappu.prts.wiki/gamedata/latest/excel/story_review_table.json`；脚本基础地址为 `https://torappu.prts.wiki/gamedata/latest/story/`。
 - 主目录只排除空的 `storyTxt`。不要按 `storyCanShow` 过滤：它标记游戏内剧情回顾是否展示，主线和干员密录也可能为 0。
 - `StoryGroup` 保存章节名称、条目、`entryType` 和 `id`；`StoryEntry` 保存展示标题、`path`、`code`、`name` 和 `tag`。展示标题由剧情编号、名称和行动前后标签组成。
+- 活动卡片按剧情组 ID 从 `activity_images.dart` 读取本地封面映射；密录卡片从人物档案索引按干员代号读取立绘。没有映射的章节显示文字卡片。
 - `StoryEntry.path` 同时关联脚本、独立缓存、观看进度和人物出场。修改路径规则必须同步处理旧缓存和进度，不能用展示标题代替稳定标识。
 - 启动时先读取共享层中的主目录和玩法目录，后台刷新 PRTS 主目录及「剧情一览」中的玩法条目；刷新失败时保留已读取的本地目录。玩法目录远端不可用时回退本地副本。缓存页面独立读取完整缓存索引，不等待目录请求。
 - 分类映射在 `_categoryOf`：`MAINLINE`、`ACTIVITY`、`MINI_ACTIVITY`、`GAMEPLAY`，其他类型统一归入其余分类。新增上游类型时同时核对筛选和排序。
