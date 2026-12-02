@@ -1811,19 +1811,19 @@ class _StoryLauncherState extends State<StoryLauncher> {
                         ? Alignment.topRight
                         : Alignment.centerRight,
                     child: IgnorePointer(
-                      child: ShaderMask(
-                        blendMode: BlendMode.dstIn,
-                        shaderCallback: (bounds) => const LinearGradient(
-                          colors: [
-                            Colors.transparent,
-                            Color(0x33000000),
-                            Color(0xB3000000),
-                          ],
-                          stops: [0.1, 0.55, 1.0],
-                        ).createShader(bounds),
-                        child: Transform.scale(
-                          scale: group.id.startsWith('story_') ? 2 : 1,
-                          alignment: Alignment.topRight,
+                      child: Transform.scale(
+                        scale: group.id.startsWith('story_') ? 2 : 1,
+                        alignment: Alignment.topRight,
+                        child: ShaderMask(
+                          blendMode: BlendMode.dstIn,
+                          shaderCallback: (bounds) => const LinearGradient(
+                            colors: [
+                              Colors.transparent,
+                              Color(0x33000000),
+                              Color(0xB3000000),
+                            ],
+                            stops: [0.1, 0.55, 1.0],
+                          ).createShader(bounds),
                           child: Image.network(
                             imageUrl,
                             height: constraints.maxHeight,
