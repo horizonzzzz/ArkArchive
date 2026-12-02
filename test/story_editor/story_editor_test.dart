@@ -26,6 +26,52 @@ void main() {
     expect(restored.prtsAssets[asset.uri]!.sha256, asset.sha256);
   });
 
+  test('draft size validation counts metadata and all persisted blobs', () {
+    final local = EditorAsset.create(
+      'local.png',
+      Uint8List.fromList([1]),
+      width: 1,
+      height: 1,
+    );
+    final prts = PrtsAsset(
+      uri: Uri.parse('https://torappu.prts.wiki/assets/avg/background/bg.png'),
+      kind: 'image',
+      sourceKey: 'bg',
+    ).withBytes(Uint8List.fromList([2]));
+    final project = EditorProject.create('容量校验')
+        .copyWith(assets: {local.key: local}, prtsAssets: {prts.uri: prts});
+
+    expect(
+      () => project.validateDraftSize(metadataBytes: maxProjectBytes - 2),
+      returnsNormally,
+    );
+    expect(
+      () => project.validateDraftSize(metadataBytes: maxProjectBytes - 1),
+      throwsFormatException,
+    );
+    expect(
+      () => EditorProject.validateDraftByteSizes(
+        metadataBytes: 0,
+        assetBytes: [maxAssetBytes, maxAssetBytes, maxAssetBytes],
+      ),
+      returnsNormally,
+    );
+    expect(
+      () => EditorProject.validateDraftByteSizes(
+        metadataBytes: 1,
+        assetBytes: [maxAssetBytes, maxAssetBytes, maxAssetBytes],
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => EditorProject.validateDraftByteSizes(
+        metadataBytes: 0,
+        assetBytes: [maxAssetBytes + 1],
+      ),
+      throwsFormatException,
+    );
+  });
+
   test('dialogue escaping survives editor export and import', () {
     const original = '引号 "回声"\n第二行\t反斜杠 \\ 尾端\r\n';
     const dialogue = EditCommand('dialogue', {'name': '阿米娅', 'text': original});

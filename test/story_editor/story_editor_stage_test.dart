@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/workspaces/editor_stage.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
@@ -478,6 +480,61 @@ void main() {
     expect(
       saved.scenes.single.beats.single.commands.first.value('text'),
       '第一句台词',
+    );
+  });
+
+  testWidgets('旧草稿保存失败不会覆盖已排队的新版本', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final project = _stageProject();
+    final storage = EditorStorageFake()..projects[project.id] = project;
+    final firstStarted = Completer<void>();
+    final releaseFirst = Completer<void>();
+    final secondStarted = Completer<void>();
+    var attempts = 0;
+    storage.beforeSave = (_) async {
+      attempts++;
+      if (attempts == 1) {
+        firstStarted.complete();
+        await releaseFirst.future;
+        throw StateError('旧版本保存失败');
+      }
+      if (attempts == 2) secondStarted.complete();
+    };
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(
+            storage: storage,
+            store: AssetStore(),
+            incoming: project,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 600));
+    await firstStarted.future;
+
+    await tester.tap(find.text('文字：序章').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, '新版本');
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(attempts, 1, reason: '新版本应排在旧版本写入之后');
+
+    releaseFirst.complete();
+    await secondStarted.future;
+    await tester.pump();
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    await tester.pump();
+    expect(
+      storage.projects[project.id]!.scenes.first.beats.first.commands.first
+          .value('text'),
+      '新版本',
     );
   });
 

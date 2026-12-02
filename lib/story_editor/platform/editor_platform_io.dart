@@ -107,6 +107,9 @@ class EditorStorage {
   }
 
   Future<void> save(EditorProject project) async {
+    final metadata = project.toJson(inlineAssets: false);
+    final bytes = await _encodeDraft(metadata);
+    project.validateDraftSize(metadataBytes: bytes.length);
     final assets = await _assetsRoot(project.id);
     for (final asset in project.assets.values) {
       final cacheKey = '${project.id}/${asset.key}';
@@ -126,8 +129,6 @@ class EditorStorage {
       await temp.rename(file.path);
       _savedPrtsDigests[key] = asset.sha256;
     }
-    final metadata = project.toJson(inlineAssets: false);
-    final bytes = await _encodeDraft(metadata);
     final file = File('${(await _root).path}/${project.id}.json');
     final temp = File('${file.path}.tmp');
     await temp.writeAsBytes(bytes, flush: true);

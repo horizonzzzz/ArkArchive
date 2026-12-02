@@ -5,9 +5,10 @@ import 'package:arknights_story_player/story_editor/platform/editor_platform.dar
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
 class EditorStorageFake extends EditorStorage {
-  EditorStorageFake({this.roundTripJsonImport = false});
+  EditorStorageFake({this.roundTripJsonImport = false, this.beforeSave});
 
   final bool roundTripJsonImport;
+  Future<void> Function(EditorProject project)? beforeSave;
   final Map<String, EditorProject> projects = {};
   final List<(String title, String ext, Uint8List bytes)> exported = [];
   final Map<String, EditorPosition> positions = {};
@@ -31,6 +32,7 @@ class EditorStorageFake extends EditorStorage {
 
   @override
   Future<void> save(EditorProject project) async {
+    await beforeSave?.call(project);
     projects[project.id] = project;
     contentWrites++;
   }

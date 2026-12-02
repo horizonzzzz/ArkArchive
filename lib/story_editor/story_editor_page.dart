@@ -153,6 +153,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   Timer? _validationTimer;
   final _drafts = <String, EditorProject>{};
   final _batchSpeakerController = TextEditingController();
+  final _saveGenerations = <String, int>{};
   Timer? _saveTimer;
   Future<void> _writes = Future.value();
   EditorProject? _pending;
@@ -370,6 +371,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   void _queueSave(EditorProject next) {
     _positions[next.id] = _position;
     _drafts[next.id] = next;
+    _saveGenerations.update(
+      next.id,
+      (generation) => generation + 1,
+      ifAbsent: () => 1,
+    );
     _pending = next;
     _status = '待保存';
     _saveTimer?.cancel();
@@ -380,6 +386,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   void _flush() {
     _saveTimer?.cancel();
     final snapshot = _pending;
+    final generation = snapshot == null ? null : _saveGenerations[snapshot.id];
     final navigation = _pendingPosition;
     _pendingPosition = null;
     if (snapshot == null && navigation != null) {
@@ -415,6 +422,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           );
         }
       } catch (e) {
+        // 已排队的新版本会接替失败快照，不能让旧版本回到待保存队列。
+        if (_saveGenerations[snapshot.id] != generation) return;
         if (mounted && identical(_project, snapshot)) {
           setState(() {
             _status = '保存失败';
@@ -422,7 +431,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           });
         }
         if (identical(_pending, null)) _pending = snapshot;
-        _message('保存失败，请检查存储空间后重试');
+        _message(
+          e is FormatException ? e.message.toString() : '保存失败，请检查存储空间后重试',
+        );
       }
     });
   }

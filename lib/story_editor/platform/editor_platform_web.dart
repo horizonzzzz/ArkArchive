@@ -103,6 +103,7 @@ class EditorStorage {
   }
 
   Future<void> save(EditorProject project) async {
+    final bytes = project.encodeDraft();
     final cache = await _assets;
     for (final asset in project.assets.values) {
       final cacheKey = '${project.id}/${asset.key}';
@@ -128,7 +129,7 @@ class EditorStorage {
           .toDart;
       _savedPrtsDigests[key] = asset.sha256;
     }
-    final response = web.Response(project.encodeDraft().toJS);
+    final response = web.Response(bytes.toJS);
     response.headers.set(
       'X-Edited-At',
       '${DateTime.now().millisecondsSinceEpoch}',

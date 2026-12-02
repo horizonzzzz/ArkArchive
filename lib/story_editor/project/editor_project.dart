@@ -687,8 +687,42 @@ class EditorProject {
     }
   }
 
-  Uint8List encodeDraft() =>
-      utf8.encode(jsonEncode(toJson(inlineAssets: false)));
+  Uint8List encodeDraft() {
+    final bytes = utf8.encode(jsonEncode(toJson(inlineAssets: false)));
+    validateDraftSize(metadataBytes: bytes.length);
+    return bytes;
+  }
+
+  void validateDraftSize({required int metadataBytes}) =>
+      validateDraftByteSizes(
+        metadataBytes: metadataBytes,
+        assetBytes: [
+          for (final asset in assets.values) asset.bytes.length,
+          for (final asset in prtsAssets.values)
+            if (asset.bytes != null) asset.bytes!.length,
+        ],
+      );
+
+  static void validateDraftByteSizes({
+    required int metadataBytes,
+    required Iterable<int> assetBytes,
+  }) {
+    if (metadataBytes > maxProjectBytes) {
+      throw const FormatException('作品文件超过 96 MB');
+    }
+    var totalBytes = metadataBytes;
+    for (final assetBytes in assetBytes) {
+      totalBytes = _addDraftAssetBytes(totalBytes, assetBytes);
+    }
+  }
+
+  static int _addDraftAssetBytes(int totalBytes, int assetBytes) {
+    if (assetBytes > maxAssetBytes ||
+        totalBytes + assetBytes > maxProjectBytes) {
+      throw const FormatException('作品素材超过体积限制（单项 32 MB，总量 96 MB）');
+    }
+    return totalBytes + assetBytes;
+  }
 
   static final _assetKey = RegExp(r'^local_[a-f0-9]{64}$');
 
@@ -720,11 +754,10 @@ class EditorProject {
         throw const FormatException('草稿素材标识无效');
       }
       final blob = await loadAsset('$draftId/$key');
-      if (blob == null ||
-          blob.length > maxAssetBytes ||
-          (totalBytes += blob.length) > maxProjectBytes) {
+      if (blob == null) {
         throw FormatException('草稿素材缺失或超过体积限制：$key');
       }
+      totalBytes = _addDraftAssetBytes(totalBytes, blob.length);
       blobs[key] = blob;
     }
     final seen = <String>{};
@@ -736,11 +769,10 @@ class EditorProject {
         throw const FormatException('草稿 PRTS 素材登记无效');
       }
       final blob = await loadAsset('$draftId/$key');
-      if (blob == null ||
-          blob.length > maxAssetBytes ||
-          (totalBytes += blob.length) > maxProjectBytes) {
+      if (blob == null) {
         throw FormatException('草稿素材缺失或超过体积限制：$key');
       }
+      totalBytes = _addDraftAssetBytes(totalBytes, blob.length);
       blobs[key] = blob;
     }
     return _decodeJson(data, blobs: blobs);
