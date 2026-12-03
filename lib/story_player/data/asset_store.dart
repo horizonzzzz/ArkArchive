@@ -76,8 +76,7 @@ class AssetStore {
   /// 提供素材导出的平台：桌面写散文件目录，Android 打 zip 走系统分享；
   /// iOS 与 Web 暂不提供。菜单入口与对话框统一由本门控控制。
   bool get supportsExport =>
-      isDesktop ||
-      (!kIsWeb && defaultTargetPlatform == TargetPlatform.android);
+      isDesktop || (!kIsWeb && defaultTargetPlatform == TargetPlatform.android);
 
   Future<T> runCacheDownload<T>(
     Future<T> Function() action, {
@@ -412,6 +411,12 @@ class AssetStore {
     return _cache.write(uri, bytes);
   }
 
+  Future<void> writeSharedCache(Uri uri, Uint8List bytes) async {
+    await writeCache(uri, bytes);
+    _memory[uri] = bytes;
+    _writeErrors.remove((uri, null));
+  }
+
   void releaseMemory() {
     _memory.clear();
     _writeErrors.clear();
@@ -511,6 +516,7 @@ class AssetStore {
         _writeErrors[(uri, story)] = error;
       }
     }
+    if (shared) return _memory.putIfAbsent(uri, () => bytes!);
     return _memory[uri] = bytes;
   }
 

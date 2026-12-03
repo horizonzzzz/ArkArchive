@@ -167,7 +167,9 @@ class StoryRepository {
   final Set<String> _activeDownloads = {};
 
   Future<MediaCatalog> _loadCacheCatalog() async =>
-      _cacheCatalog ??= await MediaCatalog.load(store);
+      _cacheCatalog ??
+      await MediaCatalog.load(store)
+          .then((catalog) => _cacheCatalog ??= catalog);
 
   Future<void> _changeCachedStories(
     void Function(Map<String, CachedStory>) change,
@@ -276,9 +278,11 @@ class StoryRepository {
         )) {
           throw const FormatException('脚本中没有可播放内容');
         }
-        final catalog = await _loadCacheCatalog();
-        final warnings = <String>[];
-        final assets = catalog.dependencies(document.script, warnings);
+        final (_, assets, warnings) = await _scanDependencies(
+          document.script,
+          await _loadCacheCatalog(),
+          refreshOnMissing: true,
+        );
         // 目录索引与解析表格是全局资源，只保存在共享层；
         // 剧情脚本与媒体素材进入该剧情的独立目录。
         final shared = {indexUri, ...MediaCatalog.tableUris};
@@ -626,13 +630,46 @@ class StoryRepository {
     return result;
   }
 
+  Future<(MediaCatalog, Set<Uri>, List<String>)> _scanDependencies(
+    StoryScript script,
+    MediaCatalog catalog, {
+    required bool refreshOnMissing,
+  }) async {
+    final warnings = <String>[];
+    var missingMapping = false;
+    final assets = catalog.dependencies(
+      script,
+      warnings,
+      onMissingMapping: () => missingMapping = true,
+    );
+    if (!refreshOnMissing || !missingMapping) {
+      return (catalog, assets, warnings);
+    }
+
+    final MediaCatalog refreshed;
+    try {
+      refreshed = _cacheCatalog = await MediaCatalog.refresh(store);
+    } on CacheCancelled {
+      rethrow;
+    } on http.RequestAbortedException {
+      rethrow;
+    } on Exception {
+      return (catalog, assets, warnings);
+    }
+    final refreshedWarnings = <String>[];
+    final refreshedAssets = refreshed.dependencies(script, refreshedWarnings);
+    return (refreshed, refreshedAssets, refreshedWarnings);
+  }
+
   Future<PreparedStory> prepare(
     StoryDocument document, {
     void Function(int, int)? onProgress,
   }) async {
-    final catalog = await MediaCatalog.load(store);
-    final warnings = <String>[];
-    final assets = catalog.dependencies(document.script, warnings);
+    final (catalog, assets, warnings) = await _scanDependencies(
+      document.script,
+      await MediaCatalog.load(store),
+      refreshOnMissing: store.playbackScope == null,
+    );
     warnings.addAll(await store.preload(assets, onProgress: onProgress));
     return PreparedStory(document, catalog, store, warnings);
   }

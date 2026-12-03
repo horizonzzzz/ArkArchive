@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/cache_control.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/story_repository.dart';
 
 import '../../helpers/memory_cache.dart';
@@ -14,6 +15,80 @@ import '../../helpers/memory_cache.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final download in [false, true]) {
+    test('旧映射缺少立绘时自动刷新（离线下载：$download）', () async {
+      const entry = StoryEntry('新剧情', 'test/new-story');
+      final tables = MediaCatalog.tableUris;
+      final portrait = Uri.parse(
+        'https://torappu.prts.wiki/assets/avg/characters/new.png',
+      );
+      final cache = MemoryCache();
+      final requests = <Uri>[];
+      var failRefresh = !download;
+      final store = AssetStore(
+        cache: cache,
+        client: MockClient((request) async {
+          final uri = request.url;
+          requests.add(uri);
+          if (uri.path.endsWith('new-story.txt')) {
+            return http.Response(
+              '[Character(name="new_char")]\n[name="A"]Hello',
+              200,
+            );
+          }
+          if (uri == tables[1]) {
+            return http.Response(
+              jsonEncode({
+                'new_char': {
+                  'array': [
+                    {'image': 'new'},
+                  ],
+                  'size': {'x': 1, 'y': 1},
+                  'pos': {'x': 0, 'y': 0},
+                },
+              }),
+              200,
+            );
+          }
+          if (uri == tables[2] && failRefresh) return http.Response('[]', 200);
+          return http.Response('{}', 200);
+        }),
+      );
+      addTearDown(store.close);
+      for (final uri in tables) {
+        await store.writeCache(uri, utf8.encode('{}'));
+        await store.loadShared(uri);
+      }
+      await store.writeCache(StoryRepository.indexUri, utf8.encode('{}'));
+      final repository = StoryRepository(store);
+      if (download) {
+        expect(await repository.cacheEntry(entry), isEmpty);
+        expect(await repository.cachedStories(), contains(entry.path));
+        expect(cache.storyData(entry.path), contains(portrait));
+      } else {
+        final document = await repository.loadEntry(entry);
+        store.playbackScope = entry.path;
+        expect((await repository.prepare(document)).warnings, hasLength(1));
+        expect(requests, isNot(contains(tables[1])));
+        store.playbackScope = null;
+
+        expect((await repository.prepare(document)).warnings, hasLength(1));
+        expect(utf8.decode((await store.readCache(tables[1]))!), '{}');
+        expect(utf8.decode((await store.loadShared(tables[1]))), '{}');
+        failRefresh = false;
+        requests.clear();
+        expect((await repository.prepare(document)).warnings, isEmpty);
+        expect(requests, contains(portrait));
+        requests.clear();
+        expect((await repository.prepare(document)).warnings, isEmpty);
+        expect(requests, isEmpty);
+      }
+      expect(
+        utf8.decode((await store.readCache(tables[1]))!),
+        contains('new_char'),
+      );
+    });
+  }
   test('完整剧情缓存可在新实例断网后读取，失败不登记', () async {
     final cache = MemoryCache();
     final entry = StoryEntry('测试', 'test/story');

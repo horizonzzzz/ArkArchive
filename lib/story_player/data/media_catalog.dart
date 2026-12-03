@@ -114,6 +114,29 @@ class MediaCatalog {
         ) as Map<String, dynamic>,
       );
     }
+    return _fromTables(tables);
+  }
+
+  static Future<MediaCatalog> refresh(AssetStore store) async {
+    final bytes = {
+      for (final uri in tableUris) uri: await store.fetchRemote(uri),
+    };
+    final tables = <Map<String, dynamic>>[];
+    for (final entry in bytes.entries) {
+      final table = jsonDecode(utf8.decode(entry.value));
+      if (table is! Map<String, dynamic>) {
+        throw FormatException('资源映射表不是 JSON 对象：${entry.key}');
+      }
+      tables.add(table);
+    }
+    final catalog = _fromTables(tables);
+    for (final entry in bytes.entries) {
+      await store.writeSharedCache(entry.key, entry.value);
+    }
+    return catalog;
+  }
+
+  static MediaCatalog _fromTables(List<Map<String, dynamic>> tables) {
     return MediaCatalog(
       variables: {
         ...tables[0],
@@ -333,11 +356,15 @@ class MediaCatalog {
     int line,
     List<String> warnings, {
     bool warnOnMissing = true,
+    void Function()? onMissingMapping,
   }) {
     final base = characterBase(name);
     final art = character(name);
     if (art == null || base == null) {
-      if (warnOnMissing) warnings.add('第 $line 行：未找到立绘 $name');
+      if (warnOnMissing) {
+        warnings.add('第 $line 行：未找到立绘 $name');
+        if (base != null) onMissingMapping?.call();
+      }
       return null;
     }
     return AssetRef(AssetKind.character, base, [
@@ -355,6 +382,7 @@ class MediaCatalog {
     StoryScript script,
     List<String> warnings, {
     void Function(int line, AssetRef ref)? onReference,
+    void Function()? onMissingMapping,
   }) {
     final refs = <AssetRef>[];
     var line = 0;
@@ -416,7 +444,12 @@ class MediaCatalog {
           final name = c.value(key);
           if (name.isEmpty || name == 'char_empty') continue;
           if (c.tag != 'interlude') {
-            final ref = _characterRef(name, c.line, warnings);
+            final ref = _characterRef(
+              name,
+              c.line,
+              warnings,
+              onMissingMapping: onMissingMapping,
+            );
             if (ref != null) emit(ref);
           }
         }
@@ -470,6 +503,9 @@ class MediaCatalog {
             first ??= uri;
           } else {
             warnings.add('未解析音频：${c.value(key)}');
+            if (c.value(key).trimLeft().startsWith(r'$')) {
+              onMissingMapping?.call();
+            }
           }
         }
         if (files.isNotEmpty) {
@@ -505,9 +541,15 @@ class MediaCatalog {
 
   /// 完整缓存的静态依赖集合；与 [collect] 的投影保持一致，避免
   /// “能播放、能缓存，导出却缺素材”。
-  Set<Uri> dependencies(StoryScript script, List<String> warnings) => {
-    for (final ref in collect(script, warnings)) ...[
-      for (final file in ref.files) file.uri,
-    ],
+  Set<Uri> dependencies(
+    StoryScript script,
+    List<String> warnings, {
+    void Function()? onMissingMapping,
+  }) => {
+    for (final ref in collect(
+      script,
+      warnings,
+      onMissingMapping: onMissingMapping,
+    )) ...[for (final file in ref.files) file.uri],
   };
 }
