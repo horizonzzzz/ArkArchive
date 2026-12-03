@@ -1574,7 +1574,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             timeline.freeze(playhead),
           ),
         );
-        centerContent = compact || size.maxHeight < 350
+        centerContent = compact
+            ? board
+            : size.maxHeight < 350
             ? Column(
                 children: [
                   Align(

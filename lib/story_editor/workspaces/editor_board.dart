@@ -517,7 +517,7 @@ class _EditorBoardViewState extends State<EditorBoardView> {
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
-            '轻分镜切换：点击卡片直接回演出台；多选批量与剧本表格请用桌面端。',
+            '轻分镜列表：点击条目回到演出台；多选批量与剧本表格请用桌面端。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
@@ -539,40 +539,36 @@ class _EditorBoardViewState extends State<EditorBoardView> {
             ],
           ),
           const SizedBox(height: 6),
-          SizedBox(
-            height: 168,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: widget.project.scenes[si].beats.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 10),
-              itemBuilder: (context, bi) => SizedBox(
-                width: 200,
-                child: _BeatCard(
-                  project: widget.project,
-                  resources: widget.resources,
-                  visual: _visuals[si][bi],
-                  sceneIndex: si,
-                  beatIndex: bi,
-                  warnings: _warningsFor(si, bi),
-                  active: si == widget.activeScene && bi == widget.activeBeat,
-                  affected: widget.affectedBeats.contains((
-                    scene: si,
-                    beat: bi,
-                  )),
-                  selected: false,
-                  compact: true,
-                  onTap: () =>
-                      (widget.onPreviewBeat ?? widget.onOpenBeat)(si, bi),
-                  onDoubleTap: null,
-                  onToggleSelect: null,
-                  onMenuAction: null,
-                ),
+          for (var bi = 0; bi < widget.project.scenes[si].beats.length; bi++)
+            ListTile(
+              key: ValueKey(('mobile-beat', si, bi)),
+              selected: si == widget.activeScene && bi == widget.activeBeat,
+              leading: CircleAvatar(
+                radius: 16,
+                child: Text('${bi + 1}', style: const TextStyle(fontSize: 12)),
               ),
+              title: Text(
+                widget.project.scenes[si].beats[bi].title.trim().isEmpty
+                    ? '未命名分镜'
+                    : widget.project.scenes[si].beats[bi].title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                widget.project.scenes[si].beats[bi].leadLine.isEmpty
+                    ? '${widget.project.scenes[si].beats[bi].commands.length} 条指令'
+                    : widget.project.scenes[si].beats[bi].leadLine,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: si == widget.activeScene && bi == widget.activeBeat
+                  ? const Icon(Icons.play_arrow, size: 20)
+                  : null,
+              onTap: () => widget.onOpenBeat(si, bi),
             ),
-          ),
           const SizedBox(height: 14),
+          ],
         ],
-      ],
     );
   }
 

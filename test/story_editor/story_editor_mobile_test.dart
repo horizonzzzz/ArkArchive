@@ -20,7 +20,8 @@ void main() {
       // 切到移动端分镜切换页，点击卡片直接回到演出台
       await tester.tap(find.text('分镜'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('轻分镜切换'), findsOneWidget);
+      expect(find.textContaining('轻分镜列表'), findsOneWidget);
+      expect(find.text('可视化轨道'), findsNothing);
       await tester.tap(find.text('分镜三：黎明港口'));
       await tester.pumpAndSettle();
       expect(find.text('对白：终于到了。'), findsOneWidget);

@@ -431,14 +431,12 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             onPressed: _retrySave,
             icon: const Icon(Icons.error_outline, color: Colors.red),
           ),
-        IconButton(
-          tooltip: '本地作品',
-          visualDensity: compact
-              ? VisualDensity.compact
-              : VisualDensity.standard,
-          onPressed: _busy ? null : _returnToWorks,
-          icon: const Icon(Icons.folder_open),
-        ),
+        if (!compact)
+          IconButton(
+            tooltip: '本地作品',
+            onPressed: _busy ? null : _returnToWorks,
+            icon: const Icon(Icons.folder_open),
+          ),
         Expanded(
           child: Align(
             alignment: Alignment.centerLeft,
@@ -455,18 +453,24 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                         _change(project.copyWith(title: title));
                       }
                     },
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    project.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(_status, style: Theme.of(context).textTheme.labelSmall),
-                ],
-              ),
+              child: compact
+                  ? Text(
+                      project.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          project.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(_status, style: Theme.of(context).textTheme.labelSmall),
+                      ],
+                    ),
             ),
           ),
         ),
@@ -514,7 +518,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               Icons.table_rows_outlined,
             ),
           ],
-          IconButton(
+          if (!compact)
+            IconButton(
             tooltip: '全局搜索',
             visualDensity: VisualDensity.compact,
             padding: compact ? EdgeInsets.zero : null,
@@ -532,7 +537,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               : VisualDensity.standard,
           padding: compact ? EdgeInsets.zero : null,
           constraints: compact
-              ? const BoxConstraints(minWidth: 32, minHeight: 32)
+              ? const BoxConstraints(minWidth: 44, minHeight: 44)
               : null,
           onPressed: _busy || _undo.isEmpty
               ? null
@@ -546,7 +551,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               : VisualDensity.standard,
           padding: compact ? EdgeInsets.zero : null,
           constraints: compact
-              ? const BoxConstraints(minWidth: 32, minHeight: 32)
+              ? const BoxConstraints(minWidth: 44, minHeight: 44)
               : null,
           onPressed: _busy || _redo.isEmpty ? null : () => _history(redo: true),
           icon: const Icon(Icons.redo),
@@ -592,6 +597,10 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           enabled: !_busy,
           onSelected: (action) async {
             switch (action) {
+              case 'works':
+                _returnToWorks();
+              case 'search':
+                _openGlobalSearch();
               case 'play':
                 if (widget.onPlayProject != null) {
                   await widget.onPlayProject!(project);
@@ -629,6 +638,10 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             }
           },
           itemBuilder: (_) => [
+            if (compact) ...[
+              const ArchivePopupMenuItem(value: 'works', child: Text('返回本地作品')),
+              const ArchivePopupMenuItem(value: 'search', child: Text('全局搜索')),
+            ],
             ArchivePopupMenuItem(
               value: 'play',
               enabled: widget.onPlayProject != null,
@@ -731,48 +744,61 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
   ];
 
   Widget _outline({required bool vertical, bool showScene = true}) {
-    final list = ListView.builder(
-      key: PageStorageKey(('beats', project.id, _scene, vertical)),
-      scrollDirection: vertical ? Axis.vertical : Axis.horizontal,
-      itemCount: scene.beats.length,
-      itemBuilder: (_, i) {
-        final label = scene.beats[i].title;
-        return vertical
-            ? ListTile(
-                dense: true,
-                selected: i == _beat,
-                leading: Text('${i + 1}'),
-                title: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onTap: () => _selectBeat(i),
-              )
-            : Padding(
-                padding: const EdgeInsets.only(left: 8),
-                child: Center(
-                  child: ChoiceChip(
-                    label: Text(
-                      label.length > 22
-                          ? '${label.characters.take(20)}…'
-                          : label,
-                    ),
-                    selected: i == _beat,
-                    onSelected: (_) => _selectBeat(i),
+    if (!vertical) {
+      String beatLabel(int index) {
+        final title = scene.beats[index].title.trim();
+        return '${index + 1}. ${title.isEmpty ? '未命名分镜' : title}';
+      }
+
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<int>(
+            isExpanded: true,
+            value: _beat,
+            onChanged: (index) {
+              if (index != null) _selectBeat(index);
+            },
+            items: [
+              for (final (index, _) in scene.beats.indexed)
+                DropdownMenuItem(
+                  value: index,
+                  child: Text(
+                    beatLabel(index),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-              );
+            ],
+          ),
+        ),
+      );
+    }
+
+    final list = ListView.builder(
+      key: PageStorageKey(('beats', project.id, _scene, vertical)),
+      itemCount: scene.beats.length,
+      itemBuilder: (_, i) {
+        final label = scene.beats[i].title.trim();
+        return ListTile(
+          dense: true,
+          selected: i == _beat,
+          leading: Text('${i + 1}'),
+          title: Text(
+            label.isEmpty ? '未命名分镜' : label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          onTap: () => _selectBeat(i),
+        );
       },
     );
-    return vertical
-        ? Column(
-            children: [
-              if (showScene) _sceneBar(),
-              Expanded(child: list),
-            ],
-          )
-        : SizedBox(height: 52, child: list);
+    return Column(
+      children: [
+        if (showScene) _sceneBar(),
+        Expanded(child: list),
+      ],
+    );
   }
 
   Widget _commandHeader() {
