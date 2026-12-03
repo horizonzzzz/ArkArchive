@@ -337,12 +337,7 @@ void main() {
     final repo = StoryRepository(store);
     const first = StoryEntry('第一幕', 'test/first');
     const second = StoryEntry('第二幕', 'test/second');
-    for (final errors in await Future.wait([
-      repo.cacheEntry(first),
-      repo.cacheEntry(second),
-    ])) {
-      expect(errors, isEmpty);
-    }
+    const onlineEntry = StoryEntry('在线观看', 'test/online');
     final shared = Uri.parse(
       'https://torappu.prts.wiki/assets/avg/background/shared.png',
     );
@@ -352,6 +347,19 @@ void main() {
     final secondOnly = Uri.parse(
       'https://torappu.prts.wiki/assets/avg/background/second.png',
     );
+    final online = await repo.prepare(await repo.loadEntry(onlineEntry));
+    expect(online.warnings, isEmpty);
+    expect(cache.data.keys, contains(shared));
+    expect(cache.storyData(onlineEntry.path), isEmpty);
+    expect(await repo.cachedStories(), isEmpty);
+
+    for (final errors in await Future.wait([
+      repo.cacheEntry(first),
+      repo.cacheEntry(second),
+    ])) {
+      expect(errors, isEmpty);
+    }
+
     // 共用素材不再共用：两个剧情目录各自保存一份。
     expect(cache.storyData(first.path).keys, containsAll([shared, firstOnly]));
     expect(

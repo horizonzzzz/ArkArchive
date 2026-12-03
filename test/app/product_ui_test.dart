@@ -935,6 +935,31 @@ void main() {
     expect(find.text('没有匹配的剧情'), findsOneWidget);
   });
 
+  testWidgets('派生到创作后立即在离线列表按章节显示原剧情', (tester) async {
+    final repo = await _mount(tester, editorStorage: EditorStorageFake());
+    await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('${_main.title}的更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('派生到创作'));
+    await tester.pump();
+    repo.pending!.complete(
+      StoryDocument(title: _main.title, script: StoryScript.parse('正文')),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('剧情馆').last);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('已缓存'), findsOneWidget);
+    await tester.tap(find.byTooltip('离线与缓存'));
+    await tester.pumpAndSettle();
+    final chapter = find.byKey(const ValueKey('offline-慈悲灯塔'));
+    expect(chapter, findsOneWidget);
+    await tester.tap(chapter);
+    await tester.pumpAndSettle();
+    expect(find.text(_main.title), findsOneWidget);
+  });
+
   testWidgets('剧情菜单只缓存对应剧情，失败后可重试', (tester) async {
     final repo = await _mount(
       tester,

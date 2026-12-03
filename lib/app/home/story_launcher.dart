@@ -587,13 +587,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
       await job.control.checkpoint();
       if (errors.isEmpty) {
         job.status = CacheJobStatus.completed;
-        _cached.add(job.entry.path);
-        _cachedDetails[job.entry.path] = CachedStory(
-          job.entry,
-          groupName: group?.name ?? '',
-          groupId: group?.id ?? '',
-          entryType: group?.entryType ?? 'NONE',
-        );
+        _recordCachedStory(job.entry, group);
       } else {
         job.status = CacheJobStatus.failed;
         job.error = errors.join('；');
@@ -616,6 +610,16 @@ class _StoryLauncherState extends State<StoryLauncher> {
       if (mounted) setState(() {});
       _checkCacheSettled();
     }
+  }
+
+  void _recordCachedStory(StoryEntry entry, StoryGroup? group) {
+    _cached.add(entry.path);
+    _cachedDetails[entry.path] = CachedStory(
+      entry,
+      groupName: group?.name ?? '',
+      groupId: group?.id ?? '',
+      entryType: group?.entryType ?? 'NONE',
+    );
   }
 
   /// 队列里不再有进行中的任务时统一收尾：断开网络监听并汇总提示。
@@ -1000,7 +1004,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
             .firstOrNull;
         final errors = await _repository.cacheEntry(entry, group: group);
         if (errors.isNotEmpty) throw StateError(errors.join('；'));
-        _cached.add(entry.path);
+        _recordCachedStory(entry, group);
       }
       final document = await _repository.loadEntry(entry);
       final derived = EditorProject.fromScript(
