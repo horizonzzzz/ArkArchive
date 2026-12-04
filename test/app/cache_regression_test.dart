@@ -124,6 +124,36 @@ class SlowCatalogRepository extends PlayQueueRepository {
   Future<List<StoryGroup>> refreshIndex() => pendingIndex.future;
 }
 
+class OfflineOrderRepository extends StoryRepository {
+  OfflineOrderRepository(super.store);
+
+  static const first = StoryEntry('第一幕', 'a/1');
+  static const second = StoryEntry('第二幕', 'a/2');
+  static const removed = StoryEntry('旧幕次', 'a/old');
+  static const other = StoryEntry('乙章节剧情', 'b/1');
+  static const oldGroup = StoryEntry('旧章节剧情', 'old/1');
+  static const ungrouped = StoryEntry('未归组剧情', 'unknown');
+
+  final localIndex = Completer<List<StoryGroup>>();
+  final refreshedIndex = Completer<List<StoryGroup>>();
+
+  @override
+  Future<List<StoryGroup>> loadLocalIndex() => localIndex.future;
+
+  @override
+  Future<List<StoryGroup>> refreshIndex() => refreshedIndex.future;
+
+  @override
+  Future<List<CachedStory>> cachedStoryDetails() async => const [
+    CachedStory(other, groupName: '章节乙', groupId: 'b', entryType: 'ACTIVITY'),
+    CachedStory(removed, groupName: '章节甲', groupId: 'a', entryType: 'ACTIVITY'),
+    CachedStory(second, groupName: '章节甲', groupId: 'a', entryType: 'ACTIVITY'),
+    CachedStory(oldGroup, groupName: '旧章节'),
+    CachedStory(first),
+    CachedStory(ungrouped),
+  ];
+}
+
 CachePage page({
   List<StoryEntry> cached = const [],
   Map<String, CacheJob> jobs = const {},
@@ -210,6 +240,105 @@ void main() {
     repository.pendingIndex.complete([]);
     await tester.pump();
   });
+
+  testWidgets('离线剧情跟随本地目录及刷新后的章节和幕次顺序', (tester) async {
+    final store = DesktopStore();
+    addTearDown(store.close);
+    final repository = OfflineOrderRepository(store);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: StoryLauncher(repository: repository),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+
+    CachePage cachePage() =>
+        tester.widget<CachePage>(find.byType(CachePage, skipOffstage: false));
+
+    // 目录尚未就绪时，已有缓存仍可按原记录显示。
+    expect(cachePage().groups.map((group) => group.name), [
+      '章节乙',
+      '章节甲',
+      '旧章节',
+    ]);
+    await tester.tap(find.byTooltip('离线与缓存'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byKey(const ValueKey('offline-其他离线剧情')), findsOneWidget);
+
+    repository.localIndex.complete(const [
+      StoryGroup(
+        '章节甲',
+        [
+          OfflineOrderRepository.first,
+          StoryEntry('未缓存剧情', 'a/uncached'),
+          OfflineOrderRepository.second,
+        ],
+        id: 'a',
+        entryType: 'ACTIVITY',
+      ),
+      StoryGroup(
+        '章节乙',
+        [OfflineOrderRepository.other],
+        id: 'b',
+        entryType: 'ACTIVITY',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(repository.refreshedIndex.isCompleted, isFalse);
+    expect(cachePage().groups.map((group) => group.name), [
+      '章节甲',
+      '章节乙',
+      '旧章节',
+    ]);
+    expect(cachePage().cached, hasLength(6));
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('offline-章节甲'))).dy,
+      lessThan(tester.getTopLeft(find.byKey(const ValueKey('offline-章节乙'))).dy),
+    );
+    await tester.tap(find.byKey(const ValueKey('offline-章节甲')));
+    await tester.pumpAndSettle();
+    expect(find.text('未缓存剧情'), findsNothing);
+    expect(
+      tester.getTopLeft(find.text('第一幕')).dy,
+      lessThan(tester.getTopLeft(find.text('第二幕')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('第二幕')).dy,
+      lessThan(tester.getTopLeft(find.text('旧幕次')).dy),
+    );
+
+    repository.refreshedIndex.complete(const [
+      StoryGroup(
+        '章节乙',
+        [OfflineOrderRepository.other],
+        id: 'b',
+        entryType: 'ACTIVITY',
+      ),
+      StoryGroup(
+        '章节甲',
+        [OfflineOrderRepository.second, OfflineOrderRepository.first],
+        id: 'a',
+        entryType: 'ACTIVITY',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(cachePage().groups.map((group) => group.name), [
+      '章节乙',
+      '章节甲',
+      '旧章节',
+    ]);
+    expect(
+      tester.getTopLeft(find.text('第二幕')).dy,
+      lessThan(tester.getTopLeft(find.text('第一幕')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('第一幕')).dy,
+      lessThan(tester.getTopLeft(find.text('旧幕次')).dy),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('缓存任务进度与总进度随资源更新，不显示分类与底部缓存按钮', (tester) async {
     const entry = StoryEntry('进度测试', 'progress');
     final job = CacheJob(entry)

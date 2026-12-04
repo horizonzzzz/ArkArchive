@@ -237,11 +237,19 @@ class _StoryLauncherState extends State<StoryLauncher> {
   }
 
   List<StoryGroup> get _offlineGroups {
+    if (_cached.isEmpty) return [];
+    final paths = <String>{
+      for (final group in _groups ?? const <StoryGroup>[])
+        for (final entry in group.entries)
+          if (_cached.contains(entry.path)) entry.path,
+      ..._cachedDetails.keys,
+    };
     final groups = <String, List<CachedStory>>{};
-    for (final item in _cachedDetails.values.where(
-      (item) => _cached.contains(item.entry.path),
-    )) {
-      if (item.groupName.isEmpty) continue;
+    for (final path in paths) {
+      final item = _cachedDetails[path];
+      if (item == null || !_cached.contains(path) || item.groupName.isEmpty) {
+        continue;
+      }
       groups
           .putIfAbsent(
             '${item.entryType}\u0000${item.groupId}\u0000${item.groupName}',
