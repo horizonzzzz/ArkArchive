@@ -1808,7 +1808,9 @@ class _EditorStageState extends State<EditorStage> {
                   if (_loading)
                     const Align(
                       alignment: Alignment.topCenter,
-                      child: AkProgress(value: null, height: 2),
+                      child: AkHudScope(
+                        child: AkProgress(value: null, height: 2),
+                      ),
                     ),
                   if (!_loading && warnings.isNotEmpty)
                     Positioned(

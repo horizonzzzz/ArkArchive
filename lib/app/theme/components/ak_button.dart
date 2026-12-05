@@ -234,12 +234,25 @@ class _AkButtonState extends State<AkButton> {
     );
 
     if (_focused && _enabled) {
-      box = Container(
-        decoration: BoxDecoration(
-          border: Border.all(color: colors.borderFocus, width: 2),
-        ),
-        padding: const EdgeInsets.all(1),
-        child: box,
+      box = Stack(
+        clipBehavior: Clip.none,
+        children: [
+          box,
+          Positioned(
+            left: -4,
+            top: -4,
+            right: -4,
+            bottom: -4,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  border: Border.all(color: colors.borderFocus, width: 2),
+                ),
+              ),
+            ),
+          ),
+        ],
       );
     }
 

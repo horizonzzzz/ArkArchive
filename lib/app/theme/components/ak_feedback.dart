@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../ak_control_theme.dart';
@@ -169,6 +171,7 @@ class AkSlider extends StatefulWidget {
 
 class _AkSliderState extends State<AkSlider> {
   bool _dragging = false;
+  bool _focused = false;
 
   bool get _enabled => widget.onChanged != null;
 
@@ -182,6 +185,19 @@ class _AkSliderState extends State<AkSlider> {
       v = widget.min + ((v - widget.min) / step).round() * step;
     }
     return v.clamp(widget.min, widget.max);
+  }
+
+  void _adjust(double delta) {
+    if (!_enabled || widget.max <= widget.min) return;
+    final range = widget.max - widget.min;
+    final step = widget.divisions != null && widget.divisions! > 0
+        ? range / widget.divisions!
+        : range / 100;
+    final raw = (widget.value + delta).clamp(widget.min, widget.max);
+    final value = (widget.min + ((raw - widget.min) / step).round() * step)
+        .clamp(widget.min, widget.max);
+    widget.onChanged?.call(value);
+    widget.onChangeEnd?.call(value);
   }
 
   @override
@@ -272,10 +288,71 @@ class _AkSliderState extends State<AkSlider> {
     );
 
     if (!_enabled) track = Opacity(opacity: 0.45, child: track);
-    if (widget.readout == null) return track;
+    final valueText = widget.readout ?? widget.value.toStringAsFixed(2);
+    final range = widget.max - widget.min;
+    final step = widget.divisions != null && widget.divisions! > 0
+        ? range / widget.divisions!
+        : range / 100;
+    String formatted(double value) => value.toStringAsFixed(2);
+    final interactiveTrack = Focus(
+      canRequestFocus: _enabled,
+      onFocusChange: (focused) {
+        if (_focused != focused) setState(() => _focused = focused);
+      },
+      onKeyEvent: (_, event) {
+        if (!_enabled || (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+          return KeyEventResult.ignored;
+        }
+        switch (event.logicalKey) {
+          case LogicalKeyboardKey.arrowRight:
+          case LogicalKeyboardKey.arrowUp:
+            _adjust(step);
+            return KeyEventResult.handled;
+          case LogicalKeyboardKey.arrowLeft:
+          case LogicalKeyboardKey.arrowDown:
+            _adjust(-step);
+            return KeyEventResult.handled;
+          case LogicalKeyboardKey.home:
+            widget.onChanged?.call(widget.min);
+            widget.onChangeEnd?.call(widget.min);
+            return KeyEventResult.handled;
+          case LogicalKeyboardKey.end:
+            widget.onChanged?.call(widget.max);
+            widget.onChangeEnd?.call(widget.max);
+            return KeyEventResult.handled;
+          default:
+            return KeyEventResult.ignored;
+        }
+      },
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          border: _focused && _enabled
+              ? Border.all(color: c.borderFocus, width: 2)
+              : null,
+        ),
+        child: track,
+      ),
+    );
+
+    final slider = Semantics(
+      slider: true,
+      enabled: _enabled,
+      value: valueText,
+      increasedValue: formatted(
+        (widget.value + step).clamp(widget.min, widget.max),
+      ),
+      decreasedValue: formatted(
+        (widget.value - step).clamp(widget.min, widget.max),
+      ),
+      onIncrease: _enabled ? () => _adjust(step) : null,
+      onDecrease: _enabled ? () => _adjust(-step) : null,
+      child: interactiveTrack,
+    );
+    if (widget.readout == null) return slider;
     return Row(
       children: [
-        Expanded(child: track),
+        Expanded(child: slider),
         const SizedBox(width: 8),
         Text(
           widget.readout!,
@@ -462,11 +539,7 @@ class _DiamondSpinnerPainter extends CustomPainter {
 
 /// 直角骨架屏占位块。
 class AkSkeleton extends StatelessWidget {
-  const AkSkeleton({
-    super.key,
-    this.width = double.infinity,
-    this.height = 14,
-  });
+  const AkSkeleton({super.key, this.width = double.infinity, this.height = 14});
 
   final double width;
   final double height;
@@ -474,10 +547,6 @@ class AkSkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
-    return Container(
-      width: width,
-      height: height,
-      color: c.bgSurface2,
-    );
+    return Container(width: width, height: height, color: c.bgSurface2);
   }
 }

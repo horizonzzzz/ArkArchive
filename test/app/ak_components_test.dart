@@ -327,4 +327,90 @@ void main() {
     final decoration = focusDecor.decoration as BoxDecoration;
     expect(decoration.border, Border.all(color: AkSemantic.dark.borderFocus));
   });
+  testWidgets('AkButton 聚焦环不改变布局尺寸', (tester) async {
+    final focusNode = FocusNode();
+    addTearDown(focusNode.dispose);
+    await tester.pumpWidget(
+      _wrap(
+        AkButton(
+          label: '聚焦',
+          size: AkControlSize.md,
+          focusNode: focusNode,
+          onPressed: () {},
+        ),
+      ),
+    );
+    final button = find.byType(AkButton);
+    final size = tester.getSize(button);
+    focusNode.requestFocus();
+    await tester.pump();
+    expect(tester.getSize(button), size);
+  });
+
+  testWidgets('AkSlider 支持键盘操作和 slider 语义', (tester) async {
+    var value = 0.5;
+    await tester.pumpWidget(
+      _wrap(
+        StatefulBuilder(
+          builder: (context, setState) => AkSlider(
+            value: value,
+            divisions: 10,
+            onChanged: (next) => setState(() => value = next),
+          ),
+        ),
+      ),
+    );
+    final semantics = tester.ensureSemantics();
+    expect(
+      tester.getSemantics(find.byType(AkSlider)).flagsCollection.isSlider,
+      isTrue,
+    );
+    semantics.dispose();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(value, closeTo(0.6, 1e-10));
+  });
+
+  testWidgets('AkToast 排队显示且不丢弃前一条操作', (tester) async {
+    var actionCount = 0;
+    await tester.pumpWidget(_wrap(const SizedBox()));
+    final context = tester.element(find.byType(Scaffold));
+    AkToast.show(
+      context,
+      '可撤销操作',
+      actionLabel: '撤销',
+      onAction: () => actionCount++,
+      duration: const Duration(hours: 1),
+    );
+    AkToast.show(context, '后续提示', duration: const Duration(hours: 1));
+    await tester.pump();
+    expect(find.text('可撤销操作'), findsOneWidget);
+    expect(find.text('后续提示'), findsNothing);
+    await tester.tap(find.text('撤销'));
+    await tester.pump();
+    expect(actionCount, 1);
+    expect(find.text('可撤销操作'), findsNothing);
+    expect(find.text('后续提示'), findsOneWidget);
+    AkToast.hide();
+    await tester.pump();
+  });
+
+  testWidgets('亮色主题中的 AkHudScope 使用 HUD 色板', (tester) async {
+    AkSemantic? resolved;
+    await tester.pumpWidget(
+      _wrap(
+        AkHudScope(
+          child: Builder(
+            builder: (context) {
+              resolved = AkControlTheme.colorsOf(context);
+              return const SizedBox();
+            },
+          ),
+        ),
+        light: true,
+      ),
+    );
+    expect(resolved, AkSemantic.hudOverlay);
+  });
 }

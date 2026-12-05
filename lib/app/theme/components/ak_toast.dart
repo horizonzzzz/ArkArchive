@@ -1,4 +1,4 @@
-import 'dart:async';
+import 'dart:collection';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -11,16 +11,43 @@ enum AkToastTone { info, success, warning, danger }
 
 /// 方舟风格轻提示（替代 M3 `SnackBar`）：
 /// - 直角 + 左侧 4px 状态色条 + 底部进度条
-/// - 桌面端右下角堆叠（悬停暂停倒计时）；移动端顶部安全区下方居中横幅（避让 52px 底栏）
+/// - 桌面端右下角、移动端顶部安全区下方依次显示，悬停时暂停倒计时
 abstract final class AkToast {
   static OverlayEntry? _currentEntry;
-  static Timer? _dismissTimer;
+  static final Queue<_AkToastRequest> _pending = Queue<_AkToastRequest>();
 
   static void hide() {
-    _dismissTimer?.cancel();
-    _dismissTimer = null;
+    _pending.clear();
     _currentEntry?.remove();
     _currentEntry = null;
+  }
+
+  static void _advance() {
+    _currentEntry?.remove();
+    _currentEntry = null;
+    if (_pending.isNotEmpty) _present(_pending.removeFirst());
+  }
+
+  static void _present(_AkToastRequest request) {
+    late final OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (overlayContext) => _AkToastOverlay(
+        colors: request.colors,
+        message: request.message,
+        tone: request.tone,
+        actionLabel: request.actionLabel,
+        onAction: () {
+          _advance();
+          request.onAction?.call();
+        },
+        duration: request.duration,
+        onDismiss: () {
+          if (_currentEntry == entry) _advance();
+        },
+      ),
+    );
+    _currentEntry = entry;
+    request.overlay.insert(entry);
   }
 
   static void show(
@@ -31,31 +58,43 @@ abstract final class AkToast {
     VoidCallback? onAction,
     Duration duration = const Duration(seconds: 3),
   }) {
-    final overlay = Overlay.maybeOf(context);
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
     if (overlay == null) return;
-    hide();
-
-    final colors = AkControlTheme.colorsOf(context);
-    late final OverlayEntry entry;
-    entry = OverlayEntry(
-      builder: (overlayContext) => _AkToastOverlay(
-        colors: colors,
-        message: message,
-        tone: tone,
-        actionLabel: actionLabel,
-        onAction: () {
-          hide();
-          onAction?.call();
-        },
-        duration: duration,
-        onDismiss: () {
-          if (_currentEntry == entry) hide();
-        },
-      ),
+    final request = _AkToastRequest(
+      overlay: overlay,
+      colors: AkControlTheme.colorsOf(context),
+      message: message,
+      tone: tone,
+      actionLabel: actionLabel,
+      onAction: onAction,
+      duration: duration,
     );
-    _currentEntry = entry;
-    overlay.insert(entry);
+    if (_currentEntry == null) {
+      _present(request);
+    } else {
+      _pending.addLast(request);
+    }
   }
+}
+
+class _AkToastRequest {
+  const _AkToastRequest({
+    required this.overlay,
+    required this.colors,
+    required this.message,
+    required this.tone,
+    required this.actionLabel,
+    required this.onAction,
+    required this.duration,
+  });
+
+  final OverlayState overlay;
+  final AkSemantic colors;
+  final String message;
+  final AkToastTone tone;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final Duration duration;
 }
 
 class _AkToastOverlay extends StatefulWidget {
@@ -83,14 +122,13 @@ class _AkToastOverlay extends StatefulWidget {
 
 class _AkToastOverlayState extends State<_AkToastOverlay>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _progress = AnimationController(
-    vsync: this,
-    duration: widget.duration,
-  )..addStatusListener((status) {
-      if (status == AnimationStatus.completed) {
-        widget.onDismiss();
-      }
-    });
+  late final AnimationController _progress =
+      AnimationController(vsync: this, duration: widget.duration)
+        ..addStatusListener((status) {
+          if (status == AnimationStatus.completed) {
+            widget.onDismiss();
+          }
+        });
 
   @override
   void initState() {
@@ -201,11 +239,7 @@ class _AkToastOverlayState extends State<_AkToastOverlay>
     );
 
     if (desktop) {
-      return Positioned(
-        right: 20,
-        bottom: 20 + mq.padding.bottom,
-        child: card,
-      );
+      return Positioned(right: 20, bottom: 20 + mq.padding.bottom, child: card);
     }
     return Positioned(
       top: 10 + mq.padding.top,
