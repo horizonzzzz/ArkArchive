@@ -6,12 +6,14 @@ import 'package:arknights_story_player/app/theme/app_theme.dart';
 
 Widget _wrap(
   Widget child, {
+  Key? key,
   bool light = false,
   Size size = const Size(1280, 720),
 }) {
   return MediaQuery(
     data: MediaQueryData(size: size),
     child: MaterialApp(
+      key: key,
       theme: buildAppTheme(light: light),
       builder: (context, inner) => AkControlTheme(
         colors: light ? AkSemantic.light : AkSemantic.dark,
@@ -429,6 +431,82 @@ void main() {
     expect(actionCount, 1);
     expect(find.text('可撤销操作'), findsNothing);
     expect(find.text('后续提示'), findsOneWidget);
+    AkToast.hide();
+    await tester.pump();
+  });
+
+  testWidgets('AkToast 在旧宿主销毁或排队宿主卸载后仍可安全推进', (tester) async {
+    await tester.pumpWidget(_wrap(const SizedBox(), key: const Key('host-a')));
+    final contextA = tester.element(find.byType(Scaffold));
+    AkToast.show(contextA, '旧宿主当前提示', duration: const Duration(hours: 1));
+    AkToast.show(contextA, '旧宿主排队提示', duration: const Duration(hours: 1));
+    await tester.pump();
+    expect(find.text('旧宿主当前提示'), findsOneWidget);
+
+    // 卸载旧宿主 Overlay 后，不调用 hide() 直接在新宿主弹出提示，应丢弃失效状态并立即显示。
+    await tester.pumpWidget(_wrap(const SizedBox(), key: const Key('host-b')));
+    final contextB = tester.element(find.byType(Scaffold));
+    AkToast.show(contextB, '新宿主提示', duration: const Duration(hours: 1));
+    await tester.pump();
+    expect(find.text('新宿主提示'), findsOneWidget);
+    expect(find.text('旧宿主排队提示'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // 排队中若包含已卸载宿主 Overlay 的请求，关闭当前提示时应自动跳过。
+    Widget twoHosts({required bool showSecond}) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: Row(
+        children: [
+          Expanded(
+            child: MaterialApp(
+              key: const Key('primary-app'),
+              theme: buildAppTheme(),
+              home: AkControlTheme(
+                colors: AkSemantic.dark,
+                child: const Scaffold(body: SizedBox(key: Key('primary-box'))),
+              ),
+            ),
+          ),
+          if (showSecond)
+            Expanded(
+              child: MaterialApp(
+                key: const Key('secondary-app'),
+                theme: buildAppTheme(),
+                home: AkControlTheme(
+                  colors: AkSemantic.dark,
+                  child: const Scaffold(
+                    body: SizedBox(key: Key('secondary-box')),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    AkToast.hide();
+    await tester.pumpWidget(twoHosts(showSecond: true));
+    final primaryContext = tester.element(find.byKey(const Key('primary-box')));
+    final secondaryContext = tester.element(
+      find.byKey(const Key('secondary-box')),
+    );
+    AkToast.show(primaryContext, '当前提示', duration: const Duration(hours: 1));
+    AkToast.show(
+      secondaryContext,
+      '失效子队列',
+      duration: const Duration(hours: 1),
+    );
+    AkToast.show(primaryContext, '有效后续提示', duration: const Duration(hours: 1));
+    await tester.pump();
+
+    // 卸载第二个宿主 Overlay，仅保留主宿主。
+    await tester.pumpWidget(twoHosts(showSecond: false));
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pump();
+    expect(find.text('失效子队列'), findsNothing);
+    expect(find.text('有效后续提示'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
     AkToast.hide();
     await tester.pump();
   });

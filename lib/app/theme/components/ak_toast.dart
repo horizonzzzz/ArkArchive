@@ -14,21 +14,41 @@ enum AkToastTone { info, success, warning, danger }
 /// - 桌面端右下角、移动端顶部安全区下方依次显示，悬停时暂停倒计时
 abstract final class AkToast {
   static OverlayEntry? _currentEntry;
+  static OverlayState? _currentOverlay;
   static final Queue<_AkToastRequest> _pending = Queue<_AkToastRequest>();
+
+  static void _removeCurrentEntry() {
+    final entry = _currentEntry;
+    final overlay = _currentOverlay;
+    _currentEntry = null;
+    _currentOverlay = null;
+    // 宿主 Overlay 已卸载时跳过 remove()，避免释放态触发异常。
+    if (entry != null && overlay?.mounted == true) {
+      entry.remove();
+    }
+  }
 
   static void hide() {
     _pending.clear();
-    _currentEntry?.remove();
-    _currentEntry = null;
+    _removeCurrentEntry();
   }
 
   static void _advance() {
-    _currentEntry?.remove();
-    _currentEntry = null;
-    if (_pending.isNotEmpty) _present(_pending.removeFirst());
+    _removeCurrentEntry();
+    while (_pending.isNotEmpty) {
+      final next = _pending.removeFirst();
+      if (next.overlay.mounted) {
+        _present(next);
+        return;
+      }
+    }
   }
 
   static void _present(_AkToastRequest request) {
+    if (!request.overlay.mounted) {
+      _advance();
+      return;
+    }
     late final OverlayEntry entry;
     entry = OverlayEntry(
       builder: (overlayContext) => _AkToastOverlay(
@@ -37,7 +57,7 @@ abstract final class AkToast {
         tone: request.tone,
         actionLabel: request.actionLabel,
         onAction: () {
-          _advance();
+          if (_currentEntry == entry) _advance();
           request.onAction?.call();
         },
         duration: request.duration,
@@ -47,6 +67,7 @@ abstract final class AkToast {
       ),
     );
     _currentEntry = entry;
+    _currentOverlay = request.overlay;
     request.overlay.insert(entry);
   }
 
@@ -59,7 +80,10 @@ abstract final class AkToast {
     Duration duration = const Duration(seconds: 3),
   }) {
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
-    if (overlay == null) return;
+    if (overlay == null || !overlay.mounted) return;
+    if (_currentEntry != null && _currentOverlay?.mounted != true) {
+      _advance();
+    }
     final request = _AkToastRequest(
       overlay: overlay,
       colors: AkControlTheme.colorsOf(context),
