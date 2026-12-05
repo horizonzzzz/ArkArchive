@@ -1,0 +1,217 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../ak_control_theme.dart';
+import '../tokens/tokens.dart';
+import 'ak_button.dart';
+
+/// Toast 语义色阶。
+enum AkToastTone { info, success, warning, danger }
+
+/// 方舟风格轻提示（替代 M3 `SnackBar`）：
+/// - 直角 + 左侧 4px 状态色条 + 底部进度条
+/// - 桌面端右下角堆叠（悬停暂停倒计时）；移动端顶部安全区下方居中横幅（避让 52px 底栏）
+abstract final class AkToast {
+  static OverlayEntry? _currentEntry;
+  static Timer? _dismissTimer;
+
+  static void hide() {
+    _dismissTimer?.cancel();
+    _dismissTimer = null;
+    _currentEntry?.remove();
+    _currentEntry = null;
+  }
+
+  static void show(
+    BuildContext context,
+    String message, {
+    AkToastTone tone = AkToastTone.info,
+    String? actionLabel,
+    VoidCallback? onAction,
+    Duration duration = const Duration(seconds: 3),
+  }) {
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+    hide();
+
+    final colors = AkControlTheme.colorsOf(context);
+    late final OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (overlayContext) => _AkToastOverlay(
+        colors: colors,
+        message: message,
+        tone: tone,
+        actionLabel: actionLabel,
+        onAction: () {
+          hide();
+          onAction?.call();
+        },
+        duration: duration,
+        onDismiss: () {
+          if (_currentEntry == entry) hide();
+        },
+      ),
+    );
+    _currentEntry = entry;
+    overlay.insert(entry);
+  }
+}
+
+class _AkToastOverlay extends StatefulWidget {
+  const _AkToastOverlay({
+    required this.colors,
+    required this.message,
+    required this.tone,
+    required this.actionLabel,
+    required this.onAction,
+    required this.duration,
+    required this.onDismiss,
+  });
+
+  final AkSemantic colors;
+  final String message;
+  final AkToastTone tone;
+  final String? actionLabel;
+  final VoidCallback onAction;
+  final Duration duration;
+  final VoidCallback onDismiss;
+
+  @override
+  State<_AkToastOverlay> createState() => _AkToastOverlayState();
+}
+
+class _AkToastOverlayState extends State<_AkToastOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _progress = AnimationController(
+    vsync: this,
+    duration: widget.duration,
+  )..addStatusListener((status) {
+      if (status == AnimationStatus.completed) {
+        widget.onDismiss();
+      }
+    });
+
+  @override
+  void initState() {
+    super.initState();
+    _progress.forward();
+  }
+
+  @override
+  void dispose() {
+    _progress.dispose();
+    super.dispose();
+  }
+
+  Color _toneColor(AkSemantic c) => switch (widget.tone) {
+    AkToastTone.info => c.accent,
+    AkToastTone.success => c.success,
+    AkToastTone.warning => c.warning,
+    AkToastTone.danger => c.danger,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.colors;
+    final accent = _toneColor(c);
+    final mq = MediaQuery.of(context);
+    final desktop = mq.size.width >= AkSizing.compactBreakpoint;
+
+    final card = MouseRegion(
+      onEnter: (_) => _progress.stop(),
+      onExit: (_) {
+        if (mounted && _progress.status != AnimationStatus.completed) {
+          _progress.forward();
+        }
+      },
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: desktop ? 360 : mq.size.width - 24,
+            minWidth: desktop ? 240 : 0,
+          ),
+          decoration: BoxDecoration(
+            color: c.bgSurface,
+            border: Border.all(color: c.borderStrong),
+            borderRadius: AkRadius.none,
+            boxShadow: c.shadowLg,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                decoration: BoxDecoration(
+                  border: Border(
+                    left: BorderSide(color: accent, width: AkSpacing.barW),
+                  ),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AkSpacing.s3,
+                  vertical: 9,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.message,
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.md,
+                          color: c.fg,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                    if (widget.actionLabel != null) ...[
+                      const SizedBox(width: 8),
+                      AkButton(
+                        label: widget.actionLabel,
+                        variant: AkButtonVariant.outline,
+                        size: AkControlSize.xs,
+                        onPressed: widget.onAction,
+                      ),
+                    ],
+                    const SizedBox(width: 4),
+                    AkIconButton(
+                      icon: Icons.close,
+                      size: AkControlSize.xs,
+                      onPressed: widget.onDismiss,
+                    ),
+                  ],
+                ),
+              ),
+              AnimatedBuilder(
+                animation: _progress,
+                builder: (context, _) => Align(
+                  alignment: Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: (1 - _progress.value).clamp(0.0, 1.0),
+                    child: Container(height: 2, color: accent),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (desktop) {
+      return Positioned(
+        right: 20,
+        bottom: 20 + mq.padding.bottom,
+        child: card,
+      );
+    }
+    return Positioned(
+      top: 10 + mq.padding.top,
+      left: 12,
+      right: 12,
+      child: Center(child: card),
+    );
+  }
+}

@@ -3,7 +3,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'package:arknights_story_player/app/theme/archive_widgets.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
@@ -471,7 +471,7 @@ class _EditorBoardViewState extends State<EditorBoardView> {
     if (rect == null || box is! RenderBox || !box.attached || !box.hasSize) {
       return const SizedBox.shrink();
     }
-    final scheme = Theme.of(context).colorScheme;
+    final c = AkControlTheme.colorsOf(context);
     return Positioned.fromRect(
       rect: Rect.fromPoints(
         box.globalToLocal(rect.topLeft),
@@ -481,8 +481,8 @@ class _EditorBoardViewState extends State<EditorBoardView> {
         child: Container(
           key: const ValueKey('board-marquee'),
           decoration: BoxDecoration(
-            color: scheme.primary.withValues(alpha: 0.08),
-            border: Border.all(color: scheme.primary),
+            color: c.accentSubtle,
+            border: Border.all(color: c.accent),
           ),
         ),
       ),
@@ -506,20 +506,13 @@ class _EditorBoardViewState extends State<EditorBoardView> {
 
   /// 移动端轻量化分镜切换：不做多选批量，点击卡片直回演出台。
   Widget _buildMobileSwitcher(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final c = AkControlTheme.colorsOf(context);
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Text(
-            '轻分镜列表：点击条目回到演出台；多选批量与剧本表格请用桌面端。',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
+        const AkNotice(
+          text: '轻分镜列表：点击条目回到演出台；多选批量与剧本表格请用桌面端。',
+          tone: AkNoticeTone.info,
         ),
         const SizedBox(height: 12),
         for (var si = 0; si < widget.project.scenes.length; si++) ...[
@@ -528,24 +521,44 @@ class _EditorBoardViewState extends State<EditorBoardView> {
               Expanded(
                 child: Text(
                   '${widget.project.scenes[si].title} · ${widget.project.scenes[si].beats.length} 镜',
-                  style: Theme.of(context).textTheme.titleSmall,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.base,
+                    fontWeight: FontWeight.w700,
+                    color: c.fg,
+                  ),
                 ),
               ),
-              TextButton.icon(
+              AkButton(
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.sm,
                 onPressed: () => widget.onAddBeat(si),
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('新建分镜'),
+                icon: Icons.add,
+                label: '新建分镜',
               ),
             ],
           ),
           const SizedBox(height: 6),
           for (var bi = 0; bi < widget.project.scenes[si].beats.length; bi++)
-            ListTile(
+            AkListItem(
               key: ValueKey(('mobile-beat', si, bi)),
               selected: si == widget.activeScene && bi == widget.activeBeat,
-              leading: CircleAvatar(
-                radius: 16,
-                child: Text('${bi + 1}', style: const TextStyle(fontSize: 12)),
+              showBottomBorder: true,
+              leading: Container(
+                width: 26,
+                height: 26,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: c.bgSurface2,
+                  border: Border.all(color: c.border),
+                ),
+                child: Text(
+                  '${bi + 1}',
+                  style: AkTypography.tacticalCode.copyWith(
+                    fontSize: 11,
+                    color: c.fgSecondary,
+                  ),
+                ),
               ),
               title: Text(
                 widget.project.scenes[si].beats[bi].title.trim().isEmpty
@@ -562,18 +575,18 @@ class _EditorBoardViewState extends State<EditorBoardView> {
                 overflow: TextOverflow.ellipsis,
               ),
               trailing: si == widget.activeScene && bi == widget.activeBeat
-                  ? const Icon(Icons.play_arrow, size: 20)
+                  ? Icon(Icons.play_arrow, size: 20, color: c.accent)
                   : null,
               onTap: () => widget.onOpenBeat(si, bi),
             ),
           const SizedBox(height: 14),
-          ],
         ],
+      ],
     );
   }
 
   Widget _buildDesktopBoard(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final c = AkControlTheme.colorsOf(context);
     final totalBeats = widget.project.beatCount;
     final totalDuration = formatEstimatedDuration(
       widget.project.estimatedSeconds,
@@ -586,76 +599,77 @@ class _EditorBoardViewState extends State<EditorBoardView> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+            color: c.bgSurface,
+            border: Border(bottom: BorderSide(color: c.borderSubtle)),
           ),
           child: Wrap(
             spacing: 10,
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('编排台 · 故事板', style: Theme.of(context).textTheme.titleSmall),
-              SegmentedButton<BoardFilter>(
-                showSelectedIcon: false,
-                style: const ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              Text(
+                '编排台 · 故事板',
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.base,
+                  fontWeight: FontWeight.w700,
+                  color: c.fg,
                 ),
-                segments: const [
-                  ButtonSegment(value: BoardFilter.all, label: Text('全部')),
-                  ButtonSegment(
-                    value: BoardFilter.warnings,
-                    label: Text('有警告'),
-                  ),
-                  ButtonSegment(value: BoardFilter.marked, label: Text('有标记')),
-                ],
-                selected: {_filter},
-                onSelectionChanged: (s) => setState(() => _filter = s.first),
               ),
-              SegmentedButton<BoardCardSize>(
-                showSelectedIcon: false,
-                style: const ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
+              AkSegmentedControl<BoardFilter>(
                 segments: const [
-                  ButtonSegment(value: BoardCardSize.small, label: Text('小卡')),
-                  ButtonSegment(value: BoardCardSize.medium, label: Text('中卡')),
-                  ButtonSegment(value: BoardCardSize.large, label: Text('大卡')),
+                  AkSegment(value: BoardFilter.all, label: '全部'),
+                  AkSegment(value: BoardFilter.warnings, label: '有警告'),
+                  AkSegment(value: BoardFilter.marked, label: '有标记'),
                 ],
-                selected: {_cardSize},
-                onSelectionChanged: (s) => setState(() => _cardSize = s.first),
+                selected: _filter,
+                onChanged: (v) => setState(() => _filter = v),
               ),
-              FilledButton.tonalIcon(
+              AkSegmentedControl<BoardCardSize>(
+                segments: const [
+                  AkSegment(value: BoardCardSize.small, label: '小卡'),
+                  AkSegment(value: BoardCardSize.medium, label: '中卡'),
+                  AkSegment(value: BoardCardSize.large, label: '大卡'),
+                ],
+                selected: _cardSize,
+                onChanged: (v) => setState(() => _cardSize = v),
+              ),
+              AkButton(
+                variant: AkButtonVariant.standard,
+                size: AkControlSize.sm,
                 onPressed: () => widget.onAddBeat(widget.activeScene),
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('新建分镜'),
+                icon: Icons.add,
+                label: '新建分镜',
               ),
               if (_selected.isNotEmpty) ...[
-                Chip(
-                  label: Text('已选 ${_selected.length} 镜'),
-                  visualDensity: VisualDensity.compact,
-                ),
-                OutlinedButton.icon(
+                AkTag('已选 ${_selected.length} 镜', tone: AkTagTone.accentSoft),
+                AkButton(
+                  variant: AkButtonVariant.standard,
+                  size: AkControlSize.sm,
                   onPressed: () {
                     final list = _selected.toList();
                     widget.onDuplicateBeats(list);
                     setState(_selected.clear);
                   },
-                  icon: const Icon(Icons.copy, size: 15),
-                  label: const Text('复制'),
+                  icon: Icons.copy,
+                  label: '复制',
                 ),
-                OutlinedButton.icon(
+                AkButton(
+                  variant: AkButtonVariant.danger,
+                  size: AkControlSize.sm,
                   onPressed: () {
                     final list = _selected.toList();
                     widget.onDeleteBeats(list);
                     setState(_selected.clear);
                   },
-                  icon: const Icon(Icons.delete_outline, size: 15),
-                  label: const Text('删除'),
+                  icon: Icons.delete_outline,
+                  label: '删除',
                 ),
-                TextButton(
+                AkButton(
+                  variant: AkButtonVariant.ghost,
+                  size: AkControlSize.sm,
                   onPressed: () => setState(_selected.clear),
-                  child: const Text('取消选择'),
+                  label: '取消选择',
                 ),
               ],
             ],
@@ -724,19 +738,27 @@ class _EditorBoardViewState extends State<EditorBoardView> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
           decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: scheme.outlineVariant)),
+            color: c.bgSurface,
+            border: Border(top: BorderSide(color: c.borderSubtle)),
           ),
           child: Row(
             children: [
               Text(
                 '共 ${widget.project.scenes.length} 幕 · $totalBeats 个分镜 · 估算总时长 $totalDuration',
-                style: Theme.of(context).textTheme.bodySmall,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.sm,
+                  color: c.fgSecondary,
+                ),
               ),
               const Spacer(),
               Text(
                 '空白处拖拽框选 · 双击卡片进入演出台 · 拖拽卡片可同幕或跨幕重排',
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: scheme.onSurfaceVariant),
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.sm,
+                  color: c.fgMuted,
+                ),
               ),
             ],
           ),
@@ -751,7 +773,7 @@ class _EditorBoardViewState extends State<EditorBoardView> {
     List<int> visibleBeats,
   ) {
     final scene = widget.project.scenes[sceneIndex];
-    final scheme = Theme.of(context).colorScheme;
+    final c = AkControlTheme.colorsOf(context);
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
@@ -764,21 +786,27 @@ class _EditorBoardViewState extends State<EditorBoardView> {
                   height: 10,
                   margin: const EdgeInsets.only(right: 6),
                   decoration: BoxDecoration(
-                    color: Color(
-                      editorMarkerColors[scene.marker.color] ?? 0xFFA5C7D5,
-                    ),
+                    color: AkMarkerColors.resolve(scene.marker.color, c),
                     shape: BoxShape.circle,
                   ),
                 ),
                 Text(
                   '${scene.title} · ${scene.beats.length} 镜 · 约 ${formatEstimatedDuration(scene.estimatedSeconds)}',
-                  style: Theme.of(context).textTheme.titleSmall,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.base,
+                    fontWeight: FontWeight.w700,
+                    color: c.fg,
+                  ),
                 ),
                 const Spacer(),
                 Text(
                   '双击卡片进演出台',
-                  style: Theme.of(context).textTheme.labelSmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.overline,
+                    color: c.fgMuted,
+                  ),
                 ),
               ],
             ),
@@ -810,35 +838,32 @@ class _EditorBoardViewState extends State<EditorBoardView> {
                 scene.beats.length,
               ),
               builder: (context, candidate, _) => InkWell(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: AkRadius.none,
                 onTap: () => widget.onAddBeat(sceneIndex),
                 child: Container(
                   width: _cardWidth,
                   height: 188,
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: AkRadius.none,
                     border: Border.all(
-                      color: candidate.isNotEmpty
-                          ? scheme.primary
-                          : scheme.outlineVariant,
+                      color: candidate.isNotEmpty ? c.accent : c.border,
                       width: candidate.isNotEmpty ? 2 : 1,
                     ),
-                    color: candidate.isNotEmpty
-                        ? scheme.primaryContainer.withValues(alpha: 0.2)
-                        : scheme.surfaceContainerLowest,
+                    color: candidate.isNotEmpty ? c.accentSubtle : c.bgSurface,
                   ),
                   alignment: Alignment.center,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.add_circle_outline,
-                        color: scheme.onSurfaceVariant,
-                      ),
+                      Icon(Icons.add_circle_outline, color: c.fgMuted),
                       const SizedBox(height: 6),
                       Text(
                         candidate.isNotEmpty ? '释放移动到此幕末尾' : '＋ 新建分镜',
-                        style: Theme.of(context).textTheme.bodySmall,
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.sm,
+                          color: c.fgSecondary,
+                        ),
                       ),
                     ],
                   ),
@@ -909,16 +934,16 @@ class _EditorBoardViewState extends State<EditorBoardView> {
         data: ref,
         feedback: Material(
           elevation: 6,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: AkRadius.none,
           child: Opacity(opacity: 0.9, child: card),
         ),
         childWhenDragging: Opacity(opacity: 0.35, child: card),
         child: Container(
           decoration: candidate.isNotEmpty
               ? BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: AkRadius.none,
                   border: Border.all(
-                    color: Theme.of(context).colorScheme.primary,
+                    color: AkControlTheme.colorsOf(context).accent,
                     width: 2,
                   ),
                 )
@@ -971,247 +996,309 @@ class _BeatCard extends StatelessWidget {
     final sceneLabel = visual.cgKey.isNotEmpty
         ? visual.cgKey
         : visual.backgroundKey;
-    final scheme = Theme.of(context).colorScheme;
-    final markerColor = Color(
-      editorMarkerColors[beat.marker.color] ?? 0xFFA5C7D5,
-    );
+    final c = AkControlTheme.colorsOf(context);
+    final markerColor = AkMarkerColors.resolve(beat.marker.color, c);
 
-    return Card(
+    return Container(
       key: ValueKey(('board-card', sceneIndex, beatIndex)),
-      margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(
+      decoration: BoxDecoration(
+        color: c.bgSurface,
+        borderRadius: AkRadius.none,
+        border: Border.all(
           color: selected
-              ? scheme.primary
+              ? c.accent
               : active
-              ? scheme.secondary
+              ? c.fg
               : affected
-              ? scheme.tertiary
-              : scheme.outlineVariant,
+              ? c.warning
+              : c.border,
           width: selected || active || affected ? 2 : 1,
         ),
       ),
-      child: InkWell(
-        onTap: onTap,
-        onDoubleTap: onDoubleTap,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // 16:9 缩略图区域（降采样并按资源键缓存复用）
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: onTap,
+              onDoubleTap: onDoubleTap,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          const Color(0xFF17202A),
-                          !hasSceneVisual
-                              ? const Color(0xFF222B33)
-                              : const Color(0xFF233845),
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (visual.backgroundKey.isNotEmpty)
-                    _BoardThumbnail(
-                      keyName: visual.backgroundKey,
-                      cg: false,
-                      isCharacter: false,
-                      localAsset: project.assets[visual.backgroundKey],
-                      resources: resources,
-                      story: project.derivedFrom,
-                      fit: BoxFit.cover,
-                    ),
-                  if (visual.cgKey.isNotEmpty)
-                    _BoardThumbnail(
-                      keyName: visual.cgKey,
-                      cg: true,
-                      isCharacter: false,
-                      localAsset: project.assets[visual.cgKey],
-                      resources: resources,
-                      story: project.derivedFrom,
-                      fit: BoxFit.cover,
-                    ),
-                  for (final slot in const ['l', 'm', 'r'])
-                    if (visual.characters[slot] case final charKey?)
-                      _buildCharacterThumbnail(
-                        slot,
-                        charKey,
-                        focused: visual.focusedSlots.contains(slot),
-                      ),
-                  if (visual.blockerAlpha > 0)
-                    Container(
-                      color: visual.blockerColor.withValues(
-                        alpha: visual.blockerAlpha,
-                      ),
-                    ),
-                  // 底部首句预览条
-                  Positioned(
-                    left: 6,
-                    right: 6,
-                    bottom: 6,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xB8111518),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        visual.headline.isEmpty
-                            ? (sceneLabel.isEmpty ? '空分镜' : '场景：$sceneLabel')
-                            : visual.headline,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                  ),
-                  // 左上角标记色与勾选框
-                  Positioned(
-                    top: 4,
-                    left: 4,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (onToggleSelect != null)
-                          GestureDetector(
-                            onTap: onToggleSelect,
-                            child: Container(
-                              width: 20,
-                              height: 20,
-                              decoration: BoxDecoration(
-                                color: selected
-                                    ? scheme.primary
-                                    : const Color(0x99111518),
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(color: Colors.white54),
-                              ),
-                              child: selected
-                                  ? Icon(
-                                      Icons.check,
-                                      size: 14,
-                                      color: scheme.onPrimary,
-                                    )
-                                  : null,
-                            ),
-                          ),
-                        if (beat.marker.isNotEmpty) ...[
-                          const SizedBox(width: 4),
-                          Tooltip(
-                            message: beat.marker.note.isEmpty
-                                ? (editorMarkerLabels[beat.marker.color] ??
-                                      '已标记')
-                                : beat.marker.note,
-                            child: Container(
-                              width: 12,
-                              height: 12,
-                              decoration: BoxDecoration(
-                                color: markerColor,
-                                shape: BoxShape.circle,
-                                border: Border.all(color: Colors.white),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  // 右上角能力角标与警告徽标
-                  Positioned(
-                    top: 4,
-                    right: 4,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (beat.hasBranch)
-                          _miniBadge('分支', const Color(0xCCA5C7D5)),
-                        if (beat.hasAudio)
-                          _miniBadge('音频', const Color(0xCCA4C6A0)),
-                        if (beat.hasFx)
-                          _miniBadge('特效', const Color(0xCCDFC080)),
-                        if (warnings > 0)
-                          _miniBadge('!$warnings', const Color(0xDDF28D8D)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            // 卡片信息行
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
-              child: Row(
-                children: [
+                  // 16:9 缩略图区域（降采样并按资源键缓存复用）
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    child: Stack(
+                      fit: StackFit.expand,
                       children: [
-                        Text(
-                          beat.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.labelLarge,
+                        Container(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [
+                                AkEditorStageTokens.cardBg,
+                                !hasSceneVisual
+                                    ? AkEditorStageTokens.cardBgEmpty
+                                    : AkEditorStageTokens.cardBgImage,
+                              ],
+                            ),
+                          ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${beat.commands.length} 条指令 · 约 ${formatEstimatedDuration(beat.estimatedSeconds)}'
-                          '${visual.characterCount > 0 ? ' · ${visual.characterCount} 立绘' : ''}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        if (visual.backgroundKey.isNotEmpty)
+                          _BoardThumbnail(
+                            keyName: visual.backgroundKey,
+                            cg: false,
+                            isCharacter: false,
+                            localAsset: project.assets[visual.backgroundKey],
+                            resources: resources,
+                            story: project.derivedFrom,
+                            fit: BoxFit.cover,
+                          ),
+                        if (visual.cgKey.isNotEmpty)
+                          _BoardThumbnail(
+                            keyName: visual.cgKey,
+                            cg: true,
+                            isCharacter: false,
+                            localAsset: project.assets[visual.cgKey],
+                            resources: resources,
+                            story: project.derivedFrom,
+                            fit: BoxFit.cover,
+                          ),
+                        for (final slot in const ['l', 'm', 'r'])
+                          if (visual.characters[slot] case final charKey?)
+                            _buildCharacterThumbnail(
+                              slot,
+                              charKey,
+                              focused: visual.focusedSlots.contains(slot),
+                            ),
+                        if (visual.blockerAlpha > 0)
+                          Container(
+                            color: visual.blockerColor.withValues(
+                              alpha: visual.blockerAlpha,
+                            ),
+                          ),
+                        // 底部首句预览条
+                        Positioned(
+                          left: 6,
+                          right: 6,
+                          bottom: 6,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AkSemantic.hudOverlay.bgSurface,
+                              borderRadius: AkRadius.none,
+                            ),
+                            child: Text(
+                              visual.headline.isEmpty
+                                  ? (sceneLabel.isEmpty
+                                        ? '空分镜'
+                                        : '场景：$sceneLabel')
+                                  : visual.headline,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: AkTypography.sans,
+                                color: AkSemantic.hudOverlay.fg,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        ),
+                        // 左上角标记色与勾选框
+                        Positioned(
+                          top: 6,
+                          left: 6,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (onToggleSelect != null)
+                                GestureDetector(
+                                  onTap: onToggleSelect,
+                                  child: Container(
+                                    width: 20,
+                                    height: 20,
+                                    decoration: BoxDecoration(
+                                      color: selected
+                                          ? c.accent
+                                          : AkSemantic.hudOverlay.bgCanvas,
+                                      borderRadius: AkRadius.none,
+                                      border: Border.all(
+                                        color: selected
+                                            ? c.accent
+                                            : AkSemantic.hudOverlay.borderStrong,
+                                      ),
+                                    ),
+                                    child: selected
+                                        ? Icon(
+                                            Icons.check,
+                                            size: 14,
+                                            color: c.accentFg,
+                                          )
+                                        : null,
+                                  ),
+                                ),
+                              if (beat.marker.isNotEmpty) ...[
+                                const SizedBox(width: 4),
+                                Tooltip(
+                                  message: beat.marker.note.isEmpty
+                                      ? (editorMarkerLabels[beat
+                                                .marker
+                                                .color] ??
+                                            '已标记')
+                                      : beat.marker.note,
+                                  child: Container(
+                                    width: 12,
+                                    height: 12,
+                                    decoration: BoxDecoration(
+                                      color: markerColor,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: AkSemantic.hudOverlay.fg,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        // 右上角能力角标与警告徽标
+                        Positioned(
+                          top: 4,
+                          right: 4,
+                          child: AkHudScope(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (beat.hasBranch)
+                                  const Padding(
+                                    padding: EdgeInsets.only(left: 3),
+                                    child: AkTag(
+                                      '分支',
+                                      tone: AkTagTone.accentSoft,
+                                    ),
+                                  ),
+                                if (beat.hasAudio)
+                                  const Padding(
+                                    padding: EdgeInsets.only(left: 3),
+                                    child: AkTag(
+                                      '音频',
+                                      tone: AkTagTone.successSoft,
+                                    ),
+                                  ),
+                                if (beat.hasFx)
+                                  const Padding(
+                                    padding: EdgeInsets.only(left: 3),
+                                    child: AkTag(
+                                      '特效',
+                                      tone: AkTagTone.warningSoft,
+                                    ),
+                                  ),
+                                if (warnings > 0)
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 3),
+                                    child: AkTag(
+                                      '!$warnings',
+                                      tone: AkTagTone.dangerSoft,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  if (!compact && onMenuAction != null)
-                    PopupMenuButton<String>(
-                      tooltip: '分镜操作',
-                      iconSize: 18,
-                      padding: EdgeInsets.zero,
-                      onSelected: onMenuAction,
-                      itemBuilder: (context) => const [
-                        ArchivePopupMenuItem(
-                          value: 'open',
-                          child: Text('在演出台打开'),
+                  // 卡片信息行
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                beat.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: AkTypography.sans,
+                                  fontSize: AkTypography.md,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.fg,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${beat.commands.length} 条指令 · 约 ${formatEstimatedDuration(beat.estimatedSeconds)}'
+                                '${visual.characterCount > 0 ? ' · ${visual.characterCount} 立绘' : ''}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: AkTypography.sans,
+                                  fontSize: AkTypography.overline,
+                                  color: c.fgMuted,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        ArchivePopupMenuItem(
-                          value: 'insert_after',
-                          child: Text('在此后插入分镜'),
-                        ),
-                        ArchivePopupMenuItem(
-                          value: 'duplicate',
-                          child: Text('从此派生副本'),
-                        ),
-                        ArchivePopupMenuItem(
-                          value: 'mark',
-                          child: Text('设置标记与备注'),
-                        ),
-                        PopupMenuDivider(),
-                        ArchivePopupMenuItem(
-                          value: 'delete',
-                          child: Text('删除分镜'),
-                        ),
+                        if (!compact && onMenuAction != null)
+                          AkMenuButton<String>(
+                            tooltip: '分镜操作',
+                            size: AkControlSize.xs,
+                            onSelected: onMenuAction!,
+                            itemBuilder: (context) => const [
+                              AkMenuEntry(
+                                value: 'open',
+                                label: '在演出台打开',
+                                icon: Icons.open_in_new,
+                              ),
+                              AkMenuEntry(
+                                value: 'insert_after',
+                                label: '在此后插入分镜',
+                                icon: Icons.post_add,
+                              ),
+                              AkMenuEntry(
+                                value: 'duplicate',
+                                label: '从此派生副本',
+                                icon: Icons.copy,
+                              ),
+                              AkMenuEntry(
+                                value: 'mark',
+                                label: '设置标记与备注',
+                                icon: Icons.bookmark_outline,
+                              ),
+                              AkMenuEntry.divider(),
+                              AkMenuEntry(
+                                value: 'delete',
+                                label: '删除分镜',
+                                icon: Icons.delete_outline,
+                                danger: true,
+                              ),
+                            ],
+                          ),
                       ],
                     ),
+                  ),
                 ],
               ),
             ),
-          ],
-        ),
+          ),
+          if (selected)
+            Positioned(
+              left: 0,
+              top: 0,
+              child: AkCornerMark(size: 10, color: c.accent),
+            ),
+        ],
       ),
     );
   }
@@ -1247,25 +1334,6 @@ class _BeatCard extends StatelessWidget {
       child = Opacity(opacity: 0.72, child: child);
     }
     return child;
-  }
-
-  Widget _miniBadge(String text, Color bg) {
-    return Container(
-      margin: const EdgeInsets.only(left: 3),
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(
-          color: Color(0xFF111518),
-          fontSize: 10,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-    );
   }
 }
 

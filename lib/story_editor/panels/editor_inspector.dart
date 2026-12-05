@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
@@ -125,8 +126,9 @@ class _EditorInspectorState extends State<EditorInspector> {
       return const Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ListTile(
-            contentPadding: EdgeInsets.zero,
+          AkListItem(
+            dense: true,
+            padding: EdgeInsets.zero,
             title: Text('指令属性'),
             subtitle: Text('未选中指令'),
           ),
@@ -138,6 +140,7 @@ class _EditorInspectorState extends State<EditorInspector> {
 
   /// 多选混合值检查器（P0-3 / P0-5）：展示共同字段与「多个值」占位，修改后统一写入。
   Widget _buildMultiInspector(BuildContext context, List<int> indices) {
+    final c = AkControlTheme.colorsOf(context);
     final selected = [for (final i in indices) widget.commands[i]];
     final tags = selected.map((c) => c.tag).toSet();
     final sameTag = tags.length == 1 ? tags.first : null;
@@ -157,7 +160,12 @@ class _EditorInspectorState extends State<EditorInspector> {
                 sameTag != null && definition != null
                     ? '批量属性 · ${definition.$1}（${indices.length} 条）'
                     : '批量属性（已选 ${indices.length} 条）',
-                style: Theme.of(context).textTheme.titleSmall,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.base,
+                  fontWeight: FontWeight.w700,
+                  color: c.fg,
+                ),
               ),
             ),
           ],
@@ -165,13 +173,23 @@ class _EditorInspectorState extends State<EditorInspector> {
         const SizedBox(height: 6),
         Text(
           '仅修改的字段会统一写入所选指令，未改字段保持原值。',
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+          style: TextStyle(
+            fontFamily: AkTypography.sans,
+            fontSize: AkTypography.sm,
+            color: c.fgMuted,
+          ),
         ),
         if (commonFields.isEmpty)
-          const Padding(
-            padding: EdgeInsets.only(top: 12),
-            child: Text('所选指令类型不同，无共同可编辑字段；可使用顶部批量操作条复制或删除。'),
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(
+              '所选指令类型不同，无共同可编辑字段；可使用顶部批量操作条复制或删除。',
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.sm,
+                color: c.fgSecondary,
+              ),
+            ),
           )
         else
           for (final field in commonFields)
@@ -222,33 +240,48 @@ class _EditorInspectorState extends State<EditorInspector> {
     ));
 
     if (field.type == FieldType.toggle) {
-      return SwitchListTile(
+      return AkListItem.switchTile(
         key: key,
-        contentPadding: EdgeInsets.zero,
-        title: Text(field.label),
-        subtitle: mixed ? const Text('多个值') : null,
+        padding: EdgeInsets.zero,
+        title: field.label,
+        subtitle: mixed ? '多个值' : null,
+        compact: true,
         value: !mixed && (singleVal == 'true' || singleVal == '1'),
         onChanged: (v) => widget.onUpdateMany(idxSet, {field.key: '$v'}),
       );
     }
     if (field.type == FieldType.choice) {
-      return DropdownButtonFormField<String>(
+      final c = AkControlTheme.colorsOf(context);
+      return Column(
         key: key,
-        isExpanded: true,
-        initialValue: !mixed && field.options.containsKey(singleVal)
-            ? singleVal
-            : null,
-        decoration: InputDecoration(
-          labelText: field.label,
-          hintText: mixed ? '多个值' : null,
-        ),
-        items: [
-          for (final item in field.options.entries)
-            DropdownMenuItem(value: item.key, child: Text(item.value)),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            field.label,
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w600,
+              color: c.fgSecondary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          AkSelect<String>(
+            expand: true,
+            size: AkControlSize.sm,
+            value: !mixed && field.options.containsKey(singleVal)
+                ? singleVal
+                : null,
+            placeholder: mixed ? '多个值' : '请选择',
+            items: [
+              for (final item in field.options.entries)
+                AkMenuEntry(value: item.key, label: item.value),
+            ],
+            onChanged: (v) {
+              if (v != null) widget.onUpdateMany(idxSet, {field.key: v});
+            },
+          ),
         ],
-        onChanged: (v) {
-          if (v != null) widget.onUpdateMany(idxSet, {field.key: v});
-        },
       );
     }
     return TextFormField(
@@ -257,7 +290,7 @@ class _EditorInspectorState extends State<EditorInspector> {
       decoration: InputDecoration(
         labelText: field.label,
         hintText: mixed ? '多个值（输入后统一写入）' : null,
-        border: const OutlineInputBorder(),
+        border: const OutlineInputBorder(borderRadius: AkRadius.input),
         isDense: true,
       ),
       onFieldSubmitted: (v) => widget.onUpdateMany(idxSet, {field.key: v}),
@@ -265,6 +298,7 @@ class _EditorInspectorState extends State<EditorInspector> {
   }
 
   Widget _buildSingleInspector(BuildContext context, EditCommand current) {
+    final c = AkControlTheme.colorsOf(context);
     final definition = editorFields[current.tag];
     if (definition == null || current.raw != null) {
       return Column(
@@ -272,7 +306,12 @@ class _EditorInspectorState extends State<EditorInspector> {
         children: [
           Text(
             definition?.$1 ?? '高级指令',
-            style: Theme.of(context).textTheme.titleMedium,
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.lg,
+              fontWeight: FontWeight.w700,
+              color: c.fg,
+            ),
           ),
           const SizedBox(height: 8),
           TextFormField(
@@ -284,7 +323,7 @@ class _EditorInspectorState extends State<EditorInspector> {
             decoration: const InputDecoration(
               labelText: '脚本源码',
               helperText: '编辑后会保留为单条指令；格式错误时不会覆盖当前内容。',
-              border: OutlineInputBorder(),
+              border: OutlineInputBorder(borderRadius: AkRadius.input),
             ),
             onChanged: (source) {
               try {
@@ -315,16 +354,21 @@ class _EditorInspectorState extends State<EditorInspector> {
             Expanded(
               child: Text(
                 definition.$1,
-                style: Theme.of(context).textTheme.titleMedium,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.lg,
+                  fontWeight: FontWeight.w700,
+                  color: c.fg,
+                ),
               ),
             ),
             if (fields.isNotEmpty)
-              IconButton(
+              AkIconButton(
                 tooltip: '重置整条指令参数',
-                visualDensity: VisualDensity.compact,
-                iconSize: 18,
+                size: AkControlSize.xs,
+                iconSize: 16,
                 onPressed: widget.onResetCommand,
-                icon: const Icon(Icons.restart_alt),
+                icon: Icons.restart_alt,
               ),
           ],
         ),
@@ -342,11 +386,14 @@ class _EditorInspectorState extends State<EditorInspector> {
         ],
         if (current.tag == 'dialogue' && widget.allowDialogueContinuation) ...[
           const SizedBox(height: 12),
-          FilledButton.icon(
+          AkButton(
             key: const ValueKey('continue-dialogue'),
             onPressed: widget.onContinueDialogue,
-            icon: const Icon(Icons.keyboard_return),
-            label: const Text('完成并写下一句（Ctrl+Enter）'),
+            icon: Icons.keyboard_return,
+            label: '完成并写下一句（Ctrl+Enter）',
+            variant: AkButtonVariant.primary,
+            size: AkControlSize.sm,
+            expand: true,
           ),
         ],
       ],
@@ -359,6 +406,7 @@ class _EditorInspectorState extends State<EditorInspector> {
     List<EditorField> fields,
     EditCommand current,
   ) {
+    final c = AkControlTheme.colorsOf(context);
     final isContent = group == _FieldGroup.content;
     final expanded = switch (group) {
       _FieldGroup.content => true,
@@ -374,7 +422,7 @@ class _EditorInspectorState extends State<EditorInspector> {
           Padding(
             padding: const EdgeInsets.only(top: 12),
             child: InkWell(
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: AkRadius.none,
               onTap: () => setState(() {
                 switch (group) {
                   case _FieldGroup.layout:
@@ -394,12 +442,17 @@ class _EditorInspectorState extends State<EditorInspector> {
                     Icon(
                       expanded ? Icons.expand_more : Icons.chevron_right,
                       size: 16,
+                      color: expanded ? c.accent : c.fgMuted,
                     ),
                     const SizedBox(width: 4),
                     Text(
                       _groupTitle(group),
-                      style: Theme.of(context).textTheme.labelMedium
-                          ?.copyWith(fontWeight: FontWeight.w600),
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.sm,
+                        fontWeight: FontWeight.w700,
+                        color: c.fgSecondary,
+                      ),
                     ),
                   ],
                 ),
@@ -432,10 +485,9 @@ class _EditorInspectorState extends State<EditorInspector> {
         spacing: 6,
         runSpacing: 4,
         children: [
-          ActionChip(
-            visualDensity: VisualDensity.compact,
-            label: const Text('居中', style: TextStyle(fontSize: 12)),
-            onPressed: () {
+          AkChip(
+            label: '居中',
+            onTap: () {
               if (current.tag == 'charslot') {
                 widget.onUpdateCommand({'posto': '0,0'});
               } else if (current.tag == 'character') {
@@ -454,10 +506,9 @@ class _EditorInspectorState extends State<EditorInspector> {
               }
             },
           ),
-          ActionChip(
-            visualDensity: VisualDensity.compact,
-            label: const Text('重置坐标', style: TextStyle(fontSize: 12)),
-            onPressed: () {
+          AkChip(
+            label: '重置坐标',
+            onTap: () {
               if (current.tag == 'charslot') {
                 widget.onUpdateCommand({'posfrom': '', 'posto': '0,0'});
               } else if (current.tag == 'character') {
@@ -486,6 +537,7 @@ class _EditorInspectorState extends State<EditorInspector> {
 
   /// 遮罩预设色板（黑场 / 白场 / 半透明黑 / 暖红警告，P0-5）。
   Widget _blockerColorPresets(BuildContext context, EditCommand current) {
+    final c = AkControlTheme.colorsOf(context);
     const presets = [
       ('黑场', '0', '0', '0', '1', Color(0xFF000000)),
       ('白场', '1', '1', '1', '1', Color(0xFFFFFFFF)),
@@ -500,22 +552,52 @@ class _EditorInspectorState extends State<EditorInspector> {
         runSpacing: 6,
         children: [
           for (final (label, r, g, b, a, swatch) in presets)
-            ActionChip(
-              visualDensity: VisualDensity.compact,
-              avatar: Container(
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(
-                  color: swatch,
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: Theme.of(context).colorScheme.outline,
+            Semantics(
+              button: true,
+              label: label,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () =>
+                      widget.onUpdateCommand({'r': r, 'g': g, 'b': b, 'a': a}),
+                  child: Container(
+                    constraints: const BoxConstraints(
+                      minHeight: AkSizing.chipHeight,
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                    decoration: BoxDecoration(
+                      color: c.bgSurface2,
+                      border: Border.all(color: c.borderStrong),
+                      borderRadius: AkRadius.none,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 12,
+                          height: 12,
+                          decoration: BoxDecoration(
+                            color: swatch,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: c.borderStrong),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          label,
+                          style: TextStyle(
+                            fontFamily: AkTypography.sans,
+                            fontSize: AkTypography.sm,
+                            fontWeight: FontWeight.w500,
+                            color: c.fgSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-              label: Text(label, style: const TextStyle(fontSize: 12)),
-              onPressed: () =>
-                  widget.onUpdateCommand({'r': r, 'g': g, 'b': b, 'a': a}),
             ),
         ],
       ),
@@ -523,14 +605,16 @@ class _EditorInspectorState extends State<EditorInspector> {
   }
 
   Widget _field(BuildContext context, EditorField field, EditCommand current) {
+    final c = AkControlTheme.colorsOf(context);
     final value = current.args[field.key] ?? field.initial;
     final key = ValueKey((widget.formVersion, field.key));
 
     if (field.type == FieldType.toggle) {
-      return SwitchListTile(
+      return AkListItem.switchTile(
         key: key,
-        contentPadding: EdgeInsets.zero,
-        title: Text(field.label),
+        padding: EdgeInsets.zero,
+        title: field.label,
+        compact: true,
         value: value == 'true' || value == '1',
         onChanged: (v) => widget.onUpdateCommand({field.key: '$v'}),
       );
@@ -544,50 +628,57 @@ class _EditorInspectorState extends State<EditorInspector> {
             : field.options.keys.first;
         return Column(
           key: key,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(field.label, style: Theme.of(context).textTheme.labelMedium),
-            const SizedBox(height: 6),
-            SegmentedButton<String>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(
-                visualDensity: VisualDensity.compact,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            Text(
+              field.label,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.sm,
+                fontWeight: FontWeight.w600,
+                color: c.fgSecondary,
               ),
+            ),
+            const SizedBox(height: 6),
+            AkSegmentedControl<String>(
+              expand: true,
               segments: [
                 for (final item in field.options.entries)
-                  ButtonSegment(
-                    value: item.key,
-                    label: Text(
-                      item.value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
+                  AkSegment(value: item.key, label: item.value),
               ],
-              selected: {effective},
-              onSelectionChanged: (next) {
-                if (next.isNotEmpty) {
-                  widget.onUpdateCommand({field.key: next.first});
-                }
-              },
+              selected: effective,
+              onChanged: (next) => widget.onUpdateCommand({field.key: next}),
             ),
           ],
         );
       }
-      return DropdownButtonFormField<String>(
+      return Column(
         key: key,
-        isExpanded: true,
-        initialValue: field.options.containsKey(value) ? value : null,
-        decoration: InputDecoration(labelText: field.label),
-        items: [
-          for (final item in field.options.entries)
-            DropdownMenuItem(value: item.key, child: Text(item.value)),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            field.label,
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w600,
+              color: c.fgSecondary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          AkSelect<String>(
+            expand: true,
+            size: AkControlSize.sm,
+            value: field.options.containsKey(value) ? value : null,
+            items: [
+              for (final item in field.options.entries)
+                AkMenuEntry(value: item.key, label: item.value),
+            ],
+            onChanged: (v) {
+              if (v != null) widget.onUpdateCommand({field.key: v});
+            },
+          ),
         ],
-        onChanged: (v) {
-          if (v != null) widget.onUpdateCommand({field.key: v});
-        },
       );
     }
 
@@ -600,37 +691,34 @@ class _EditorInspectorState extends State<EditorInspector> {
         key: key,
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-          border: Border.all(
-            color: Theme.of(context).colorScheme.outlineVariant,
-          ),
-          borderRadius: BorderRadius.circular(8),
+          color: c.bgSurface,
+          border: Border.all(color: c.border),
+          borderRadius: AkRadius.none,
         ),
         child: Row(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: Container(
-                width: 40,
-                height: 40,
-                color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                alignment: Alignment.center,
-                child: asset != null && asset.isImage
-                    ? Image.memory(
-                        asset.bytes,
-                        width: 40,
-                        height: 40,
-                        fit: BoxFit.cover,
-                      )
-                    : Icon(
-                        field.type == FieldType.fx
-                            ? Icons.auto_awesome
-                            : field.type == FieldType.music ||
-                                  field.type == FieldType.sound
-                            ? Icons.audiotrack
-                            : Icons.perm_media_outlined,
-                        size: 20,
-                      ),
-              ),
+            Container(
+              width: 40,
+              height: 40,
+              color: c.bgSurface2,
+              alignment: Alignment.center,
+              child: asset != null && asset.isImage
+                  ? Image.memory(
+                      asset.bytes,
+                      width: 40,
+                      height: 40,
+                      fit: BoxFit.cover,
+                    )
+                  : Icon(
+                      field.type == FieldType.fx
+                          ? Icons.auto_awesome
+                          : field.type == FieldType.music ||
+                                field.type == FieldType.sound
+                          ? Icons.audiotrack
+                          : Icons.perm_media_outlined,
+                      size: 20,
+                      color: c.fgMuted,
+                    ),
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -642,7 +730,11 @@ class _EditorInspectorState extends State<EditorInspector> {
                       Expanded(
                         child: Text(
                           field.label,
-                          style: Theme.of(context).textTheme.labelSmall,
+                          style: TextStyle(
+                            fontFamily: AkTypography.sans,
+                            fontSize: AkTypography.overline,
+                            color: c.fgMuted,
+                          ),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
@@ -653,14 +745,17 @@ class _EditorInspectorState extends State<EditorInspector> {
                             vertical: 1,
                           ),
                           decoration: BoxDecoration(
-                            color: isLocal
-                                ? const Color(0x33A4C6A0)
-                                : const Color(0x33A5C7D5),
-                            borderRadius: BorderRadius.circular(4),
+                            color: isLocal ? c.successBg : c.accentSubtle,
+                            borderRadius: AkRadius.none,
                           ),
                           child: Text(
                             isLocal ? '本地' : 'PRTS',
-                            style: const TextStyle(fontSize: 10),
+                            style: TextStyle(
+                              fontFamily: AkTypography.sans,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: isLocal ? c.success : c.accent,
+                            ),
                           ),
                         ),
                     ],
@@ -669,25 +764,29 @@ class _EditorInspectorState extends State<EditorInspector> {
                     displayName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.sm,
+                      color: c.fg,
+                    ),
                   ),
                 ],
               ),
             ),
-            IconButton(
+            AkIconButton(
               tooltip: '更换${field.label}',
-              visualDensity: VisualDensity.compact,
-              iconSize: 18,
+              size: AkControlSize.xs,
+              iconSize: 16,
               onPressed: () => widget.onPickMedia(field),
-              icon: const Icon(Icons.swap_horiz),
+              icon: Icons.swap_horiz,
             ),
             if (value.isNotEmpty)
-              IconButton(
+              AkIconButton(
                 tooltip: '清除${field.label}',
-                visualDensity: VisualDensity.compact,
-                iconSize: 18,
+                size: AkControlSize.xs,
+                iconSize: 16,
                 onPressed: () => widget.onUpdateCommand({field.key: ''}),
-                icon: const Icon(Icons.close),
+                icon: Icons.close,
               ),
           ],
         ),
@@ -697,10 +796,8 @@ class _EditorInspectorState extends State<EditorInspector> {
         onWillAcceptWithDetails: (details) => details.data.type == field.type,
         onAcceptWithDetails: (details) =>
             widget.onDropMedia!(field, details.data),
-        builder: (context, candidates, rejected) => ColoredBox(
-          color: candidates.isEmpty
-              ? Colors.transparent
-              : Theme.of(context).colorScheme.primaryContainer,
+        builder: (context, candidates, rejected) => AkDragHighlight(
+          active: candidates.isNotEmpty,
           child: mediaField,
         ),
       );
@@ -721,34 +818,37 @@ class _EditorInspectorState extends State<EditorInspector> {
               Expanded(
                 child: Text(
                   '${field.label}  $db',
-                  style: Theme.of(context).textTheme.labelMedium,
+                  style: AkTypography.tabular.copyWith(
+                    fontSize: AkTypography.sm,
+                    fontWeight: FontWeight.w600,
+                    color: c.fgSecondary,
+                  ),
                 ),
               ),
-              IconButton(
+              AkIconButton(
                 tooltip: numVal == 0 ? '恢复音量' : '静音',
-                visualDensity: VisualDensity.compact,
-                iconSize: 18,
+                size: AkControlSize.xs,
+                iconSize: 16,
                 onPressed: () => widget.onUpdateCommand({
                   field.key: numVal == 0 ? '1' : '0',
                 }),
-                icon: Icon(numVal == 0 ? Icons.volume_off : Icons.volume_up),
+                icon: numVal == 0 ? Icons.volume_off : Icons.volume_up,
               ),
-              TextButton(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                ),
+              const SizedBox(width: 2),
+              AkButton(
+                label: '1.0',
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.xs,
                 onPressed: () => widget.onUpdateCommand({field.key: '1'}),
-                child: const Text('1.0', style: TextStyle(fontSize: 12)),
               ),
             ],
           ),
-          Slider(
+          AkSlider(
             value: numVal,
             min: 0,
             max: 1,
             divisions: 20,
-            label: numVal.toStringAsFixed(2),
+            readout: numVal.toStringAsFixed(2),
             onChanged: (v) => widget.onUpdateCommand({
               field.key: v.toStringAsFixed(2),
             }, typing: field.key),
@@ -785,7 +885,7 @@ class _EditorInspectorState extends State<EditorInspector> {
             : TextInputType.text,
         decoration: InputDecoration(
           labelText: field.label,
-          border: const OutlineInputBorder(),
+          border: const OutlineInputBorder(borderRadius: AkRadius.input),
           isDense: true,
           suffixIcon: isCoordinate
               ? GestureDetector(
@@ -806,12 +906,13 @@ class _EditorInspectorState extends State<EditorInspector> {
                   ),
                 )
               : (field.initial.isNotEmpty && value != field.initial
-                    ? IconButton(
+                    ? AkIconButton(
                         tooltip: '重置为 ${field.initial}',
-                        iconSize: 16,
+                        size: AkControlSize.xs,
+                        iconSize: 14,
                         onPressed: () =>
                             widget.onUpdateCommand({field.key: field.initial}),
-                        icon: const Icon(Icons.refresh),
+                        icon: Icons.refresh,
                       )
                     : null),
         ),
@@ -826,12 +927,13 @@ class _EditorInspectorState extends State<EditorInspector> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           input,
-          Slider(
+          const SizedBox(height: 4),
+          AkSlider(
             value: parsed,
             min: 0,
             max: 5,
             divisions: 50,
-            label: '${parsed.toStringAsFixed(1)}s',
+            readout: '${parsed.toStringAsFixed(1)}s',
             onChanged: (v) => widget.onUpdateCommand({
               field.key: v.toStringAsFixed(1),
             }, typing: field.key),
@@ -846,12 +948,13 @@ class _EditorInspectorState extends State<EditorInspector> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           input,
-          Slider(
+          const SizedBox(height: 4),
+          AkSlider(
             value: parsed,
             min: 0,
             max: 1,
             divisions: 20,
-            label: parsed.toStringAsFixed(2),
+            readout: parsed.toStringAsFixed(2),
             onChanged: (v) => widget.onUpdateCommand({
               field.key: v.toStringAsFixed(2),
             }, typing: field.key),

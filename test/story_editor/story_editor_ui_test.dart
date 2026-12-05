@@ -1,3 +1,4 @@
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
@@ -135,7 +136,7 @@ void main() {
 
       await select('作品操作', '导出作品（含上传素材）');
       expect(storage.lastExportedBytes, isNull);
-      final confirmExport = find.widgetWithText(FilledButton, '导出作品');
+      final confirmExport = find.widgetWithText(AkButton, '导出作品');
       expect(confirmExport, findsOneWidget);
       await tester.tap(confirmExport);
       await tester.pumpAndSettle();

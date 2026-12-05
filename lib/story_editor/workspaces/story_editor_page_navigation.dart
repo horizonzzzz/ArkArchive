@@ -284,7 +284,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
               _editTimelineSource(address, updated, typing: 'source'),
           onPickMedia: (field) async {
             final original = project;
-            final result = await showDialog<(String, EditorAsset?)>(
+            final result = await showAkDialog<(String, EditorAsset?)>(
               context: context,
               builder: (_) => EditorMaterialPicker(
                 field: field,
@@ -341,11 +341,12 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
           for (final entry in state.entries)
             Padding(
               padding: const EdgeInsets.only(right: 6),
-              child: ActionChip(
-                visualDensity: VisualDensity.compact,
-                tooltip: '跳到继承来源：${entry.value.label}',
-                label: Text('入镜继承 · ${trackSlotLabel(entry.key)}'),
-                onPressed: () => _openTimelineAddress(entry.value.source),
+              child: Center(
+                child: AkChip(
+                  tooltip: '跳到继承来源：${entry.value.label}',
+                  label: '入镜继承 · ${trackSlotLabel(entry.key)}',
+                  onTap: () => _openTimelineAddress(entry.value.source),
+                ),
               ),
             ),
         ],

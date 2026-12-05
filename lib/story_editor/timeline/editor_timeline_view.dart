@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline_materials.dart';
@@ -130,16 +131,17 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   }
 
   Color _color(TrackKind kind) {
-    final scheme = Theme.of(context).colorScheme;
+    final c = AkControlTheme.colorsOf(context);
+    final palette = AkTrackPalette.of(c);
     return switch (kind) {
-      TrackKind.background => scheme.primaryContainer,
-      TrackKind.cg => const Color(0xff64548d),
-      TrackKind.character => const Color(0xff3f695c),
-      TrackKind.subtitle => const Color(0xff885d35),
-      TrackKind.music || TrackKind.sound => const Color(0xff386777),
-      TrackKind.effect => const Color(0xff874e55),
-      TrackKind.blocker => scheme.surfaceContainerHighest,
-      _ => scheme.secondaryContainer,
+      TrackKind.background => c.accentMuted,
+      TrackKind.cg => palette.cg,
+      TrackKind.character => palette.character,
+      TrackKind.subtitle => palette.subtitle,
+      TrackKind.music || TrackKind.sound => palette.audio,
+      TrackKind.effect => palette.effect,
+      TrackKind.blocker => c.bgSurface3,
+      _ => c.bgSurface2,
     };
   }
 
@@ -239,7 +241,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final wide = box.maxWidth >= 690;
-      final scheme = Theme.of(context).colorScheme;
+      final c = AkControlTheme.colorsOf(context);
       final roles = _roles;
       if (!roles.contains(_role)) _role = null;
       final rows = _rows.toList();
@@ -247,7 +249,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
       final showInspector = _showInspector && widget.source != null;
       final toolbar = _toolbar(roles);
       return ColoredBox(
-        color: scheme.surfaceContainerLow,
+        color: c.bgSurface,
         child: Column(
           children: [
             if (wide)
@@ -263,7 +265,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                 ),
               ),
             widget.materials,
-            const Divider(height: 1),
+            const AkDivider(),
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -274,7 +276,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                         : _grid(rows),
                   ),
                   if (wide) ...[
-                    const VerticalDivider(width: 1),
+                    const AkDivider(vertical: true),
                     SizedBox(
                       width: 230,
                       child: Column(
@@ -310,6 +312,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   };
 
   Widget _toolbar(Set<String> roles) {
+    final c = AkControlTheme.colorsOf(context);
     final span = _selectedSpan;
     return SizedBox(
       height: 42,
@@ -318,66 +321,117 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 6),
         children: [
-          Center(child: Text('轨道 · 第 ${_timeline.scene + 1} 幕')),
+          Center(
+            child: Text(
+              '轨道 · 第 ${_timeline.scene + 1} 幕',
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.sm,
+                fontWeight: FontWeight.w600,
+                color: c.fg,
+              ),
+            ),
+          ),
           const SizedBox(width: 10),
-          DropdownButton<TrackKind?>(
-            value: _filter,
-            onChanged: (kind) => setState(() => _filter = kind),
-            items: [
-              const DropdownMenuItem(value: null, child: Text('全部类型')),
-              for (final kind in TrackKind.values)
-                DropdownMenuItem(value: kind, child: Text(kind.label)),
-            ],
+          Center(
+            child: AkSelect<String>(
+              value: _filter?.name ?? '',
+              size: AkControlSize.sm,
+              onChanged: (value) => setState(
+                () => _filter = (value == null || value.isEmpty)
+                    ? null
+                    : TrackKind.values.byName(value),
+              ),
+              items: [
+                const AkMenuEntry(value: '', label: '全部类型'),
+                for (final kind in TrackKind.values)
+                  AkMenuEntry(value: kind.name, label: kind.label),
+              ],
+            ),
           ),
           const SizedBox(width: 8),
           if (roles.isNotEmpty)
-            DropdownButton<String?>(
-              value: _role,
-              onChanged: (value) => setState(() => _role = value),
-              items: [
-                const DropdownMenuItem(value: null, child: Text('全部角色')),
-                for (final role in roles)
-                  DropdownMenuItem(value: role, child: Text(role)),
-              ],
+            Center(
+              child: AkSelect<String>(
+                value: _role ?? '',
+                size: AkControlSize.sm,
+                onChanged: (value) => setState(
+                  () => _role = (value == null || value.isEmpty) ? null : value,
+                ),
+                items: [
+                  const AkMenuEntry(value: '', label: '全部角色'),
+                  for (final role in roles)
+                    AkMenuEntry(value: role, label: role),
+                ],
+              ),
             ),
           const SizedBox(width: 6),
           if (widget.affectedCount > 0)
-            Center(child: Text('影响 ${widget.affectedCount} 个分镜')),
-          if (widget.source != null) ...[
-            IconButton(
-              tooltip: _showInspector ? '收起来源参数' : '编辑来源参数（影响整段）',
-              onPressed: () => setState(() => _showInspector = !_showInspector),
-              icon: Icon(
-                _showInspector ? Icons.view_timeline_outlined : Icons.tune,
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  '影响 ${widget.affectedCount} 个分镜',
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.sm,
+                    color: c.fgSecondary,
+                  ),
+                ),
               ),
             ),
-            IconButton(
-              tooltip: '在演出台定位来源',
-              onPressed: () => widget.onOpen(widget.source!),
-              icon: const Icon(Icons.my_location),
+          if (widget.source != null) ...[
+            Center(
+              child: AkIconButton(
+                size: AkControlSize.sm,
+                selected: _showInspector,
+                tooltip: _showInspector ? '收起来源参数' : '编辑来源参数（影响整段）',
+                onPressed: () =>
+                    setState(() => _showInspector = !_showInspector),
+                icon: _showInspector
+                    ? Icons.view_timeline_outlined
+                    : Icons.tune,
+              ),
+            ),
+            Center(
+              child: AkIconButton(
+                size: AkControlSize.sm,
+                tooltip: '在演出台定位来源',
+                onPressed: () => widget.onOpen(widget.source!),
+                icon: Icons.my_location,
+              ),
             ),
           ],
-          IconButton(
-            tooltip: '在播放头后插入状态更新（分割区间）',
-            onPressed: span != null && widget.playhead + 1 < span.end
-                ? () => _split(span)
-                : null,
-            icon: const Icon(Icons.call_split),
+          Center(
+            child: AkIconButton(
+              size: AkControlSize.sm,
+              tooltip: '在播放头后插入状态更新（分割区间）',
+              onPressed: span != null && widget.playhead + 1 < span.end
+                  ? () => _split(span)
+                  : null,
+              icon: Icons.call_split,
+            ),
           ),
-          IconButton(
-            tooltip: '在播放头后裁尾',
-            onPressed:
-                span != null &&
-                    widget.playhead + 1 < span.end &&
-                    clearTrack(span.slot) != null
-                ? () => _finishTrim(span, widget.playhead + 1)
-                : null,
-            icon: const Icon(Icons.content_cut),
+          Center(
+            child: AkIconButton(
+              size: AkControlSize.sm,
+              tooltip: '在播放头后裁尾',
+              onPressed:
+                  span != null &&
+                      widget.playhead + 1 < span.end &&
+                      clearTrack(span.slot) != null
+                  ? () => _finishTrim(span, widget.playhead + 1)
+                  : null,
+              icon: Icons.content_cut,
+            ),
           ),
-          IconButton(
-            tooltip: '在此固化状态',
-            onPressed: widget.onFreeze,
-            icon: const Icon(Icons.push_pin_outlined),
+          Center(
+            child: AkIconButton(
+              size: AkControlSize.sm,
+              tooltip: '在此固化状态',
+              onPressed: widget.onFreeze,
+              icon: Icons.push_pin_outlined,
+            ),
           ),
         ],
       ),
@@ -385,7 +439,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   }
 
   Widget _grid(List<TrackSlot> rows) {
-    final scheme = Theme.of(context).colorScheme;
+    final c = AkControlTheme.colorsOf(context);
     return LayoutBuilder(
       builder: (context, box) {
         final headWidth = box.maxWidth < 400 ? 88.0 : 129.0;
@@ -440,12 +494,10 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                                 child: DecoratedBox(
                                   decoration: BoxDecoration(
                                     color: i.isEven
-                                        ? scheme.surfaceContainer
-                                        : scheme.surface,
+                                        ? c.bgSurface2
+                                        : c.bgSurface,
                                     border: Border(
-                                      left: BorderSide(
-                                        color: scheme.outlineVariant,
-                                      ),
+                                      left: BorderSide(color: c.borderSubtle),
                                     ),
                                   ),
                                 ),
@@ -466,7 +518,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                             bottom: 0,
                             child: IgnorePointer(
                               child: ColoredBox(
-                                color: scheme.onSurface,
+                                color: c.accent,
                                 child: const SizedBox(width: 2),
                               ),
                             ),
@@ -478,7 +530,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                               bottom: 0,
                               child: IgnorePointer(
                                 child: ColoredBox(
-                                  color: scheme.error,
+                                  color: c.danger,
                                   child: const SizedBox(width: 2),
                                 ),
                               ),
@@ -496,67 +548,85 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     );
   }
 
-  Widget _header(String name, String value) => Container(
-    height: _row,
-    width: double.infinity,
-    padding: const EdgeInsets.symmetric(horizontal: 6),
-    decoration: BoxDecoration(
-      border: Border(
-        bottom: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+  Widget _header(String name, String value) {
+    final c = AkControlTheme.colorsOf(context);
+    return Container(
+      height: _row,
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: c.borderSubtle)),
       ),
-    ),
-    child: Tooltip(
-      message: '$name · $value',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.labelMedium,
-          ),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 10, height: 1.1),
-          ),
-        ],
+      child: Tooltip(
+        message: '$name · $value',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.sm,
+                fontWeight: FontWeight.w600,
+                color: c.fg,
+              ),
+            ),
+            Text(
+              value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: 10,
+                height: 1.1,
+                color: c.fgMuted,
+              ),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 
-  Widget _ruler(double width) => Positioned(
-    left: 0,
-    top: 0,
-    width: width,
-    height: _row,
-    child: Stack(
-      children: [
-        for (final (index, range) in _timeline.beats.indexed)
-          Positioned(
-            left: range.$1 * _unit,
-            width: (range.$2 - range.$1) * _unit,
-            top: 0,
-            bottom: 0,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  '${index + 1} · ${widget.project.scenes[_timeline.scene].beats[index].title}',
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall,
+  Widget _ruler(double width) {
+    final c = AkControlTheme.colorsOf(context);
+    return Positioned(
+      left: 0,
+      top: 0,
+      width: width,
+      height: _row,
+      child: Stack(
+        children: [
+          for (final (index, range) in _timeline.beats.indexed)
+            Positioned(
+              left: range.$1 * _unit,
+              width: (range.$2 - range.$1) * _unit,
+              top: 0,
+              bottom: 0,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '${index + 1} · ${widget.project.scenes[_timeline.scene].beats[index].title}',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.overline,
+                      color: c.fgSecondary,
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        Positioned.fill(child: _seekSurface()),
-      ],
-    ),
-  );
+          Positioned.fill(child: _seekSurface()),
+        ],
+      ),
+    );
+  }
 
   Widget _seekSurface() => GestureDetector(
     behavior: HitTestBehavior.opaque,
@@ -570,11 +640,11 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   );
 
   Widget _track(TrackSlot slot) {
-    final scheme = Theme.of(context).colorScheme;
+    final c = AkControlTheme.colorsOf(context);
     return DecoratedBox(
       key: ValueKey(('timeline-lane', slot)),
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+        border: Border(bottom: BorderSide(color: c.borderSubtle)),
       ),
       child: Stack(
         children: [
@@ -602,7 +672,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                       );
                   final occupied =
                       _timeline.spanAt(slot, widget.playhead) != null;
-                  final color = occupied ? scheme.error : scheme.primary;
+                  final color = occupied ? c.danger : c.accent;
                   return IgnorePointer(
                     child: Stack(
                       fit: StackFit.expand,
@@ -659,18 +729,11 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     TrackAddress? source,
     bool missing = false,
   }) {
-    final scheme = Theme.of(context).colorScheme;
+    final c = AkControlTheme.colorsOf(context);
+    final palette = AkTrackPalette.of(c);
     final color = speaker.isEmpty
-        ? scheme.secondaryContainer
-        : HSLColor.fromAHSL(
-            1,
-            (speaker.codeUnits.fold(
-              0,
-              (a, b) => (a * 31 + b) % 360,
-            )).toDouble(),
-            .44,
-            .39,
-          ).toColor();
+        ? c.bgSurface2
+        : AkTrackPalette.speakerColor(speaker, isLight: c.isLight);
     return Positioned(
       left: column * _unit + 2,
       width: _unit - 3,
@@ -692,17 +755,18 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
             },
             onDoubleTap: () => widget.onOpen(_timeline.columns[column].address),
             child: CustomPaint(
-              painter: missing ? _Hatch(scheme.error) : null,
+              painter: missing
+                  ? AkHatchPainter(color: c.danger, stripeWidth: 1.5, gap: 6.5)
+                  : null,
               child: Center(
                 child: Text(
                   speaker.isEmpty ? label : speaker,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
+                    fontFamily: AkTypography.sans,
                     fontSize: 10,
-                    color: speaker.isEmpty
-                        ? scheme.onSecondaryContainer
-                        : Colors.white,
+                    color: speaker.isEmpty ? c.fgSecondary : palette.clipFg,
                   ),
                 ),
               ),
@@ -714,8 +778,8 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   }
 
   Widget _clip(TrackSpan span) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final c = AkControlTheme.colorsOf(context);
+    final palette = AkTrackPalette.of(c);
     final initial = span.initial;
     final inherited = initial.source.scene != _timeline.scene;
     final selected =
@@ -737,15 +801,19 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     final color = _color(span.slot.kind);
     final width = (span.end - span.start) * _unit;
     final fg = switch (span.slot.kind) {
-      TrackKind.background => scheme.onPrimaryContainer,
-      TrackKind.blocker => scheme.onSurface,
-      _ => Colors.white,
+      TrackKind.background => c.fg,
+      TrackKind.blocker => c.fg,
+      _ => palette.clipFg,
     };
     final content = Material(
       color: color,
       child: CustomPaint(
         painter: inherited || missing
-            ? _Hatch(missing ? Colors.redAccent : fg.withValues(alpha: .35))
+            ? AkHatchPainter(
+                color: missing ? c.danger : fg.withValues(alpha: 0.35),
+                stripeWidth: 1.5,
+                gap: 6.5,
+              )
             : null,
         child: Listener(
           onPointerDown: (event) => _clipColumn =
@@ -804,9 +872,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
       child: DecoratedBox(
         position: DecorationPosition.foreground,
         decoration: BoxDecoration(
-          border: selected
-              ? Border.all(color: scheme.onSurface, width: 2)
-              : null,
+          border: selected ? Border.all(color: c.accent, width: 2) : null,
         ),
         child: Stack(
           children: [
@@ -827,7 +893,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                             candidates.isEmpty
                             ? content
                             : ColoredBox(
-                                color: scheme.primary,
+                                color: c.accent,
                                 child: Padding(
                                   padding: const EdgeInsets.all(2),
                                   child: content,
@@ -862,7 +928,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                             widget.source != null &&
                                     marker.dependsOn(widget.source!) ||
                                 widget.missing(marker, span.slot.kind)
-                            ? scheme.error
+                            ? c.danger
                             : fg,
                         child: const SizedBox(width: 3, height: 16),
                       ),
@@ -921,27 +987,4 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   }
 
   int? _clipColumn;
-}
-
-class _Hatch extends CustomPainter {
-  const _Hatch(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.clipRect(Offset.zero & size);
-    final paint = Paint()..color = color;
-    for (var x = -size.height; x < size.width; x += 8) {
-      canvas.drawLine(
-        Offset(x, size.height),
-        Offset(x + size.height, 0),
-        paint,
-      );
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_Hatch oldDelegate) => oldDelegate.color != color;
 }

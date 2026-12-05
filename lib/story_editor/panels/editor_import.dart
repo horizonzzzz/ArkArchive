@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_file_picker.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
@@ -111,63 +112,71 @@ class _EditorScriptImportDialogState extends State<EditorScriptImportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
     final preview = _preview;
     final title = _title.text.trim();
-    final errorColor = Theme.of(context).colorScheme.error;
-    return AlertDialog(
-      title: const Text('导入剧本文本'),
-      scrollable: true,
-      content: SizedBox(
-        width: 500,
+    return AkDialog(
+      title: '导入剧本文本',
+      size: AkDialogSize.md,
+      content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            TextField(
+            AkInput(
               controller: _title,
               onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(labelText: '作品标题'),
+              labelText: '作品标题',
             ),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
+            const SizedBox(height: AkSpacing.s3),
+            AkButton(
               onPressed: _picking ? null : _pickFile,
-              icon: const Icon(Icons.upload_file),
-              label: const Text('选择 .txt 文件'),
+              icon: Icons.upload_file,
+              label: '选择 .txt 文件',
+              variant: AkButtonVariant.standard,
+              size: AkControlSize.sm,
             ),
-            TextField(
+            const SizedBox(height: AkSpacing.s3),
+            AkInput(
               controller: _source,
               enabled: !_picking,
               minLines: 5,
               maxLines: 10,
               onChanged: _schedulePreview,
-              decoration: const InputDecoration(
-                labelText: '剧本文本',
-                hintText: '粘贴脚本内容',
-              ),
+              labelText: '剧本文本',
+              hintText: '粘贴脚本内容',
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: AkSpacing.s3),
             Semantics(
               liveRegion: true,
               child: Text(
                 _fileError ?? _status,
-                style: _invalid || _fileError != null
-                    ? TextStyle(color: errorColor)
-                    : null,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.sm,
+                  color: _invalid || _fileError != null
+                      ? c.danger
+                      : c.fgSecondary,
+                ),
               ),
             ),
           ],
         ),
       ),
       actions: [
-        TextButton(
+        AkButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
+          label: '取消',
+          variant: AkButtonVariant.ghost,
+          size: AkControlSize.sm,
         ),
-        FilledButton(
+        AkButton(
           onPressed: preview == null || title.isEmpty || _picking
               ? null
               : () => Navigator.pop(context, preview.copyWith(title: title)),
-          child: const Text('创建作品'),
+          label: '创建作品',
+          variant: AkButtonVariant.primary,
+          size: AkControlSize.sm,
         ),
       ],
     );

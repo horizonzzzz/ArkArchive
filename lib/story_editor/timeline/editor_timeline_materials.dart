@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_materials.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
@@ -68,7 +69,7 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
 
   Future<void> _pick() async {
     final type = _type;
-    final result = await showDialog<(String, EditorAsset?)>(
+    final result = await showAkDialog<(String, EditorAsset?)>(
       context: context,
       builder: (_) => EditorMaterialPicker(
         field: EditorField('material', _types[type]!, type),
@@ -110,52 +111,63 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
                   (!item.key.startsWith('local_') || item.asset != null),
             )
             .toList();
-    final theme = Theme.of(context);
+    final c = AkControlTheme.colorsOf(context);
     return SizedBox(
       height: 42,
       child: Row(
         children: [
           const SizedBox(width: 8),
-          const Text('素材箱'),
+          Text(
+            '素材箱',
+            style: TextStyle(
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w600,
+              color: c.fgSecondary,
+            ),
+          ),
           const SizedBox(width: 8),
-          DropdownButton<FieldType>(
+          AkSelect<FieldType>(
             value: _type,
-            onChanged: (value) => setState(() => _type = value!),
+            size: AkControlSize.sm,
+            mobileSheetTitle: '素材类型',
+            onChanged: (value) {
+              if (value != null) setState(() => _type = value);
+            },
             items: [
               for (final entry in _types.entries)
-                DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+                AkMenuEntry(value: entry.key, label: entry.value),
             ],
           ),
-          IconButton(
+          const SizedBox(width: 4),
+          AkIconButton(
+            size: AkControlSize.sm,
             tooltip: '从目录或本地添加素材',
             onPressed: _pick,
-            icon: const Icon(Icons.add),
+            icon: Icons.add,
           ),
+          const SizedBox(width: 6),
           Expanded(
             child: assets.isEmpty
                 ? Text(
                     '添加素材后拖入轨道或参数字段',
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall,
+                    style: TextStyle(
+                      fontSize: AkTypography.sm,
+                      color: c.fgMuted,
+                    ),
                   )
                 : ListView.separated(
                     scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    padding: const EdgeInsets.symmetric(vertical: 7),
                     itemCount: assets.length,
                     separatorBuilder: (_, _) => const SizedBox(width: 5),
                     itemBuilder: (context, index) {
                       final material = assets[index];
-                      final chip = Tooltip(
-                        message: '拖放 ${material.label}',
-                        child: Chip(
-                          label: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 170),
-                            child: Text(
-                              material.label,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          visualDensity: VisualDensity.compact,
+                      final chip = ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 170),
+                        child: AkChip(
+                          label: material.label,
+                          tooltip: '拖放 ${material.label}',
                         ),
                       );
                       return LongPressDraggable<TimelineMaterial>(

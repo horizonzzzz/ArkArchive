@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_player/story_player.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 
@@ -256,7 +257,7 @@ void main() {
     expect(saved, isEmpty);
     await tester.tap(find.text('继续观看'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, '继续观看'));
+    await tester.tap(find.widgetWithText(AkButton, '继续观看').last);
     await tester.pumpAndSettle();
     expect(saved, isNotEmpty);
     expect(saved.last!.cursor, engine.cursor);

@@ -1,3 +1,4 @@
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -32,7 +33,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('黑场'), findsOneWidget);
       expect(find.text('白场'), findsOneWidget);
-      await tester.tap(find.widgetWithText(ActionChip, '白场'));
+      await tester.tap(find.text('白场'));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(milliseconds: 600));
       final blocker =
@@ -46,9 +47,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('文字：序幕文字'));
       await tester.pumpAndSettle();
-      final centerChip = find.widgetWithText(ActionChip, '居中');
+      final centerChip = find.widgetWithText(AkChip, '居中');
       expect(centerChip, findsOneWidget);
-      expect(find.byType(SegmentedButton<String>), findsOneWidget);
+      expect(find.byType(AkSegmentedControl<String>), findsOneWidget);
       await tester.tap(centerChip);
       await tester.pumpAndSettle();
       await tester.pump(const Duration(milliseconds: 600));

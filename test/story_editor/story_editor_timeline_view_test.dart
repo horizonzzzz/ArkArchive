@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline_materials.dart';
@@ -186,7 +187,7 @@ void main() {
       const ValueKey(('timeline-lane', (kind: TrackKind.character, id: 'r'))),
     );
     final roleFilter = find.byWidgetPredicate(
-      (widget) => widget is DropdownButton<String?>,
+      (widget) => widget is AkSelect<String> && widget.items.any((e) => e.label == '全部角色'),
     );
     final stopMusic = find.text('停止 BGM');
 
@@ -259,7 +260,7 @@ void main() {
     expect(right, findsNothing);
 
     await show('renamed#1', 'raw_bg_new');
-    expect(tester.widget<DropdownButton<String?>>(roleFilter).value, isNull);
+    expect(tester.widget<AkSelect<String>>(roleFilter).value, '');
     expect(left, findsOneWidget);
     expect(right, findsOneWidget);
     expect(oldMaterial, findsNothing);
@@ -278,8 +279,8 @@ void main() {
         ]),
       ],
     );
-    await pumpStoryEditor(tester, project, size: const Size(390, 844));
-    await tester.tap(find.text('分镜'));
+    await pumpStoryEditor(tester, project, size: const Size(760, 320));
+    await tester.tap(find.text('分镜切换'));
     await tester.pumpAndSettle();
     final timeline = find.byType(EditorTimelineView);
     expect(timeline, findsNothing);

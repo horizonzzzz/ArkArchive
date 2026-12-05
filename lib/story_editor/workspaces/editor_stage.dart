@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_player/stage_state.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
@@ -1077,7 +1078,7 @@ class _EditorStageState extends State<EditorStage> {
 
   Widget _outline(_Handle handle, Size size, double scale, bool selected) {
     final hovered = _hoveredHandle == handle.index;
-    final primary = Theme.of(context).colorScheme.primary;
+    const hud = AkSemantic.hudOverlay;
     // 舞台文字（subtitle）具备 width/size，按真实排版区域绘制变换框；立绘/背景/CG 仅绘制定位框。
     if (handle.tag == 'subtitle' && handle.width != null) {
       final w = (handle.width! * scale).clamp(48.0, size.width).toDouble();
@@ -1100,13 +1101,13 @@ class _EditorStageState extends State<EditorStage> {
             decoration: BoxDecoration(
               border: Border.all(
                 color: selected
-                    ? primary
+                    ? hud.accent
                     : hovered
-                    ? primary.withValues(alpha: 0.65)
+                    ? hud.accent.withValues(alpha: 0.65)
                     : Colors.white.withValues(alpha: 0.18),
                 width: selected ? 2 : 1,
               ),
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: AkRadius.none,
             ),
           ),
         ),
@@ -1128,13 +1129,13 @@ class _EditorStageState extends State<EditorStage> {
           decoration: BoxDecoration(
             border: Border.all(
               color: selected
-                  ? primary
+                  ? hud.accent
                   : hovered
-                  ? primary.withValues(alpha: 0.65)
+                  ? hud.accent.withValues(alpha: 0.65)
                   : Colors.white.withValues(alpha: 0.16),
               width: selected ? 2 : 1,
             ),
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: AkRadius.none,
           ),
         ),
       ),
@@ -1167,7 +1168,7 @@ class _EditorStageState extends State<EditorStage> {
     final top = (handle.anchor.dy * scale)
         .clamp(0.0, math.max(0.0, size.height - boxH))
         .toDouble();
-    final primary = Theme.of(context).colorScheme.primary;
+    final primary = AkSemantic.hudOverlay.accent;
     return [
       // 右边缘：调宽度
       Positioned(
@@ -1217,7 +1218,7 @@ class _EditorStageState extends State<EditorStage> {
                   height: 18,
                   decoration: BoxDecoration(
                     color: primary,
-                    borderRadius: BorderRadius.circular(3),
+                    borderRadius: AkRadius.none,
                     border: Border.all(color: Colors.white, width: 1),
                   ),
                 ),
@@ -1278,7 +1279,7 @@ class _EditorStageState extends State<EditorStage> {
                   decoration: BoxDecoration(
                     color: primary,
                     border: Border.all(color: Colors.white, width: 1.5),
-                    borderRadius: BorderRadius.circular(2),
+                    borderRadius: AkRadius.none,
                   ),
                 ),
               ),
@@ -1407,17 +1408,19 @@ class _EditorStageState extends State<EditorStage> {
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       color: handle.inherited
-                          ? const Color(0xCCDFC080)
+                          ? AkEditorStageTokens.inheritedHighlight
                           : selected
-                          ? Theme.of(context).colorScheme.primary
-                          : Colors.black54,
+                          ? AkSemantic.hudOverlay.accent
+                          : AkSemantic.hudOverlay.bgSurface,
                       shape: BoxShape.circle,
                     ),
-                    child: const Padding(
-                      padding: EdgeInsets.all(3),
+                    child: Padding(
+                      padding: const EdgeInsets.all(3),
                       child: Icon(
                         Icons.open_with,
-                        color: Colors.white,
+                        color: handle.inherited || selected
+                            ? AkSemantic.hudOverlay.accentFg
+                            : AkSemantic.hudOverlay.fg,
                         size: 16,
                       ),
                     ),
@@ -1447,241 +1450,248 @@ class _EditorStageState extends State<EditorStage> {
   }
 
   Widget _hudOverlay(List<_Handle> handles) {
-    final scheme = Theme.of(context).colorScheme;
+    const hud = AkSemantic.hudOverlay;
     final zoomPct = '${(_zoom * 100).round()}%';
-    return Stack(
-      children: [
-        // 左上角：舞台对象列表浮层按钮（P0-4）
-        if (handles.isNotEmpty)
-          Positioned(
-            top: 6,
-            left: 6,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Material(
-                  color: const Color(0xCC111518),
-                  borderRadius: BorderRadius.circular(6),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: () => setState(() => _showObjects = !_showObjects),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
+    return AkHudScope(
+      child: Stack(
+        children: [
+          // 左上角：舞台对象列表浮层按钮（P0-4）
+          if (handles.isNotEmpty)
+            Positioned(
+              top: 6,
+              left: 6,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    decoration: BoxDecoration(
+                      color: hud.bgCanvas,
+                      borderRadius: AkRadius.none,
+                      border: Border.all(color: hud.borderSubtle),
+                    ),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: AkRadius.none,
+                        onTap: () =>
+                            setState(() => _showObjects = !_showObjects),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.layers_outlined,
+                                size: 14,
+                                color: hud.fg,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '对象 ${handles.length}',
+                                style: TextStyle(
+                                  fontFamily: AkTypography.sans,
+                                  fontSize: 11,
+                                  color: hud.fg,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
+                    ),
+                  ),
+                  if (_showObjects)
+                    Container(
+                      margin: const EdgeInsets.only(top: 4),
+                      constraints: const BoxConstraints(
+                        maxWidth: 210,
+                        maxHeight: 160,
+                      ),
+                      decoration: BoxDecoration(
+                        color: hud.bgSurface,
+                        borderRadius: AkRadius.none,
+                        border: Border.all(color: hud.border),
+                      ),
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.symmetric(vertical: 4),
                         children: [
-                          const Icon(
-                            Icons.layers_outlined,
-                            size: 14,
-                            color: Color(0xFFE8EDF0),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            '对象 ${handles.length}',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Color(0xFFE8EDF0),
+                          for (final h in handles)
+                            InkWell(
+                              onTap: () {
+                                if (!h.inherited) {
+                                  widget.onSelectCommand?.call(h.index);
+                                } else {
+                                  final parts = h.keyName.split(':');
+                                  final slot = h.tag == 'charslot'
+                                      ? parts.first
+                                      : '';
+                                  final keyName =
+                                      h.tag == 'charslot' && parts.length > 1
+                                      ? parts.sublist(1).join(':')
+                                      : h.keyName;
+                                  widget.onInheritedDrag?.call((
+                                    tag: h.tag,
+                                    label: h.label,
+                                    keyName: keyName,
+                                    slot: slot,
+                                    sourceScene: h.sourceScene,
+                                    sourceBeat: h.sourceBeat,
+                                    sourceCommand: h.sourceCommand,
+                                    values: h.tag == 'charslot'
+                                        ? {
+                                            'posto':
+                                                '${_format(h.position.dx)},${_format(h.position.dy)}',
+                                          }
+                                        : {
+                                            'x': _format(h.position.dx),
+                                            'y': _format(h.position.dy),
+                                          },
+                                  ));
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 5,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: BoxDecoration(
+                                        color: h.inherited
+                                            ? AkEditorStageTokens
+                                                  .inheritedHighlight
+                                            : h.index == widget.selected
+                                            ? hud.accent
+                                            : hud.fgMuted,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        h.inherited
+                                            ? '${h.label}（继承）'
+                                            : h.label,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontFamily: AkTypography.sans,
+                                          fontSize: 11,
+                                          color: h.index == widget.selected
+                                              ? hud.accent
+                                              : hud.fg,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
-                          ),
                         ],
                       ),
                     ),
-                  ),
-                ),
-                if (_showObjects)
-                  Container(
-                    margin: const EdgeInsets.only(top: 4),
-                    constraints: const BoxConstraints(
-                      maxWidth: 210,
-                      maxHeight: 160,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xE6171C20),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: const Color(0xFF354048)),
-                    ),
-                    child: ListView(
-                      shrinkWrap: true,
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      children: [
-                        for (final h in handles)
-                          InkWell(
-                            onTap: () {
-                              if (!h.inherited) {
-                                widget.onSelectCommand?.call(h.index);
-                              } else {
-                                final parts = h.keyName.split(':');
-                                final slot = h.tag == 'charslot'
-                                    ? parts.first
-                                    : '';
-                                final keyName =
-                                    h.tag == 'charslot' && parts.length > 1
-                                    ? parts.sublist(1).join(':')
-                                    : h.keyName;
-                                widget.onInheritedDrag?.call((
-                                  tag: h.tag,
-                                  label: h.label,
-                                  keyName: keyName,
-                                  slot: slot,
-                                  sourceScene: h.sourceScene,
-                                  sourceBeat: h.sourceBeat,
-                                  sourceCommand: h.sourceCommand,
-                                  values: h.tag == 'charslot'
-                                      ? {
-                                          'posto':
-                                              '${_format(h.position.dx)},${_format(h.position.dy)}',
-                                        }
-                                      : {
-                                          'x': _format(h.position.dx),
-                                          'y': _format(h.position.dy),
-                                        },
-                                ));
-                              }
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 5,
-                              ),
-                              child: Row(
-                                children: [
-                                  Container(
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(
-                                      color: h.inherited
-                                          ? const Color(0xFFDFC080)
-                                          : h.index == widget.selected
-                                          ? scheme.primary
-                                          : const Color(0xFF83939F),
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: Text(
-                                      h.inherited ? '${h.label}（继承）' : h.label,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: h.index == widget.selected
-                                            ? scheme.primary
-                                            : const Color(0xFFE8EDF0),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
-        // 右下角：50%–200% 缩放与适配控件（P0-4）
-        Positioned(
-          right: 6,
-          bottom: 6,
-          child: Material(
-            color: const Color(0xCC111518),
-            borderRadius: BorderRadius.circular(6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: '缩小舞台',
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(
-                    minWidth: 26,
-                    minHeight: 26,
+          // 右下角：50%–200% 缩放与适配控件（P0-4）
+          Positioned(
+            right: 6,
+            bottom: 6,
+            child: Container(
+              decoration: BoxDecoration(
+                color: hud.bgCanvas,
+                borderRadius: AkRadius.none,
+                border: Border.all(color: hud.borderSubtle),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AkIconButton(
+                    tooltip: '缩小舞台',
+                    size: AkControlSize.xs,
+                    iconSize: 14,
+                    color: hud.fg,
+                    onPressed: _zoom > 0.5
+                        ? () => _setZoom(_zoom - 0.25)
+                        : null,
+                    icon: Icons.remove,
                   ),
-                  padding: EdgeInsets.zero,
-                  iconSize: 14,
-                  color: const Color(0xFFE8EDF0),
-                  onPressed: _zoom > 0.5 ? () => _setZoom(_zoom - 0.25) : null,
-                  icon: const Icon(Icons.remove),
-                ),
-                InkWell(
-                  onTap: _resetViewport,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Text(
-                      zoomPct,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFFE8EDF0),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _resetViewport,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Text(
+                        zoomPct,
+                        style: AkTypography.tabular.copyWith(
+                          fontSize: 11,
+                          color: hud.fg,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                IconButton(
-                  tooltip: '放大舞台',
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(
-                    minWidth: 26,
-                    minHeight: 26,
-                  ),
-                  padding: EdgeInsets.zero,
-                  iconSize: 14,
-                  color: const Color(0xFFE8EDF0),
-                  onPressed: _zoom < 2.0 ? () => _setZoom(_zoom + 0.25) : null,
-                  icon: const Icon(Icons.add),
-                ),
-                if (_zoom != 1.0 || _pan != Offset.zero)
-                  IconButton(
-                    tooltip: '适配窗口（双击舞台）',
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(
-                      minWidth: 26,
-                      minHeight: 26,
-                    ),
-                    padding: EdgeInsets.zero,
+                  AkIconButton(
+                    tooltip: '放大舞台',
+                    size: AkControlSize.xs,
                     iconSize: 14,
-                    color: const Color(0xFFA5C7D5),
-                    onPressed: _resetViewport,
-                    icon: const Icon(Icons.fit_screen),
+                    color: hud.fg,
+                    onPressed: _zoom < 2.0
+                        ? () => _setZoom(_zoom + 0.25)
+                        : null,
+                    icon: Icons.add,
                   ),
-              ],
+                  if (_zoom != 1.0 || _pan != Offset.zero)
+                    AkIconButton(
+                      tooltip: '适配窗口（双击舞台）',
+                      size: AkControlSize.xs,
+                      iconSize: 14,
+                      color: hud.accent,
+                      onPressed: _resetViewport,
+                      icon: Icons.fit_screen,
+                    ),
+                ],
+              ),
             ),
           ),
-        ),
-        // 拖动数值气泡
-        if (_dragBubble != null)
-          Positioned(
-            top: 8,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: IgnorePointer(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xE6111518),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: scheme.primary),
-                  ),
-                  child: Text(
-                    _dragBubble!,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: Color(0xFFE8EDF0),
+          // 拖动数值气泡
+          if (_dragBubble != null)
+            Positioned(
+              top: 8,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: hud.bgSurface,
+                      borderRadius: AkRadius.none,
+                      border: Border.all(color: hud.accent),
+                    ),
+                    child: Text(
+                      _dragBubble!,
+                      style: AkTypography.tabular.copyWith(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: hud.fg,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1705,7 +1715,7 @@ class _EditorStageState extends State<EditorStage> {
           size: viewport,
           child: ClipRect(
             child: ColoredBox(
-              color: const Color(0xff181c1f),
+              color: AkEditorStageTokens.stageBackdrop,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1751,7 +1761,7 @@ class _EditorStageState extends State<EditorStage> {
                                   child: IgnorePointer(
                                     child: Container(
                                       width: 1,
-                                      color: const Color(0xCC56B6C2),
+                                      color: AkEditorStageTokens.snapGuide,
                                     ),
                                   ),
                                 ),
@@ -1766,7 +1776,7 @@ class _EditorStageState extends State<EditorStage> {
                                   child: IgnorePointer(
                                     child: Container(
                                       height: 1,
-                                      color: const Color(0xCC56B6C2),
+                                      color: AkEditorStageTokens.snapGuide,
                                     ),
                                   ),
                                 ),
@@ -1798,17 +1808,20 @@ class _EditorStageState extends State<EditorStage> {
                   if (_loading)
                     const Align(
                       alignment: Alignment.topCenter,
-                      child: LinearProgressIndicator(minHeight: 2),
+                      child: AkProgress(value: null, height: 2),
                     ),
                   if (!_loading && warnings.isNotEmpty)
                     Positioned(
-                      top: 0,
-                      right: 0,
-                      child: IconButton(
-                        tooltip: '舞台提示',
-                        color: Colors.amber,
-                        icon: const Icon(Icons.warning_amber),
-                        onPressed: () => widget.onIssues(warnings),
+                      top: 4,
+                      right: 4,
+                      child: AkHudScope(
+                        child: AkIconButton(
+                          tooltip: '舞台提示',
+                          size: AkControlSize.sm,
+                          color: AkSemantic.hudOverlay.warning,
+                          icon: Icons.warning_amber,
+                          onPressed: () => widget.onIssues(warnings),
+                        ),
                       ),
                     ),
                 ],

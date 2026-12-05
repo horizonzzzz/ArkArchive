@@ -4,27 +4,34 @@ part of '../story_editor_page.dart';
 
 extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
   Future<void> _handleInheritedStageDrag(StageInheritedRequest req) async {
-    final choice = await showDialog<String>(
+    final choice = await showAkDialog<String>(
       context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text('「${req.label}」继承自前序分镜'),
+      builder: (dialog) => AkDialog(
+        title: '「${req.label}」继承自前序分镜',
+        size: AkDialogSize.md,
         content: Text(
           '该对象由「${project.scenes[req.sourceScene].title} / '
           '${project.scenes[req.sourceScene].beats[req.sourceBeat].title}」继承而来。\n'
           '你可以直接跳到来源指令修改（会影响后续所有继承该状态的分镜），或在当前分镜插入一条覆盖指令。',
         ),
         actions: [
-          TextButton(
+          AkButton(
+            variant: AkButtonVariant.ghost,
+            size: AkControlSize.sm,
             onPressed: () => Navigator.pop(dialog),
-            child: const Text('取消'),
+            label: '取消',
           ),
-          OutlinedButton(
+          AkButton(
+            variant: AkButtonVariant.standard,
+            size: AkControlSize.sm,
             onPressed: () => Navigator.pop(dialog, 'goto'),
-            child: const Text('跳转到来源指令'),
+            label: '跳转到来源指令',
           ),
-          FilledButton(
+          AkButton(
+            variant: AkButtonVariant.primary,
+            size: AkControlSize.sm,
             onPressed: () => Navigator.pop(dialog, 'override'),
-            child: const Text('在当前分镜插入覆盖指令'),
+            label: '在当前分镜插入覆盖指令',
           ),
         ],
       ),

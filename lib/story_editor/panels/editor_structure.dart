@@ -1,7 +1,6 @@
-import 'package:arknights_story_player/app/theme/archive_widgets.dart';
-
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
 /// 全局搜索命中结果（P1-4）。
@@ -174,7 +173,7 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
             if (!_onlyMarked || beat.marker.isNotEmpty) (si, bi),
       ],
     ];
-    final scheme = Theme.of(context).colorScheme;
+    final c = AkControlTheme.colorsOf(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -185,39 +184,44 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
               Expanded(
                 child: Text(
                   '结构树 · ${widget.project.beatCount} 镜',
-                  style: Theme.of(context).textTheme.labelLarge,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.md,
+                    fontWeight: FontWeight.w700,
+                    color: c.fg,
+                  ),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              IconButton(
+              AkIconButton(
                 tooltip: '全局搜索（Ctrl+K）',
-                visualDensity: VisualDensity.compact,
-                iconSize: 18,
+                size: AkControlSize.xs,
+                iconSize: 16,
                 onPressed: widget.onOpenSearch,
-                icon: const Icon(Icons.search),
+                icon: Icons.search,
               ),
-              IconButton(
+              const SizedBox(width: 2),
+              AkIconButton(
                 tooltip: _onlyMarked ? '显示全部分镜' : '仅看已标记',
-                visualDensity: VisualDensity.compact,
-                iconSize: 18,
-                isSelected: _onlyMarked,
+                size: AkControlSize.xs,
+                iconSize: 16,
+                selected: _onlyMarked,
                 onPressed: () => setState(() => _onlyMarked = !_onlyMarked),
-                icon: Icon(
-                  _onlyMarked ? Icons.bookmark : Icons.bookmark_border,
-                ),
+                icon: _onlyMarked ? Icons.bookmark : Icons.bookmark_border,
               ),
-              IconButton(
+              const SizedBox(width: 2),
+              AkIconButton(
                 tooltip: '新建幕',
-                visualDensity: VisualDensity.compact,
-                iconSize: 18,
+                size: AkControlSize.xs,
+                iconSize: 16,
                 onPressed: () =>
                     widget.onSceneAction(widget.activeScene, 'add'),
-                icon: const Icon(Icons.create_new_folder_outlined),
+                icon: Icons.create_new_folder_outlined,
               ),
             ],
           ),
         ),
-        const Divider(height: 1),
+        const AkDivider(),
         Expanded(
           child: ListView.builder(
             padding: const EdgeInsets.symmetric(vertical: 4),
@@ -227,8 +231,8 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
               return KeyedSubtree(
                 key: ValueKey((si, bi)),
                 child: bi < 0
-                    ? _buildSceneNode(context, si, scheme)
-                    : _buildBeatNode(context, si, bi, scheme),
+                    ? _buildSceneNode(context, si, c)
+                    : _buildBeatNode(context, si, bi, c),
               );
             },
           ),
@@ -236,45 +240,41 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: scheme.outlineVariant)),
+            border: Border(top: BorderSide(color: c.borderSubtle)),
           ),
           child: Text(
             '约 ${formatEstimatedDuration(widget.project.estimatedSeconds)} · ${widget.issues.length} 警告',
-            style: Theme.of(context).textTheme.labelSmall
-                ?.copyWith(color: scheme.onSurfaceVariant),
+            style: AkTypography.tabular.copyWith(
+              fontSize: AkTypography.overline,
+              color: c.fgMuted,
+            ),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildSceneNode(BuildContext context, int si, ColorScheme scheme) {
+  Widget _buildSceneNode(BuildContext context, int si, AkSemantic c) {
     final scene = widget.project.scenes[si];
     final collapsed = !_expanded(si);
     final sceneWarnings = _sceneWarnings[si] ?? 0;
-    final markerColor = Color(
-      editorMarkerColors[scene.marker.color] ?? 0xFFA5C7D5,
-    );
+    final markerColor = AkMarkerColors.resolve(scene.marker.color, c);
 
     return DragTarget<({int scene, int beat})>(
       onAcceptWithDetails: (d) =>
           widget.onMoveBeat(d.data, si, scene.beats.length),
       builder: (context, candidate, _) => Container(
-        color: candidate.isNotEmpty
-            ? scheme.primaryContainer.withValues(alpha: 0.25)
-            : null,
+        color: candidate.isNotEmpty ? c.accentSubtle : null,
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
         child: Row(
           children: [
-            IconButton(
-              visualDensity: VisualDensity.compact,
+            AkIconButton(
+              size: AkControlSize.xs,
               iconSize: 16,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
               onPressed: () => setState(() {
                 _expansion[si] = collapsed;
               }),
-              icon: Icon(collapsed ? Icons.chevron_right : Icons.expand_more),
+              icon: collapsed ? Icons.chevron_right : Icons.expand_more,
             ),
             Container(
               width: 8,
@@ -297,19 +297,21 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
                         scene.title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(
-                              fontWeight: si == widget.activeScene
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                            ),
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.sm,
+                          fontWeight: si == widget.activeScene
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                          color: c.fg,
+                        ),
                       ),
                       Text(
                         '${scene.beats.length} 镜 · ${formatEstimatedDuration(scene.estimatedSeconds)}'
                         '${sceneWarnings > 0 ? ' · !$sceneWarnings' : ''}',
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        style: AkTypography.tabular.copyWith(
                           fontSize: 10,
-                          color: scheme.onSurfaceVariant,
+                          color: c.fgMuted,
                         ),
                       ),
                     ],
@@ -317,10 +319,9 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
                 ),
               ),
             ),
-            PopupMenuButton<String>(
+            AkMenuButton<String>(
               tooltip: '幕操作 ${si + 1}',
-              iconSize: 16,
-              padding: EdgeInsets.zero,
+              size: AkControlSize.xs,
               onSelected: (action) {
                 if (action == 'mark') {
                   widget.onMarkScene(si);
@@ -329,29 +330,20 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
                 }
               },
               itemBuilder: (_) => [
-                const ArchivePopupMenuItem(
-                  value: 'add_beat',
-                  child: Text('新建分镜'),
-                ),
-                const ArchivePopupMenuItem(
-                  value: 'rename',
-                  child: Text('重命名幕'),
-                ),
-                const ArchivePopupMenuItem(value: 'mark', child: Text('标记与备注')),
-                ArchivePopupMenuItem(
-                  value: 'up',
-                  enabled: si > 0,
-                  child: const Text('上移幕'),
-                ),
-                ArchivePopupMenuItem(
+                const AkMenuEntry(value: 'add_beat', label: '新建分镜'),
+                const AkMenuEntry(value: 'rename', label: '重命名幕'),
+                const AkMenuEntry(value: 'mark', label: '标记与备注'),
+                AkMenuEntry(value: 'up', enabled: si > 0, label: '上移幕'),
+                AkMenuEntry(
                   value: 'down',
                   enabled: si + 1 < widget.project.scenes.length,
-                  child: const Text('下移幕'),
+                  label: '下移幕',
                 ),
-                ArchivePopupMenuItem(
+                AkMenuEntry(
                   value: 'delete',
                   enabled: widget.project.scenes.length > 1,
-                  child: const Text('删除幕'),
+                  danger: true,
+                  label: '删除幕',
                 ),
               ],
             ),
@@ -361,24 +353,25 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
     );
   }
 
-  Widget _buildBeatNode(
-    BuildContext context,
-    int si,
-    int bi,
-    ColorScheme scheme,
-  ) {
+  Widget _buildBeatNode(BuildContext context, int si, int bi, AkSemantic c) {
     final beat = widget.project.scenes[si].beats[bi];
     final selected = si == widget.activeScene && bi == widget.activeBeat;
     final warnings = _beatWarnings[(si, bi)] ?? 0;
-    final markerColor = Color(
-      editorMarkerColors[beat.marker.color] ?? 0xFFA5C7D5,
-    );
+    final markerColor = AkMarkerColors.resolve(beat.marker.color, c);
     final ref = (scene: si, beat: bi);
 
     final row = Container(
       key: ValueKey(('tree-beat', si, bi)),
-      color: selected ? scheme.primaryContainer.withValues(alpha: 0.35) : null,
-      padding: const EdgeInsets.only(left: 24, right: 4, top: 2, bottom: 2),
+      decoration: BoxDecoration(
+        color: selected ? c.accentSubtle : null,
+        border: Border(
+          left: BorderSide(
+            color: selected ? c.accent : Colors.transparent,
+            width: 2,
+          ),
+        ),
+      ),
+      padding: const EdgeInsets.only(left: 22, right: 4, top: 2, bottom: 2),
       child: Row(
         children: [
           Container(
@@ -402,18 +395,19 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
                       beat.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        fontWeight: selected ? FontWeight.w600 : null,
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.sm,
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                        color: selected ? c.accent : c.fg,
                       ),
                     ),
                     Text(
                       '${beat.commands.length} 条 · ${formatEstimatedDuration(beat.estimatedSeconds)}'
                       '${warnings > 0 ? ' · !$warnings' : ''}',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      style: AkTypography.tabular.copyWith(
                         fontSize: 10,
-                        color: warnings > 0
-                            ? const Color(0xFFF28D8D)
-                            : scheme.onSurfaceVariant,
+                        color: warnings > 0 ? c.danger : c.fgMuted,
                       ),
                     ),
                   ],
@@ -421,10 +415,9 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
               ),
             ),
           ),
-          PopupMenuButton<String>(
+          AkMenuButton<String>(
             tooltip: '分镜操作 ${si + 1}-${bi + 1}',
-            iconSize: 15,
-            padding: EdgeInsets.zero,
+            size: AkControlSize.xs,
             onSelected: (action) {
               if (action == 'mark') {
                 widget.onMarkBeat(si, bi);
@@ -433,16 +426,14 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
               }
             },
             itemBuilder: (_) => [
-              const ArchivePopupMenuItem(value: 'rename', child: Text('重命名分镜')),
-              const ArchivePopupMenuItem(
-                value: 'duplicate',
-                child: Text('复制分镜'),
-              ),
-              const ArchivePopupMenuItem(value: 'mark', child: Text('标记与备注')),
-              ArchivePopupMenuItem(
+              const AkMenuEntry(value: 'rename', label: '重命名分镜'),
+              const AkMenuEntry(value: 'duplicate', label: '复制分镜'),
+              const AkMenuEntry(value: 'mark', label: '标记与备注'),
+              AkMenuEntry(
                 value: 'delete',
                 enabled: widget.project.scenes[si].beats.length > 1,
-                child: const Text('删除分镜'),
+                danger: true,
+                label: '删除分镜',
               ),
             ],
           ),
@@ -456,16 +447,24 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
       builder: (context, candidate, _) => Draggable<({int scene, int beat})>(
         data: ref,
         feedback: Material(
+          color: c.bgSurface,
           elevation: 4,
-          borderRadius: BorderRadius.circular(6),
-          child: SizedBox(width: 190, child: row),
+          borderRadius: AkRadius.none,
+          child: Container(
+            width: 190,
+            decoration: BoxDecoration(
+              border: Border.all(color: c.accent),
+              borderRadius: AkRadius.none,
+            ),
+            child: row,
+          ),
         ),
         childWhenDragging: Opacity(opacity: 0.4, child: row),
         child: Container(
           decoration: candidate.isNotEmpty
               ? BoxDecoration(
                   border: Border(
-                    top: BorderSide(color: scheme.primary, width: 2),
+                    top: BorderSide(color: c.accent, width: 2),
                   ),
                 )
               : null,
@@ -484,74 +483,143 @@ Future<({bool clear, EditorMarker? marker})?> showMarkerDialog(
 }) async {
   var selectedColor = initial?.color ?? 'cyan';
   final noteController = TextEditingController(text: initial?.note ?? '');
-  final result = await showDialog<({bool clear, EditorMarker? marker})>(
+  final result = await showAkDialog<({bool clear, EditorMarker? marker})>(
     context: context,
     builder: (dialog) => StatefulBuilder(
-      builder: (context, setState) => AlertDialog(
-        title: Text('标记 · $targetTitle'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final entry in editorMarkerColors.entries)
-                  ChoiceChip(
-                    avatar: Container(
-                      width: 12,
-                      height: 12,
-                      decoration: BoxDecoration(
-                        color: Color(entry.value),
-                        shape: BoxShape.circle,
-                      ),
+      builder: (context, setState) {
+        final c = AkControlTheme.colorsOf(context);
+        final markers = AkMarkerColors.all(c);
+        return AkDialog(
+          title: '标记 · $targetTitle',
+          size: AkDialogSize.sm,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final entry in markers.entries)
+                    _MarkerColorChip(
+                      color: entry.value,
+                      label: editorMarkerLabels[entry.key] ?? entry.key,
+                      selected: selectedColor == entry.key,
+                      onTap: () => setState(() => selectedColor = entry.key),
                     ),
-                    label: Text(editorMarkerLabels[entry.key] ?? entry.key),
-                    selected: selectedColor == entry.key,
-                    onSelected: (_) =>
-                        setState(() => selectedColor = entry.key),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: noteController,
-              maxLength: 80,
-              decoration: const InputDecoration(
+                ],
+              ),
+              const SizedBox(height: AkSpacing.s3),
+              AkInput(
+                controller: noteController,
                 labelText: '备注（可选）',
                 hintText: '例如：待补配音 / 需复查台词',
-                border: OutlineInputBorder(),
-                isDense: true,
+                onChanged: (value) {
+                  if (value.length > 80) {
+                    noteController.text = value.substring(0, 80);
+                    noteController.selection = TextSelection.collapsed(
+                      offset: noteController.text.length,
+                    );
+                  }
+                },
               ),
+            ],
+          ),
+          actions: [
+            if (initial != null)
+              AkButton(
+                onPressed: () =>
+                    Navigator.pop(dialog, (clear: true, marker: null)),
+                label: '清除标记',
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.sm,
+              ),
+            AkButton(
+              onPressed: () => Navigator.pop(dialog),
+              label: '取消',
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.sm,
+            ),
+            AkButton(
+              onPressed: () => Navigator.pop(dialog, (
+                clear: false,
+                marker: EditorMarker(
+                  color: selectedColor,
+                  note: noteController.text.trim(),
+                ),
+              )),
+              label: '保存标记',
+              variant: AkButtonVariant.primary,
+              size: AkControlSize.sm,
             ),
           ],
-        ),
-        actions: [
-          if (initial != null)
-            TextButton(
-              onPressed: () =>
-                  Navigator.pop(dialog, (clear: true, marker: null)),
-              child: const Text('清除标记'),
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialog),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialog, (
-              clear: false,
-              marker: EditorMarker(
-                color: selectedColor,
-                note: noteController.text.trim(),
-              ),
-            )),
-            child: const Text('保存标记'),
-          ),
-        ],
-      ),
+        );
+      },
     ),
   );
   noteController.dispose();
   return result;
+}
+
+class _MarkerColorChip extends StatelessWidget {
+  const _MarkerColorChip({
+    required this.color,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final Color color;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: AkSizing.chipHeight),
+            padding: const EdgeInsets.symmetric(horizontal: 9),
+            decoration: BoxDecoration(
+              color: selected ? c.accentSubtle : c.bgSurface2,
+              border: Border.all(color: selected ? c.accent : c.borderStrong),
+              borderRadius: AkRadius.none,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    color: color,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.sm,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? c.accent : c.fgSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

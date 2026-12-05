@@ -26,6 +26,7 @@
 
 ## 代码与资源
 
+- 业务界面统一使用 `lib/app/theme/components/` 下的 `Ak*` 品牌组件与 `lib/app/theme/tokens/` 下的设计 Token，禁止在业务代码中直接使用 Material 交互控件（如 `FilledButton`、`OutlinedButton`、`TextButton`、`IconButton`、`SwitchListTile`、`CheckboxListTile`、`AlertDialog`、`showModalBottomSheet`、`SnackBar`、`ListTile`、`ExpansionTile`、`TabBar`、`Slider`、`AppBar`）。仅保留剧情舞台选项（`lib/story_player/ui/story_stage.dart` 中的 `FilledButton`）与 `AkDialog` 内部弹层路由封装（`lib/app/theme/components/ak_dialog.dart` 中的 `showModalBottomSheet`）两处豁免。
 - 修改用户可见名称时，同时检查 Flutter 根入口、各平台窗口/应用展示名、安装器和桌面入口；内部包名和文件名需确认影响后再改。
 - 修改图标时保留源图和生成逻辑的可追溯性。白色背景应从边缘连通区域处理，不能用全局颜色替换破坏主体内部的白色细节。
 - 新增脚本或资源时，补充轻量自检；不要为一次性任务引入不必要的依赖或抽象。

@@ -296,7 +296,7 @@ void main() {
       tester.widget<TextField>(find.byType(TextField)).controller!.text,
       '不存在',
     );
-    await tester.tap(find.widgetWithText(TextButton, '清除搜索'));
+    await tester.tap(find.widgetWithText(AkButton, '清除搜索'));
     await tester.pumpAndSettle();
     expect(find.text('阿米娅'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -351,7 +351,7 @@ void main() {
     await tester.tap(find.byTooltip('筛选'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('医疗'));
-    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.tap(find.byType(AkSelect<String>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('罗德岛').last);
     await tester.pumpAndSettle();
@@ -395,7 +395,7 @@ void main() {
     expect(find.text('隐藏身份'), findsOneWidget);
     expect(find.text('其他称呼：奇美拉（测试）'), findsOneWidget);
     expect(find.text('剧情秘密对白'), findsNothing);
-    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.tap(find.byType(AkSelect<String>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('阿米娅（医疗） · 医疗').last);
     await tester.pumpAndSettle();

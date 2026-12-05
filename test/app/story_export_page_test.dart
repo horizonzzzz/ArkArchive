@@ -361,7 +361,7 @@ void main() {
       },
     );
 
-    await tester.tap(find.byType(Checkbox).first);
+    await tester.tap(find.byType(AkCheckbox).first);
     await tester.pumpAndSettle();
     expect(find.textContaining('已选 3 项'), findsOneWidget);
     expect(find.text('导出素材 (3)'), findsOneWidget);
@@ -531,12 +531,12 @@ void main() {
     final repository = await _seededRepository();
     addTearDown(repository.store.close);
     await _mountDialog(tester, repository, size: const Size(390, 844));
-    final all = find.widgetWithText(InkWell, '全选');
-    Checkbox dockCheckbox() => tester.widget(
-      find.byWidgetPredicate((widget) => widget is Checkbox && widget.tristate),
+    final all = find.text('全选');
+    AkCheckbox dockCheckbox() => tester.widget(
+      find.byWidgetPredicate((widget) => widget is AkCheckbox && widget.tristate),
     );
     expect(dockCheckbox().value, isTrue);
-    await tester.tap(find.byType(Checkbox).first);
+    await tester.tap(find.byType(AkCheckbox).first);
     await tester.pumpAndSettle();
     expect(dockCheckbox().value, isNull);
     await tester.tap(all);

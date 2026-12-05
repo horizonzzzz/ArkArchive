@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/update/app_update.dart';
 import 'package:arknights_story_player/app/home/settings_page.dart';
 import 'package:crypto/crypto.dart';
@@ -675,7 +676,7 @@ void main() {
     expect(find.text('此构建未接入更新检查。'), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     // 检查按钮禁用。
-    final button = tester.widget<OutlinedButton>(
+    final button = tester.widget<AkButton>(
       find.byKey(const ValueKey('about-check-update')),
     );
     expect(button.onPressed, isNull);

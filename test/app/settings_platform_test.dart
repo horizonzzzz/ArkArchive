@@ -33,15 +33,21 @@ void main() {
     await tester.tap(find.text('基础设置'));
     await tester.pumpAndSettle();
     final toggle = find.byKey(const ValueKey('setting-light-theme'));
-    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(
+      tester.widget<AkSwitch>(find.descendant(of: toggle, matching: find.byType(AkSwitch))).value,
+      isFalse,
+    );
     expect(Theme.of(tester.element(toggle)).brightness, Brightness.dark);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(settings.lightTheme, isTrue);
-    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    expect(
+      tester.widget<AkSwitch>(find.descendant(of: toggle, matching: find.byType(AkSwitch))).value,
+      isTrue,
+    );
     expect(Theme.of(tester.element(toggle)).brightness, Brightness.light);
     expect(
-      AppColors.of(tester.element(toggle)).canvas,
+      AkControlTheme.colorsOf(tester.element(toggle)).bgCanvas,
       const Color(0xfff5f5f5),
     );
     await tester.tap(toggle);
@@ -132,7 +138,7 @@ void main() {
     expect(find.byKey(const ValueKey('setting-自动播放等待')), findsOneWidget);
     expect(find.byKey(const ValueKey('setting-逐字出字间隔')), findsOneWidget);
     expect(find.text('语音 Voice（预留）'), findsNothing);
-    final slider = tester.widget<Slider>(
+    final slider = tester.widget<AkSlider>(
       find.byKey(const ValueKey('setting-主音量')),
     );
     slider.onChanged!(.3 * 100);

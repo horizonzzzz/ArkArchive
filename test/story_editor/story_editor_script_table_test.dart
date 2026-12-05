@@ -47,6 +47,7 @@ void main() {
       await tester.tap(find.text('对白：保持冷静，注意航线。'));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('continue-dialogue')));
+      await tester.pump(const Duration(milliseconds: 600));
       await tester.pumpAndSettle();
 
       final commands =
@@ -183,6 +184,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField), '切换后保留台词');
       await tester.tap(find.text('演出台').last);
+      await tester.pump(const Duration(milliseconds: 600));
       await tester.pumpAndSettle();
       expect(
         storage.projects.values.single.compile().script.commands.last.text,

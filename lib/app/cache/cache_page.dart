@@ -2,8 +2,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/story_player/data/story_repository.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
-import 'package:arknights_story_player/app/theme/archive_motion.dart';
-import 'package:arknights_story_player/app/theme/archive_widgets.dart';
 import 'package:arknights_story_player/app/cache/cache_job.dart';
 
 class CachePage extends StatefulWidget {
@@ -133,12 +131,12 @@ class _CachePageState extends State<CachePage> {
           widget.onBack?.call();
         }
       },
-      child: ArchivePageTransition(
+      child: AkPageTransition(
         transitionKey: (_activity?.name, _activity?.entryType),
         depth: _activity == null ? 0 : 1,
         child: Column(
           children: [
-            ArchivePageHeader(
+            AkPageHeader(
               key: const Key('cache-header'),
               title: _activity?.name ?? '离线与缓存',
               subtitle: _activity == null
@@ -147,33 +145,39 @@ class _CachePageState extends State<CachePage> {
               leading: _activity == null
                   ? widget.onBack == null
                         ? null
-                        : IconButton(
+                        : AkIconButton(
                             tooltip: '返回',
+                            size: AkControlSize.sm,
                             onPressed: widget.onBack,
-                            icon: const Icon(Icons.arrow_back, size: 22),
+                            icon: Icons.arrow_back,
                           )
-                  : IconButton(
+                  : AkIconButton(
                       tooltip: '返回离线与缓存',
+                      size: AkControlSize.sm,
                       onPressed: _leaveActivity,
-                      icon: const Icon(Icons.arrow_back, size: 22),
+                      icon: Icons.arrow_back,
                     ),
               trailing: _activity == null || entries.isEmpty
                   ? null
-                  : TextButton(
+                  : AkButton(
+                      variant: AkButtonVariant.ghost,
+                      size: AkControlSize.sm,
                       onPressed: widget.deleting
                           ? null
                           : () => setState(() {
                               _managing = !_managing;
                               _selectedOffline.clear();
                             }),
-                      child: Text(_managing ? '取消选择' : '批量管理'),
+                      label: _managing ? '取消选择' : '批量管理',
                     ),
               bottom: _managing && entries.isNotEmpty
                   ? Wrap(
-                      spacing: 12,
+                      spacing: 10,
                       runSpacing: 8,
                       children: [
-                        TextButton(
+                        AkButton(
+                          variant: AkButtonVariant.ghost,
+                          size: AkControlSize.sm,
                           onPressed: widget.deleting
                               ? null
                               : () => setState(() {
@@ -186,13 +190,14 @@ class _CachePageState extends State<CachePage> {
                                     );
                                   }
                                 }),
-                          child: Text(
-                            _selectedOffline.length == entries.length
-                                ? '取消全选'
-                                : '全选',
-                          ),
+                          label: _selectedOffline.length == entries.length
+                              ? '取消全选'
+                              : '全选',
                         ),
-                        OutlinedButton.icon(
+                        AkButton(
+                          variant: AkButtonVariant.danger,
+                          size: AkControlSize.sm,
+                          stripes: true,
                           onPressed:
                               widget.deleting ||
                                   widget.exporting ||
@@ -207,8 +212,8 @@ class _CachePageState extends State<CachePage> {
                                       )
                                       .toList(),
                                 ),
-                          icon: const Icon(Icons.delete_outline, size: 18),
-                          label: Text('删除选中 (${_selectedOffline.length})'),
+                          icon: Icons.delete_outline,
+                          label: '删除选中 (${_selectedOffline.length})',
                         ),
                       ],
                     )
@@ -227,7 +232,7 @@ class _CachePageState extends State<CachePage> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             if (widget.caching) ...[
-                              ArchiveProgressIndicator(
+                              AkProgress(
                                 value: widget.total == 0
                                     ? null
                                     : (progress / widget.total).clamp(0, 1),
@@ -237,8 +242,8 @@ class _CachePageState extends State<CachePage> {
                               Text(
                                 '已处理 ${widget.done} / ${widget.total} 幕',
                                 style: TextStyle(
-                                  fontSize: 12,
-                                  color: AppColors.of(context).subtext,
+                                  fontSize: AkTypography.sm,
+                                  color: AkControlTheme.colorsOf(context).fgMuted,
                                 ),
                               ),
                             ],
@@ -248,8 +253,10 @@ class _CachePageState extends State<CachePage> {
                                 child: SelectableText(
                                   widget.message!,
                                   style: TextStyle(
-                                    fontSize: 12,
-                                    color: AppColors.of(context).secondary,
+                                    fontSize: AkTypography.sm,
+                                    color: AkControlTheme.colorsOf(
+                                      context,
+                                    ).fgSecondary,
                                   ),
                                 ),
                               ),
@@ -269,7 +276,7 @@ class _CachePageState extends State<CachePage> {
                   if (entries.isEmpty && (_activity != null || pending.isEmpty))
                     SliverFillRemaining(
                       hasScrollBody: false,
-                      child: ArchiveEmpty(
+                      child: AkEmpty(
                         icon: Icons.download_for_offline_outlined,
                         title: widget.loading ? '正在读取离线档案' : '暂无离线档案',
                         message: widget.loading
@@ -279,13 +286,11 @@ class _CachePageState extends State<CachePage> {
                             : '这个篇章的缓存已全部删除。',
                         action: _activity != null
                             ? null
-                            : OutlinedButton.icon(
+                            : AkButton(
+                                variant: AkButtonVariant.outline,
                                 onPressed: widget.onBrowse,
-                                icon: const Icon(
-                                  Icons.library_books_outlined,
-                                  size: 18,
-                                ),
-                                label: const Text('前往剧情馆'),
+                                icon: Icons.library_books_outlined,
+                                label: '前往剧情馆',
                               ),
                       ),
                     )
@@ -318,29 +323,29 @@ class _CachePageState extends State<CachePage> {
     );
   }
 
-  Widget _groupTile(StoryGroup group) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: ArchivePanel(
-      padding: EdgeInsets.zero,
-      child: ListTile(
-        key: ValueKey('offline-${group.name}'),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        title: Text(group.name, style: const TextStyle(fontSize: 15)),
-        subtitle: Text(
-          '已缓存 ${group.entries.length} 幕',
-          style: TextStyle(fontSize: 12, color: AppColors.of(context).subtext),
+  Widget _groupTile(StoryGroup group) {
+    final c = AkControlTheme.colorsOf(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: AkPanel(
+        padding: EdgeInsets.zero,
+        child: AkListItem(
+          key: ValueKey('offline-${group.name}'),
+          title: Text(group.name),
+          subtitle: Text('已缓存 ${group.entries.length} 幕'),
+          trailing: Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
+          onTap: () => setState(() {
+            _activity = group;
+            _managing = false;
+            _selectedOffline.clear();
+          }),
         ),
-        trailing: const Icon(Icons.chevron_right, size: 20),
-        onTap: () => setState(() {
-          _activity = group;
-          _managing = false;
-          _selectedOffline.clear();
-        }),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _jobTile(CacheJob job) {
+    final c = AkControlTheme.colorsOf(context);
     final entry = job.entry;
     final active =
         job.status == CacheJobStatus.waiting ||
@@ -354,8 +359,8 @@ class _CachePageState extends State<CachePage> {
     };
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: ArchivePanel(
-        padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+      child: AkPanel(
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -364,49 +369,51 @@ class _CachePageState extends State<CachePage> {
                 Expanded(
                   child: Text(
                     entry.title,
-                    style: const TextStyle(fontSize: 14, height: 1.5),
+                    style: TextStyle(
+                      fontSize: AkTypography.base,
+                      color: c.fg,
+                      height: 1.45,
+                    ),
                   ),
                 ),
                 if (active)
-                  IconButton(
+                  AkIconButton(
+                    size: AkControlSize.sm,
                     tooltip:
                         '${job.control.paused ? '恢复' : '暂停'} ${entry.title}',
                     onPressed: () => widget.onToggleJob(job),
-                    icon: Icon(
-                      job.control.paused ? Icons.play_arrow : Icons.pause,
-                    ),
+                    icon: job.control.paused ? Icons.play_arrow : Icons.pause,
                   ),
                 if (job.status == CacheJobStatus.failed)
-                  IconButton(
+                  AkIconButton(
+                    size: AkControlSize.sm,
                     tooltip: '重试失败任务',
                     onPressed: () => widget.onRetry(job),
-                    icon: const Icon(Icons.refresh),
+                    icon: Icons.refresh,
                   ),
-                IconButton(
+                AkIconButton(
+                  size: AkControlSize.sm,
                   tooltip: '删除任务 ${entry.title}',
                   onPressed: () => widget.onRemoveJob(job),
-                  icon: const Icon(Icons.close, size: 20),
+                  icon: Icons.close,
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            ArchiveProgressIndicator(
+            AkProgress(
               value: job.total == 0
                   ? (job.status == CacheJobStatus.downloading ? null : 0)
                   : (job.done / job.total).clamp(0, 1),
               semanticsLabel: '${entry.title} 缓存进度',
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             AnimatedDefaultTextStyle(
-              duration: ArchiveMotion.duration(
-                context,
-                ArchiveMotion.stateDuration,
-              ),
+              duration: AkMotion.duration(context, AkMotion.fast),
               style: DefaultTextStyle.of(context).style.copyWith(
-                fontSize: 12,
+                fontSize: AkTypography.sm,
                 color: job.status == CacheJobStatus.failed
-                    ? AppColors.of(context).danger
-                    : AppColors.of(context).subtext,
+                    ? c.danger
+                    : c.fgMuted,
               ),
               child: Text(status),
             ),
@@ -416,72 +423,83 @@ class _CachePageState extends State<CachePage> {
     );
   }
 
-  Widget _offlineTile(StoryEntry entry) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: ArchivePanel(
-      padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
-      child: Row(
-        children: [
-          if (_managing)
-            Checkbox(
-              value: _selectedOffline.contains(entry.path),
-              semanticLabel: '选择离线剧情 ${entry.title}',
-              onChanged: widget.deleting || widget.exporting
-                  ? null
-                  : (selected) => setState(() {
-                      if (selected == true) {
-                        _selectedOffline.add(entry.path);
-                      } else {
-                        _selectedOffline.remove(entry.path);
-                      }
-                    }),
-            ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (widget.progressPaths.contains(entry.path)) ...[
-                    ArchiveTag(
-                      '继续观看',
-                      key: ValueKey('continue-${entry.path}'),
-                      color: AppColors.of(context).yellow,
+  Widget _offlineTile(StoryEntry entry) {
+    final c = AkControlTheme.colorsOf(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: AkPanel(
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+        child: Row(
+          children: [
+            if (_managing) ...[
+              AkCheckbox(
+                value: _selectedOffline.contains(entry.path),
+                semanticLabel: '选择离线剧情 ${entry.title}',
+                onChanged: widget.deleting || widget.exporting
+                    ? null
+                    : (selected) => setState(() {
+                        if (selected == true) {
+                          _selectedOffline.add(entry.path);
+                        } else {
+                          _selectedOffline.remove(entry.path);
+                        }
+                      }),
+              ),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (widget.progressPaths.contains(entry.path)) ...[
+                      AkTag(
+                        '继续观看',
+                        key: ValueKey('continue-${entry.path}'),
+                        tone: AkTagTone.warningSoft,
+                      ),
+                      const SizedBox(height: 6),
+                    ] else if (widget.completedPaths.contains(entry.path)) ...[
+                      AkTag(
+                        '已看完',
+                        key: ValueKey('completed-${entry.path}'),
+                        tone: AkTagTone.successSoft,
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    Text(
+                      entry.title,
+                      style: TextStyle(
+                        fontSize: AkTypography.base,
+                        color: c.fg,
+                        height: 1.45,
+                      ),
                     ),
-                    const SizedBox(height: 8),
-                  ] else if (widget.completedPaths.contains(entry.path)) ...[
-                    ArchiveTag(
-                      '已看完',
-                      key: ValueKey('completed-${entry.path}'),
-                      color: AppColors.of(context).green,
-                    ),
-                    const SizedBox(height: 8),
                   ],
-                  Text(
-                    entry.title,
-                    style: const TextStyle(fontSize: 14, height: 1.5),
-                  ),
-                ],
+                ),
               ),
             ),
-          ),
-          if (!_managing) ...[
-            IconButton(
-              tooltip: '播放 ${entry.title}',
-              // 下载任务在后台继续执行，已缓存剧情随时可以播放。
-              onPressed: widget.deleting ? null : () => widget.onOpen(entry),
-              icon: const Icon(Icons.play_arrow),
-            ),
-            IconButton(
-              tooltip: '删除缓存 ${entry.title}',
-              onPressed: widget.deleting || widget.exporting
-                  ? null
-                  : () => widget.onDeleteCached([entry]),
-              icon: const Icon(Icons.delete_outline, size: 20),
-            ),
+            if (!_managing) ...[
+              AkIconButton(
+                size: AkControlSize.sm,
+                tooltip: '播放 ${entry.title}',
+                onPressed: widget.deleting ? null : () => widget.onOpen(entry),
+                icon: Icons.play_arrow,
+              ),
+              const SizedBox(width: 4),
+              AkIconButton(
+                size: AkControlSize.sm,
+                tooltip: '删除缓存 ${entry.title}',
+                onPressed: widget.deleting || widget.exporting
+                    ? null
+                    : () => widget.onDeleteCached([entry]),
+                icon: Icons.delete_outline,
+              ),
+            ],
           ],
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_import.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
@@ -29,17 +30,17 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.widgetWithText(TextField, '作品标题'), '测试导入');
+    await tester.enterText(find.widgetWithText(AkInput, '作品标题'), '测试导入');
     await tester.enterText(
-      find.widgetWithText(TextField, '剧本文本'),
+      find.widgetWithText(AkInput, '剧本文本'),
       '[background(image="bg_corridor")]\n[name="阿米娅"]你好\n[custom(value="x")]\n',
     );
     await tester.pump(const Duration(milliseconds: 200));
     await tester.pumpAndSettle();
     expect(find.textContaining('识别到 3 条指令'), findsOneWidget);
     expect(find.textContaining('1 条高级指令保留原文'), findsOneWidget);
-    final create = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, '创建作品'),
+    final create = tester.widget<AkButton>(
+      find.widgetWithText(AkButton, '创建作品'),
     );
     expect(create.onPressed, isNotNull);
     await tester.tap(find.text('创建作品'));
@@ -76,9 +77,9 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.widgetWithText(TextField, '作品标题'), '文件导入');
+    await tester.enterText(find.widgetWithText(AkInput, '作品标题'), '文件导入');
     await tester.enterText(
-      find.widgetWithText(TextField, '剧本文本'),
+      find.widgetWithText(AkInput, '剧本文本'),
       '[dialogue(text=',
     );
     await tester.pump(const Duration(milliseconds: 200));
@@ -86,7 +87,7 @@ void main() {
     expect(find.textContaining('第 1 行指令缺少 ]'), findsOneWidget);
     expect(
       tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, '创建作品'))
+          .widget<AkButton>(find.widgetWithText(AkButton, '创建作品'))
           .onPressed,
       isNull,
     );
@@ -95,7 +96,7 @@ void main() {
     expect(find.textContaining('识别到 1 条指令'), findsOneWidget);
     expect(
       tester
-          .widget<TextField>(find.widgetWithText(TextField, '剧本文本'))
+          .widget<AkInput>(find.widgetWithText(AkInput, '剧本文本'))
           .controller!
           .text,
       '[name="阿米娅"]文件台词',

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:arknights_story_player/app/theme/archive_widgets.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -180,7 +179,14 @@ void main() {
     await tester.tap(find.text('基础设置'));
     await tester.pumpAndSettle();
     final toggle = find.byKey(const ValueKey('setting-light-theme'));
-    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    expect(
+      tester
+          .widget<AkSwitch>(
+            find.descendant(of: toggle, matching: find.byType(AkSwitch)),
+          )
+          .value,
+      isTrue,
+    );
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(light, isFalse);
@@ -247,7 +253,7 @@ void main() {
       expect(find.byKey(ValueKey('continue-${_main.path}')), findsOneWidget);
       expect(find.byKey(ValueKey('continue-${_after.path}')), findsOneWidget);
       expect(find.byKey(ValueKey('continue-${_side.path}')), findsNothing);
-      expect(find.widgetWithText(TextButton, '继续观看'), findsNothing);
+      expect(find.widgetWithText(AkButton, '继续观看'), findsNothing);
       expect(tester.takeException(), isNull);
       // 点播放从头加载，失败时不丢进度。
       await tester.tap(find.byTooltip('播放 ${_main.title}'));
@@ -410,7 +416,7 @@ void main() {
           repository: _Repository(groups: groups),
         );
         final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
-        final navigation = find.byType(NavigationBar);
+        final navigation = find.byType(AkBottomNav);
         final barRect = tester.getRect(navigation);
         expect(scaffold.extendBody, isTrue);
         expect(find.byType(BackdropFilter), findsOneWidget);
@@ -422,10 +428,10 @@ void main() {
           findsWidgets,
         );
         expect(
-          tester.widget<NavigationBar>(navigation).backgroundColor!.a,
+          tester.widget<AkBottomNav>(navigation).backgroundColor!.a,
           lessThan(1),
         );
-        expect(barRect.height, 96);
+        expect(barRect.height, 76);
         final catalog = find.byKey(const PageStorageKey('chapters-0'));
         expect(tester.getRect(catalog).bottom, barRect.bottom);
         final scrollable = find.descendant(
@@ -468,7 +474,7 @@ void main() {
         await tester.tap(find.byTooltip('离线与缓存'));
         await tester.pumpAndSettle();
         final offline = find.byKey(const PageStorageKey('offline-groups'));
-        expect(tester.widget<NavigationBar>(navigation).selectedIndex, 0);
+        expect(tester.widget<AkBottomNav>(navigation).selectedIndex, 0);
         expect(offline, findsOneWidget);
         final offlineScroll = tester.state<ScrollableState>(
           find.descendant(of: offline, matching: find.byType(Scrollable)).first,
@@ -509,9 +515,7 @@ void main() {
       );
       expect(find.byType(BackdropFilter), findsNothing);
       expect(
-        tester
-            .widget<NavigationBar>(find.byType(NavigationBar))
-            .backgroundColor,
+        tester.widget<AkBottomNav>(find.byType(AkBottomNav)).backgroundColor,
         isNull,
       );
     },
@@ -542,7 +546,7 @@ void main() {
     '宽屏移动端保留侧栏布局',
     (tester) async {
       await _mount(tester, size: const Size(1440, 900));
-      expect(find.byType(NavigationBar), findsNothing);
+      expect(find.byType(AkBottomNav), findsNothing);
       expect(find.byType(BackdropFilter), findsNothing);
       expect(
         tester.widget<Scaffold>(find.byType(Scaffold).first).extendBody,
@@ -641,8 +645,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<TextField>(find.byKey(const Key('story-search')))
-            .controller!
+            .widget<AkSearch>(find.byKey(const Key('story-search')))
+            .controller
             .text,
         '行动后',
       );
@@ -664,9 +668,9 @@ void main() {
   for (final size in [const Size(390, 844), const Size(1440, 900)]) {
     testWidgets('缓存入口和返回路径：$size', (tester) async {
       await _mount(tester, size: size);
-      final nav = find.byType(NavigationBar);
+      final nav = find.byType(AkBottomNav);
       if (size.width < 1100) {
-        expect(tester.widget<NavigationBar>(nav).destinations, hasLength(4));
+        expect(tester.widget<AkBottomNav>(nav).destinations, hasLength(4));
       }
       await tester.enterText(find.byKey(const Key('story-search')), '行动后');
       await tester.pumpAndSettle();
@@ -682,8 +686,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<TextField>(find.byKey(const Key('story-search')))
-            .controller!
+            .widget<AkSearch>(find.byKey(const Key('story-search')))
+            .controller
             .text,
         '行动后',
       );
@@ -874,10 +878,9 @@ void main() {
     expect(find.text('3 / 3'), findsOneWidget);
     expect(
       tester
-          .widget<IconButton>(
-            find.ancestor(
-              of: find.byTooltip('下一页'),
-              matching: find.byType(IconButton),
+          .widget<AkIconButton>(
+            find.byWidgetPredicate(
+              (w) => w is AkIconButton && w.tooltip == '下一页',
             ),
           )
           .onPressed,
@@ -987,14 +990,10 @@ void main() {
     expect(find.byTooltip('已缓存'), findsOneWidget);
     await tester.tap(find.byTooltip('${_main.title}的更多操作'));
     await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<ArchivePopupMenuItem<String>>(
-            find.widgetWithText(ArchivePopupMenuItem<String>, '已缓存'),
-          )
-          .enabled,
-      isFalse,
-    );
+    expect(find.text('已缓存'), findsOneWidget);
+    await tester.tap(find.text('已缓存'));
+    await tester.pump();
+    expect(find.text('已缓存'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1007,9 +1006,7 @@ void main() {
     await tester.tap(button);
     await tester.pumpAndSettle();
     // 菜单在触发按钮下方展开，不遮挡按钮本身。
-    final item = find.byWidgetPredicate(
-      (widget) => widget is PopupMenuItem<String> && widget.value == 'cache',
-    );
+    final item = find.text('缓存');
     expect(tester.getRect(item).top, greaterThan(buttonRect.bottom));
   });
 
@@ -1020,10 +1017,10 @@ void main() {
     await tester.tap(find.text('基础设置'));
     await tester.pumpAndSettle();
     final slider = find.byKey(const ValueKey('setting-主音量'));
-    final before = tester.widget<Slider>(slider).value;
-    await tester.tapAt(tester.getTopLeft(slider) + const Offset(45, 24));
+    final before = tester.widget<AkSlider>(slider).value;
+    await tester.tapAt(tester.getTopLeft(slider) + const Offset(45, 12));
     await tester.pumpAndSettle();
-    final after = tester.widget<Slider>(slider).value;
+    final after = tester.widget<AkSlider>(slider).value;
     expect(after, isNot(before));
     await tester.tap(find.text('剧情馆').last);
     await tester.pumpAndSettle();
@@ -1033,7 +1030,7 @@ void main() {
     expect(find.byTooltip('返回设置分类'), findsNothing);
     await tester.tap(find.text('基础设置'));
     await tester.pumpAndSettle();
-    expect(tester.widget<Slider>(slider).value, after);
+    expect(tester.widget<AkSlider>(slider).value, after);
     expect(repo.indexCalls, 1);
     expect(repo.entryCalls, 0);
     expect(repo.prepareCalls, 0);

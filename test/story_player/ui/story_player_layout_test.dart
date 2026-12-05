@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/story_repository.dart';
@@ -158,9 +159,9 @@ void main() {
     await tester.tap(find.byTooltip('资源与指令诊断'));
     await tester.pumpAndSettle();
     final copyButton = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == '复制全部',
+      (widget) => widget is AkIconButton && widget.tooltip == '复制全部',
     );
-    expect(tester.widget<IconButton>(copyButton).onPressed, isNull);
+    expect(tester.widget<AkIconButton>(copyButton).onPressed, isNull);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
 

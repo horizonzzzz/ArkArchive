@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_materials.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
@@ -89,7 +90,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.text('cg_24'), findsOneWidget);
-    expect(find.byType(CircularProgressIndicator), findsWidgets);
+    expect(find.byType(AkSpinner), findsWidgets);
     expect(find.text('cg_23'), findsNothing);
 
     nextPageImage.complete(

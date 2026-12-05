@@ -599,8 +599,7 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
     if (!mounted) return;
     if (!ok) {
       engine.warn('第 ${commandIndex + 1} 条命令附近无法跳转：可能存在无法自动抉择的全禁用分支。');
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('该处剧情暂不支持跳转')));
+      AkToast.show(context, '该处剧情暂不支持跳转', tone: AkToastTone.warning);
     }
     setState(() => _seekFlash = false);
     // 快速连拖时旧回调不得清掉新的拖动位置。
@@ -714,10 +713,12 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
     unawaited(_seekWithFlash(points[target].commandIndex));
   }
 
-  Widget _buildProgressBar() => AnimatedBuilder(
-    animation: engine,
-    builder: (context, _) {
-      final disabled = _progressDisabled;
+  Widget _buildProgressBar() => AkHudScope(
+    child: AnimatedBuilder(
+      animation: engine,
+      builder: (context, _) {
+        final hud = AkControlTheme.colorsOf(context);
+        final disabled = _progressDisabled;
       final position = _scrubPosition ?? engine.progress;
       final previewStop = _displayedPreviewStop;
       final previewState = previewStop == null
@@ -850,6 +851,7 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                       disabled: disabled,
                                       thickness: thickness,
                                       thumbRadius: thumbRadius,
+                                      colors: hud,
                                       // 精细模式刻度点（S2）：随展开淡入。
                                       tickAlpha: _fineScrubbing ? fineEased : 0,
                                       tickFractions: [
@@ -869,13 +871,24 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                               left: 0,
                               top: 30,
                               child: IgnorePointer(
-                                child: Text(
-                                  // 实时倍率（§5-A5）：1.0 → 0.18 随下拉深度连续变化。
-                                  '精细定位 · 灵敏度 ×${fineSensitivity.toStringAsFixed(2)} · 拉得越深越慢',
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 11,
-                                    backgroundColor: Color(0x66000000),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: hud.bgCanvas,
+                                    border: Border.all(color: hud.borderSubtle),
+                                    borderRadius: AkRadius.none,
+                                  ),
+                                  child: Text(
+                                    // 实时倍率（§5-A5）：1.0 → 0.18 随下拉深度连续变化。
+                                    '精细定位 · 灵敏度 ×${fineSensitivity.toStringAsFixed(2)} · 拉得越深越慢',
+                                    style: TextStyle(
+                                      fontFamily: AkTypography.sans,
+                                      color: hud.fgSecondary,
+                                      fontSize: AkTypography.overline,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -920,19 +933,12 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                           constraints.maxWidth *
                                           (.22 + .10 * fineDepth),
                                       decoration: BoxDecoration(
-                                        color: Colors.black.withValues(
-                                          alpha: .92,
-                                        ),
+                                        color: hud.bgSurface,
                                         border: Border.all(
-                                          color: Colors.white54,
+                                          color: hud.borderStrong,
                                         ),
-                                        boxShadow: const [
-                                          BoxShadow(
-                                            color: Colors.black54,
-                                            blurRadius: 12,
-                                            offset: Offset(0, 6),
-                                          ),
-                                        ],
+                                        borderRadius: AkRadius.none,
+                                        boxShadow: hud.shadowLg,
                                       ),
                                       clipBehavior: Clip.antiAlias,
                                       child: Column(
@@ -979,13 +985,16 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                                           const BoxDecoration(
                                                             color: Colors.black,
                                                           ),
-                                                      child: const Center(
+                                                      child: Center(
                                                         child: Text(
                                                           '黑幕演出',
                                                           style: TextStyle(
-                                                            color:
-                                                                Colors.white54,
-                                                            fontSize: 13,
+                                                            fontFamily:
+                                                                AkTypography
+                                                                    .sans,
+                                                            color: hud.fgMuted,
+                                                            fontSize:
+                                                                AkTypography.md,
                                                           ),
                                                         ),
                                                       ),
@@ -1066,9 +1075,13 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                                   children: [
                                                     Text(
                                                       '第 ${previewStop.ordinal} / ${stopPoints.length} 句',
-                                                      style: const TextStyle(
-                                                        color: Colors.white54,
-                                                        fontSize: 11,
+                                                      style: TextStyle(
+                                                        fontFamily:
+                                                            AkTypography.sans,
+                                                        color: hud.fgMuted,
+                                                        fontSize:
+                                                            AkTypography
+                                                                .overline,
                                                         height: 1.2,
                                                       ),
                                                     ),
@@ -1078,9 +1091,12 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                                       maxLines: 4,
                                                       overflow:
                                                           TextOverflow.ellipsis,
-                                                      style: const TextStyle(
-                                                        color: Colors.white,
-                                                        fontSize: 12,
+                                                      style: TextStyle(
+                                                        fontFamily:
+                                                            AkTypography.sans,
+                                                        color: hud.fg,
+                                                        fontSize:
+                                                            AkTypography.sm,
                                                         height: 1.25,
                                                       ),
                                                     ),
@@ -1107,44 +1123,65 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
         ),
       );
     },
+    ),
   );
 
   Future<void> _confirmSkipVideo(Object session) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAkDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('跳过视频播放？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('跳过'),
-          ),
-        ],
+      builder: (context) => AkHudScope(
+        child: AkDialog(
+          title: '跳过视频播放？',
+          size: AkDialogSize.sm,
+          showCloseButton: false,
+          actions: [
+            AkButton(
+              label: '取消',
+              variant: AkButtonVariant.ghost,
+              onPressed: () => Navigator.pop(context, false),
+            ),
+            AkButton(
+              label: '跳过',
+              variant: AkButtonVariant.primary,
+              onPressed: () => Navigator.pop(context, true),
+            ),
+          ],
+        ),
       ),
     );
     if (mounted && confirmed == true) await engine.skipVideo(session);
   }
 
   Future<void> _continueFromArchive() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAkDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('从这里继续观看？'),
-        content: const Text('继续后会保存当前观看进度，并替换本篇原有的观看断点。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
+      builder: (context) => AkHudScope(
+        child: AkDialog(
+          title: '从这里继续观看？',
+          size: AkDialogSize.sm,
+          showCloseButton: false,
+          content: Text(
+            '继续后会保存当前观看进度，并替换本篇原有的观看断点。',
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.md,
+              color: AkSemantic.hudOverlay.fgSecondary,
+              height: AkTypography.lhBody,
+            ),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('继续观看'),
-          ),
-        ],
+          actions: [
+            AkButton(
+              label: '取消',
+              variant: AkButtonVariant.ghost,
+              onPressed: () => Navigator.pop(context, false),
+            ),
+            AkButton(
+              label: '继续观看',
+              variant: AkButtonVariant.primary,
+              onPressed: () => Navigator.pop(context, true),
+            ),
+          ],
+        ),
       ),
     );
     if (!mounted || confirmed != true) return;
@@ -1172,9 +1209,11 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
       if (mounted && !_progressErrorReported) {
         _progressErrorReported = true;
         engine.warn('无法保存观看进度，请检查存储权限或剩余空间。');
-        ScaffoldMessenger.of(
+        AkToast.show(
           context,
-        ).showSnackBar(const SnackBar(content: Text('观看进度保存失败，请检查存储权限或剩余空间。')));
+          '观看进度保存失败，请检查存储权限或剩余空间。',
+          tone: AkToastTone.danger,
+        );
       }
     }
   }
@@ -1184,68 +1223,76 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
     if (!mounted) return;
     if (diagnostics) {
       var copyStatus = '复制全部';
-      await showModalBottomSheet<void>(
+      await showAkBottomSheet<void>(
         context: context,
-        isScrollControlled: true,
-        builder: (context) => SafeArea(
+        builder: (context) => AkHudScope(
           child: SizedBox(
             height: MediaQuery.sizeOf(context).height * .8,
-            child: Column(
-              children: [
-                StatefulBuilder(
-                  builder: (context, setCopyState) => ListTile(
-                    title: const Text('资源与指令诊断'),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          tooltip: copyStatus,
-                          onPressed: engine.warnings.isEmpty
-                              ? null
-                              : () async {
-                                  try {
-                                    await Clipboard.setData(
-                                      ClipboardData(
-                                        text: engine.warnings.join('\n'),
-                                      ),
-                                    );
-                                    if (context.mounted) {
-                                      setCopyState(() => copyStatus = '已复制全部');
-                                    }
-                                  } catch (_) {
-                                    if (context.mounted) {
-                                      setCopyState(
-                                        () => copyStatus = '复制失败，请重试',
-                                      );
-                                    }
+            child: StatefulBuilder(
+              builder: (context, setCopyState) {
+                final c = AkControlTheme.colorsOf(context);
+                return AkBottomSheet(
+                  title: '资源与指令诊断',
+                  padding: EdgeInsets.zero,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AkIconButton(
+                        tooltip: copyStatus,
+                        size: AkControlSize.sm,
+                        onPressed: engine.warnings.isEmpty
+                            ? null
+                            : () async {
+                                try {
+                                  await Clipboard.setData(
+                                    ClipboardData(
+                                      text: engine.warnings.join('\n'),
+                                    ),
+                                  );
+                                  if (context.mounted) {
+                                    setCopyState(() => copyStatus = '已复制全部');
                                   }
-                                },
-                          icon: Icon(
-                            copyStatus == '已复制全部' ? Icons.check : Icons.copy,
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '关闭',
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
-                    ),
+                                } catch (_) {
+                                  if (context.mounted) {
+                                    setCopyState(
+                                      () => copyStatus = '复制失败，请重试',
+                                    );
+                                  }
+                                }
+                              },
+                        icon: copyStatus == '已复制全部'
+                            ? Icons.check
+                            : Icons.copy,
+                      ),
+                      const SizedBox(width: 4),
+                      AkIconButton(
+                        tooltip: '关闭',
+                        size: AkControlSize.sm,
+                        onPressed: () => Navigator.pop(context),
+                        icon: Icons.close,
+                      ),
+                    ],
                   ),
-                ),
-                Expanded(
                   child: ListView(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(AkSpacing.s4),
                     children: [
                       for (final message in engine.warnings)
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: SelectableText(message),
+                          padding: const EdgeInsets.only(bottom: AkSpacing.s3),
+                          child: SelectableText(
+                            message,
+                            style: TextStyle(
+                              fontFamily: AkTypography.sans,
+                              fontSize: AkTypography.md,
+                              color: c.fg,
+                              height: 1.5,
+                            ),
+                          ),
                         ),
                     ],
                   ),
-                ),
-              ],
+                );
+              },
             ),
           ),
         ),
@@ -1254,18 +1301,20 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
       setState(() => _showingHistory = true);
       await showGeneralDialog<void>(
         context: context,
-        barrierColor: const Color(0xc9000000),
+        barrierColor: AkSemantic.hudOverlay.bgOverlay,
         transitionDuration: const Duration(milliseconds: 150),
-        pageBuilder: (context, _, _) => _DialogueHistory(
-          history: engine.state.history,
-          fontFamily: fontFamily,
-          onSelect: (line) async {
-            Navigator.of(context).pop();
-            final target = line.stopCommandIndex;
-            if (target == null) return;
-            // Log 跳转与进度条走同一 seek 通道（§4）：黑闪 + 确定性重放。
-            await _seekWithFlash(target);
-          },
+        pageBuilder: (context, _, _) => AkHudScope(
+          child: _DialogueHistory(
+            history: engine.state.history,
+            fontFamily: fontFamily,
+            onSelect: (line) async {
+              Navigator.of(context).pop();
+              final target = line.stopCommandIndex;
+              if (target == null) return;
+              // Log 跳转与进度条走同一 seek 通道（§4）：黑闪 + 确定性重放。
+              await _seekWithFlash(target);
+            },
+          ),
         ),
       );
       if (mounted) setState(() => _showingHistory = false);
@@ -1304,13 +1353,32 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
     required IconData icon,
     required VoidCallback? onPressed,
     bool badge = false,
-  }) => IconButton(
-    tooltip: tooltip,
-    onPressed: onPressed,
-    color: Colors.white.withValues(alpha: .8),
-    disabledColor: Colors.white54,
-    icon: Badge(isLabelVisible: badge, child: Icon(icon)),
-  );
+    bool selected = false,
+  }) {
+    final hud = AkSemantic.hudOverlay;
+    final button = AkIconButton(
+      tooltip: tooltip,
+      icon: icon,
+      onPressed: onPressed,
+      size: AkControlSize.md,
+      selected: selected,
+      color: selected ? hud.accent : hud.fg,
+    );
+    if (!badge) return button;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        button,
+        Positioned(
+          right: 4,
+          top: 4,
+          child: IgnorePointer(
+            child: Container(width: 6, height: 6, color: hud.badgeNew),
+          ),
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
@@ -1351,79 +1419,94 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
             ),
           ),
           if (!ready)
-            const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
-                  Text('正在解码演出资源…', style: TextStyle(color: Colors.white)),
-                ],
+            AkHudScope(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const AkSpinner(size: 32),
+                    const SizedBox(height: AkSpacing.s4),
+                    Text(
+                      '正在解码演出资源…',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.md,
+                        color: AkSemantic.hudOverlay.fg,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             )
           else if (_resumeFailed)
-            Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    '观看断点已失效，无法恢复原观看位置。',
-                    style: TextStyle(color: Colors.white),
-                  ),
-                  TextButton(
-                    style: TextButton.styleFrom(foregroundColor: Colors.white),
-                    onPressed: () async {
-                      await engine.restart();
-                      if (!mounted) return;
-                      setState(() => _resumeFailed = false);
-                      _progressChanged();
-                    },
-                    child: const Text('从头观看'),
-                  ),
-                ],
+            AkHudScope(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '观看断点已失效，无法恢复原观看位置。',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.md,
+                        color: AkSemantic.hudOverlay.fg,
+                      ),
+                    ),
+                    const SizedBox(height: AkSpacing.s3),
+                    AkButton(
+                      label: '从头观看',
+                      variant: AkButtonVariant.outline,
+                      size: AkControlSize.md,
+                      onPressed: () async {
+                        await engine.restart();
+                        if (!mounted) return;
+                        setState(() => _resumeFailed = false);
+                        _progressChanged();
+                      },
+                    ),
+                  ],
+                ),
               ),
             )
           else
-            AnimatedBuilder(
-              animation: engine,
-              builder: (context, _) {
-                if (engine.cursor != 0 && !engine.finished) {
-                  return const SizedBox.shrink();
-                }
-                final canResume =
-                    !_archiveMode &&
-                    widget.resumable != null &&
-                    engine.cursor == 0 &&
-                    !engine.finished;
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    FilledButton.icon(
-                      onPressed: engine.finished
-                          ? engine.restart
-                          : engine.start,
-                      icon: Icon(
-                        engine.finished ? Icons.replay : Icons.play_arrow,
+            AkHudScope(
+              child: AnimatedBuilder(
+                animation: engine,
+                builder: (context, _) {
+                  if (engine.cursor != 0 && !engine.finished) {
+                    return const SizedBox.shrink();
+                  }
+                  final canResume =
+                      !_archiveMode &&
+                      widget.resumable != null &&
+                      engine.cursor == 0 &&
+                      !engine.finished;
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AkButton(
+                        variant: AkButtonVariant.primary,
+                        size: AkControlSize.lg,
+                        onPressed: engine.finished
+                            ? engine.restart
+                            : engine.start,
+                        icon: engine.finished ? Icons.replay : Icons.play_arrow,
+                        label: engine.finished ? '重新播放' : '开始播放',
                       ),
-                      label: Text(engine.finished ? '重新播放' : '开始播放'),
-                    ),
-                    if (canResume) ...[
-                      const SizedBox(height: 12),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white.withValues(alpha: .9),
-                          side: BorderSide(
-                            color: Colors.white.withValues(alpha: .3),
-                          ),
+                      if (canResume) ...[
+                        const SizedBox(height: AkSpacing.s3),
+                        AkButton(
+                          variant: AkButtonVariant.outline,
+                          size: AkControlSize.md,
+                          onPressed: _resumeFromCheckpoint,
+                          icon: Icons.history,
+                          label: '从上次继续',
                         ),
-                        onPressed: _resumeFromCheckpoint,
-                        icon: const Icon(Icons.history),
-                        label: const Text('从上次继续'),
-                      ),
+                      ],
                     ],
-                  ],
-                );
-              },
+                  );
+                },
+              ),
             ),
           AnimatedPositioned(
             // 工具条正下方 8px（S0）：固定偏移 = 安全区 + 56 + 8，
@@ -1442,11 +1525,13 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
           if (_fastForwarding > 0)
             Positioned.fill(
               child: IgnorePointer(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 24),
-                    child: _FastForwardSpeedPanel(selected: _fastForwarding),
+                child: AkHudScope(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: AkSpacing.s6),
+                      child: _FastForwardSpeedPanel(selected: _fastForwarding),
+                    ),
                   ),
                 ),
               ),
@@ -1486,116 +1571,115 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
               ),
             ),
           ),
-          AnimatedBuilder(
-            animation: engine,
-            builder: (context, _) {
-              final videoSession = engine.videoSession;
-              final hideToolbar = engine.theaterMode && videoSession == null;
-              return AnimatedOpacity(
-                opacity: hideToolbar ? 0 : 1,
-                duration: const Duration(milliseconds: 200),
-                child: IgnorePointer(
-                  ignoring: hideToolbar,
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: SafeArea(
-                      bottom: false,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            if (!engine.theaterMode)
-                              _overlayButton(
-                                tooltip: '退出播放器',
-                                icon: Icons.arrow_back,
-                                onPressed: () => Navigator.pop(context),
-                              )
-                            else
-                              const SizedBox.shrink(),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (!engine.theaterMode) ...[
-                                  _overlayButton(
-                                    tooltip: '对话记录',
-                                    icon: Icons.history,
-                                    onPressed: () => _showLog(),
-                                  ),
-                                  _overlayButton(
-                                    tooltip: '资源与指令诊断',
-                                    icon: Icons.info_outline,
-                                    onPressed: () =>
-                                        _showLog(diagnostics: true),
-                                    badge: engine.warnings.isNotEmpty,
-                                  ),
-                                  _overlayButton(
-                                    tooltip: engine.autoMode != 'default'
-                                        ? '自动播放：开启'
-                                        : '手动播放：开启',
-                                    icon: engine.autoMode != 'default'
-                                        ? Icons.play_circle_outline
-                                        : Icons.touch_app,
-                                    onPressed: !engine.state.metadata.isAutoable
-                                        ? null
-                                        : () => engine.setAutoMode(
-                                            engine.autoMode == 'default'
-                                                ? 'button_auto'
-                                                : 'default',
-                                          ),
-                                  ),
+          AkHudScope(
+            child: AnimatedBuilder(
+              animation: engine,
+              builder: (context, _) {
+                final videoSession = engine.videoSession;
+                final hideToolbar = engine.theaterMode && videoSession == null;
+                return AnimatedOpacity(
+                  opacity: hideToolbar ? 0 : 1,
+                  duration: const Duration(milliseconds: 200),
+                  child: IgnorePointer(
+                    ignoring: hideToolbar,
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: SafeArea(
+                        bottom: false,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AkSpacing.s2,
+                            vertical: AkSpacing.s1,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              if (!engine.theaterMode)
+                                _overlayButton(
+                                  tooltip: '退出播放器',
+                                  icon: Icons.arrow_back,
+                                  onPressed: () => Navigator.pop(context),
+                                )
+                              else
+                                const SizedBox.shrink(),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (!engine.theaterMode) ...[
+                                    _overlayButton(
+                                      tooltip: '对话记录',
+                                      icon: Icons.history,
+                                      onPressed: () => _showLog(),
+                                    ),
+                                    const SizedBox(width: AkSpacing.s1),
+                                    _overlayButton(
+                                      tooltip: '资源与指令诊断',
+                                      icon: Icons.info_outline,
+                                      onPressed: () =>
+                                          _showLog(diagnostics: true),
+                                      badge: engine.warnings.isNotEmpty,
+                                    ),
+                                    const SizedBox(width: AkSpacing.s1),
+                                    _overlayButton(
+                                      tooltip: engine.autoMode != 'default'
+                                          ? '自动播放：开启'
+                                          : '手动播放：开启',
+                                      icon: engine.autoMode != 'default'
+                                          ? Icons.play_circle_outline
+                                          : Icons.touch_app,
+                                      selected: engine.autoMode != 'default',
+                                      onPressed:
+                                          !engine.state.metadata.isAutoable
+                                          ? null
+                                          : () => engine.setAutoMode(
+                                              engine.autoMode == 'default'
+                                                  ? 'button_auto'
+                                                  : 'default',
+                                            ),
+                                    ),
+                                  ],
+                                  if (videoSession != null) ...[
+                                    const SizedBox(width: AkSpacing.s1),
+                                    _overlayButton(
+                                      tooltip: '跳过视频',
+                                      icon: Icons.skip_next,
+                                      onPressed: () =>
+                                          _confirmSkipVideo(videoSession),
+                                    ),
+                                  ],
                                 ],
-                                if (videoSession != null)
-                                  _overlayButton(
-                                    tooltip: '跳过视频',
-                                    icon: Icons.skip_next,
-                                    onPressed: () =>
-                                        _confirmSkipVideo(videoSession),
-                                  ),
-                              ],
-                            ),
-                          ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
           if (_archiveMode && ready)
             Positioned(
-              left: 16,
-              right: 16,
+              left: AkSpacing.s4,
+              right: AkSpacing.s4,
               top: MediaQuery.paddingOf(context).top + 104,
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 640),
-                  child: Material(
-                    color: const Color(0xE6222529),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '档案回放 · 不保存进度\n${_archiveNotice ?? ''}',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          TextButton(
-                            onPressed: _continueFromArchive,
-                            child: const Text('继续观看'),
-                          ),
-                        ],
+              child: AkHudScope(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 640),
+                    child: ColoredBox(
+                      color: AkSemantic.hudOverlay.bgSurface,
+                      child: AkNotice(
+                        text: '档案回放 · 不保存进度\n${_archiveNotice ?? ''}',
+                        tone: AkNoticeTone.info,
+                        trailing: AkButton(
+                          label: '继续观看',
+                          variant: AkButtonVariant.outline,
+                          size: AkControlSize.sm,
+                          onPressed: _continueFromArchive,
+                        ),
                       ),
                     ),
                   ),
@@ -1637,12 +1721,14 @@ class _ProgressTrackPainter extends CustomPainter {
     required this.disabled,
     required this.thickness,
     required this.thumbRadius,
+    this.colors = AkSemantic.hudOverlay,
     this.tickAlpha = 0,
     this.tickFractions = const [],
   });
 
   final double value, thickness, thumbRadius, tickAlpha;
   final bool disabled;
+  final AkSemantic colors;
 
   /// 精细模式下的停顿点刻度位置（命令比例），仅 tickAlpha > 0 时绘制。
   final List<double> tickFractions;
@@ -1652,24 +1738,24 @@ class _ProgressTrackPainter extends CustomPainter {
     final center = size.height / 2;
     final activeX = (size.width * value).clamp(0.0, size.width);
     final track = Paint()
-      ..color = Colors.white.withValues(alpha: disabled ? .24 : .25)
+      ..color = colors.borderSubtle
       ..strokeWidth = thickness
-      ..strokeCap = StrokeCap.round;
+      ..strokeCap = StrokeCap.butt;
     canvas.drawLine(
       Offset.zero.translate(0, center),
       Offset(size.width, center),
       track,
     );
     final active = Paint()
-      ..color = disabled ? Colors.white38 : Colors.white.withValues(alpha: .85)
+      ..color = disabled ? colors.fgDisabled : colors.accent
       ..strokeWidth = thickness
-      ..strokeCap = StrokeCap.round;
+      ..strokeCap = StrokeCap.butt;
     canvas.drawLine(Offset(0, center), Offset(activeX, center), active);
     if (tickAlpha > 0) {
       // 停顿点刻度（S2）：3px 白点、50% 透明度，随精细展开淡入；
       // 相邻间距不足 6px 自动降采样，避免长剧密集刻度糊成一串。
       final tick = Paint()
-        ..color = Colors.white.withValues(alpha: .5 * tickAlpha);
+        ..color = colors.bgInverse.withValues(alpha: .5 * tickAlpha);
       var lastX = -6.0;
       for (final fraction in tickFractions) {
         final x = size.width * fraction;
@@ -1678,10 +1764,14 @@ class _ProgressTrackPainter extends CustomPainter {
         canvas.drawCircle(Offset(x, center), 1.5, tick);
       }
     }
-    canvas.drawCircle(
-      Offset(activeX, center),
-      thumbRadius,
-      Paint()..color = disabled ? Colors.white54 : Colors.white,
+    final thumbSide = thumbRadius * 2;
+    canvas.drawRect(
+      Rect.fromCenter(
+        center: Offset(activeX, center),
+        width: thumbSide,
+        height: thumbSide,
+      ),
+      Paint()..color = disabled ? colors.fgMuted : colors.bgInverse,
     );
   }
 
@@ -1691,6 +1781,7 @@ class _ProgressTrackPainter extends CustomPainter {
       oldDelegate.disabled != disabled ||
       oldDelegate.thickness != thickness ||
       oldDelegate.thumbRadius != thumbRadius ||
+      oldDelegate.colors != colors ||
       oldDelegate.tickAlpha != tickAlpha ||
       oldDelegate.tickFractions.length != tickFractions.length;
 }
@@ -1723,129 +1814,138 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
   }
 
   @override
-  Widget build(BuildContext context) => Material(
-    type: MaterialType.transparency,
-    child: SafeArea(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final scale = math
-              .min(constraints.maxWidth / 1280, constraints.maxHeight / 720)
-              .clamp(0.65, 2.0);
-          final base = storyDialogueStyle(widget.fontFamily)
-              .copyWith(fontSize: 24 * scale);
-          return Stack(
-            children: [
-              if (widget.history.isEmpty)
-                Center(child: Text('暂无对话记录', style: base))
-              else
-                Scrollbar(
-                  controller: _scrollController,
-                  thumbVisibility: true,
-                  child: ListView.builder(
-                    key: const Key('dialogue-history-list'),
+  Widget build(BuildContext context) {
+    final hud = AkControlTheme.colorsOf(context);
+    return Material(
+      type: MaterialType.transparency,
+      child: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final scale = math
+                .min(constraints.maxWidth / 1280, constraints.maxHeight / 720)
+                .clamp(0.65, 2.0);
+            final base = storyDialogueStyle(
+              widget.fontFamily,
+            ).copyWith(fontSize: 24 * scale);
+            return Stack(
+              children: [
+                if (widget.history.isEmpty)
+                  Center(child: Text('暂无对话记录', style: base))
+                else
+                  Scrollbar(
                     controller: _scrollController,
-                    reverse: true,
-                    padding: EdgeInsets.fromLTRB(
-                      constraints.maxWidth * .08,
-                      60 * scale,
-                      constraints.maxWidth * .08,
-                      70 * scale,
-                    ),
-                    itemCount: widget.history.length,
-                    itemBuilder: (context, index) {
-                      final line =
-                          widget.history[widget.history.length - 1 - index];
-                      // reverse 列表第 0 项即最新一行：正在播放的当前句。
-                      final isCurrent = index == 0;
-                      final jumpable =
-                          line.stopCommandIndex != null && !isCurrent;
-                      final isHovered = _hoveredIndex == index;
-                      return MouseRegion(
-                        onEnter: jumpable
-                            ? (_) => setState(() => _hoveredIndex = index)
-                            : null,
-                        onExit: isHovered
-                            ? (_) => setState(() => _hoveredIndex = null)
-                            : null,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: isCurrent
-                                ? Colors.white.withValues(alpha: .06)
-                                : null,
-                          ),
-                          child: InkWell(
-                            hoverColor: Colors.white.withValues(alpha: .08),
-                            onTap: jumpable
-                                ? () => widget.onSelect(line)
-                                : null,
-                            child: Padding(
-                              padding: EdgeInsets.only(bottom: 22 * scale),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  SizedBox(
-                                    width: constraints.maxWidth * .14,
-                                    child: Text(
-                                      line.speaker,
-                                      textAlign: TextAlign.right,
-                                      textScaler: TextScaler.noScaling,
-                                      style: base.copyWith(
-                                        fontSize: 30 * scale,
-                                        color: const Color(0xff929292),
-                                      ),
-                                    ),
-                                  ),
-                                  SizedBox(width: 32 * scale),
-                                  Expanded(
-                                    child: Text.rich(
-                                      TextSpan(
-                                        children: storyTextSpans(
-                                          line.text,
-                                          line.text.runes.length,
-                                          base,
-                                        ),
-                                      ),
-                                      textScaler: TextScaler.noScaling,
-                                    ),
-                                  ),
-                                  if (isCurrent || (isHovered && jumpable))
-                                    Padding(
-                                      padding: EdgeInsets.only(
-                                        left: 12 * scale,
-                                      ),
+                    thumbVisibility: true,
+                    child: ListView.builder(
+                      key: const Key('dialogue-history-list'),
+                      controller: _scrollController,
+                      reverse: true,
+                      padding: EdgeInsets.fromLTRB(
+                        constraints.maxWidth * .08,
+                        60 * scale,
+                        constraints.maxWidth * .08,
+                        70 * scale,
+                      ),
+                      itemCount: widget.history.length,
+                      itemBuilder: (context, index) {
+                        final line =
+                            widget.history[widget.history.length - 1 - index];
+                        // reverse 列表第 0 项即最新一行：正在播放的当前句。
+                        final isCurrent = index == 0;
+                        final jumpable =
+                            line.stopCommandIndex != null && !isCurrent;
+                        final isHovered = _hoveredIndex == index;
+                        return MouseRegion(
+                          onEnter: jumpable
+                              ? (_) => setState(() => _hoveredIndex = index)
+                              : null,
+                          onExit: isHovered
+                              ? (_) => setState(() => _hoveredIndex = null)
+                              : null,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: isCurrent
+                                  ? hud.accentSubtle
+                                  : (isHovered && jumpable
+                                        ? hud.bgHover
+                                        : null),
+                            ),
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: jumpable
+                                  ? () => widget.onSelect(line)
+                                  : null,
+                              child: Padding(
+                                padding: EdgeInsets.only(bottom: 22 * scale),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SizedBox(
+                                      width: constraints.maxWidth * .14,
                                       child: Text(
-                                        isCurrent ? '当前句 ▸' : '跳转 ↵',
+                                        line.speaker,
+                                        textAlign: TextAlign.right,
+                                        textScaler: TextScaler.noScaling,
                                         style: base.copyWith(
-                                          fontSize: 20 * scale,
-                                          color: Colors.white54,
+                                          fontSize: 30 * scale,
+                                          color: hud.fgMuted,
                                         ),
                                       ),
                                     ),
-                                ],
+                                    SizedBox(width: 32 * scale),
+                                    Expanded(
+                                      child: Text.rich(
+                                        TextSpan(
+                                          children: storyTextSpans(
+                                            line.text,
+                                            line.text.runes.length,
+                                            base,
+                                          ),
+                                        ),
+                                        textScaler: TextScaler.noScaling,
+                                      ),
+                                    ),
+                                    if (isCurrent || (isHovered && jumpable))
+                                      Padding(
+                                        padding: EdgeInsets.only(
+                                          left: 12 * scale,
+                                        ),
+                                        child: Text(
+                                          isCurrent ? '当前句 ▸' : '跳转 ↵',
+                                          style: base.copyWith(
+                                            fontSize: 20 * scale,
+                                            color: isCurrent
+                                                ? hud.accent
+                                                : hud.fgMuted,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
+                  ),
+                Positioned(
+                  top: AkSpacing.s1,
+                  right: AkSpacing.s2,
+                  child: AkIconButton(
+                    tooltip: '关闭对话记录',
+                    size: AkControlSize.md,
+                    onPressed: () => Navigator.pop(context),
+                    color: hud.fg,
+                    icon: Icons.close,
                   ),
                 ),
-              Positioned(
-                top: 4,
-                right: 8,
-                child: IconButton(
-                  tooltip: '关闭对话记录',
-                  onPressed: () => Navigator.pop(context),
-                  color: Colors.white,
-                  icon: const Icon(Icons.close),
-                ),
-              ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// 长按快进时的倍速面板：竖向列出 2/4/8/16 倍速，样式对齐官方播放器——
@@ -1861,12 +1961,14 @@ class _FastForwardSpeedPanel extends StatelessWidget {
 
   /// 选中框向右突出宽度（约为面板宽的 20%）。
   static const _protrusion = 20.0;
-  static const _edgeColor = Color(0x59ffffff); // 淡灰描边：白 35%
-  static const _panelFill = Color(0x38000000); // 近乎透明底：黑 22%
-  static const _frameFill = Color(0x59000000); // 选中底：黑 35%
+  // 官方播放器倍速 HUD 专用透明度（与 story_player_layout_test 样式断言对齐）。
+  static final _edgeColor = AkSemantic.hudOverlay.border; // 淡灰描边：白 35%
+  static final _panelFill = Colors.black.withValues(alpha: 0x38 / 255);
+  static final _frameFill = Colors.black.withValues(alpha: 0x59 / 255);
 
   @override
   Widget build(BuildContext context) {
+    final hud = AkControlTheme.colorsOf(context);
     final selectedIndex = speeds.indexOf(selected);
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0.0, end: 1.0),
@@ -1892,7 +1994,7 @@ class _FastForwardSpeedPanel extends StatelessWidget {
               Positioned.fill(
                 child: DecoratedBox(
                   key: const Key('fast-forward-speed-panel'),
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     color: _panelFill,
                     border: Border(
                       top: BorderSide(color: _edgeColor),
@@ -1910,7 +2012,7 @@ class _FastForwardSpeedPanel extends StatelessWidget {
                           // 选中档位由下方外凸白框绘制。
                           child: speed == selected
                               ? null
-                              : Center(child: _label(speed)),
+                              : Center(child: _label(speed, hud)),
                         ),
                     ],
                   ),
@@ -1923,7 +2025,7 @@ class _FastForwardSpeedPanel extends StatelessWidget {
                   right: 0,
                   width: 1,
                   height: selectedIndex * _itemExtent,
-                  child: const ColoredBox(color: _edgeColor),
+                  child: ColoredBox(color: _edgeColor),
                 ),
               if (selectedIndex < speeds.length - 1)
                 Positioned(
@@ -1931,7 +2033,7 @@ class _FastForwardSpeedPanel extends StatelessWidget {
                   right: 0,
                   width: 1,
                   height: (speeds.length - selectedIndex - 1) * _itemExtent,
-                  child: const ColoredBox(color: _edgeColor),
+                  child: ColoredBox(color: _edgeColor),
                 ),
               // 选中档位：白色 2px 直角框，向右突出并承载快进图标。
               Positioned(
@@ -1943,17 +2045,17 @@ class _FastForwardSpeedPanel extends StatelessWidget {
                   key: const Key('fast-forward-speed-selected-frame'),
                   decoration: BoxDecoration(
                     color: _frameFill,
-                    border: Border.all(color: Colors.white, width: 2),
+                    border: Border.all(color: hud.bgInverse, width: 2),
                   ),
                   child: Row(
                     children: [
-                      Expanded(child: Center(child: _label(selected))),
-                      const Padding(
-                        padding: EdgeInsets.only(right: 4),
+                      Expanded(child: Center(child: _label(selected, hud))),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
                         child: Icon(
                           Icons.fast_forward,
                           size: 20,
-                          color: Colors.white,
+                          color: hud.bgInverse,
                         ),
                       ),
                     ],
@@ -1967,27 +2069,27 @@ class _FastForwardSpeedPanel extends StatelessWidget {
     );
   }
 
-  Widget _label(int speed) => Row(
+  Widget _label(int speed, AkSemantic hud) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
       Text(
         '${speed}x',
         style: TextStyle(
-          fontFamily: AppTypography.bender,
-          fontFamilyFallback: const [AppTypography.sans],
-          fontSize: 15,
+          fontFamily: AkTypography.bender,
+          fontFamilyFallback: const [AkTypography.sans],
+          fontSize: AkTypography.body,
           fontWeight: FontWeight.w700,
           letterSpacing: .5,
-          color: Colors.white,
+          color: hud.bgInverse,
         ),
       ),
-      const SizedBox(width: 4),
+      const SizedBox(width: AkSpacing.s1),
       Text(
         '倍速',
         style: TextStyle(
-          fontFamily: AppTypography.sans,
-          fontSize: 11,
-          color: Colors.white,
+          fontFamily: AkTypography.sans,
+          fontSize: AkTypography.overline,
+          color: hud.bgInverse,
         ),
       ),
     ],

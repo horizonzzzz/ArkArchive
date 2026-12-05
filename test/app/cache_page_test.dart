@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:arknights_story_player/app/cache/cache_job.dart';
 import 'package:arknights_story_player/app/cache/cache_page.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_player/data/story_repository.dart';
 
 void main() {
@@ -200,8 +201,10 @@ void main() {
       ),
     );
     // 总览页：下载中失败任务也显示重试按钮。
-    final retry = tester.widget<IconButton>(
-      find.widgetWithIcon(IconButton, Icons.refresh),
+    final retry = tester.widget<AkIconButton>(
+      find.byWidgetPredicate(
+        (w) => w is AkIconButton && w.icon == Icons.refresh,
+      ),
     );
     expect(retry.onPressed, isNotNull);
     await tester.tap(find.byTooltip('重试失败任务'));
@@ -210,8 +213,10 @@ void main() {
     // 下钻后：已缓存条目在下载中仍可播放。
     await tester.tap(find.byKey(const ValueKey('offline-其他离线剧情')));
     await tester.pumpAndSettle();
-    final play = tester.widget<IconButton>(
-      find.widgetWithIcon(IconButton, Icons.play_arrow),
+    final play = tester.widget<AkIconButton>(
+      find.byWidgetPredicate(
+        (w) => w is AkIconButton && w.icon == Icons.play_arrow,
+      ),
     );
     expect(play.onPressed, isNotNull);
     await tester.tap(find.byTooltip('播放 ${cached.title}'));

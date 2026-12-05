@@ -236,16 +236,19 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
             if (job == null && _package != null) _footer(context, compact),
           ],
         );
-        final colors = AppColors.of(context);
+        final colors = AkControlTheme.colorsOf(context);
         return compact
             ? Dialog.fullscreen(
-                backgroundColor: colors.panel,
+                backgroundColor: colors.bgSurface,
                 child: SafeArea(child: content),
               )
             : Dialog(
-                backgroundColor: colors.panel,
+                backgroundColor: colors.bgSurface,
                 insetPadding: const EdgeInsets.symmetric(horizontal: 16),
-                shape: _tacticalShape,
+                shape: RoundedRectangleBorder(
+                  borderRadius: AkRadius.none,
+                  side: BorderSide(color: colors.borderStrong),
+                ),
                 clipBehavior: Clip.antiAlias,
                 child: SizedBox(
                   width: 880,
@@ -257,20 +260,23 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
     );
   }
 
-  static const _tacticalShape = RoundedRectangleBorder(
-    borderRadius: BorderRadius.all(Radius.circular(2)),
-  );
-
   Widget _header(BuildContext context, bool compact) {
     final package = _package;
-    final colors = AppColors.of(context);
+    final colors = AkControlTheme.colorsOf(context);
     final status = widget.cached ? '已离线' : '未缓存';
     return DecoratedBox(
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: colors.borderSubtle)),
+        color: colors.bgSurface2,
+        border: Border(
+          left: BorderSide(color: colors.accent, width: AkSpacing.barW),
+          bottom: BorderSide(color: colors.border),
+        ),
       ),
       child: Padding(
-        padding: EdgeInsets.only(left: compact ? 12 : 16, right: 4),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 10 : 14,
+          vertical: 8,
+        ),
         child: Row(
           children: [
             Expanded(
@@ -282,9 +288,9 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: compact ? 14 : 16,
+                      fontSize: compact ? AkTypography.base : AkTypography.lg,
                       fontWeight: FontWeight.w700,
-                      color: colors.text,
+                      color: colors.fg,
                     ),
                   ),
                   if (!compact && package != null)
@@ -293,49 +299,59 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                       '${widget.cached ? '已离线缓存，无需联网' : '未缓存，预览与导出将从网络加载'}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: colors.subtext),
+                      style: TextStyle(
+                        fontSize: AkTypography.sm,
+                        color: colors.fgMuted,
+                      ),
                     ),
                 ],
               ),
             ),
-            if (compact && package != null)
-              Text(
+            if (compact && package != null) ...[
+              AkTag(
                 status,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: widget.cached ? colors.green : colors.subtext,
-                ),
+                tone: widget.cached
+                    ? AkTagTone.successSoft
+                    : AkTagTone.subtle,
               ),
+              const SizedBox(width: 4),
+            ],
             if (compact &&
                 _job == null &&
                 package != null &&
                 _target.supportsDirectorySelection)
-              IconButton(
+              AkIconButton(
+                size: AkControlSize.sm,
                 tooltip: '更改保存目录：$_destination',
                 onPressed: _pickDirectory,
-                icon: const Icon(Icons.folder_outlined, size: 18),
+                icon: Icons.folder_outlined,
               ),
-            IconButton(
+            AkIconButton(
+              size: AkControlSize.sm,
               tooltip: '素材版权',
-              onPressed: () => showDialog<void>(
+              onPressed: () => showAkDialog<void>(
                 context: context,
-                builder: (context) => AlertDialog(
-                  title: const Text('素材版权'),
+                builder: (context) => AkDialog(
+                  size: AkDialogSize.sm,
+                  title: '素材版权',
                   content: const Text('素材版权归鹰角网络所有，仅供个人收藏与学习使用，请勿用于商业用途。'),
                   actions: [
-                    TextButton(
+                    AkButton(
+                      variant: AkButtonVariant.primary,
+                      size: AkControlSize.sm,
                       onPressed: () => Navigator.pop(context),
-                      child: const Text('知道了'),
+                      label: '知道了',
                     ),
                   ],
                 ),
               ),
-              icon: const Icon(Icons.info_outline, size: 18),
+              icon: Icons.info_outline,
             ),
-            IconButton(
+            AkIconButton(
+              size: AkControlSize.sm,
               tooltip: '关闭',
               onPressed: () => Navigator.pop(context),
-              icon: const Icon(Icons.close, size: 20),
+              icon: Icons.close,
             ),
           ],
         ),
@@ -344,6 +360,7 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
   }
 
   Widget _browseBody(BuildContext context, bool compact) {
+    final colors = AkControlTheme.colorsOf(context);
     final package = _package;
     if (_loadError != null) {
       return Column(
@@ -355,31 +372,26 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
               '无法读取素材清单：$_loadError',
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 13,
-                color: AppColors.of(context).secondary,
+                fontSize: AkTypography.md,
+                color: colors.fgSecondary,
                 height: 1.6,
               ),
             ),
           ),
-          OutlinedButton.icon(
+          AkButton(
+            variant: AkButtonVariant.outline,
+            size: AkControlSize.sm,
             onPressed: _load,
-            icon: const Icon(Icons.refresh, size: 18),
-            label: const Text('重试'),
+            icon: Icons.refresh,
+            label: '重试',
           ),
         ],
       );
     }
     if (package == null) {
-      return const Center(
-        child: SizedBox(
-          width: 24,
-          height: 24,
-          child: CircularProgressIndicator(strokeWidth: 2),
-        ),
-      );
+      return const Center(child: AkSpinner(size: 26));
     }
     if (compact) {
-      // 竖屏窄屏：分类横向置顶，条目网格占满宽度。
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -392,7 +404,7 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SizedBox(width: 180, child: _navPanel(context)),
-        VerticalDivider(width: 1, color: AppColors.of(context).borderSubtle),
+        const AkDivider(vertical: true),
         Expanded(child: _itemsPanel(context, compact)),
       ],
     );
@@ -419,19 +431,26 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
           child: Row(
             children: [
               Expanded(
-                child: TextButton(
+                child: AkButton(
+                  variant: AkButtonVariant.ghost,
+                  size: AkControlSize.sm,
+                  expand: true,
                   onPressed: _selected.length == _package!.items.length
                       ? null
                       : _selectAll,
-                  child: const Text('全选'),
+                  label: '全选',
                 ),
               ),
+              const SizedBox(width: 4),
               Expanded(
-                child: TextButton(
+                child: AkButton(
+                  variant: AkButtonVariant.ghost,
+                  size: AkControlSize.sm,
+                  expand: true,
                   onPressed: _selected.isEmpty
                       ? null
                       : () => setState(_selected.clear),
-                  child: const Text('清空'),
+                  label: '清空',
                 ),
               ),
             ],
@@ -448,7 +467,7 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
   }) {
     final (icon, label) = _imageCategories[index];
     final selected = _category == index;
-    final colors = AppColors.of(context);
+    final colors = AkControlTheme.colorsOf(context);
     return _segment(
       context,
       selected: selected,
@@ -469,7 +488,7 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
             Icon(
               icon,
               size: 16,
-              color: selected ? colors.indicator : colors.subtext,
+              color: selected ? colors.accent : colors.fgMuted,
             ),
             const SizedBox(width: 8),
           ],
@@ -491,8 +510,8 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
     bool sidebar = false,
     bool tab = false,
   }) {
-    final colors = AppColors.of(context);
-    final line = selected ? colors.indicator : Colors.transparent;
+    final colors = AkControlTheme.colorsOf(context);
+    final line = selected ? colors.accent : Colors.transparent;
     final border = sidebar
         ? Border(left: BorderSide(color: line, width: 3))
         : tab
@@ -501,38 +520,38 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
     return Semantics(
       button: true,
       selected: selected,
-      child: Material(
-        color: selected
-            ? colors.indicator.withValues(alpha: .12)
-            : Colors.transparent,
-        shape: _tacticalShape,
-        clipBehavior: Clip.antiAlias,
-        child: Ink(
-          decoration: BoxDecoration(border: border),
-          child: InkWell(
-            onTap: onTap,
-            child: Container(
-              height: sidebar
-                  ? 42
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            height: sidebar
+                ? 40
+                : tab
+                ? 36
+                : 26,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected ? colors.accentSubtle : Colors.transparent,
+              border: border,
+              borderRadius: AkRadius.none,
+            ),
+            padding: EdgeInsets.symmetric(
+              horizontal: sidebar
+                  ? 12
                   : tab
-                  ? 36
-                  : 28,
-              alignment: Alignment.center,
-              padding: EdgeInsets.symmetric(
-                horizontal: sidebar
-                    ? 12
-                    : tab
-                    ? 2
-                    : 8,
+                  ? 2
+                  : 8,
+            ),
+            child: DefaultTextStyle.merge(
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.sm,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? colors.fg : colors.fgSecondary,
               ),
-              child: DefaultTextStyle.merge(
-                style: TextStyle(
-                  fontFamily: AppTypography.sans,
-                  fontSize: 12,
-                  color: selected ? colors.text : colors.secondary,
-                ),
-                child: child,
-              ),
+              child: child,
             ),
           ),
         ),
@@ -541,13 +560,13 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
   }
 
   Widget _count(BuildContext context, int count, {bool selected = false}) {
-    final colors = AppColors.of(context);
+    final colors = AkControlTheme.colorsOf(context);
     return Text(
       '$count',
       style: TextStyle(
-        fontFamily: AppTypography.bender,
-        fontSize: 12,
-        color: selected ? colors.indicator : colors.subtext,
+        fontFamily: AkTypography.bender,
+        fontSize: AkTypography.sm,
+        color: selected ? colors.accent : colors.fgMuted,
       ),
     );
   }
@@ -565,8 +584,8 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                   child: Text(
                     '该剧情没有此类素材',
                     style: TextStyle(
-                      fontSize: 13,
-                      color: AppColors.of(context).subtext,
+                      fontSize: AkTypography.md,
+                      color: AkControlTheme.colorsOf(context).fgMuted,
                     ),
                   ),
                 )
@@ -581,7 +600,7 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
   }
 
   Widget _filterBar(BuildContext context, List<AssetItem> items, bool compact) {
-    final colors = AppColors.of(context);
+    final colors = AkControlTheme.colorsOf(context);
     final kinds = switch (_category) {
       0 => _imageKinds,
       2 => {AssetKind.music, AssetKind.sfx},
@@ -625,7 +644,7 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
     }
 
     return Container(
-      height: compact ? 32 : 34,
+      height: compact ? 34 : 36,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: colors.borderSubtle)),
@@ -638,32 +657,33 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                 : compact
                 ? Align(
                     alignment: Alignment.centerLeft,
-                    child: PopupMenuButton<int>(
+                    child: AkMenuButton<int>(
                       tooltip: '筛选素材类型',
-                      initialValue: active,
+                      mobileSheetTitle: '筛选素材类型',
                       onSelected: select,
-                      shape: _tacticalShape,
-                      color: colors.raised,
                       itemBuilder: (context) => [
                         for (var i = 0; i < filters.length; i++)
-                          PopupMenuItem(value: i, child: label(i)),
+                          AkMenuEntry(
+                            value: i,
+                            label: filters[i].$1,
+                            selected: i == active,
+                          ),
                       ],
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
-                          vertical: 3,
+                          vertical: 4,
                         ),
-                        decoration: ShapeDecoration(
-                          color: colors.surface,
-                          shape: _tacticalShape.copyWith(
-                            side: BorderSide(color: colors.borderSubtle),
-                          ),
+                        decoration: BoxDecoration(
+                          color: colors.bgSurface2,
+                          border: Border.all(color: colors.borderStrong),
+                          borderRadius: AkRadius.none,
                         ),
                         child: DefaultTextStyle.merge(
                           style: TextStyle(
-                            fontFamily: AppTypography.sans,
-                            fontSize: 12,
-                            color: colors.text,
+                            fontFamily: AkTypography.sans,
+                            fontSize: AkTypography.sm,
+                            color: colors.fg,
                           ),
                           child: label(active, dropdown: true),
                         ),
@@ -694,11 +714,11 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                 const TextSpan(text: '分类已选 '),
                 TextSpan(
                   text: '${items.where(_isSelected).length}/${items.length}',
-                  style: const TextStyle(fontFamily: AppTypography.bender),
+                  style: const TextStyle(fontFamily: AkTypography.bender),
                 ),
               ],
             ),
-            style: TextStyle(fontSize: 12, color: colors.subtext),
+            style: TextStyle(fontSize: AkTypography.sm, color: colors.fgMuted),
           ),
         ],
       ),
@@ -768,27 +788,24 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
   }
 
   Widget _scriptRow(BuildContext context, AssetItem item) {
+    final colors = AkControlTheme.colorsOf(context);
     final bytes = _itemBytes(item);
     return Padding(
       padding: const EdgeInsets.all(16),
-      child: ListTile(
-        shape: RoundedRectangleBorder(
-          side: BorderSide(color: AppColors.of(context).borderSubtle),
+      child: AkPanel(
+        padding: EdgeInsets.zero,
+        child: AkListItem(
+          leading: Icon(Icons.description_outlined, color: colors.fgMuted),
+          title: Text(item.title),
+          subtitle: Text(
+            '原始剧情脚本${bytes == null ? '' : ' · ${_formatBytes(bytes)}'}',
+          ),
+          trailing: AkCheckbox(
+            value: _isSelected(item),
+            onChanged: (_) => _toggleItem(item),
+          ),
+          onTap: () => _toggleItem(item),
         ),
-        leading: Icon(
-          Icons.description_outlined,
-          color: AppColors.of(context).subtext,
-        ),
-        title: Text(item.title),
-        subtitle: Text(
-          '原始剧情脚本${bytes == null ? '' : ' · ${_formatBytes(bytes)}'}',
-          style: TextStyle(fontSize: 12, color: AppColors.of(context).subtext),
-        ),
-        trailing: Checkbox(
-          value: _isSelected(item),
-          onChanged: (_) => _toggleItem(item),
-        ),
-        onTap: () => _toggleItem(item),
       ),
     );
   }
@@ -798,9 +815,9 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
     List<AssetItem> items,
     int index,
   ) async {
-    await showDialog<void>(
+    await showAkDialog<void>(
       context: context,
-      barrierColor: Colors.black87,
+      barrierColor: AkSemantic.hudOverlay.bgOverlay,
       builder: (context) => _AssetImageViewer(
         items: items,
         initialIndex: index,
@@ -839,42 +856,46 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
   }
 
   Widget _jobRunning(BuildContext context, ExportJob job) {
+    final c = AkControlTheme.colorsOf(context);
     return Padding(
       padding: const EdgeInsets.all(32),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Text(
+          Text(
             '正在导出素材…',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            style: TextStyle(
+              fontSize: AkTypography.body,
+              fontWeight: FontWeight.w600,
+              color: c.fg,
+            ),
           ),
           const SizedBox(height: 20),
-          // 任务刚建立时 total 为 0，用有界值代替 indeterminate，避免无
-          // 限转圈的持续动画干扰界面与测试。
-          LinearProgressIndicator(
+          AkProgress(
             value: job.total == 0 ? 0 : job.progress,
-            minHeight: 4,
+            height: 4,
           ),
           const SizedBox(height: 12),
           Text(
             '${job.done} / ${job.total} 个文件 · ${_formatBytes(job.bytes)}',
-            style: TextStyle(
-              fontSize: 12,
-              color: AppColors.of(context).subtext,
-            ),
+            style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
           ),
           const SizedBox(height: 24),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              OutlinedButton(
+              AkButton(
+                variant: AkButtonVariant.outline,
+                size: AkControlSize.sm,
                 onPressed: () => Navigator.pop(context),
-                child: const Text('后台继续'),
+                label: '后台继续',
               ),
-              const SizedBox(width: 12),
-              TextButton(
+              const SizedBox(width: 10),
+              AkButton(
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.sm,
                 onPressed: () => job.control.cancel(),
-                child: const Text('取消导出'),
+                label: '取消导出',
               ),
             ],
           ),
@@ -884,6 +905,7 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
   }
 
   Widget _jobCompleted(BuildContext context, ExportJob job) {
+    final c = AkControlTheme.colorsOf(context);
     final result = job.result!;
     return Padding(
       padding: const EdgeInsets.all(32),
@@ -894,19 +916,16 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                Icons.check_circle_outline,
-                size: 22,
-                color: AppColors.of(context).green,
-              ),
+              Icon(Icons.check_circle_outline, size: 22, color: c.success),
               const SizedBox(width: 8),
               Text(
                 result.completed
                     ? '素材已导出'
                     : '导出完成，${result.failures.length} 个文件失败',
-                style: const TextStyle(
-                  fontSize: 15,
+                style: TextStyle(
+                  fontSize: AkTypography.body,
                   fontWeight: FontWeight.w600,
+                  color: c.fg,
                 ),
               ),
             ],
@@ -916,8 +935,8 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
             '${result.fileCount} 个文件 · ${_formatBytes(result.totalBytes)}\n${result.rootPath}',
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 12,
-              color: AppColors.of(context).subtext,
+              fontSize: AkTypography.sm,
+              color: c.fgMuted,
               height: 1.6,
             ),
           ),
@@ -927,15 +946,18 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
               child: Container(
                 constraints: const BoxConstraints(maxHeight: 120),
                 padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(color: AppColors.of(context).surface),
+                decoration: BoxDecoration(
+                  color: c.bgSurface2,
+                  border: Border.all(color: c.borderSubtle),
+                ),
                 child: ListView(
                   children: [
                     for (final failure in result.failures.take(12))
                       Text(
                         failure.toString(),
                         style: TextStyle(
-                          fontSize: 11,
-                          color: AppColors.of(context).danger,
+                          fontSize: AkTypography.overline,
+                          color: c.danger,
                           height: 1.5,
                         ),
                       ),
@@ -943,8 +965,8 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                       Text(
                         '……等 ${result.failures.length} 个文件失败，详见 manifest.json',
                         style: TextStyle(
-                          fontSize: 11,
-                          color: AppColors.of(context).danger,
+                          fontSize: AkTypography.overline,
+                          color: c.danger,
                         ),
                       ),
                   ],
@@ -956,26 +978,22 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              FilledButton.icon(
+              AkButton(
+                variant: AkButtonVariant.primary,
+                size: AkControlSize.md,
+                loading: _opening,
                 onPressed: _opening ? null : () => _openExportResult(job),
-                icon: _opening
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(
-                        job.target.supportsDirectorySelection
-                            ? Icons.folder_open
-                            : Icons.share_outlined,
-                        size: 18,
-                      ),
-                label: Text(job.target.openActionLabel),
+                icon: job.target.supportsDirectorySelection
+                    ? Icons.folder_open
+                    : Icons.share_outlined,
+                label: job.target.openActionLabel,
               ),
-              const SizedBox(width: 12),
-              TextButton(
+              const SizedBox(width: 10),
+              AkButton(
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.md,
                 onPressed: () => Navigator.pop(context),
-                child: const Text('关闭'),
+                label: '关闭',
               ),
             ],
           ),
@@ -985,29 +1003,36 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
   }
 
   Widget _jobFailed(BuildContext context, ExportJob job) {
+    final c = AkControlTheme.colorsOf(context);
     return Padding(
       padding: const EdgeInsets.all(32),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Text(
+          Text(
             '导出失败',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            style: TextStyle(
+              fontSize: AkTypography.body,
+              fontWeight: FontWeight.w600,
+              color: c.fg,
+            ),
           ),
           const SizedBox(height: 12),
           Text(
             job.error ?? '未知错误',
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 12,
-              color: AppColors.of(context).danger,
+              fontSize: AkTypography.sm,
+              color: c.danger,
               height: 1.6,
             ),
           ),
           const SizedBox(height: 24),
-          TextButton(
+          AkButton(
+            variant: AkButtonVariant.ghost,
+            size: AkControlSize.sm,
             onPressed: () => Navigator.pop(context),
-            child: const Text('关闭'),
+            label: '关闭',
           ),
         ],
       ),
@@ -1015,27 +1040,31 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
   }
 
   Widget _jobCancelled(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
     return Padding(
       padding: const EdgeInsets.all(32),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Text(
+          Text(
             '已取消导出',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            style: TextStyle(
+              fontSize: AkTypography.body,
+              fontWeight: FontWeight.w600,
+              color: c.fg,
+            ),
           ),
           const SizedBox(height: 8),
           Text(
             '未完成的文件已清理。',
-            style: TextStyle(
-              fontSize: 12,
-              color: AppColors.of(context).subtext,
-            ),
+            style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
           ),
           const SizedBox(height: 24),
-          TextButton(
+          AkButton(
+            variant: AkButtonVariant.ghost,
+            size: AkControlSize.sm,
             onPressed: () => Navigator.pop(context),
-            child: const Text('关闭'),
+            label: '关闭',
           ),
         ],
       ),
@@ -1048,14 +1077,12 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
       await job.target.openResult();
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              job.target.supportsDirectorySelection
-                  ? '无法打开导出目录：$error'
-                  : '无法打开分享面板：$error',
-            ),
-          ),
+        AkToast.show(
+          context,
+          job.target.supportsDirectorySelection
+              ? '无法打开导出目录：$error'
+              : '无法打开分享面板：$error',
+          tone: AkToastTone.danger,
         );
       }
     } finally {
@@ -1074,23 +1101,19 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
   );
 
   Widget _footer(BuildContext context, bool compact) {
-    final colors = AppColors.of(context);
+    final colors = AkControlTheme.colorsOf(context);
     final canPickDirectory = _target.supportsDirectorySelection;
     final total = _package!.items.length;
     final allSelected = total > 0 && _selected.length == total;
     final summary = _selectionSummary();
-    final button = FilledButton(
+    final button = AkButton(
+      variant: AkButtonVariant.primary,
+      size: compact && !canPickDirectory ? AkControlSize.sm : AkControlSize.md,
       onPressed:
           _selected.isNotEmpty && (!canPickDirectory || _parentPath.isNotEmpty)
           ? _startExport
           : null,
-      style: FilledButton.styleFrom(
-        shape: _tacticalShape,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        minimumSize: Size(0, compact && !canPickDirectory ? 34 : 40),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      child: Text(_exportButtonLabel()),
+      label: _exportButtonLabel(),
     );
     void toggle() {
       if (allSelected) {
@@ -1101,18 +1124,18 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
     }
 
     return Container(
-      height: compact ? 56 : 52,
+      height: compact ? 54 : 50,
       padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 12),
       decoration: BoxDecoration(
-        color: colors.panel,
-        border: Border(top: BorderSide(color: colors.borderSubtle)),
+        color: colors.bgSurface2,
+        border: Border(top: BorderSide(color: colors.border)),
       ),
       child: Row(
         children: [
           if (compact)
             Row(
               children: [
-                Checkbox(
+                AkCheckbox(
                   value: _selected.isEmpty
                       ? false
                       : allSelected
@@ -1122,12 +1145,19 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                   onChanged: total == 0 ? null : (_) => toggle(),
                   semanticLabel: allSelected ? '清空选择' : '全选素材',
                 ),
+                const SizedBox(width: 4),
                 ExcludeSemantics(
-                  child: InkWell(
+                  child: GestureDetector(
                     onTap: total == 0 ? null : toggle,
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 14),
-                      child: Text('全选', style: TextStyle(fontSize: 12)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Text(
+                        '全选',
+                        style: TextStyle(
+                          fontSize: AkTypography.sm,
+                          color: colors.fg,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1139,7 +1169,7 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                   ? Icons.folder_outlined
                   : Icons.folder_zip_outlined,
               size: 16,
-              color: colors.subtext,
+              color: colors.fgMuted,
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -1150,12 +1180,20 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                   _destination,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: colors.secondary),
+                  style: TextStyle(
+                    fontSize: AkTypography.sm,
+                    color: colors.fgSecondary,
+                  ),
                 ),
               ),
             ),
             if (canPickDirectory)
-              TextButton(onPressed: _pickDirectory, child: const Text('更改')),
+              AkButton(
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.xs,
+                onPressed: _pickDirectory,
+                label: '更改',
+              ),
           ],
           const SizedBox(width: 8),
           Expanded(
@@ -1167,10 +1205,10 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                 textAlign: compact ? TextAlign.start : TextAlign.end,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontFamily: AppTypography.bender,
-                  fontFamilyFallback: const [AppTypography.sans],
-                  fontSize: 12,
-                  color: colors.subtext,
+                  fontFamily: AkTypography.bender,
+                  fontFamilyFallback: const [AkTypography.sans],
+                  fontSize: AkTypography.sm,
+                  color: colors.fgMuted,
                 ),
               ),
             ),
@@ -1185,7 +1223,7 @@ class _StoryExportDialogState extends State<StoryExportDialog> {
                   message: _destination,
                   child: Text(
                     '打包 zip 后系统分享',
-                    style: TextStyle(fontSize: 10, color: colors.muted),
+                    style: TextStyle(fontSize: 10, color: colors.fgSubtle),
                   ),
                 ),
               ],
@@ -1308,104 +1346,90 @@ class _AssetTileState extends State<_AssetTile> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final colors = AppColors.of(context);
-    return Material(
-      color: colors.panel,
-      shape: RoundedRectangleBorder(
-        side: BorderSide(
-          color: widget.selected ? colors.indicator : colors.borderSubtle,
-          width: widget.selected ? 1.6 : 1,
-        ),
-      ),
-      child: InkWell(
-        onTap: widget.onOpen,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              height: 96,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  Positioned.fill(
-                    child: Container(
-                      color: colors.surface,
-                      child: _thumbnail(context),
+    final colors = AkControlTheme.colorsOf(context);
+    return AkCard(
+      selected: widget.selected,
+      padding: EdgeInsets.zero,
+      onTap: widget.onOpen,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 96,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned.fill(
+                  child: Container(
+                    color: colors.bgSurface2,
+                    child: _thumbnail(context),
+                  ),
+                ),
+                if (item.kind == AssetKind.character && item.files.length > 1)
+                  Positioned(
+                    left: 4,
+                    bottom: 4,
+                    child: AkTag(
+                      '差分 ${item.files.length - 1}',
+                      tone: AkTagTone.subtle,
                     ),
                   ),
-                  if (item.kind == AssetKind.character && item.files.length > 1)
-                    Positioned(
-                      left: 4,
-                      bottom: 4,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 2,
-                        ),
-                        color: colors.canvas.withValues(alpha: .78),
-                        child: Text(
-                          '差分 ${item.files.length - 1}',
-                          style: TextStyle(fontSize: 10, color: colors.subtext),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      item.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colors.text,
-                        height: 1.2,
-                      ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AkTypography.sm,
+                      color: colors.fg,
+                      height: 1.2,
                     ),
                   ),
-                  SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: Checkbox(
-                      value: widget.selected,
-                      onChanged: (_) => widget.onToggle(),
-                    ),
-                  ),
-                ],
+                ),
+                const SizedBox(width: 4),
+                AkCheckbox(
+                  value: widget.selected,
+                  onChanged: (_) => widget.onToggle(),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+            child: Text(
+              widget.bytes == null ? '大小待统计' : _formatBytes(widget.bytes!),
+              style: TextStyle(
+                fontSize: AkTypography.overline,
+                color: colors.fgMuted,
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-              child: Text(
-                widget.bytes == null ? '大小待统计' : _formatBytes(widget.bytes!),
-                style: TextStyle(fontSize: 11, color: colors.subtext),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 
   Widget _thumbnail(BuildContext context) {
-    final colors = AppColors.of(context);
+    final colors = AkControlTheme.colorsOf(context);
     if (_error != null) {
-      return TextButton.icon(
-        onPressed: () => setState(() {
-          _error = null;
-          _bytes = null;
-          _load();
-        }),
-        icon: const Icon(Icons.refresh, size: 14),
-        label: const Text('加载失败，重试'),
-        style: TextButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          textStyle: const TextStyle(fontSize: 11),
+      return Center(
+        child: AkButton(
+          variant: AkButtonVariant.ghost,
+          size: AkControlSize.xs,
+          onPressed: () => setState(() {
+            _error = null;
+            _bytes = null;
+            _load();
+          }),
+          icon: Icons.refresh,
+          label: '加载失败，重试',
         ),
       );
     }
@@ -1416,22 +1440,15 @@ class _AssetTileState extends State<_AssetTile> {
         cacheWidth: 320,
         fit: BoxFit.contain,
         gaplessPlayback: true,
-        // 解码失败在 errorBuilder 里静默降级；不在 build 中回写状态。
-        errorBuilder: (_, _, _) => const Icon(
+        errorBuilder: (_, _, _) => Icon(
           Icons.broken_image_outlined,
           size: 26,
-          color: Color(0x66ffffff),
+          color: colors.fgSubtle,
         ),
       );
     }
     if (!_loading) _load();
-    return Center(
-      child: SizedBox(
-        width: 18,
-        height: 18,
-        child: CircularProgressIndicator(strokeWidth: 2, color: colors.subtext),
-      ),
-    );
+    return Center(child: AkSpinner(size: 18, color: colors.fgMuted));
   }
 }
 
@@ -1454,8 +1471,7 @@ class _AudioTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    // 视频素材不支持 30 秒音频试听：按钮置灰，条目只提供勾选导出。
+    final colors = AkControlTheme.colorsOf(context);
     final isVideo = item.kind == AssetKind.video;
     return AnimatedBuilder(
       animation: audio,
@@ -1463,50 +1479,46 @@ class _AudioTile extends StatelessWidget {
         final playing = audio.isPlaying(item.id);
         final ended = audio.playingId == item.id && audio.ended;
         final error = audio.errorOf(item.id);
-        return ListTile(
+        return AkListItem(
           dense: true,
-          visualDensity: VisualDensity.compact,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 2,
-          ),
-          leading: IconButton(
+          showBottomBorder: true,
+          leading: AkIconButton(
+            size: AkControlSize.sm,
             tooltip: isVideo ? '视频素材不支持试听' : (playing ? '停止试听' : '试听 30 秒'),
             onPressed: isVideo
                 ? null
                 : () => audio.toggle(item.id, item.preview),
-            icon: Icon(
-              isVideo
-                  ? Icons.movie_outlined
-                  : playing
-                  ? Icons.stop_circle_outlined
-                  : Icons.play_circle_outline,
-              size: 26,
-              color: playing ? colors.indicator : colors.secondary,
-            ),
+            icon: isVideo
+                ? Icons.movie_outlined
+                : playing
+                ? Icons.stop_circle_outlined
+                : Icons.play_circle_outline,
+            color: playing ? colors.accent : colors.fgSecondary,
           ),
           title: Text(
             item.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 13),
           ),
           subtitle: playing
               ? Row(
                   children: [
                     Expanded(
-                      child: LinearProgressIndicator(
+                      child: AkProgress(
                         value:
                             (audio.position.inMilliseconds /
                                     AudioPreviewController.limit.inMilliseconds)
                                 .clamp(0.0, 1.0),
-                        minHeight: 2,
+                        height: 2,
                       ),
                     ),
                     const SizedBox(width: 8),
                     Text(
                       '${_clock(audio.position)} / 0:30',
-                      style: TextStyle(fontSize: 11, color: colors.subtext),
+                      style: TextStyle(
+                        fontSize: AkTypography.overline,
+                        color: colors.fgMuted,
+                      ),
                     ),
                   ],
                 )
@@ -1521,9 +1533,8 @@ class _AudioTile extends StatelessWidget {
                             '含 ${item.files.length} 个文件',
                           if (bytes != null) _formatBytes(bytes!),
                         ].join(' · '),
-                  style: TextStyle(fontSize: 11, color: colors.subtext),
                 ),
-          trailing: Checkbox(value: selected, onChanged: (_) => onToggle()),
+          trailing: AkCheckbox(value: selected, onChanged: (_) => onToggle()),
           onTap: isVideo ? null : () => audio.toggle(item.id, item.preview),
         );
       },
@@ -1582,140 +1593,147 @@ class _AssetImageViewerState extends State<_AssetImageViewer> {
   @override
   Widget build(BuildContext context) {
     final item = widget.items[_index];
-    final colors = AppColors.of(context);
-    return KeyboardListener(
-      autofocus: true,
-      focusNode: _focusNode,
-      onKeyEvent: (event) {
-        if (event is KeyDownEvent) {
-          if (event.logicalKey == LogicalKeyboardKey.arrowLeft) _move(-1);
-          if (event.logicalKey == LogicalKeyboardKey.arrowRight) _move(1);
-        }
-      },
-      child: Dialog(
-        backgroundColor: const Color(0xe6101014),
-        insetPadding: const EdgeInsets.all(24),
-        child: SizedBox(
-          width: double.infinity,
-          height: double.infinity,
-          child: Stack(
-            children: [
-              PageView.builder(
-                controller: _controller,
-                itemCount: widget.items.length,
-                onPageChanged: (index) => setState(() => _index = index),
-                itemBuilder: (context, index) => _ViewerImage(
-                  item: widget.items[index],
-                  previews: widget.previews,
+    const hud = AkSemantic.hudOverlay;
+    return AkHudScope(
+      child: KeyboardListener(
+        autofocus: true,
+        focusNode: _focusNode,
+        onKeyEvent: (event) {
+          if (event is KeyDownEvent) {
+            if (event.logicalKey == LogicalKeyboardKey.arrowLeft) _move(-1);
+            if (event.logicalKey == LogicalKeyboardKey.arrowRight) _move(1);
+          }
+        },
+        child: Dialog(
+          backgroundColor: hud.bgSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: AkRadius.none,
+            side: BorderSide(color: hud.border),
+          ),
+          insetPadding: const EdgeInsets.all(24),
+          child: SizedBox(
+            width: double.infinity,
+            height: double.infinity,
+            child: Stack(
+              children: [
+                PageView.builder(
+                  controller: _controller,
+                  itemCount: widget.items.length,
+                  onPageChanged: (index) => setState(() => _index = index),
+                  itemBuilder: (context, index) => _ViewerImage(
+                    item: widget.items[index],
+                    previews: widget.previews,
+                  ),
                 ),
-              ),
-              if (widget.items.length > 1) ...[
-                Positioned(
-                  left: 8,
-                  top: 0,
-                  bottom: 0,
-                  child: Center(
-                    child: IconButton(
-                      tooltip: '上一项',
-                      onPressed: () => _move(-1),
-                      icon: const Icon(
-                        Icons.chevron_left,
-                        size: 30,
-                        color: Colors.white70,
+                if (widget.items.length > 1) ...[
+                  Positioned(
+                    left: 8,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: AkIconButton(
+                        size: AkControlSize.lg,
+                        tooltip: '上一项',
+                        onPressed: () => _move(-1),
+                        icon: Icons.chevron_left,
+                        iconSize: 26,
                       ),
                     ),
                   ),
+                  Positioned(
+                    right: 8,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: AkIconButton(
+                        size: AkControlSize.lg,
+                        tooltip: '下一项',
+                        onPressed: () => _move(1),
+                        icon: Icons.chevron_right,
+                        iconSize: 26,
+                      ),
+                    ),
+                  ),
+                ],
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: AkIconButton(
+                    size: AkControlSize.md,
+                    tooltip: '关闭预览',
+                    onPressed: () => Navigator.pop(context),
+                    icon: Icons.close,
+                  ),
                 ),
                 Positioned(
-                  right: 8,
-                  top: 0,
+                  left: 0,
+                  right: 0,
                   bottom: 0,
-                  child: Center(
-                    child: IconButton(
-                      tooltip: '下一项',
-                      onPressed: () => _move(1),
-                      icon: const Icon(
-                        Icons.chevron_right,
-                        size: 30,
-                        color: Colors.white70,
-                      ),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: hud.bgCanvas,
+                      border: Border(top: BorderSide(color: hud.borderSubtle)),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                item.title,
+                                style: TextStyle(
+                                  color: hud.fg,
+                                  fontSize: AkTypography.md,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                [
+                                  '${_index + 1} / ${widget.items.length}',
+                                  if (widget.bytes(item) case final bytes?)
+                                    _formatBytes(bytes),
+                                  item.files.first.uri.host,
+                                ].join(' · '),
+                                style: TextStyle(
+                                  color: hud.fgMuted,
+                                  fontSize: AkTypography.overline,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Row(
+                          children: [
+                            Text(
+                              '包含在导出中',
+                              style: TextStyle(
+                                color: hud.fg,
+                                fontSize: AkTypography.sm,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            AkCheckbox(
+                              value: widget.isSelected(item),
+                              onChanged: (value) {
+                                widget.onSelect(item, value ?? false);
+                                setState(() {});
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ],
-              Positioned(
-                top: 8,
-                right: 8,
-                child: IconButton(
-                  tooltip: '关闭预览',
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close, color: Colors.white70),
-                ),
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: Container(
-                  color: const Color(0xcc101014),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 10,
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              item.title,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              [
-                                '${_index + 1} / ${widget.items.length}',
-                                if (widget.bytes(item) case final bytes?)
-                                  _formatBytes(bytes),
-                                item.files.first.uri.host,
-                              ].join(' · '),
-                              style: TextStyle(
-                                color: colors.onActive.withValues(alpha: .7),
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Row(
-                        children: [
-                          Text(
-                            '包含在导出中',
-                            style: TextStyle(
-                              color: colors.onActive,
-                              fontSize: 12,
-                            ),
-                          ),
-                          Checkbox(
-                            value: widget.isSelected(item),
-                            onChanged: (value) {
-                              widget.onSelect(item, value ?? false);
-                              setState(() {});
-                            },
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1787,26 +1805,19 @@ class _ViewerImageState extends State<_ViewerImage> {
     }
     if (_error != null) {
       return Center(
-        child: TextButton.icon(
+        child: AkButton(
+          variant: AkButtonVariant.outline,
+          size: AkControlSize.sm,
           onPressed: () => setState(() {
             _error = null;
             _load();
           }),
-          icon: const Icon(Icons.refresh, size: 18, color: Colors.white70),
-          label: const Text(
-            '加载失败，点击重试',
-            style: TextStyle(color: Colors.white70, fontSize: 13),
-          ),
+          icon: Icons.refresh,
+          label: '加载失败，点击重试',
         ),
       );
     }
-    return const Center(
-      child: SizedBox(
-        width: 26,
-        height: 26,
-        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white38),
-      ),
-    );
+    return const Center(child: AkSpinner(size: 26));
   }
 }
 

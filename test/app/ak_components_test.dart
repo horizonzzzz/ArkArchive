@@ -1,0 +1,330 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:arknights_story_player/app/theme/app_theme.dart';
+
+Widget _wrap(
+  Widget child, {
+  bool light = false,
+  Size size = const Size(1280, 720),
+}) {
+  return MediaQuery(
+    data: MediaQueryData(size: size),
+    child: MaterialApp(
+      theme: buildAppTheme(light: light),
+      builder: (context, inner) => AkControlTheme(
+        colors: light ? AkSemantic.light : AkSemantic.dark,
+        child: inner ?? const SizedBox.shrink(),
+      ),
+      home: Scaffold(body: Center(child: child)),
+    ),
+  );
+}
+
+void main() {
+  group('AkButton 紧凑尺寸上限与交互状态', () {
+    testWidgets('全档位高度严格 <= 38px 且可点击', (tester) async {
+      var tapped = 0;
+      await tester.pumpWidget(
+        _wrap(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AkButton(
+                key: const Key('xs'),
+                label: 'XS',
+                size: AkControlSize.xs,
+                onPressed: () => tapped++,
+              ),
+              AkButton(
+                key: const Key('sm'),
+                label: 'SM',
+                size: AkControlSize.sm,
+                onPressed: () => tapped++,
+              ),
+              AkButton(
+                key: const Key('md'),
+                label: 'MD',
+                size: AkControlSize.md,
+                onPressed: () => tapped++,
+              ),
+              AkButton(
+                key: const Key('lg'),
+                label: 'LG',
+                size: AkControlSize.lg,
+                variant: AkButtonVariant.primary,
+                onPressed: () => tapped++,
+              ),
+            ],
+          ),
+        ),
+      );
+
+      expect(tester.getSize(find.byKey(const Key('xs'))).height, 24);
+      expect(tester.getSize(find.byKey(const Key('sm'))).height, 28);
+      expect(tester.getSize(find.byKey(const Key('md'))).height, 32);
+      expect(
+        tester.getSize(find.byKey(const Key('lg'))).height,
+        lessThanOrEqualTo(38),
+      );
+
+      await tester.tap(find.byKey(const Key('lg')));
+      await tester.pump();
+      expect(tapped, 1);
+    });
+
+    testWidgets('禁用态不可触发回调且渲染半透明', (tester) async {
+      await tester.pumpWidget(
+        _wrap(
+          const AkButton(
+            label: '禁用',
+            variant: AkButtonVariant.primary,
+            onPressed: null,
+          ),
+        ),
+      );
+      final opacity = tester.widget<Opacity>(find.byType(Opacity));
+      expect(opacity.opacity, 0.45);
+    });
+  });
+
+  group('AkSwitch / AkCheckbox / AkTabs / AkNavigation 双形态', () {
+    testWidgets('AkSwitch 紧凑尺寸为 34×18 且可切换', (tester) async {
+      var value = false;
+      await tester.pumpWidget(
+        _wrap(
+          StatefulBuilder(
+            builder: (context, setState) => AkSwitch(
+              value: value,
+              onChanged: (v) => setState(() => value = v),
+            ),
+          ),
+        ),
+      );
+      final rect = tester.getRect(find.byType(AkSwitch));
+      expect(rect.size, const Size(34, 18));
+      await tester.tapAt(Offset(rect.right + 3, rect.center.dy));
+      await tester.pumpAndSettle();
+      expect(value, isTrue);
+    });
+
+    testWidgets('AkBottomNav 严格为 52px 紧凑高度', (tester) async {
+      var selected = 0;
+      await tester.pumpWidget(
+        _wrap(
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: AkBottomNav(
+              selectedIndex: selected,
+              onSelected: (i) => selected = i,
+              destinations: const [
+                AkNavDestination(icon: Icons.book, label: '剧情'),
+                AkNavDestination(icon: Icons.person, label: '人物'),
+              ],
+            ),
+          ),
+          size: const Size(390, 844),
+        ),
+      );
+      expect(tester.getSize(find.byType(AkBottomNav)).height, 52);
+      await tester.tap(find.text('人物'));
+      await tester.pump();
+      expect(selected, 1);
+    });
+
+    testWidgets('AkTabs 与 AkSegmentedControl 正常切换', (tester) async {
+      var tabIndex = 0;
+      var segValue = 'a';
+      await tester.pumpWidget(
+        _wrap(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AkTabs(
+                selectedIndex: tabIndex,
+                onSelected: (i) => tabIndex = i,
+                items: const [
+                  AkTabItem(label: '档案'),
+                  AkTabItem(label: '立绘'),
+                ],
+              ),
+              const SizedBox(height: 12),
+              AkSegmentedControl<String>(
+                selected: segValue,
+                onChanged: (v) => segValue = v,
+                segments: const [
+                  AkSegment(value: 'a', label: '终端'),
+                  AkSegment(value: 'b', label: '档案'),
+                ],
+              ),
+            ],
+          ),
+          light: true,
+        ),
+      );
+      await tester.tap(find.text('立绘'));
+      await tester.tap(find.text('档案').last);
+      await tester.pump();
+      expect(tabIndex, 1);
+      expect(segValue, 'b');
+    });
+  });
+  group('AkMenu 键盘与边界行为', () {
+    testWidgets('菜单保持在窄视口内，并支持方向键和回车', (tester) async {
+      tester.view.physicalSize = const Size(390, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      String? selected;
+      await tester.pumpWidget(
+        _wrap(
+          AkMenuButton<String>(
+            tooltip: '操作',
+            itemBuilder: (_) => const [
+              AkMenuEntry(value: 'first', label: '第一项'),
+              AkMenuEntry(value: 'second', label: '第二项'),
+            ],
+            onSelected: (value) => selected = value,
+          ),
+          size: const Size(390, 720),
+        ),
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      final menuRect = tester.getRect(find.byType(SingleChildScrollView).last);
+      expect(menuRect.left, greaterThanOrEqualTo(8));
+      expect(menuRect.right, lessThanOrEqualTo(382));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(selected, 'second');
+
+      await tester.tap(find.byTooltip('操作'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('第一项'), findsNothing);
+    });
+
+    testWidgets('AkSelect 可通过键盘打开并选择条目', (tester) async {
+      var selected = 'first';
+      await tester.pumpWidget(
+        _wrap(
+          AkSelect<String>(
+            value: selected,
+            items: const [
+              AkMenuEntry(value: 'first', label: '第一项'),
+              AkMenuEntry(value: 'second', label: '第二项'),
+            ],
+            onChanged: (value) => selected = value!,
+          ),
+        ),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(selected, 'second');
+    });
+  });
+
+  testWidgets('AkIconButton 触控热区扩展但视觉尺寸不变', (tester) async {
+    var tapped = false;
+    await tester.pumpWidget(
+      _wrap(
+        AkIconButton(
+          key: const Key('compact-icon-button'),
+          icon: Icons.more_horiz,
+          size: AkControlSize.sm,
+          onPressed: () => tapped = true,
+        ),
+      ),
+    );
+    final rect = tester.getRect(find.byKey(const Key('compact-icon-button')));
+    expect(rect.size, const Size(28, 28));
+    await tester.tapAt(Offset(rect.right + 3, rect.center.dy));
+    expect(tapped, isTrue);
+  });
+  testWidgets('AkButton 紧凑触控热区扩展但视觉尺寸不变', (tester) async {
+    var tapped = false;
+    await tester.pumpWidget(
+      _wrap(
+        AkButton(
+          key: const Key('compact-button'),
+          label: '执行',
+          size: AkControlSize.md,
+          onPressed: () => tapped = true,
+        ),
+      ),
+    );
+    final rect = tester.getRect(find.byKey(const Key('compact-button')));
+    expect(rect.height, 32);
+    await tester.tapAt(Offset(rect.right + 3, rect.center.dy));
+    expect(tapped, isTrue);
+  });
+  testWidgets('AkButton 在紧约束下保持视觉高度', (tester) async {
+    const buttonKey = Key('constrained-button');
+    await tester.pumpWidget(
+      _wrap(
+        SizedBox(
+          width: 120,
+          height: 32,
+          child: AkButton(
+            key: buttonKey,
+            label: '执行',
+            size: AkControlSize.md,
+            onPressed: () {},
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byKey(buttonKey)).height, 32);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AkTouchTarget 在 Intrinsic 布局下不膨胀尺寸', (tester) async {
+    const key = Key('intrinsic-switch');
+    await tester.pumpWidget(
+      _wrap(
+        const IntrinsicWidth(
+          child: IntrinsicHeight(
+            child: AkSwitch(key: key, value: true, onChanged: null),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(find.byKey(key)), const Size(34, 18));
+  });
+
+  testWidgets('AkSelect 键盘聚焦时前景焦点框可见', (tester) async {
+    await tester.pumpWidget(
+      _wrap(
+        AkSelect<String>(
+          value: 'first',
+          items: const [AkMenuEntry(value: 'first', label: '第一项')],
+          onChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+
+    final focusDecor = tester.widget<DecoratedBox>(
+      find.descendant(
+        of: find.byType(AkSelect<String>),
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is DecoratedBox && w.position == DecorationPosition.foreground,
+        ),
+      ),
+    );
+    final decoration = focusDecor.decoration as BoxDecoration;
+    expect(decoration.border, Border.all(color: AkSemantic.dark.borderFocus));
+  });
+}

@@ -5,6 +5,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 
 import 'dart:ui' as ui;
 
@@ -129,18 +130,25 @@ class _FxThumbnailState extends State<_FxThumbnail> {
   }
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
-      borderRadius: BorderRadius.circular(8),
-    ),
-    child: _preview != null
-        ? RawImage(image: _preview, fit: BoxFit.contain)
-        : Icon(_failed ? Icons.broken_image_outlined : Icons.hourglass_empty),
-  );
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: c.bgSurface2,
+        borderRadius: AkRadius.none,
+      ),
+      child: _preview != null
+          ? RawImage(image: _preview, fit: BoxFit.contain)
+          : Icon(
+              _failed ? Icons.broken_image_outlined : Icons.hourglass_empty,
+              color: c.fgMuted,
+            ),
+    );
+  }
 }
 
 class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
+  final _searchController = TextEditingController();
   String query = '';
   String category = '全部';
   int page = 0;
@@ -288,8 +296,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       if (mounted) Navigator.pop(context, (asset.key, asset));
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('素材无法使用，请确认文件格式和大小')));
+        AkToast.show(context, '素材无法使用，请确认文件格式和大小', tone: AkToastTone.danger);
       }
     }
   }
@@ -311,53 +318,63 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       if (mounted && playing == key) setState(() => playing = null);
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('音频暂时无法试听')));
+        AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
       }
     }
   }
 
   @override
   void dispose() {
+    _searchController.dispose();
     _player.dispose();
     super.dispose();
   }
 
   Widget _materialTile(String key, String label) {
+    final c = AkControlTheme.colorsOf(context);
     final local = widget.assets[key];
     if (_usesThumbnailGrid) {
       final selected = key == widget.current;
       return SizedBox(
         width: 156,
         height: 194,
-        child: Card(
-          color: selected
-              ? Theme.of(context).colorScheme.secondaryContainer
-              : null,
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => Navigator.pop(context, (key, local)),
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Column(
-                children: [
-                  Expanded(child: _thumbnail(key, local)),
-                  const SizedBox(height: 6),
-                  Text(
-                    label,
-                    maxLines: 2,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(key, maxLines: 1, overflow: TextOverflow.ellipsis),
-                ],
+        child: AkCard(
+          selected: selected,
+          backgroundColor: selected ? c.accentSubtle : c.bgSurface,
+          padding: const EdgeInsets.all(8),
+          onTap: () => Navigator.pop(context, (key, local)),
+          child: Column(
+            children: [
+              Expanded(child: _thumbnail(key, local)),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.sm,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: c.fg,
+                ),
               ),
-            ),
+              Text(
+                key,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.overline,
+                  color: c.fgMuted,
+                ),
+              ),
+            ],
           ),
         ),
       );
     }
-    return ListTile(
+    return AkListItem(
       dense: true,
       selected: key == widget.current,
       leading: _thumbnail(key, local),
@@ -365,10 +382,11 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       subtitle: label == key
           ? null
           : Text(key, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: IconButton(
+      trailing: AkIconButton(
         tooltip: playing == key ? '停止试听' : '试听',
+        size: AkControlSize.sm,
         onPressed: () => _play(key),
-        icon: Icon(playing == key ? Icons.stop : Icons.play_arrow),
+        icon: playing == key ? Icons.stop : Icons.play_arrow,
       ),
       onTap: () => Navigator.pop(context, (key, local)),
     );
@@ -402,7 +420,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       future: widget.resources.loadBytes(uri),
       builder: (_, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
+          return const Center(child: AkSpinner(size: 20));
         }
         if (!snapshot.hasData) return const Icon(Icons.broken_image_outlined);
         return Image.memory(
@@ -417,68 +435,66 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
   @override
   Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
     final results = matches;
     final pageCount = (results.length / _pageSize).ceil();
     final visible = results.skip(page * _pageSize).take(_pageSize);
-    return Dialog(
-      child: SizedBox(
-        width: math.min(560, MediaQuery.sizeOf(context).width - 32),
-        height: math.min(600, MediaQuery.sizeOf(context).height - 48),
+    return AkDialog(
+      size: AkDialogSize.lg,
+      showCloseButton: true,
+      contentPadding: const EdgeInsets.all(AkSpacing.s3),
+      titleWidget: Row(
+        children: [
+          Expanded(
+            child: Text(
+              widget.field.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.base,
+                fontWeight: FontWeight.w700,
+                color: c.fg,
+              ),
+            ),
+          ),
+          if (widget.field.type != FieldType.fx)
+            AkIconButton(
+              tooltip: '上传本地素材',
+              size: AkControlSize.sm,
+              onPressed: _upload,
+              icon: Icons.upload_file,
+            ),
+        ],
+      ),
+      content: SizedBox(
+        height: math.min(540, MediaQuery.sizeOf(context).height - 140),
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.field.label,
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                  ),
-                  if (widget.field.type != FieldType.fx)
-                    IconButton(
-                      tooltip: '上传本地素材',
-                      onPressed: _upload,
-                      icon: const Icon(Icons.upload_file),
-                    ),
-
-                  IconButton(
-                    tooltip: '关闭',
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
+            AkSearch(
+              controller: _searchController,
+              hintText: '搜索素材名称或命令键',
+              compact: true,
+              onChanged: (v) => setState(() {
+                query = v;
+                page = 0;
+              }),
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: TextField(
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.search),
-                  hintText: '搜索素材名称或命令键',
-                ),
-                onChanged: (v) => setState(() {
-                  query = v;
-                  page = 0;
-                }),
-              ),
-            ),
+            const SizedBox(height: AkSpacing.s2),
             SizedBox(
-              height: 44,
+              height: 32,
               child: ListView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
                 children: [
                   for (final value in EditorMaterialIndex.categories(
                     widget.field.type,
                   ))
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: ChoiceChip(
-                        label: Text(value),
+                      padding: const EdgeInsets.only(right: 6),
+                      child: AkChip(
+                        label: value,
                         selected: category == value,
-                        onSelected: (_) => setState(() {
+                        onTap: () => setState(() {
                           category = value;
                           page = 0;
                         }),
@@ -487,38 +503,37 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
                 ],
               ),
             ),
+            const SizedBox(height: AkSpacing.s2),
             if (loading)
-              const Expanded(child: Center(child: CircularProgressIndicator()))
+              const Expanded(child: Center(child: AkSpinner(size: 24)))
             else
               Expanded(
                 child: ListView(
                   children: [
                     if (error != null)
-                      ListTile(
-                        leading: const Icon(Icons.info_outline),
-                        title: const Text('PRTS 素材目录暂不可用'),
-                        subtitle: Text(
-                          '$error',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: AkSpacing.s2),
+                        child: AkNotice(
+                          text: 'PRTS 素材目录暂不可用\n$error',
+                          tone: AkNoticeTone.warning,
                         ),
                       ),
-                    if (true)
-                      ListTile(
-                        selected:
-                            widget.current == '' ||
-                            (widget.field.type == FieldType.character &&
-                                widget.current == 'char_empty'),
-                        leading: const Icon(Icons.block),
-                        title: const Text('无素材 / 清除'),
-                        onTap: () => Navigator.pop(context, (
-                          widget.field.type == FieldType.character
-                              ? 'char_empty'
-                              : '',
-                          null,
-                        )),
-                      ),
-
+                    AkListItem(
+                      dense: true,
+                      selected:
+                          widget.current == '' ||
+                          (widget.field.type == FieldType.character &&
+                              widget.current == 'char_empty'),
+                      leading: const Icon(Icons.block),
+                      title: const Text('无素材 / 清除'),
+                      onTap: () => Navigator.pop(context, (
+                        widget.field.type == FieldType.character
+                            ? 'char_empty'
+                            : '',
+                        null,
+                      )),
+                    ),
+                    const SizedBox(height: AkSpacing.s2),
                     if (_usesThumbnailGrid)
                       Wrap(
                         spacing: 8,
@@ -532,45 +547,62 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
                       for (final entry in visible)
                         _materialTile(entry.$1, entry.$2),
                     if (results.isEmpty && error == null)
-                      const ListTile(title: Text('没有匹配素材')),
+                      const AkListItem(
+                        dense: true,
+                        title: Text('没有匹配素材'),
+                      ),
                   ],
                 ),
               ),
             if (!loading && pageCount > 1)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  IconButton(
-                    tooltip: '上一页',
-                    onPressed: page > 0 ? () => setState(() => page--) : null,
-                    icon: const Icon(Icons.chevron_left),
-                  ),
-                  Tooltip(
-                    message: '选择页数',
-                    child: DropdownButton<int>(
-                      value: page,
-                      isDense: true,
-                      items: List.generate(
-                        pageCount,
-                        (index) => DropdownMenuItem(
-                          value: index,
-                          child: Text('${index + 1}'),
-                        ),
-                      ),
-                      onChanged: (value) {
-                        if (value != null) setState(() => page = value);
-                      },
+              Padding(
+                padding: const EdgeInsets.only(top: AkSpacing.s2),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    AkIconButton(
+                      tooltip: '上一页',
+                      size: AkControlSize.sm,
+                      onPressed: page > 0 ? () => setState(() => page--) : null,
+                      icon: Icons.chevron_left,
                     ),
-                  ),
-                  Text(' / $pageCount'),
-                  IconButton(
-                    tooltip: '下一页',
-                    onPressed: page + 1 < pageCount
-                        ? () => setState(() => page++)
-                        : null,
-                    icon: const Icon(Icons.chevron_right),
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: '选择页数',
+                      child: AkSelect<int>(
+                        value: page,
+                        size: AkControlSize.sm,
+                        items: List.generate(
+                          pageCount,
+                          (index) => AkMenuEntry<int>(
+                            value: index,
+                            label: '${index + 1}',
+                          ),
+                        ),
+                        onChanged: (value) {
+                          if (value != null) setState(() => page = value);
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '/ $pageCount',
+                      style: AkTypography.tabular.copyWith(
+                        fontSize: AkTypography.sm,
+                        color: c.fgSecondary,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    AkIconButton(
+                      tooltip: '下一页',
+                      size: AkControlSize.sm,
+                      onPressed: page + 1 < pageCount
+                          ? () => setState(() => page++)
+                          : null,
+                      icon: Icons.chevron_right,
+                    ),
+                  ],
+                ),
               ),
           ],
         ),

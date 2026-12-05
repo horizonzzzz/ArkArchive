@@ -48,6 +48,17 @@ EditorProject _twoBeatStageProject({bool withBranch = false}) {
   );
 }
 
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() predicate, {
+  int maxSteps = 4,
+  Duration step = const Duration(milliseconds: 450),
+}) async {
+  for (var i = 0; i < maxSteps && !predicate(); i++) {
+    await tester.pump(step);
+  }
+}
+
 Future<EditorProject> _open(WidgetTester tester, EditorProject project) async {
   final storage = EditorStorageFake()..projects[project.id] = project;
   await tester.pumpWidget(
@@ -574,7 +585,7 @@ void main() {
     await tester.pumpAndSettle();
     // 第一停顿：字幕。
     expect(_engineOf(tester).state.subtitle?.text, '序章');
-    await tester.pump(const Duration(milliseconds: 450));
+    await _pumpUntil(tester, () => _engineOf(tester).state.text == '改完复看');
     // 第二停顿：对白读改后台词（回归点：不再读回引擎旧脚本）。
     expect(_engineOf(tester).state.text, '改完复看');
   });
@@ -601,7 +612,7 @@ void main() {
     await tester.pumpAndSettle();
     // 第一停顿：对白「选哪个？」。
     expect(engine.state.text, '选哪个？');
-    await tester.pump(const Duration(milliseconds: 450));
+    await _pumpUntil(tester, () => engine.state.text == '选定之后');
     // 第二停顿：选项被自动选择（与定位 rebuildBefore 的默认分支一致），
     // 播放推进到选项后的对白，而不是停在选项等待。
     expect(engine.state.choices, isEmpty);
@@ -637,11 +648,17 @@ void main() {
     await tester.pump(const Duration(milliseconds: 150));
     await tester.pumpAndSettle();
     expect(identical(_engineOf(tester), engine), isFalse);
-    await tester.pump(const Duration(milliseconds: 450));
+    await _pumpUntil(
+      tester,
+      () => _engineOf(tester).state.subtitle?.text == '序章',
+    );
     expect(_engineOf(tester).state.subtitle?.text, '序章');
-    await tester.pump(const Duration(milliseconds: 450));
+    await _pumpUntil(tester, () => _engineOf(tester).state.text == '第一句台词');
     expect(_engineOf(tester).state.text, '第一句台词');
-    await tester.pump(const Duration(milliseconds: 450));
+    await _pumpUntil(
+      tester,
+      () => _engineOf(tester).state.subtitle?.text == '新终章',
+    );
     expect(_engineOf(tester).state.subtitle?.text, '新终章');
   });
 

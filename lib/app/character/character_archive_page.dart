@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
-import 'package:arknights_story_player/app/theme/archive_widgets.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/app/character/character_archive_widgets.dart';
 import 'package:arknights_story_player/app/character/character_detail_page.dart';
@@ -73,19 +72,24 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
   Future<void> _selectKind(String value) async {
     if (value == _kind) return;
     if (value != 'operator' && _filterCount > 0) {
-      final confirmed = await showDialog<bool>(
+      final confirmed = await showAkDialog<bool>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('切换人物类型？'),
+        builder: (context) => AkDialog(
+          size: AkDialogSize.sm,
+          title: '切换人物类型？',
           content: const Text('切换后将清除职业、阵营和星级筛选条件。'),
           actions: [
-            TextButton(
+            AkButton(
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.sm,
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消'),
+              label: '取消',
             ),
-            FilledButton(
+            AkButton(
+              variant: AkButtonVariant.primary,
+              size: AkControlSize.sm,
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('切换'),
+              label: '切换',
             ),
           ],
         ),
@@ -121,90 +125,169 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
             .toSet()
             .toList()
           ..sort();
-    final applied = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      constraints: const BoxConstraints(maxWidth: 640),
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) => SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            24,
-            24,
-            24 + MediaQuery.viewInsetsOf(context).bottom,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                '筛选干员',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+
+    Widget buildBody(
+      BuildContext ctx,
+      void Function(VoidCallback) update, {
+      required bool showActions,
+    }) {
+      final c = AkControlTheme.colorsOf(ctx);
+      return SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '职业（包含各形态）',
+              style: TextStyle(
+                fontSize: AkTypography.sm,
+                fontWeight: FontWeight.w600,
+                color: c.fgSecondary,
               ),
-              const SizedBox(height: 20),
-              const Text('职业（包含各形态）'),
-              Wrap(
-                spacing: 8,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final cls in ['', ...classes])
+                  AkChip(
+                    label: cls.isEmpty ? '全部职业' : cls,
+                    selected: profession == cls,
+                    onTap: () => update(() => profession = cls),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Text(
+              '阵营',
+              style: TextStyle(
+                fontSize: AkTypography.sm,
+                fontWeight: FontWeight.w600,
+                color: c.fgSecondary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            AkSelect<String>(
+              key: ValueKey(faction),
+              value: faction,
+              expand: true,
+              mobileSheetTitle: '选择阵营',
+              items: [
+                const AkMenuEntry(value: '', label: '全部阵营'),
+                ...factions.map((f) => AkMenuEntry(value: f, label: f)),
+              ],
+              onChanged: (v) => update(() => faction = v ?? ''),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              '星级（包含各形态）',
+              style: TextStyle(
+                fontSize: AkTypography.sm,
+                fontWeight: FontWeight.w600,
+                color: c.fgSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (var i = 0; i <= 6; i++)
+                  AkChip(
+                    label: i == 0 ? '全部星级' : '$i 星',
+                    selected: (rarity ?? 0) == i,
+                    onTap: () => update(() => rarity = i == 0 ? null : i),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '职业和星级须由同一形态满足。',
+              style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+            ),
+            if (showActions) ...[
+              const SizedBox(height: 18),
+              Row(
                 children: [
-                  for (final c in ['', ...classes])
-                    ChoiceChip(
-                      label: Text(c.isEmpty ? '全部职业' : c),
-                      selected: profession == c,
-                      onSelected: (_) => update(() => profession = c),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                key: ValueKey(faction),
-                initialValue: faction,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: '阵营'),
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('全部阵营')),
-                  ...factions.map(
-                    (f) => DropdownMenuItem(
-                      value: f,
-                      child: Text(f, overflow: TextOverflow.ellipsis),
+                  AkButton(
+                    variant: AkButtonVariant.ghost,
+                    size: AkControlSize.md,
+                    onPressed: () => update(() {
+                      profession = '';
+                      faction = '';
+                      rarity = null;
+                    }),
+                    label: '重置筛选',
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: AkButton(
+                      variant: AkButtonVariant.primary,
+                      size: AkControlSize.md,
+                      expand: true,
+                      onPressed: () => Navigator.pop(ctx, true),
+                      label: '应用筛选',
                     ),
                   ),
                 ],
-                onChanged: (v) => update(() => faction = v ?? ''),
               ),
-              const SizedBox(height: 16),
-              const Text('星级（包含各形态）'),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (var i = 0; i <= 6; i++)
-                    ChoiceChip(
-                      label: Text(i == 0 ? '全部星级' : '$i 星'),
-                      selected: (rarity ?? 0) == i,
-                      onSelected: (_) =>
-                          update(() => rarity = i == 0 ? null : i),
-                    ),
-                ],
-              ),
-              const Text('职业和星级须由同一形态满足。'),
-              const SizedBox(height: 24),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('应用筛选'),
-              ),
-              TextButton(
+            ],
+          ],
+        ),
+      );
+    }
+
+    final desktop =
+        MediaQuery.sizeOf(context).width >= AkSizing.compactBreakpoint;
+    final bool? applied;
+    if (desktop) {
+      applied = await showAkDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => StatefulBuilder(
+          builder: (ctx, update) => AkDialog(
+            title: '筛选干员',
+            size: AkDialogSize.md,
+            content: buildBody(ctx, update, showActions: false),
+            actions: [
+              AkButton(
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.sm,
                 onPressed: () => update(() {
                   profession = '';
                   faction = '';
                   rarity = null;
                 }),
-                child: const Text('重置筛选'),
+                label: '重置筛选',
+              ),
+              AkButton(
+                variant: AkButtonVariant.primary,
+                size: AkControlSize.sm,
+                onPressed: () => Navigator.pop(ctx, true),
+                label: '应用筛选',
               ),
             ],
           ),
         ),
-      ),
-    );
+      );
+    } else {
+      applied = await showAkBottomSheet<bool>(
+        context: context,
+        builder: (sheetCtx) => StatefulBuilder(
+          builder: (ctx, update) => AkBottomSheet(
+            title: '筛选干员',
+            padding: EdgeInsets.fromLTRB(
+              16,
+              14,
+              16,
+              16 + MediaQuery.viewInsetsOf(ctx).bottom,
+            ),
+            child: buildBody(ctx, update, showActions: true),
+          ),
+        ),
+      );
+    }
+
     if (applied == true && mounted) {
       _change(() {
         _profession = profession;
@@ -238,7 +321,10 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
       CharacterOrder.name => '人物名字',
       CharacterOrder.rarity => '星级',
     };
-    return ArchivePageHeader(
+    const kinds = [('', '全部'), ('operator', '干员'), ('npc', '剧情角色')];
+    final kindIndex = kinds.indexWhere((k) => k.$1 == _kind).clamp(0, 2);
+
+    return AkPageHeader(
       key: const Key('character-header'),
       title: '人物档案',
       subtitle: '收录 ${index.people.length} 位人物',
@@ -246,83 +332,48 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
       bottom: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TextField(
+          AkSearch(
             controller: _search,
+            hintText: '搜索人物、代号或英文名',
             onChanged: (_) => _change(() {}),
-            textInputAction: TextInputAction.search,
-            decoration: InputDecoration(
-              hintText: '搜索人物、代号或英文名',
-              prefixIcon: const Icon(Icons.search),
-              suffixIcon: _search.text.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: '清除搜索',
-                      onPressed: () => _change(_search.clear),
-                      icon: const Icon(Icons.close),
-                    ),
-            ),
+            onClear: () => _change(() {}),
           ),
           const SizedBox(height: 8),
           Row(
             children: [
               Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final (value, label) in [
-                        ('', '全部'),
-                        ('operator', '干员'),
-                        ('npc', '剧情角色'),
-                      ])
-                        Semantics(
-                          selected: _kind == value,
-                          child: TextButton(
-                            onPressed: () => _selectKind(value),
-                            style: TextButton.styleFrom(
-                              foregroundColor: _kind == value
-                                  ? AppColors.of(context).text
-                                  : AppColors.of(context).subtext,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                              ),
-                            ),
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                border: Border(
-                                  bottom: BorderSide(
-                                    color: _kind == value
-                                        ? AppColors.of(context).indicator
-                                        : Colors.transparent,
-                                    width: 2,
-                                  ),
-                                ),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 8,
-                                ),
-                                child: Text(label),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
+                child: AkTabs(
+                  selectedIndex: kindIndex,
+                  onSelected: (i) => _selectKind(kinds[i].$1),
+                  items: [for (final (_, label) in kinds) AkTabItem(label: label)],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  AkIconButton(
+                    size: AkControlSize.sm,
+                    tooltip: _filterCount == 0
+                        ? '筛选'
+                        : '筛选：已选 $_filterCount 项',
+                    selected: _filterCount > 0,
+                    onPressed: () => _filters(index),
+                    icon: Icons.filter_alt_outlined,
                   ),
-                ),
+                  if (_filterCount > 0)
+                    Positioned(
+                      right: -4,
+                      top: -4,
+                      child: AkBadge(label: '$_filterCount'),
+                    ),
+                ],
               ),
-              IconButton(
-                tooltip: _filterCount == 0 ? '筛选' : '筛选：已选 $_filterCount 项',
-                onPressed: () => _filters(index),
-                icon: Badge(
-                  isLabelVisible: _filterCount > 0,
-                  label: Text('$_filterCount'),
-                  child: const Icon(Icons.filter_alt_outlined),
-                ),
-              ),
-              PopupMenuButton<CharacterOrder>(
+              const SizedBox(width: 4),
+              AkMenuButton<CharacterOrder>(
                 tooltip: '排序：$orderLabel',
-                initialValue: _order,
+                mobileSheetTitle: '排序方式',
+                icon: Icons.sort,
                 onSelected: (value) => _change(() => _order = value),
                 itemBuilder: (_) => [
                   for (final (value, label) in [
@@ -331,13 +382,12 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
                     (CharacterOrder.name, '人物名字'),
                     (CharacterOrder.rarity, '星级'),
                   ])
-                    CheckedPopupMenuItem(
+                    AkMenuEntry(
                       value: value,
-                      checked: _order == value,
-                      child: Text(label),
+                      label: label,
+                      selected: _order == value,
                     ),
                 ],
-                icon: const Icon(Icons.sort),
               ),
             ],
           ),
@@ -346,9 +396,10 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
     );
   }
 
-  Widget _card(CharacterIndex index, CharacterSummary person) => Card(
-    clipBehavior: Clip.antiAlias,
-    child: InkWell(
+  Widget _card(CharacterIndex index, CharacterSummary person) {
+    final c = AkControlTheme.colorsOf(context);
+    return AkCard(
+      padding: EdgeInsets.zero,
       onTap: () => _open(index, person),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -362,7 +413,7 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -370,22 +421,20 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
                   person.name,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 16,
+                  style: TextStyle(
+                    fontSize: AkTypography.lg,
                     fontWeight: FontWeight.w700,
+                    color: c.fg,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 3),
                 Text(
                   person.isOperator
                       ? '${person.profession} · ${person.rarity} 星'
                       : '剧情角色',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: AppColors.of(context).subtext,
-                    fontSize: 12,
-                  ),
+                  style: TextStyle(color: c.fgMuted, fontSize: AkTypography.sm),
                 ),
                 if (person.faction.isNotEmpty)
                   Text(
@@ -393,24 +442,27 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: AppColors.of(context).subtext,
-                      fontSize: 12,
+                      color: c.fgMuted,
+                      fontSize: AkTypography.sm,
                     ),
                   ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Text(
                   '${person.storyCount} 幕 · ${person.lineCount} 句',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12),
+                  style: TextStyle(
+                    fontSize: AkTypography.sm,
+                    color: c.fgSecondary,
+                  ),
                 ),
               ],
             ),
           ),
         ],
       ),
-    ),
-  );
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -431,15 +483,12 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
           return ListView(
             padding: const EdgeInsets.all(20),
             children: [
-              const ArchiveHeading('人物档案', subtitle: '正在读取本地档案…'),
-              const SizedBox(height: 24),
+              const AkHeading('人物档案', subtitle: '正在读取本地档案…'),
+              const SizedBox(height: 20),
               for (var i = 0; i < 6; i++)
-                Padding(
-                  padding: EdgeInsets.only(bottom: 16),
-                  child: SizedBox(
-                    height: 72,
-                    child: ColoredBox(color: AppColors.of(context).panel),
-                  ),
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: AkSkeleton(height: 64),
                 ),
             ],
           );
@@ -475,12 +524,12 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
                         slivers: [
                           SliverToBoxAdapter(
                             child: Padding(
-                              padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                              padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
                               child: Text(
                                 '显示 ${people.length} 位 · 出场统计仅包含已识别台词 · 数据 $date',
                                 style: TextStyle(
-                                  color: AppColors.of(context).subtext,
-                                  fontSize: 12,
+                                  color: AkControlTheme.colorsOf(context).fgMuted,
+                                  fontSize: AkTypography.sm,
                                 ),
                               ),
                             ),
@@ -493,21 +542,37 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
                                 child: Column(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    const Text(
+                                    Text(
                                       '没有找到匹配的人物',
-                                      style: TextStyle(fontSize: 18),
+                                      style: TextStyle(
+                                        fontSize: AkTypography.xl,
+                                        color: AkControlTheme.colorsOf(
+                                          context,
+                                        ).fg,
+                                      ),
                                     ),
                                     const SizedBox(height: 12),
-                                    if (_filterCount > 0 || _kind.isNotEmpty)
-                                      OutlinedButton(
-                                        onPressed: _clearFilters,
-                                        child: const Text('清除筛选'),
-                                      ),
-                                    if (_search.text.isNotEmpty)
-                                      TextButton(
-                                        onPressed: () => _change(_search.clear),
-                                        child: const Text('清除搜索'),
-                                      ),
+                                    Wrap(
+                                      spacing: 8,
+                                      children: [
+                                        if (_filterCount > 0 ||
+                                            _kind.isNotEmpty)
+                                          AkButton(
+                                            variant: AkButtonVariant.outline,
+                                            size: AkControlSize.sm,
+                                            onPressed: _clearFilters,
+                                            label: '清除筛选',
+                                          ),
+                                        if (_search.text.isNotEmpty)
+                                          AkButton(
+                                            variant: AkButtonVariant.ghost,
+                                            size: AkControlSize.sm,
+                                            onPressed: () =>
+                                                _change(_search.clear),
+                                            label: '清除搜索',
+                                          ),
+                                      ],
+                                    ),
                                   ],
                                 ),
                               ),

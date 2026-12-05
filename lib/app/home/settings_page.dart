@@ -9,8 +9,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/update/app_update.dart';
-import 'package:arknights_story_player/app/theme/archive_motion.dart';
-import 'package:arknights_story_player/app/theme/archive_widgets.dart';
 
 /// 关于页中更新检查的状态机。
 enum _UpdatePhase { idle, checking, latest, available, failed }
@@ -184,41 +182,24 @@ class _SettingsPageState extends State<SettingsPage> {
           (Icons.public, '网络设置', '检查剧情与素材连接'),
           (Icons.info_outline, '关于', '版本、更新与开源信息'),
         ];
+        final c = AkControlTheme.colorsOf(context);
         final wide = constraints.maxWidth >= 880;
         final content = switch (_category) {
           0 => _playback(),
           1 => _storage(wide),
           2 => _network(),
           3 => _about(),
-          _ => ArchivePanel(
+          _ => AkPanel(
             padding: EdgeInsets.zero,
             child: Column(
               children: [
                 for (var i = 0; i < categories.length; i++) ...[
-                  if (i > 0)
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                  ListTile(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    leading: Icon(
-                      categories[i].$1,
-                      size: 22,
-                      color: AppColors.of(context).subtext,
-                    ),
-                    title: Text(
-                      categories[i].$2,
-                      style: const TextStyle(fontSize: 15),
-                    ),
-                    subtitle: Text(
-                      categories[i].$3,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: AppColors.of(context).subtext,
-                      ),
-                    ),
-                    trailing: const Icon(Icons.chevron_right, size: 20),
+                  if (i > 0) const AkDivider(),
+                  AkListItem(
+                    leading: Icon(categories[i].$1, size: 19, color: c.fgMuted),
+                    title: Text(categories[i].$2),
+                    subtitle: Text(categories[i].$3),
+                    trailing: Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
                     onTap: () => _openCategory(i),
                   ),
                 ],
@@ -226,21 +207,22 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         };
-        return ArchivePageTransition(
+        return AkPageTransition(
           transitionKey: _category,
           depth: _category == null ? 0 : 1,
           child: Column(
             children: [
-              ArchivePageHeader(
+              AkPageHeader(
                 key: const Key('settings-header'),
                 maxWidth: 900,
                 title: _category == null ? '系统设置' : categories[_category!].$2,
                 leading: _category == null
                     ? null
-                    : IconButton(
+                    : AkIconButton(
                         tooltip: '返回设置分类',
+                        size: AkControlSize.sm,
                         onPressed: () => setState(() => _category = null),
-                        icon: const Icon(Icons.arrow_back, size: 22),
+                        icon: Icons.arrow_back,
                       ),
               ),
               Expanded(
@@ -267,7 +249,7 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   );
 
-  Widget _section(List<Widget> children) => ArchivePanel(
+  Widget _section(List<Widget> children) => AkPanel(
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: children,
@@ -275,16 +257,16 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   Widget _playback() => _section([
-    SwitchListTile(
+    AkListItem.switchTile(
       key: const ValueKey('setting-light-theme'),
-      contentPadding: EdgeInsets.zero,
-      title: const Text('明亮色主题'),
-      subtitle: const Text('关闭时使用方舟风格暗色主题'),
+      padding: EdgeInsets.zero,
+      title: '明亮色主题',
+      subtitle: '关闭时使用方舟风格暗色主题',
       value: _settings.lightTheme,
       onChanged: (value) =>
           _changeSettings(_settings.copyWith(lightTheme: value)),
     ),
-    const Divider(height: 20),
+    const AkDivider(spacing: 10),
     _slider(
       '主音量',
       _settings.master * 100,
@@ -312,7 +294,7 @@ class _SettingsPageState extends State<SettingsPage> {
       (v) => _changeSettings(_settings.copyWith(sfx: v / 100)),
       divisions: 100,
     ),
-    const Divider(height: 20),
+    const AkDivider(spacing: 10),
     _slider(
       '自动播放等待',
       _settings.autoDelay,
@@ -333,111 +315,115 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   ]);
 
-  Widget _storage(bool wide) => _section([
-    if (widget.onOpenCache != null) ...[
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.download_outlined),
-        title: const Text('离线与缓存'),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: widget.onOpenCache,
-      ),
-      const Divider(height: 20),
-    ],
-    if (widget.isMobile) ...[
-      SwitchListTile(
-        key: const ValueKey('setting-移动数据缓存提示'),
-        contentPadding: EdgeInsets.zero,
-        title: const Text('移动数据缓存提示', style: TextStyle(fontSize: 13)),
-        subtitle: Text(
-          '关闭后，使用移动数据缓存前不再弹窗确认。',
-          style: TextStyle(fontSize: 12, color: AppColors.of(context).subtext),
+  Widget _storage(bool wide) {
+    final c = AkControlTheme.colorsOf(context);
+    return _section([
+      if (widget.onOpenCache != null) ...[
+        AkListItem(
+          padding: EdgeInsets.zero,
+          leading: const Icon(Icons.download_outlined),
+          title: const Text('离线与缓存'),
+          trailing: Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
+          onTap: widget.onOpenCache,
         ),
-        value: widget.mobileDataPrompt,
-        onChanged: widget.onMobileDataPromptChanged,
-      ),
-      const Divider(height: 20),
-    ],
-    Text(
-      widget.cacheBytes == null
-          ? '缓存占用：无法读取'
-          : '缓存占用：${(widget.cacheBytes! / 1048576).toStringAsFixed(1)} MB',
-      style: TextStyle(fontSize: 12, color: AppColors.of(context).muted),
-    ),
-    if (widget.isDesktop) ...[
-      const Divider(height: 20),
+        const AkDivider(spacing: 10),
+      ],
+      if (widget.isMobile) ...[
+        AkListItem.switchTile(
+          key: const ValueKey('setting-移动数据缓存提示'),
+          padding: EdgeInsets.zero,
+          title: '移动数据缓存提示',
+          subtitle: '关闭后，使用移动数据缓存前不再弹窗确认。',
+          value: widget.mobileDataPrompt,
+          onChanged: widget.onMobileDataPromptChanged,
+        ),
+        const AkDivider(spacing: 10),
+      ],
       Text(
-        '本地媒体缓存目录',
-        style: TextStyle(fontSize: 13, color: AppColors.of(context).text),
+        widget.cacheBytes == null
+            ? '缓存占用：无法读取'
+            : '缓存占用：${(widget.cacheBytes! / 1048576).toStringAsFixed(1)} MB',
+        style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
       ),
-      const SizedBox(height: 8),
-      SelectableText(
-        widget.cacheLocation ?? '无法读取',
-        style: TextStyle(fontSize: 12, color: AppColors.of(context).muted),
-      ),
-      const SizedBox(height: 8),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          OutlinedButton.icon(
-            onPressed: widget.directoryBusy ? null : widget.onOpenDirectory,
-            icon: const Icon(Icons.folder_open, size: 16),
-            label: const Text('打开目录'),
-          ),
-          OutlinedButton.icon(
-            onPressed: widget.directoryBusy ? null : widget.onMoveDirectory,
-            icon: const Icon(Icons.drive_file_move_outline, size: 16),
-            label: const Text('更改目录'),
+      if (widget.isDesktop) ...[
+        const AkDivider(spacing: 10),
+        Text(
+          '本地媒体缓存目录',
+          style: TextStyle(fontSize: AkTypography.md, color: c.fg),
+        ),
+        const SizedBox(height: 6),
+        SelectableText(
+          widget.cacheLocation ?? '无法读取',
+          style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            AkButton(
+              size: AkControlSize.sm,
+              onPressed: widget.directoryBusy ? null : widget.onOpenDirectory,
+              icon: Icons.folder_open,
+              label: '打开目录',
+            ),
+            AkButton(
+              size: AkControlSize.sm,
+              onPressed: widget.directoryBusy ? null : widget.onMoveDirectory,
+              icon: Icons.drive_file_move_outline,
+              label: '更改目录',
+            ),
+          ],
+        ),
+        if (defaultTargetPlatform == TargetPlatform.windows) ...[
+          const SizedBox(height: 6),
+          Text(
+            '路径不能包含中文：Windows 上中文路径会导致音频无法播放。',
+            style: TextStyle(fontSize: AkTypography.sm, color: c.warning),
           ),
         ],
-      ),
-      if (defaultTargetPlatform == TargetPlatform.windows) ...[
-        const SizedBox(height: 6),
-        Text(
-          '路径不能包含中文：Windows 上中文路径会导致音频无法播放。',
-          style: TextStyle(fontSize: 12, color: AppColors.of(context).yellow),
-        ),
       ],
-    ],
-    const SizedBox(height: 8),
-    _slider(
-      '并发下载数',
-      widget.concurrency.toDouble(),
-      1,
-      8,
-      '${widget.concurrency.toDouble().round()}',
-      widget.concurrencyBusy
-          ? null
-          : (value) => widget.onConcurrencyChanged(value.round()),
-      divisions: 7,
-    ),
-    const SizedBox(height: 14),
-    OutlinedButton.icon(
-      onPressed: widget.directoryBusy || widget.caching
-          ? null
-          : widget.onClearCache,
-      icon: Icon(
-        Icons.delete_outline,
-        size: 17,
-        color: AppColors.of(context).danger,
+      const SizedBox(height: 8),
+      _slider(
+        '并发下载数',
+        widget.concurrency.toDouble(),
+        1,
+        8,
+        '${widget.concurrency.toDouble().round()}',
+        widget.concurrencyBusy
+            ? null
+            : (value) => widget.onConcurrencyChanged(value.round()),
+        divisions: 7,
       ),
-      label: Text(
-        '清空素材缓存',
-        style: TextStyle(color: AppColors.of(context).danger),
+      const SizedBox(height: 14),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: AkButton(
+          variant: AkButtonVariant.danger,
+          stripes: true,
+          onPressed: widget.directoryBusy || widget.caching
+              ? null
+              : widget.onClearCache,
+          icon: Icons.delete_outline,
+          label: '清空素材缓存',
+        ),
       ),
-    ),
-  ]);
+    ]);
+  }
 
   Widget _network() => _section([
     _statusRow('剧情索引', 'torappu.prts.wiki', _indexStatus),
     const SizedBox(height: 14),
     _statusRow('素材分发节点', 'torappu.prts.wiki/assets', _assetStatus),
     const SizedBox(height: 14),
-    OutlinedButton.icon(
-      onPressed: _checking || widget.probe == null ? null : _diagnose,
-      icon: const Icon(Icons.network_check, size: 18),
-      label: const Text('重新检测'),
+    Align(
+      alignment: Alignment.centerLeft,
+      child: AkButton(
+        variant: AkButtonVariant.outline,
+        onPressed: _checking || widget.probe == null ? null : _diagnose,
+        icon: Icons.network_check,
+        label: '重新检测',
+      ),
     ),
   ]);
 
@@ -504,16 +490,14 @@ class _SettingsPageState extends State<SettingsPage> {
             // 下载完成即拉起系统安装器；未授权或失败时保留手动「安装」按钮。
             update.install(path).ignore();
           }
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(_androidInApp ? '安装包已下载完成。' : '更新已保存到 $path'),
-              action: SnackBarAction(
-                label: _androidInApp ? '安装' : '打开所在文件夹',
-                onPressed: () => _androidInApp
-                    ? _installUpdateFile(path)
-                    : _revealUpdateFile(path),
-              ),
-            ),
+          AkToast.show(
+            context,
+            _androidInApp ? '安装包已下载完成。' : '更新已保存到 $path',
+            tone: AkToastTone.success,
+            actionLabel: _androidInApp ? '安装' : '打开所在文件夹',
+            onAction: () => _androidInApp
+                ? _installUpdateFile(path)
+                : _revealUpdateFile(path),
           );
         })
         .catchError((Object error) {
@@ -561,8 +545,7 @@ class _SettingsPageState extends State<SettingsPage> {
       await widget.update?.install(path);
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('无法启动安装：$error')));
+      AkToast.show(context, '无法启动安装：$error', tone: AkToastTone.danger);
     }
   }
 
@@ -571,8 +554,7 @@ class _SettingsPageState extends State<SettingsPage> {
       await widget.update?.openFile(path);
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('无法运行安装程序：$error')));
+      AkToast.show(context, '无法运行安装程序：$error', tone: AkToastTone.danger);
     }
   }
 
@@ -581,212 +563,197 @@ class _SettingsPageState extends State<SettingsPage> {
       await widget.update?.reveal(path);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('无法打开所在文件夹：$error')));
+        AkToast.show(context, '无法打开所在文件夹：$error', tone: AkToastTone.danger);
       }
     }
   }
 
-  Widget _about() => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      ArchivePanel(
-        child: Row(
-          children: [
-            Image.asset(
-              'assets/images/app_icon.png',
-              width: 46,
-              height: 46,
-              fit: BoxFit.contain,
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '方舟档案室',
-                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '明日方舟剧情离线播放器',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppColors.of(context).subtext,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Text(
-                        '版本',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppColors.of(context).muted,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        key: const ValueKey('about-version'),
-                        widget.appVersion == null
-                            ? '无法读取'
-                            : 'v${widget.appVersion}',
-                        style: TextStyle(
-                          fontFamily: AppTypography.bender,
-                          fontFamilyFallback: [AppTypography.sans],
-                          color: AppColors.of(context).terminalWhite,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: .6,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-      const SizedBox(height: 12),
-      _aboutUpdate(),
-      const SizedBox(height: 12),
-      _aboutLinks(),
-      const SizedBox(height: 12),
-      _aboutNotice(),
-    ],
-  );
-
-  Widget _aboutUpdate() => ArchivePanel(
-    child: Column(
+  Widget _about() {
+    final c = AkControlTheme.colorsOf(context);
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            const Expanded(child: Text('应用更新', style: TextStyle(fontSize: 15))),
-            OutlinedButton.icon(
-              key: const ValueKey('about-check-update'),
-              onPressed:
-                  _updatePhase == _UpdatePhase.checking || widget.update == null
-                  ? null
-                  : _checkUpdate,
-              icon: _updatePhase == _UpdatePhase.checking
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.update_outlined, size: 18),
-              label: Text(
-                _updatePhase == _UpdatePhase.checking ? '正在检查…' : '检查更新',
+        AkPanel(
+          child: Row(
+            children: [
+              Image.asset(
+                'assets/images/app_icon.png',
+                width: 46,
+                height: 46,
+                fit: BoxFit.contain,
               ),
-            ),
-          ],
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '方舟档案室',
+                      style: TextStyle(
+                        fontSize: AkTypography.xl,
+                        fontWeight: FontWeight.w700,
+                        color: c.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '明日方舟剧情离线播放器',
+                      style: TextStyle(
+                        fontSize: AkTypography.sm,
+                        color: c.fgMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Text(
+                          '版本',
+                          style: TextStyle(
+                            fontSize: AkTypography.sm,
+                            color: c.fgSubtle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          key: const ValueKey('about-version'),
+                          widget.appVersion == null
+                              ? '无法读取'
+                              : 'v${widget.appVersion}',
+                          style: AkTypography.tacticalCode.copyWith(
+                            color: c.fg,
+                            fontSize: AkTypography.md,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 12),
-        switch (_updatePhase) {
-          _UpdatePhase.idle => Text(
-            widget.update == null
-                ? '此构建未接入更新检查。'
-                : '检查 GitHub 上的最新发布版本，应用内下载并显示进度、速度与剩余时间。',
-            style: TextStyle(
-              fontSize: 12,
-              color: AppColors.of(context).subtext,
-            ),
-          ),
-          _UpdatePhase.checking => Row(
-            children: [
-              SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-              SizedBox(width: 10),
-              Text(
-                '正在检查更新…',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: AppColors.of(context).subtext,
-                ),
-              ),
-            ],
-          ),
-          _UpdatePhase.latest => Row(
-            children: [
-              Icon(
-                Icons.check_circle_outline,
-                size: 16,
-                color: AppColors.of(context).green,
-              ),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '已是最新版本。',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppColors.of(context).secondary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          _UpdatePhase.failed => Row(
-            children: [
-              Icon(
-                Icons.error_outline,
-                size: 16,
-                color: AppColors.of(context).danger,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '检查更新失败：$_updateError',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppColors.of(context).danger,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          _UpdatePhase.available => _updateAvailable(),
-        },
+        _aboutUpdate(),
+        const SizedBox(height: 12),
+        _aboutLinks(),
+        const SizedBox(height: 12),
+        _aboutNotice(),
       ],
-    ),
-  );
+    );
+  }
+
+  Widget _aboutUpdate() {
+    final c = AkControlTheme.colorsOf(context);
+    return AkPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '应用更新',
+                  style: TextStyle(
+                    fontSize: AkTypography.body,
+                    fontWeight: FontWeight.w600,
+                    color: c.fg,
+                  ),
+                ),
+              ),
+              AkButton(
+                key: const ValueKey('about-check-update'),
+                variant: AkButtonVariant.outline,
+                size: AkControlSize.sm,
+                loading: _updatePhase == _UpdatePhase.checking,
+                onPressed:
+                    _updatePhase == _UpdatePhase.checking ||
+                        widget.update == null
+                    ? null
+                    : _checkUpdate,
+                icon: Icons.update_outlined,
+                label: _updatePhase == _UpdatePhase.checking ? '正在检查…' : '检查更新',
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          switch (_updatePhase) {
+            _UpdatePhase.idle => Text(
+              widget.update == null
+                  ? '此构建未接入更新检查。'
+                  : '检查 GitHub 上的最新发布版本，应用内下载并显示进度、速度与剩余时间。',
+              style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+            ),
+            _UpdatePhase.checking => Row(
+              children: [
+                const AkSpinner(size: 16),
+                const SizedBox(width: 10),
+                Text(
+                  '正在检查更新…',
+                  style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+                ),
+              ],
+            ),
+            _UpdatePhase.latest => Row(
+              children: [
+                Icon(Icons.check_circle_outline, size: 16, color: c.success),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '已是最新版本。',
+                    style: TextStyle(
+                      fontSize: AkTypography.sm,
+                      color: c.fgSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            _UpdatePhase.failed => Row(
+              children: [
+                Icon(Icons.error_outline, size: 16, color: c.danger),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '检查更新失败：$_updateError',
+                    style: TextStyle(
+                      fontSize: AkTypography.sm,
+                      color: c.danger,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            _UpdatePhase.available => _updateAvailable(),
+          },
+        ],
+      ),
+    );
+  }
 
   Widget _updateAvailable() {
+    final c = AkControlTheme.colorsOf(context);
     final update = _update!;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            Icon(
-              Icons.new_releases_outlined,
-              size: 16,
-              color: AppColors.of(context).yellow,
-            ),
+            Icon(Icons.new_releases_outlined, size: 16, color: c.warning),
             const SizedBox(width: 8),
             Text(
               '发现新版本',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: AkTypography.sm,
                 fontWeight: FontWeight.w700,
-                color: AppColors.of(context).yellow,
+                color: c.warning,
               ),
             ),
             const SizedBox(width: 10),
             Text(
               update.version,
-              style: TextStyle(
-                fontFamily: AppTypography.bender,
-                fontFamilyFallback: [AppTypography.sans],
-                color: AppColors.of(context).terminalWhite,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                letterSpacing: .6,
+              style: AkTypography.tacticalCode.copyWith(
+                color: c.fg,
+                fontSize: AkTypography.md,
               ),
             ),
           ],
@@ -796,8 +763,8 @@ class _SettingsPageState extends State<SettingsPage> {
           SelectableText(
             update.notes.trim(),
             style: TextStyle(
-              fontSize: 12,
-              color: AppColors.of(context).secondary,
+              fontSize: AkTypography.sm,
+              color: c.fgSecondary,
               height: 1.7,
             ),
           ),
@@ -829,21 +796,27 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ];
     }
+    final c = AkControlTheme.colorsOf(context);
     final asset = _preferredUpdateAsset(update);
     if (asset == null) {
       return [
         Text(
           '当前平台没有可自动匹配的安装包，请在发布页面查看全部文件。',
-          style: TextStyle(fontSize: 12, color: AppColors.of(context).subtext),
+          style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
         ),
         const SizedBox(height: 12),
-        OutlinedButton.icon(
-          key: const ValueKey('about-update-page'),
-          onPressed: widget.onOpenLink == null
-              ? null
-              : () => widget.onOpenLink!(update.pageUri),
-          icon: const Icon(Icons.open_in_new, size: 16),
-          label: const Text('打开发布页面'),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: AkButton(
+            key: const ValueKey('about-update-page'),
+            variant: AkButtonVariant.outline,
+            size: AkControlSize.sm,
+            onPressed: widget.onOpenLink == null
+                ? null
+                : () => widget.onOpenLink!(update.pageUri),
+            icon: Icons.open_in_new,
+            label: '打开发布页面',
+          ),
         ),
       ];
     }
@@ -851,7 +824,7 @@ class _SettingsPageState extends State<SettingsPage> {
       if (defaultTargetPlatform == TargetPlatform.android) ...[
         Text(
           '已自动匹配设备架构，直接下载安装即可。',
-          style: TextStyle(fontSize: 11, color: AppColors.of(context).muted),
+          style: TextStyle(fontSize: AkTypography.overline, color: c.fgSubtle),
         ),
         const SizedBox(height: 8),
       ],
@@ -909,6 +882,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _updateAssetRow(AppUpdateAsset asset) {
+    final c = AkControlTheme.colorsOf(context);
     final download = _downloads[asset.name];
     final active = download != null && download.active;
     final saved = download?.savedPath;
@@ -921,7 +895,10 @@ class _SettingsPageState extends State<SettingsPage> {
         : null;
     return Container(
       key: ValueKey('about-asset-${asset.name}'),
-      color: AppColors.of(context).surface,
+      decoration: BoxDecoration(
+        color: c.bgSurface2,
+        border: Border.all(color: c.borderSubtle),
+      ),
       padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -929,17 +906,18 @@ class _SettingsPageState extends State<SettingsPage> {
           Row(
             children: [
               Expanded(
-                child: Text(asset.name, style: const TextStyle(fontSize: 12)),
+                child: Text(
+                  asset.name,
+                  style: TextStyle(fontSize: AkTypography.sm, color: c.fg),
+                ),
               ),
               if (asset.bytes != null) ...[
                 const SizedBox(width: 10),
                 Text(
                   '${(asset.bytes! / 1048576).toStringAsFixed(1)} MB',
-                  style: TextStyle(
-                    fontFamily: AppTypography.bender,
-                    fontFamilyFallback: [AppTypography.sans],
-                    fontSize: 11,
-                    color: AppColors.of(context).muted,
+                  style: AkTypography.tacticalCode.copyWith(
+                    fontSize: AkTypography.overline,
+                    color: c.fgMuted,
                   ),
                 ),
               ],
@@ -949,63 +927,62 @@ class _SettingsPageState extends State<SettingsPage> {
           if (saved != null)
             Row(
               children: [
-                Icon(
-                  Icons.check_circle_outline,
-                  size: 15,
-                  color: AppColors.of(context).green,
-                ),
+                Icon(Icons.check_circle_outline, size: 15, color: c.success),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
                     _androidInApp ? '已下载安装包' : '已保存到下载目录',
                     style: TextStyle(
-                      fontSize: 12,
-                      color: AppColors.of(context).secondary,
+                      fontSize: AkTypography.sm,
+                      color: c.fgSecondary,
                     ),
                   ),
                 ),
                 if (_androidInApp)
-                  TextButton(
+                  AkButton(
                     key: ValueKey('about-install-${asset.name}'),
+                    variant: AkButtonVariant.primary,
+                    size: AkControlSize.xs,
                     onPressed: () => _installUpdateFile(saved),
-                    child: const Text('安装'),
+                    label: '安装',
                   )
                 else if (!kIsWeb &&
                     defaultTargetPlatform == TargetPlatform.windows &&
                     asset.name.endsWith('-setup.exe'))
-                  TextButton(
+                  AkButton(
                     key: ValueKey('about-run-installer-${asset.name}'),
+                    variant: AkButtonVariant.primary,
+                    size: AkControlSize.xs,
                     onPressed: () => _runInstaller(saved),
-                    child: const Text('运行安装程序'),
+                    label: '运行安装程序',
                   ),
-                if (!_androidInApp)
-                  TextButton(
+                if (!_androidInApp) ...[
+                  const SizedBox(width: 6),
+                  AkButton(
+                    variant: AkButtonVariant.ghost,
+                    size: AkControlSize.xs,
                     onPressed: () => _revealUpdateFile(saved),
-                    child: const Text('打开所在文件夹'),
+                    label: '打开所在文件夹',
                   ),
+                ],
               ],
             )
           else if (error != null)
             Row(
               children: [
-                Icon(
-                  Icons.error_outline,
-                  size: 15,
-                  color: AppColors.of(context).danger,
-                ),
+                Icon(Icons.error_outline, size: 15, color: c.danger),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
                     error,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppColors.of(context).danger,
-                    ),
+                    style: TextStyle(fontSize: AkTypography.sm, color: c.danger),
                   ),
                 ),
-                TextButton(
+                AkButton(
+                  variant: AkButtonVariant.outline,
+                  size: AkControlSize.xs,
                   onPressed: inApp ? () => _startAssetDownload(asset) : null,
-                  child: const Text('重新下载'),
+                  label: '重新下载',
                 ),
               ],
             )
@@ -1013,24 +990,24 @@ class _SettingsPageState extends State<SettingsPage> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                LinearProgressIndicator(value: progress),
+                AkProgress(value: progress),
                 const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
                       child: Text(
                         _downloadProgressLabel(download),
-                        style: TextStyle(
-                          fontFamily: AppTypography.bender,
-                          fontFamilyFallback: [AppTypography.sans],
-                          fontSize: 11,
-                          color: AppColors.of(context).subtext,
+                        style: AkTypography.tacticalCode.copyWith(
+                          fontSize: AkTypography.overline,
+                          color: c.fgMuted,
                         ),
                       ),
                     ),
-                    TextButton(
+                    AkButton(
+                      variant: AkButtonVariant.ghost,
+                      size: AkControlSize.xs,
                       onPressed: () => _cancelAssetDownload(download),
-                      child: const Text('取消'),
+                      label: '取消',
                     ),
                   ],
                 ),
@@ -1038,10 +1015,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 4),
                   Text(
                     '下载源 ${download.sourceHost} · 失败自动换源',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: AppColors.of(context).muted,
-                    ),
+                    style: TextStyle(fontSize: 10.5, color: c.fgSubtle),
                   ),
                 ],
               ],
@@ -1055,21 +1029,20 @@ class _SettingsPageState extends State<SettingsPage> {
                         ? (_androidInApp ? '下载安装包到本机' : '保存到系统下载目录')
                         : '通过系统浏览器下载',
                     style: TextStyle(
-                      fontSize: 11,
-                      color: AppColors.of(context).muted,
+                      fontSize: AkTypography.overline,
+                      color: c.fgMuted,
                     ),
                   ),
                 ),
-                OutlinedButton.icon(
+                AkButton(
                   key: ValueKey('about-download-${asset.name}'),
+                  variant: AkButtonVariant.outline,
+                  size: AkControlSize.sm,
                   onPressed: inApp
                       ? () => _startAssetDownload(asset)
                       : () => widget.onOpenLink?.call(asset.uri),
-                  icon: Icon(
-                    inApp ? Icons.download_outlined : Icons.open_in_new,
-                    size: 16,
-                  ),
-                  label: const Text('下载'),
+                  icon: inApp ? Icons.download_outlined : Icons.open_in_new,
+                  label: '下载',
                 ),
               ],
             ),
@@ -1117,7 +1090,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return '${two(total ~/ 60)}:${two(total % 60)}';
   }
 
-  Widget _aboutLinks() => ArchivePanel(
+  Widget _aboutLinks() => AkPanel(
     padding: EdgeInsets.zero,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1128,14 +1101,14 @@ class _SettingsPageState extends State<SettingsPage> {
           'GitHub 仓库与源码',
           AppUpdateLinks.project,
         ),
-        const Divider(height: 1, indent: 16, endIndent: 16),
+        const AkDivider(),
         _aboutLinkTile(
           Icons.bug_report_outlined,
           '问题反馈',
           '在 GitHub Issues 提交问题',
           AppUpdateLinks.issues,
         ),
-        const Divider(height: 1, indent: 16, endIndent: 16),
+        const AkDivider(),
         _aboutLinkTile(
           Icons.history_outlined,
           '更新日志',
@@ -1151,75 +1124,92 @@ class _SettingsPageState extends State<SettingsPage> {
     String title,
     String subtitle,
     Uri uri,
-  ) => ListTile(
-    key: ValueKey('about-link-$title'),
-    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-    leading: Icon(icon, size: 22, color: AppColors.of(context).subtext),
-    title: Text(title, style: const TextStyle(fontSize: 15)),
-    subtitle: Text(
-      subtitle,
-      style: TextStyle(fontSize: 12, color: AppColors.of(context).subtext),
-    ),
-    trailing: Icon(
-      Icons.open_in_new,
-      size: 18,
-      color: AppColors.of(context).muted,
-    ),
-    onTap: widget.onOpenLink == null ? null : () => widget.onOpenLink!(uri),
-  );
+  ) {
+    final c = AkControlTheme.colorsOf(context);
+    return AkListItem(
+      key: ValueKey('about-link-$title'),
+      leading: Icon(icon, size: 19, color: c.fgMuted),
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: Icon(Icons.open_in_new, size: 16, color: c.fgSubtle),
+      onTap: widget.onOpenLink == null ? null : () => widget.onOpenLink!(uri),
+    );
+  }
 
-  Widget _aboutNotice() => ArchivePanel(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Text('数据来源与声明', style: TextStyle(fontSize: 15)),
-        const SizedBox(height: 10),
-        Text(
-          '剧情脚本、目录索引与多媒体素材来自 PRTS Wiki（torappu.prts.wiki）'
-          '与 Kengxxiao/ArknightsGameData 等社区解包项目，'
-          '相关内容版权归鹰角网络所有。',
-          style: TextStyle(
-            fontSize: 12,
-            color: AppColors.of(context).secondary,
-            height: 1.8,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          '本应用为社区非官方作品，与鹰角网络无关联，仅用于离线浏览剧情演出，'
-          '请勿用于任何商业用途。',
-          style: TextStyle(
-            fontSize: 12,
-            color: AppColors.of(context).secondary,
-            height: 1.8,
-          ),
-        ),
-      ],
-    ),
-  );
-
-  Widget _statusRow(String title, String description, String status) => Row(
-    children: [
-      Expanded(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: const TextStyle(fontSize: 13)),
-            const SizedBox(height: 5),
-            Text(
-              description,
-              style: TextStyle(
-                fontSize: 10,
-                color: AppColors.of(context).muted,
-              ),
+  Widget _aboutNotice() {
+    final c = AkControlTheme.colorsOf(context);
+    return AkPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '数据来源与声明',
+            style: TextStyle(
+              fontSize: AkTypography.body,
+              fontWeight: FontWeight.w600,
+              color: c.fg,
             ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '剧情脚本、目录索引与多媒体素材来自 PRTS Wiki（torappu.prts.wiki）'
+            '与 Kengxxiao/ArknightsGameData 等社区解包项目，'
+            '相关内容版权归鹰角网络所有。',
+            style: TextStyle(
+              fontSize: AkTypography.sm,
+              color: c.fgSecondary,
+              height: 1.7,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '本应用为社区非官方作品，与鹰角网络无关联，仅用于离线浏览剧情演出，'
+            '请勿用于任何商业用途。',
+            style: TextStyle(
+              fontSize: AkTypography.sm,
+              color: c.fgSecondary,
+              height: 1.7,
+            ),
+          ),
+        ],
       ),
-      const SizedBox(width: 8),
-      ArchiveTag(status),
-    ],
-  );
+    );
+  }
+
+  Widget _statusRow(String title, String description, String status) {
+    final c = AkControlTheme.colorsOf(context);
+    final tone = switch (status) {
+      '连接成功' => AkTagTone.successSoft,
+      '连接失败' => AkTagTone.dangerSoft,
+      '检测中' => AkTagTone.accentSoft,
+      _ => AkTagTone.subtle,
+    };
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(fontSize: AkTypography.md, color: c.fg),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                description,
+                style: TextStyle(
+                  fontSize: AkTypography.overline,
+                  color: c.fgSubtle,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        AkTag(status, tone: tone),
+      ],
+    );
+  }
 
   Widget _slider(
     String title,
@@ -1229,39 +1219,44 @@ class _SettingsPageState extends State<SettingsPage> {
     String label,
     ValueChanged<double>? onChanged, {
     required int divisions,
-  }) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 10),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(child: Text(title, style: const TextStyle(fontSize: 13))),
-            Text(
-              label,
-              style: TextStyle(
-                fontFamily: AppTypography.bender,
-                fontFamilyFallback: [AppTypography.sans],
-                color: AppColors.of(context).terminalWhite,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
+  }) {
+    final c = AkControlTheme.colorsOf(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(fontSize: AkTypography.md, color: c.fg),
+                ),
               ),
-            ),
-          ],
-        ),
-        Semantics(
-          label: title,
-          child: Slider(
-            key: ValueKey('setting-$title'),
-            value: value,
-            min: min,
-            max: max,
-            divisions: divisions,
-            label: label,
-            onChanged: onChanged,
+              Text(
+                label,
+                style: AkTypography.tacticalCode.copyWith(
+                  color: c.fg,
+                  fontSize: AkTypography.md,
+                ),
+              ),
+            ],
           ),
-        ),
-      ],
-    ),
-  );
+          const SizedBox(height: 4),
+          Semantics(
+            label: title,
+            child: AkSlider(
+              key: ValueKey('setting-$title'),
+              value: value,
+              min: min,
+              max: max,
+              divisions: divisions,
+              onChanged: onChanged,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

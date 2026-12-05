@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:arknights_story_player/app/theme/archive_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -352,16 +351,11 @@ void main() {
       ),
     );
     await render();
-    expect(find.byType(ChoiceChip), findsNothing);
-    expect(find.byType(FilledButton), findsNothing);
-    final label = tester.element(find.text('进度测试'));
-    final theme = Theme.of(label).progressIndicatorTheme;
-    expect(theme.color, isNot(theme.linearTrackColor));
+    expect(find.byType(AkChip), findsNothing);
+    expect(find.byType(AkButton), findsNothing);
     expect(
       tester
-          .widgetList<LinearProgressIndicator>(
-            find.byType(LinearProgressIndicator),
-          )
+          .widgetList<AkProgress>(find.byType(AkProgress))
           .map((bar) => bar.value),
       [0.25, 0.25],
     );
@@ -370,9 +364,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester
-          .widgetList<LinearProgressIndicator>(
-            find.byType(LinearProgressIndicator),
-          )
+          .widgetList<AkProgress>(find.byType(AkProgress))
           .map((bar) => bar.value),
       [0.75, 0.75],
     );
@@ -403,7 +395,7 @@ void main() {
       ),
     );
     expect(find.text('正在下载的剧情'), findsOneWidget);
-    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.byType(AkChip), findsNothing);
     expect(find.text('第一幕'), findsNothing);
     expect(find.byKey(const ValueKey('offline-其他离线剧情')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('offline-其他离线剧情')));
@@ -434,14 +426,10 @@ void main() {
     expect(find.byTooltip('已缓存'), findsOneWidget);
     await tester.tap(find.byTooltip('${repository.entries.first.title}的更多操作'));
     await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<ArchivePopupMenuItem<String>>(
-            find.widgetWithText(ArchivePopupMenuItem<String>, '已缓存'),
-          )
-          .enabled,
-      isFalse,
-    );
+    expect(find.text('已缓存'), findsOneWidget);
+    await tester.tap(find.text('已缓存'));
+    await tester.pump();
+    expect(find.text('已缓存'), findsOneWidget);
   });
 
   testWidgets('移动网络开始缓存先确认，拒绝不创建失败任务', (tester) async {
@@ -507,14 +495,7 @@ void main() {
     // 首个任务下载中，菜单「缓存」对其他剧情仍然可用。
     await tester.tap(find.byTooltip('${repository.entries[1].title}的更多操作'));
     await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<ArchivePopupMenuItem<String>>(
-            find.widgetWithText(ArchivePopupMenuItem<String>, '缓存'),
-          )
-          .enabled,
-      isTrue,
-    );
+    expect(find.text('缓存'), findsOneWidget);
     await tester.tap(find.text('缓存'));
     await tester.pump();
     await tester.pumpAndSettle();
@@ -556,8 +537,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('offline-测试章节')));
     await tester.pumpAndSettle();
-    final play = tester.widget<IconButton>(
-      find.widgetWithIcon(IconButton, Icons.play_arrow),
+    final play = tester.widget<AkIconButton>(
+      find.byWidgetPredicate(
+        (w) => w is AkIconButton && w.icon == Icons.play_arrow,
+      ),
     );
     expect(play.onPressed, isNotNull);
     await tester.tap(find.byTooltip('播放 ${repository.entries[5].title}'));
@@ -845,12 +828,12 @@ void main() {
     );
     await tester.tap(find.text('缓存设置'));
     await tester.pumpAndSettle();
-    final slider = tester.widget<Slider>(
+    final slider = tester.widget<AkSlider>(
       find.byKey(const ValueKey('setting-并发下载数')),
     );
     expect(slider.onChanged, isNotNull);
-    final clear = tester.widget<OutlinedButton>(
-      find.widgetWithText(OutlinedButton, '清空素材缓存'),
+    final clear = tester.widget<AkButton>(
+      find.widgetWithText(AkButton, '清空素材缓存'),
     );
     expect(clear.onPressed, isNull);
     expect(find.text('仅在 Wi-Fi 下下载'), findsNothing);

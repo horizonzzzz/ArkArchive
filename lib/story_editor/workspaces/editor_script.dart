@@ -1,7 +1,6 @@
-import 'package:arknights_story_player/app/theme/archive_widgets.dart';
-
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
 /// 剧本台：对白表格与批量改词/替换说话人（P1-6，桌面端优先）。
@@ -109,37 +108,36 @@ class EditorScriptViewState extends State<EditorScriptView> {
 
   Future<void> _pasteDialogues() async {
     _pasteDialoguesController.clear();
-    final dialogues = await showDialog<List<(String, String)>>(
+    final dialogues = await showAkDialog<List<(String, String)>>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('粘贴多行对白'),
-        content: SizedBox(
-          width: 520,
-          child: TextFormField(
-            key: const ValueKey('script-dialogue-paste-input'),
-            minLines: 6,
-            maxLines: 12,
-            controller: _pasteDialoguesController,
-            decoration: const InputDecoration(
-              hintText: '每行一条，格式：说话人：台词；省略说话人时沿用上一位',
-              border: OutlineInputBorder(),
-            ),
-          ),
+      builder: (context) => AkDialog(
+        title: '粘贴多行对白',
+        size: AkDialogSize.md,
+        content: AkInput(
+          key: const ValueKey('script-dialogue-paste-input'),
+          minLines: 6,
+          maxLines: 12,
+          controller: _pasteDialoguesController,
+          hintText: '每行一条，格式：说话人：台词；省略说话人时沿用上一位',
         ),
         actions: [
-          TextButton(
+          AkButton(
+            variant: AkButtonVariant.ghost,
+            size: AkControlSize.sm,
             onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
+            label: '取消',
           ),
-          FilledButton(
+          AkButton(
             key: const ValueKey('script-dialogue-paste-confirm'),
+            variant: AkButtonVariant.primary,
+            size: AkControlSize.sm,
             onPressed: () {
               final parsed = _parseDialoguePaste(
                 _pasteDialoguesController.text,
               );
               if (parsed.isNotEmpty) Navigator.pop(context, parsed);
             },
-            child: const Text('导入对白'),
+            label: '导入对白',
           ),
         ],
       ),
@@ -175,21 +173,31 @@ class EditorScriptViewState extends State<EditorScriptView> {
   ];
 
   Widget _editableCell(ScriptRowRef row, {required bool speaker}) {
+    final c = AkControlTheme.colorsOf(context);
     final id = _rowId(row);
     final key = (id, speaker);
     final value = speaker ? row.speaker : row.text;
     if (_activeCell != key) {
-      return TextButton(
+      return InkWell(
         key: ValueKey(('script-cell', id, speaker)),
-        style: TextButton.styleFrom(alignment: Alignment.centerLeft),
-        onPressed: () {
+        hoverColor: c.bgHover,
+        onTap: () {
           commitPendingEdits();
           setState(() => _activeCell = key);
         },
-        child: Text(
-          value.isEmpty ? (speaker ? '旁白' : '编辑台词') : value,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+        child: Container(
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Text(
+            value.isEmpty ? (speaker ? '旁白' : '编辑台词') : value,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.md,
+              color: value.isEmpty ? c.fgSubtle : c.fg,
+            ),
+          ),
         ),
       );
     }
@@ -212,7 +220,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
         decoration: InputDecoration(
           hintText: speaker ? '旁白' : null,
           isDense: true,
-          border: const OutlineInputBorder(),
+          border: const OutlineInputBorder(borderRadius: AkRadius.input),
         ),
         onChanged: (value) => speaker
             ? _rememberEdit(row, speaker: value)
@@ -242,27 +250,10 @@ class EditorScriptViewState extends State<EditorScriptView> {
   @override
   Widget build(BuildContext context) {
     if (widget.compact) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.table_rows_outlined, size: 36),
-              const SizedBox(height: 10),
-              Text(
-                '剧本表格仅在桌面宽屏提供',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '移动端请在演出台直接编辑对白，或在桌面端使用批量改词与导出台本。',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ),
-        ),
+      return const AkEmpty(
+        icon: Icons.table_rows_outlined,
+        title: '剧本表格仅在桌面宽屏提供',
+        message: '移动端请在演出台直接编辑对白，或在桌面端使用批量改词与导出台本。',
       );
     }
 
@@ -270,7 +261,13 @@ class EditorScriptViewState extends State<EditorScriptView> {
     final validIds = {for (final r in rows) _rowId(r)};
     _selectedKeys.removeWhere((id) => !validIds.contains(id));
     final allSelected = rows.isNotEmpty && _selectedKeys.length == rows.length;
-    final scheme = Theme.of(context).colorScheme;
+    final c = AkControlTheme.colorsOf(context);
+    final headerStyle = TextStyle(
+      fontFamily: AkTypography.sans,
+      fontWeight: FontWeight.w600,
+      fontSize: AkTypography.sm,
+      color: c.fgSecondary,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -279,7 +276,8 @@ class EditorScriptViewState extends State<EditorScriptView> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+            color: c.bgSurface,
+            border: Border(bottom: BorderSide(color: c.borderSubtle)),
           ),
           child: Wrap(
             spacing: 10,
@@ -288,50 +286,43 @@ class EditorScriptViewState extends State<EditorScriptView> {
             children: [
               SizedBox(
                 width: 240,
-                child: TextField(
+                child: AkSearch(
                   key: const ValueKey('script-search'),
                   controller: _search,
-                  decoration: InputDecoration(
-                    hintText: '搜索台词 / 说话人 / 分镜',
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon: _search.text.isEmpty
-                        ? null
-                        : IconButton(
-                            icon: const Icon(Icons.close, size: 16),
-                            onPressed: () {
-                              _search.clear();
-                              setState(() {});
-                            },
-                          ),
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                  ),
+                  hintText: '搜索台词 / 说话人 / 分镜',
+                  compact: true,
                   onChanged: (_) => setState(() {}),
+                  onClear: () => setState(() {}),
                 ),
               ),
-              FilterChip(
-                label: const Text('仅当前幕'),
+              AkChip(
+                label: '仅当前幕',
                 selected: _onlyCurrentScene,
-                onSelected: (v) => setState(() => _onlyCurrentScene = v),
+                onTap: () =>
+                    setState(() => _onlyCurrentScene = !_onlyCurrentScene),
               ),
               Text(
                 '已选 ${_selectedKeys.length} / ${rows.length} 条',
-                style: Theme.of(context).textTheme.labelMedium,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.sm,
+                  fontWeight: FontWeight.w600,
+                  color: c.fgSecondary,
+                ),
               ),
               SizedBox(
                 width: 170,
-                child: TextField(
+                child: AkInput(
                   key: const ValueKey('script-batch-speaker'),
                   controller: _batchSpeaker,
-                  decoration: const InputDecoration(
-                    hintText: '批量替换说话人',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
+                  hintText: '批量替换说话人',
+                  compact: true,
                 ),
               ),
-              FilledButton.tonal(
+              AkButton(
                 key: const ValueKey('script-batch-apply'),
+                variant: AkButtonVariant.standard,
+                size: AkControlSize.sm,
                 onPressed: _selectedKeys.isEmpty
                     ? null
                     : () {
@@ -344,108 +335,126 @@ class EditorScriptViewState extends State<EditorScriptView> {
                           _batchSpeaker.text.trim(),
                         );
                       },
-                child: const Text('批量替换说话人'),
+                label: '批量替换说话人',
               ),
-              PopupMenuButton<String>(
+              AkMenuButton<String>(
                 tooltip: '导出台本',
                 onSelected: widget.onExportScript,
                 itemBuilder: (context) => const [
-                  ArchivePopupMenuItem(
+                  AkMenuEntry(
                     value: 'txt',
-                    child: Text('导出台本 (.txt)'),
+                    label: '导出台本 (.txt)',
+                    icon: Icons.description_outlined,
                   ),
-                  ArchivePopupMenuItem(
+                  AkMenuEntry(
                     value: 'csv',
-                    child: Text('导出对白表 (.csv)'),
+                    label: '导出对白表 (.csv)',
+                    icon: Icons.table_chart_outlined,
                   ),
-                  ArchivePopupMenuItem(
+                  AkMenuEntry(
                     value: 'srt',
-                    child: Text('导出字幕 (.srt)'),
+                    label: '导出字幕 (.srt)',
+                    icon: Icons.subtitles_outlined,
                   ),
                 ],
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
+                child: Container(
+                  height: AkSizing.buttonHeight(AkControlSize.sm),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: c.bgSurface2,
+                    border: Border.all(color: c.borderStrong),
+                    borderRadius: AkRadius.none,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
-                    children: const [
-                      Icon(Icons.download_outlined, size: 16),
-                      SizedBox(width: 6),
-                      Text('导出台本'),
+                    children: [
+                      Icon(
+                        Icons.download_outlined,
+                        size: 15,
+                        color: c.fgSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '导出台本',
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.sm,
+                          fontWeight: FontWeight.w600,
+                          color: c.fg,
+                        ),
+                      ),
                     ],
                   ),
                 ),
               ),
-              FilledButton.icon(
+              AkButton(
                 key: const ValueKey('script-append-dialogue'),
+                variant: AkButtonVariant.primary,
+                size: AkControlSize.sm,
                 onPressed: _appendDialogue,
-                icon: const Icon(Icons.add),
-                label: const Text('追加新对白'),
+                icon: Icons.add,
+                label: '追加新对白',
               ),
-              OutlinedButton.icon(
+              AkButton(
                 key: const ValueKey('script-paste-dialogues'),
+                variant: AkButtonVariant.standard,
+                size: AkControlSize.sm,
                 onPressed: _pasteDialogues,
-                icon: const Icon(Icons.content_paste),
-                label: const Text('粘贴多行对白'),
+                icon: Icons.content_paste,
+                label: '粘贴多行对白',
               ),
             ],
           ),
         ),
         // 表头
         Container(
-          color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+          decoration: BoxDecoration(
+            color: c.bgSurface2,
+            border: Border(bottom: BorderSide(color: c.border)),
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           child: Row(
             children: [
               SizedBox(
                 width: 36,
-                child: Checkbox(
-                  key: const ValueKey('script-select-all'),
-                  value: allSelected,
-                  tristate: true,
-                  onChanged: rows.isEmpty
-                      ? null
-                      : (_) => setState(() {
-                          if (allSelected) {
-                            _selectedKeys.clear();
-                          } else {
-                            _selectedKeys
-                              ..clear()
-                              ..addAll(validIds);
-                          }
-                        }),
+                child: Center(
+                  child: AkCheckbox(
+                    key: const ValueKey('script-select-all'),
+                    value: allSelected,
+                    tristate: true,
+                    onChanged: rows.isEmpty
+                        ? null
+                        : (_) => setState(() {
+                            if (allSelected) {
+                              _selectedKeys.clear();
+                            } else {
+                              _selectedKeys
+                                ..clear()
+                                ..addAll(validIds);
+                            }
+                          }),
+                  ),
                 ),
               ),
-              const SizedBox(
+              SizedBox(
                 width: 165,
-                child: Text(
-                  '位置（幕 / 分镜）',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
-                ),
+                child: Text('位置（幕 / 分镜）', style: headerStyle),
               ),
               const SizedBox(width: 8),
-              const SizedBox(
+              SizedBox(
                 width: 150,
-                child: Text(
-                  '说话人',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
-                ),
+                child: Text('说话人', style: headerStyle),
               ),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
                   '台词 / 舞台文字（行内即改 · 双击定位演出台）',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                  style: headerStyle,
                 ),
               ),
-              const SizedBox(
+              SizedBox(
                 width: 68,
-                child: Text(
-                  '类型',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
-                ),
+                child: Text('类型', style: headerStyle),
               ),
             ],
           ),
@@ -456,14 +465,16 @@ class EditorScriptViewState extends State<EditorScriptView> {
               ? Center(
                   child: Text(
                     '没有匹配的台词',
-                    style: Theme.of(context).textTheme.bodyMedium
-                        ?.copyWith(color: scheme.onSurfaceVariant),
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.md,
+                      color: c.fgMuted,
+                    ),
                   ),
                 )
               : ListView.separated(
                   itemCount: rows.length,
-                  separatorBuilder: (_, _) =>
-                      Divider(height: 1, color: scheme.outlineVariant),
+                  separatorBuilder: (_, _) => const AkDivider(),
                   itemBuilder: (context, index) {
                     final row = rows[index];
                     final id = _rowId(row);
@@ -473,9 +484,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
                         .scenes[row.sceneIndex]
                         .beats[row.beatIndex];
                     return Container(
-                      color: checked
-                          ? scheme.primaryContainer.withValues(alpha: 0.16)
-                          : null,
+                      color: checked ? c.accentSubtle : null,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
                         vertical: 6,
@@ -485,15 +494,17 @@ class EditorScriptViewState extends State<EditorScriptView> {
                         children: [
                           SizedBox(
                             width: 36,
-                            child: Checkbox(
-                              value: checked,
-                              onChanged: (v) => setState(() {
-                                if (v == true) {
-                                  _selectedKeys.add(id);
-                                } else {
-                                  _selectedKeys.remove(id);
-                                }
-                              }),
+                            child: Center(
+                              child: AkCheckbox(
+                                value: checked,
+                                onChanged: (v) => setState(() {
+                                  if (v == true) {
+                                    _selectedKeys.add(id);
+                                  } else {
+                                    _selectedKeys.remove(id);
+                                  }
+                                }),
+                              ),
                             ),
                           ),
                           SizedBox(
@@ -510,11 +521,9 @@ class EditorScriptViewState extends State<EditorScriptView> {
                                         height: 8,
                                         margin: const EdgeInsets.only(right: 4),
                                         decoration: BoxDecoration(
-                                          color: Color(
-                                            editorMarkerColors[beat
-                                                    .marker
-                                                    .color] ??
-                                                0xFFA5C7D5,
+                                          color: AkMarkerColors.resolve(
+                                            beat.marker.color,
+                                            c,
                                           ),
                                           shape: BoxShape.circle,
                                         ),
@@ -524,21 +533,22 @@ class EditorScriptViewState extends State<EditorScriptView> {
                                           '${row.sceneTitle} / ${row.beatTitle}',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .bodySmall,
+                                          style: TextStyle(
+                                            fontFamily: AkTypography.sans,
+                                            fontSize: AkTypography.sm,
+                                            color: c.fg,
+                                          ),
                                         ),
                                       ),
                                     ],
                                   ),
                                   Text(
                                     '指令 #${row.commandIndex + 1}',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelSmall
-                                        ?.copyWith(
-                                          color: scheme.onSurfaceVariant,
-                                        ),
+                                    style: TextStyle(
+                                      fontFamily: AkTypography.sans,
+                                      fontSize: AkTypography.overline,
+                                      color: c.fgMuted,
+                                    ),
                                   ),
                                 ],
                               ),
@@ -551,10 +561,11 @@ class EditorScriptViewState extends State<EditorScriptView> {
                                 ? _editableCell(row, speaker: true)
                                 : Text(
                                     '舞台文字',
-                                    style: Theme.of(context).textTheme.bodySmall
-                                        ?.copyWith(
-                                          color: scheme.onSurfaceVariant,
-                                        ),
+                                    style: TextStyle(
+                                      fontFamily: AkTypography.sans,
+                                      fontSize: AkTypography.sm,
+                                      color: c.fgMuted,
+                                    ),
                                   ),
                           ),
                           const SizedBox(width: 8),
@@ -564,12 +575,11 @@ class EditorScriptViewState extends State<EditorScriptView> {
                             width: 60,
                             child: Row(
                               children: [
-                                IconButton(
+                                AkIconButton(
                                   tooltip: '定位到演出台',
-                                  visualDensity: VisualDensity.compact,
-                                  iconSize: 18,
+                                  size: AkControlSize.xs,
                                   onPressed: () => widget.onJumpToRow(row),
-                                  icon: const Icon(Icons.open_in_new),
+                                  icon: Icons.open_in_new,
                                 ),
                               ],
                             ),

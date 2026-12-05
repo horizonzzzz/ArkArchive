@@ -1,5 +1,4 @@
-import 'package:arknights_story_player/app/theme/archive_motion.dart';
-import 'package:arknights_story_player/app/theme/archive_widgets.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -8,7 +7,7 @@ Widget _pages(int index, {int depth = 0, bool reduceMotion = false}) =>
       home: MediaQuery(
         data: MediaQueryData(disableAnimations: reduceMotion),
         child: Scaffold(
-          body: ArchivePageTransition(
+          body: AkPageTransition(
             transitionKey: index,
             depth: depth,
             child: IndexedStack(
@@ -24,7 +23,7 @@ Widget _pages(int index, {int depth = 0, bool reduceMotion = false}) =>
     );
 
 Finder _insideTransition(Type type) => find.descendant(
-  of: find.byType(ArchivePageTransition),
+  of: find.byType(AkPageTransition),
   matching: find.byType(type),
 );
 
@@ -32,7 +31,7 @@ Widget _progress(double value, {bool reduceMotion = false}) => MaterialApp(
   home: MediaQuery(
     data: MediaQueryData(disableAnimations: reduceMotion),
     child: Scaffold(
-      body: ArchiveProgressIndicator(value: value, semanticsLabel: '测试缓存进度'),
+      body: AkProgress(value: value, semanticsLabel: '测试缓存进度'),
     ),
   ),
 );
@@ -43,7 +42,7 @@ Widget _header(bool expanded, {bool reduceMotion = false}) => MaterialApp(
     child: Scaffold(
       body: Column(
         children: [
-          ArchivePageHeader(
+          AkPageHeader(
             key: const ValueKey('header'),
             title: '章节',
             bottom: expanded
@@ -183,21 +182,21 @@ void main() {
     await tester.pumpWidget(_progress(.8));
     expect(
       tester
-          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
-          .value,
+          .widget<FractionallySizedBox>(find.byType(FractionallySizedBox))
+          .widthFactor,
       .2,
     );
     await tester.pump(const Duration(milliseconds: 60));
     final value = tester
-        .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
-        .value!;
+        .widget<FractionallySizedBox>(find.byType(FractionallySizedBox))
+        .widthFactor!;
     expect(value, greaterThan(.2));
     expect(value, lessThan(.8));
     await tester.pumpAndSettle();
     expect(
       tester
-          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
-          .value,
+          .widget<FractionallySizedBox>(find.byType(FractionallySizedBox))
+          .widthFactor,
       .8,
     );
   });
@@ -207,8 +206,8 @@ void main() {
     await tester.pumpWidget(_progress(.8, reduceMotion: true));
     expect(
       tester
-          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
-          .value,
+          .widget<FractionallySizedBox>(find.byType(FractionallySizedBox))
+          .widthFactor,
       .8,
     );
   });
