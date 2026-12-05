@@ -134,6 +134,7 @@ class _AkSideNavItemState extends State<_AkSideNavItem> {
               ),
             ),
             child: Stack(
+              alignment: Alignment.center,
               children: [
                 if (selected)
                   Positioned(
@@ -166,6 +167,7 @@ class _AkSideNavItemState extends State<_AkSideNavItem> {
                           style: TextStyle(
                             fontFamily: AkTypography.sans,
                             fontSize: AkTypography.md,
+                            height: 1.2,
                             fontWeight: selected
                                 ? FontWeight.w700
                                 : FontWeight.w500,

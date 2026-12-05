@@ -133,6 +133,43 @@ void main() {
       expect(selected, 1);
     });
 
+    testWidgets('AkSideNav 菜单项图标与文字在 38px 容器内垂直居中且可切换', (tester) async {
+      var selected = 0;
+      await tester.pumpWidget(
+        _wrap(
+          Align(
+            alignment: Alignment.centerLeft,
+            child: AkSideNav(
+              selectedIndex: selected,
+              onSelected: (i) => selected = i,
+              destinations: const [
+                AkNavDestination(icon: Icons.book, label: '剧情馆'),
+                AkNavDestination(icon: Icons.person, label: '人物档案'),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      final itemContainer = find
+          .ancestor(
+            of: find.text('剧情馆'),
+            matching: find.byType(AnimatedContainer),
+          )
+          .first;
+      final itemRect = tester.getRect(itemContainer);
+      final iconRect = tester.getRect(find.byIcon(Icons.book));
+      final labelRect = tester.getRect(find.text('剧情馆'));
+
+      expect(itemRect.height, 38);
+      expect(iconRect.center.dy, closeTo(itemRect.center.dy, 1.0));
+      expect(labelRect.center.dy, closeTo(itemRect.center.dy, 1.0));
+
+      await tester.tap(find.text('人物档案'));
+      await tester.pump();
+      expect(selected, 1);
+    });
+
     testWidgets('AkTabs 与 AkSegmentedControl 正常切换', (tester) async {
       var tabIndex = 0;
       var segValue = 'a';
