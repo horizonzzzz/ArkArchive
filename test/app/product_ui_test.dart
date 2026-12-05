@@ -68,7 +68,11 @@ class _Repository extends StoryRepository {
 
   /// 允许 prepare 返回可播放的 PreparedStory，用于需要进入播放器的用例。
   bool allowPrepare = false;
+  int prepareTotal = 0;
+  bool holdCacheEntry = false;
   Completer<StoryDocument>? pending;
+  Completer<List<String>>? pendingCacheEntry;
+  void Function(int, int)? cacheEntryProgress;
 
   @override
   Future<List<StoryGroup>> loadIndex() async {
@@ -97,6 +101,9 @@ class _Repository extends StoryRepository {
     if (!allowPrepare) {
       throw StateError('本测试不应准备或下载资源');
     }
+    if (prepareTotal > 0) {
+      onProgress?.call(prepareTotal, prepareTotal);
+    }
     return PreparedStory(
       document,
       MediaCatalog(variables: {}, characters: {}, backgroundPpu: {}),
@@ -116,6 +123,10 @@ class _Repository extends StoryRepository {
     void Function(int, int)? onProgress,
   }) async {
     entryCalls++;
+    if (holdCacheEntry) {
+      cacheEntryProgress = onProgress;
+      return (pendingCacheEntry = Completer<List<String>>()).future;
+    }
     return failCache ? ['素材缺失'] : [];
   }
 }
@@ -1099,6 +1110,73 @@ void main() {
     expect(find.text('我的作品'), findsOneWidget);
 
     expect(find.byTooltip('本地作品'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('播放完成后派生其他剧情时重置并展示派生进度与目标名称', (tester) async {
+    final repo = _Repository()
+      ..allowPrepare = true
+      ..prepareTotal = 3
+      ..holdCacheEntry = true;
+    await _mount(tester, repository: repo, editorStorage: EditorStorageFake());
+    await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('播放 ${_main.title}'));
+    await tester.pump();
+    expect(find.text('正在准备演出'), findsOneWidget);
+    repo.pending!.complete(
+      StoryDocument(title: _main.title, script: StoryScript.parse('第一幕正文')),
+    );
+    await tester.runAsync(() async {
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (find.byType(StoryPlayer).evaluate().isEmpty &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+    });
+    expect(find.byType(StoryPlayer), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(StoryPlayer), findsNothing);
+
+    await tester.tap(find.byTooltip('${_after.title}的更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('派生到创作'));
+    await tester.pump();
+
+    final overlay = find.byType(AkPanel);
+    expect(
+      find.descendant(of: overlay, matching: find.text('正在派生剧情')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: overlay, matching: find.text(_after.title)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: overlay, matching: find.text(_main.title)),
+      findsNothing,
+    );
+    expect(find.text('正在读取脚本与资源配置…'), findsOneWidget);
+    expect(find.text('已处理 3 / 3 个资源'), findsNothing);
+    expect(tester.widget<AkProgress>(find.byType(AkProgress)).value, isNull);
+
+    repo.cacheEntryProgress?.call(1, 4);
+    await tester.pump();
+    expect(find.text('已处理 1 / 4 个资源'), findsOneWidget);
+    expect(tester.widget<AkProgress>(find.byType(AkProgress)).value, 0.25);
+
+    repo.pendingCacheEntry!.complete(const []);
+    await tester.pump();
+    repo.pending!.complete(
+      StoryDocument(title: _after.title, script: StoryScript.parse('派生正文')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('正在派生剧情'), findsNothing);
+    expect(find.byTooltip('本地作品'), findsOneWidget);
+    expect(find.text('演出'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

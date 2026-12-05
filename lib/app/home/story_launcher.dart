@@ -61,6 +61,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
   String? _indexError;
   String? _playError;
   StoryEntry? _opening;
+  StoryEntry? _busyEntry;
+  String _busyHeading = '正在准备演出';
   String _filter = '';
   int _category = 0;
   static const _catalogPageSize = 10;
@@ -1014,7 +1016,19 @@ class _StoryLauncherState extends State<StoryLauncher> {
   );
   Future<void> _deriveEntry(StoryEntry entry) async {
     if (_busy || _deletingCache || _movingDirectory) return;
-    setState(() => _busy = true);
+    final activeJob = _cacheJobs[entry.path];
+    if (!_cached.contains(entry.path) &&
+        activeJob != null &&
+        _isJobActive(activeJob)) {
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _busyHeading = '正在派生剧情';
+      _busyEntry = entry;
+      _done = 0;
+      _total = 0;
+    });
     try {
       if (!_cached.contains(entry.path)) {
         final group = (_groups ?? const <StoryGroup>[])
@@ -1022,7 +1036,18 @@ class _StoryLauncherState extends State<StoryLauncher> {
               (group) => group.entries.any((item) => item.path == entry.path),
             )
             .firstOrNull;
-        final errors = await _repository.cacheEntry(entry, group: group);
+        final errors = await _repository.cacheEntry(
+          entry,
+          group: group,
+          onProgress: (done, total) {
+            if (mounted) {
+              setState(() {
+                _done = done;
+                _total = total;
+              });
+            }
+          },
+        );
         if (errors.isNotEmpty) throw StateError(errors.join('；'));
         _recordCachedStory(entry, group);
       }
@@ -1042,7 +1067,14 @@ class _StoryLauncherState extends State<StoryLauncher> {
         AkToast.show(context, '无法派生此剧情，请稍后重试', tone: AkToastTone.danger);
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyEntry = null;
+          _done = 0;
+          _total = 0;
+        });
+      }
     }
   }
 
@@ -1056,6 +1088,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
     // 下载任务在后台继续执行，播放已缓存剧情不再被缓存中拦截。
     setState(() {
       _busy = true;
+      _busyHeading = '正在准备演出';
+      _busyEntry = entry;
       _playError = null;
       _opening = entry;
       _done = 0;
@@ -1091,7 +1125,12 @@ class _StoryLauncherState extends State<StoryLauncher> {
         },
       );
       if (!mounted) return;
-      setState(() => _busy = false);
+      setState(() {
+        _busy = false;
+        _busyEntry = null;
+        _done = 0;
+        _total = 0;
+      });
       Future<void> progressWrite = Future.value();
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -1133,7 +1172,14 @@ class _StoryLauncherState extends State<StoryLauncher> {
       }
     } finally {
       _repository.store.playbackScope = null;
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyEntry = null;
+          _done = 0;
+          _total = 0;
+        });
+      }
       unawaited(_refreshCacheInfo());
     }
   }
@@ -1336,7 +1382,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                               const Center(child: AkSpinner(size: 36)),
                               const SizedBox(height: 16),
                               Text(
-                                '正在准备演出',
+                                _busyHeading,
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: AkTypography.xl,
@@ -1346,7 +1392,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                               ),
                               const SizedBox(height: 8),
                               Text(
-                                _opening?.title ?? '',
+                                _busyEntry?.title ?? '',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: AkTypography.md,
@@ -2010,10 +2056,15 @@ class _StoryLauncherState extends State<StoryLauncher> {
               _ => null,
             },
             itemBuilder: (context) => [
-              const AkMenuEntry(
+              AkMenuEntry(
                 value: 'derive',
                 label: '派生到创作',
                 icon: Icons.edit_note,
+                enabled:
+                    !activeJob &&
+                    !_busy &&
+                    !_deletingCache &&
+                    !_movingDirectory,
               ),
               AkMenuEntry(
                 value: 'cache',
