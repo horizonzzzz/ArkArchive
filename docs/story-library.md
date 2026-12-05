@@ -12,8 +12,9 @@
 | `lib/app/home/story_launcher.dart` | `StoryLauncher`、主导航、剧情馆、播放准备与缓存任务协调 |
 | `lib/story_player/data/story_repository.dart` | `StoryRepository`、目录模型、脚本加载和预加载 |
 | `lib/app/home/activity_images.dart` | 按剧情组 ID 映射活动封面 |
-| `lib/app/theme/app_theme.dart`、`lib/app/theme/archive_widgets.dart` | 全站主题和公共组件 |
-| `lib/app/theme/archive_motion.dart` | 页面及列表过渡、减少动态效果适配 |
+| `lib/app/theme/app_theme.dart`、`lib/app/theme/ak_control_theme.dart` | 全站主题、双主题与 HUD 语义上下文 |
+| `lib/app/theme/components/`、`lib/app/theme/tokens/` | `Ak*` 品牌组件与颜色、排版、尺寸令牌 |
+| `lib/app/theme/tokens/motion.dart` | `AkMotion`、`AkPageTransition` 页面过渡与减少动态效果适配 |
 
 ## 目录与标识约定
 
@@ -33,7 +34,7 @@
 
 主导航展示剧情馆、人物档案、剧情创作和系统设置。剧情馆目录和章节页的「离线与缓存」按钮，以及设置中「缓存设置」的入口均打开同一个缓存页面；返回时回到来源页面。缓存入口在下载任务进行中或有失败任务时显示标记。缓存页不是独立主导航项，切换期间仍保留缓存队列和剧情馆页面状态。
 
-宽度达到 1100 时使用桌面导航；移动端玻璃导航还受平台和高对比度设置约束。页面状态由 `IndexedStack` 保留；切换导航不应重置人物筛选、目录页码或正在执行的缓存任务。`ArchiveMotion` 尊重系统减少动态效果设置，`ArchivePageTransition` 不额外保留旧页面的可操作副本，避免过渡期间重复语义节点和点击目标。
+宽度达到 1100 时使用桌面导航；移动端玻璃导航还受平台和高对比度设置约束。页面状态由 `IndexedStack` 保留；切换导航不应重置人物筛选、目录页码或正在执行的缓存任务。`AkMotion` 尊重系统减少动态效果设置，`AkPageTransition` 不额外保留旧页面的可操作副本，避免过渡期间重复语义节点和点击目标。
 
 剧情行将「继续观看」和「已看完」放在同一个观看状态位置：重看产生断点时优先显示「继续观看」，原有看完记录不删除；断点清除后再次显示「已看完」。离线列表采用相同优先级。剧情馆以带语义说明的图标展示已缓存或缓存中，减少与剧情编号、行动前后标签的并列数量。看完记录按 `StoryEntry.path` 保存，删除剧情缓存或清理资源不会删除记录。
 
