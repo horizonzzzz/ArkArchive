@@ -20,7 +20,9 @@
 
 ## 应用截图
 
-以下为 Windows 客户端与 Android 移动端的界面预览。
+以下为 Windows 客户端与 Android 移动端的界面预览，支持暗色与明亮色双主题。
+
+### Windows 客户端
 
 <p align="center">
   <img src="docs/screenshots/desktop-library.png" width="49%" alt="Windows 桌面端剧情馆" />
@@ -28,15 +30,37 @@
 </p>
 
 <p align="center">
-  <sub>Windows 客户端 · 剧情馆 / 剧情播放</sub>
+  <sub>剧情馆 · 剧情播放</sub>
 </p>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-characters.png" width="49%" alt="Windows 桌面端人物档案详情" />
+  <img src="docs/screenshots/desktop-export.png" width="49%" alt="Windows 桌面端素材导出预览" />
+</p>
+
+<p align="center">
+  <sub>人物档案 · 素材导出预览</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-editor.png" width="49%" alt="Windows 桌面端剧情编辑器" />
+  <img src="docs/screenshots/desktop-settings-light.png" width="49%" alt="Windows 桌面端明亮色主题设置" />
+</p>
+
+<p align="center">
+  <sub>剧情创作编辑器 · 系统设置（明亮色主题）</sub>
+</p>
+
+### Android 移动端
 
 <p align="center">
   <img src="docs/screenshots/mobile-library.png" width="32%" alt="Android 移动端剧情馆" />
+  <img src="docs/screenshots/mobile-characters.png" width="32%" alt="Android 移动端人物档案" />
+  <img src="docs/screenshots/mobile-editor.png" width="32%" alt="Android 移动端剧情创作" />
 </p>
 
 <p align="center">
-  <sub>Android 移动端 · 剧情馆</sub>
+  <sub>剧情馆（明亮色主题）· 人物档案 · 剧情创作</sub>
 </p>
 
 <p align="center">
@@ -44,7 +68,7 @@
 </p>
 
 <p align="center">
-  <sub>Android 移动端 · 剧情播放</sub>
+  <sub>横屏剧情播放</sub>
 </p>
 
 ## 功能特性
