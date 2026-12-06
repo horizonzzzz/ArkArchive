@@ -529,4 +529,103 @@ void main() {
     expect(center.take(3), [55, 166, 84]);
     expect(lower.take(3), [176, 48, 48]);
   });
+
+  test('CG 绘制在人物立绘之上，清除 CG 后保留的人物立绘重新可见', () async {
+    final media = MediaCatalog(
+      variables: const {},
+      characters: {
+        'char_a': {
+          'array': [
+            {'image': 'char_a'},
+          ],
+          'size': {'x': 200, 'y': 200},
+          'pos': {'x': 0, 'y': 360},
+        },
+      },
+      backgroundPpu: const {},
+    );
+    final art = media.character('char_a')!;
+    final charTexture = await solid(const ui.Color(0xffff0000));
+    final cgTexture = await solid(const ui.Color(0xff0000ff));
+    final cg = StageImage('cg_a', cg: true)..fit = 'coverall';
+    final state = StageState()
+      ..characters.add(StageCharacter('m', 'char_a'))
+      ..images.add(cg);
+    final textures = {
+      art.body: charTexture,
+      media.image('cg_a', cg: true): cgTexture,
+    };
+
+    expect(
+      await pixel(state, mediaCatalog: media, textures: textures),
+      [0, 0, 255, 255],
+    );
+
+    state.images.clear();
+    expect(
+      await pixel(state, mediaCatalog: media, textures: textures),
+      [255, 0, 0, 255],
+    );
+  });
+
+  test('interlude_dialog_right 锚定在右侧且人物立绘绘制在背景之上', () async {
+    final media = MediaCatalog(
+      variables: const {},
+      characters: {
+        'char_m': {
+          'array': [
+            {'image': 'char_m'},
+          ],
+          'size': {'x': 1024, 'y': 1024},
+          'pos': {'x': 0, 'y': 0},
+        },
+      },
+      backgroundPpu: const {},
+    );
+    final art = media.character('char_m')!;
+    final skyTexture = await solid(const ui.Color(0xff104080));
+    final streetTexture = await solid(const ui.Color(0xff00aa00));
+    final avatarTexture = await solid(const ui.Color(0xffdd2020));
+
+    final frame = InterludeFrame('6')
+      ..maskId = 'interlude_dialog_right'
+      ..offset = ui.Offset.zero
+      ..dialogCharOffset = const ui.Offset(80, 120)
+      ..dialogCharScale = const ui.Offset(0.9, 0.9);
+    // 复现 DS-3 剧本顺序：先写入 avatar，再写入 bg。
+    frame.elements['avatar'] = InterludeElement('avatar')
+      ..image = 'char_m'
+      ..visible = true
+      ..alpha = 1;
+    frame.elements['bg'] = InterludeElement('bg')
+      ..image = 'street_bg'
+      ..visible = true
+      ..alpha = 1;
+
+    final state = StageState()
+      ..backgrounds.add(StageImage('sky_bg')..fit = 'coverall')
+      ..interludes['6'] = frame;
+    final textures = {
+      media.image('sky_bg'): skyTexture,
+      media.image('street_bg', kind: 'background'): streetTexture,
+      art.body: avatarTexture,
+    };
+
+    // 舞台中央应保持背景蓝天，不被对话切入窗误画在正中遮挡。
+    expect(
+      await pixel(state, mediaCatalog: media, textures: textures, x: 640, y: 360),
+      [16, 64, 128, 255],
+    );
+    // 右侧切入窗内应呈现立绘颜色，而非被后插入的街道背景盖住。
+    expect(
+      await pixel(
+        state,
+        mediaCatalog: media,
+        textures: textures,
+        x: 1023,
+        y: 363,
+      ),
+      [221, 32, 32, 255],
+    );
+  });
 }

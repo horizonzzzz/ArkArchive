@@ -7,7 +7,7 @@ import '../data/media_catalog.dart';
 import '../stage_state.dart';
 import '../fx/fx_painter.dart';
 
-/// 1280×720 逻辑舞台的分层绘制；层级顺序与参考端 ir.attach 一致。
+/// 1280×720 逻辑舞台的分层绘制；按原版 `panel_performance` 层级，CG 绘制在人物立绘之上。
 class StagePainter extends CustomPainter {
   StagePainter(
     this.state,
@@ -97,6 +97,12 @@ class StagePainter extends CustomPainter {
       _withFocus(canvas, 'bg', (c) => _avgDisplays(c, 'bgover'));
       paintEffects(canvas, state.effects, textures, 'bgeffect');
     }
+    _withFocus(canvas, 'char', (c) {
+      for (final character in state.characters) {
+        _character(c, character);
+      }
+    });
+    _withFocus(canvas, 'char', (c) => _avgDisplays(c, 'charover'));
     canvas.save();
     canvas.translate(640, 360);
     canvas.rotate(state.imageRotation * math.pi / 180);
@@ -127,12 +133,6 @@ class StagePainter extends CustomPainter {
     for (final item in state.showItems) {
       _showItem(canvas, item);
     }
-    _withFocus(canvas, 'char', (c) {
-      for (final character in state.characters) {
-        _character(c, character);
-      }
-    });
-    _withFocus(canvas, 'char', (c) => _avgDisplays(c, 'charover'));
     paintEffects(canvas, state.effects, textures, 'effect');
     if (cameraFilter != null) {
       canvas.restore();
@@ -748,6 +748,11 @@ class StagePainter extends CustomPainter {
 
   void _interlude(Canvas canvas, InterludeFrame frame) {
     if (frame.alpha <= 0) return;
+    if (frame.maskId == 'interlude_dialog_left' ||
+        frame.maskId == 'interlude_dialog_right') {
+      _interludeDialog(canvas, frame);
+      return;
+    }
     final center = Offset(640 + frame.offset.dx, 360 - frame.offset.dy);
     final terminal =
         frame.maskId == 'group_interclude_square_common' &&
@@ -985,8 +990,191 @@ class StagePainter extends CustomPainter {
     );
   }
 
-  void _interludeElements(Canvas canvas, InterludeFrame frame, Rect window) {
+  /// 左右对话框切入模板：按原版 `interlude_dialog_left/right` 预制体锚定在画面左/右侧，
+  /// 先绘制背景再绘制立绘，避免背景遮挡人物。
+  void _interludeDialog(Canvas canvas, InterludeFrame frame) {
+    final right = frame.maskId == 'interlude_dialog_right';
+    final scaleX = frame.templateScale.dx;
+    final scaleY = frame.templateScale.dy;
+    if (scaleX <= 0 || scaleY <= 0) return;
+    final root = Offset(
+      (right ? 1280.0 : 0.0) + frame.offset.dx,
+      360.0 - frame.offset.dy,
+    );
+    final groupCenter = root + Offset(right ? -10.0 : 10.0, 0.0);
+    final charPartCenter = groupCenter + Offset(right ? -250.0 : 150.0, 0.0);
+    final maskCenter =
+        charPartCenter + Offset(right ? 3.0 : 48.0, right ? 3.5 : 0.0);
+    final maskRect = Rect.fromCenter(
+      center: maskCenter,
+      width: 485.0 * scaleX,
+      height: (right ? 399.69 : 403.4) * scaleY,
+    );
+    if (maskRect.width <= 0 || maskRect.height <= 0) return;
+
+    canvas.save();
+    canvas.clipRect(maskRect);
+
+    // 默认渐变底色，待 type=2 背景图覆盖或兜底。
+    canvas.drawRect(
+      maskRect,
+      Paint()
+        ..shader = ui.Gradient.linear(maskRect.topCenter, maskRect.bottomCenter, [
+          const Color(0xff2a2d34).withValues(alpha: frame.alpha * .88),
+          const Color(0xff14161a).withValues(alpha: frame.alpha * .94),
+        ]),
+    );
+
+    final bg = frame.elements['bg'];
+    if (bg != null && bg.visible && bg.image.isNotEmpty && bg.alpha > 0) {
+      final image = textures[catalog.image(bg.image, kind: 'background')];
+      if (image != null) {
+        final src = Rect.fromLTWH(
+          0,
+          0,
+          image.width.toDouble(),
+          image.height.toDouble(),
+        );
+        final fitted = applyBoxFit(BoxFit.cover, src.size, maskRect.size);
+        canvas.drawImageRect(
+          image,
+          Alignment.center.inscribe(fitted.source, src),
+          Alignment.center.inscribe(fitted.destination, maskRect),
+          Paint()
+            ..color = Colors.white.withValues(
+              alpha: (bg.alpha * frame.alpha).clamp(0.0, 1.0),
+            )
+            ..filterQuality = FilterQuality.medium,
+        );
+      }
+    }
+
     for (final element in frame.elements.values) {
+      if (element.key == 'bg' ||
+          element.key == 'avatar' ||
+          !element.visible ||
+          element.image.isEmpty ||
+          element.alpha <= 0) {
+        continue;
+      }
+      final image = textures[catalog.image(element.image, kind: 'cutin')];
+      if (image == null) continue;
+      canvas.drawImageRect(
+        image,
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+        Rect.fromCenter(
+          center: maskRect.center + element.offset,
+          width: image.width * element.scale.dx,
+          height: image.height * element.scale.dy,
+        ),
+        Paint()
+          ..color = Colors.white.withValues(
+            alpha: (element.alpha * frame.alpha).clamp(0.0, 1.0),
+          )
+          ..filterQuality = FilterQuality.medium,
+      );
+    }
+
+    final avatar = frame.elements['avatar'];
+    if (avatar != null &&
+        avatar.visible &&
+        avatar.image.isNotEmpty &&
+        avatar.alpha > 0) {
+      final charScaleX = avatar.scale.dx * frame.dialogCharScale.dx;
+      final charScaleY = avatar.scale.dy * frame.dialogCharScale.dy;
+      final charCenter =
+          charPartCenter +
+          Offset(frame.dialogCharOffset.dx, 520.0 - frame.dialogCharOffset.dy);
+      final art = catalog.character(avatar.image);
+      final body = art == null ? null : textures[art.body];
+      final opacity = (avatar.alpha * frame.alpha).clamp(0.0, 1.0);
+      if (art != null && body != null) {
+        const dialogCharSize = 1380.0;
+        final target = Rect.fromCenter(
+          center: charCenter,
+          width: dialogCharSize * charScaleX,
+          height: dialogCharSize * charScaleY,
+        );
+        canvas.drawImageRect(
+          body,
+          Rect.fromLTWH(0, 0, body.width.toDouble(), body.height.toDouble()),
+          target,
+          Paint()
+            ..color = Colors.white.withValues(alpha: opacity)
+            ..filterQuality = FilterQuality.medium,
+        );
+        final face = art.face == null ? null : textures[art.face];
+        if (face != null && art.faceRect != null) {
+          final sx = target.width / body.width;
+          final sy = target.height / body.height;
+          final faceTarget = Rect.fromLTWH(
+            target.left + art.faceRect!.left * sx,
+            target.top + art.faceRect!.top * sy,
+            art.faceRect!.width * sx,
+            art.faceRect!.height * sy,
+          );
+          canvas.drawImageRect(
+            face,
+            Rect.fromLTWH(0, 0, face.width.toDouble(), face.height.toDouble()),
+            faceTarget,
+            Paint()
+              ..color = Colors.white.withValues(alpha: opacity)
+              ..filterQuality = FilterQuality.medium,
+          );
+        }
+      } else {
+        final image = textures[catalog.image(avatar.image, kind: 'cutin')];
+        if (image != null) {
+          final src = Rect.fromLTWH(
+            0,
+            0,
+            image.width.toDouble(),
+            image.height.toDouble(),
+          );
+          final target = Rect.fromCenter(
+            center: maskRect.center,
+            width: maskRect.width * .9 * charScaleX,
+            height: maskRect.height * .9 * charScaleY,
+          );
+          final fitted = applyBoxFit(BoxFit.contain, src.size, target.size);
+          canvas.drawImageRect(
+            image,
+            Alignment.center.inscribe(fitted.source, src),
+            Alignment.center.inscribe(fitted.destination, target),
+            Paint()
+              ..color = Colors.white.withValues(alpha: opacity)
+              ..filterQuality = FilterQuality.medium,
+          );
+        }
+      }
+    }
+
+    canvas.restore();
+
+    // 简洁对话切入窗外框，标明切入小窗边界。
+    final borderPaint = Paint()
+      ..color = Colors.white.withValues(alpha: frame.alpha * .82)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0;
+    canvas.drawRect(maskRect, borderPaint);
+    final innerBorderPaint = Paint()
+      ..color = Colors.black.withValues(alpha: frame.alpha * .45)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    canvas.drawRect(maskRect.deflate(2.0), innerBorderPaint);
+    _drawInterludeVoice(canvas, frame, maskRect);
+  }
+
+  void _interludeElements(Canvas canvas, InterludeFrame frame, Rect window) {
+    // 固定绘制顺序：背景 → 普通切入图 → 人物立绘，避免脚本先设立绘后设背景时被背景遮挡。
+    int layerOrder(String key) => switch (key) {
+      'bg' => 0,
+      'avatar' => 2,
+      _ => 1,
+    };
+    final ordered = frame.elements.values.toList()
+      ..sort((a, b) => layerOrder(a.key).compareTo(layerOrder(b.key)));
+    for (final element in ordered) {
       if (!element.visible || element.image.isEmpty || element.alpha <= 0) {
         continue;
       }
