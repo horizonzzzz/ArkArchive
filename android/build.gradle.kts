@@ -1,7 +1,10 @@
 allprojects {
     repositories {
-        maven { url = java.net.URI("https://maven.aliyun.com/repository/google") }
-        maven { url = java.net.URI("https://maven.aliyun.com/repository/public") }
+        // CI 环境（海外机房）访问阿里云镜像易出现 502，直接走官方源。
+        if (System.getenv("CI") != "true") {
+            maven { url = java.net.URI("https://maven.aliyun.com/repository/google") }
+            maven { url = java.net.URI("https://maven.aliyun.com/repository/public") }
+        }
         google()
         mavenCentral()
     }
