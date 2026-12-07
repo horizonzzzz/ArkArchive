@@ -70,7 +70,7 @@
 - Android 同时构建分 ABI APK 和 universal APK，使用固定上传密钥签名并校验；分 ABI 构建使用 `--split-per-abi -P force-version-code-ignoring-abi=true`。安装包升级还取决于 application ID、签名和版本码，不能只增加展示版本。
 - Windows 发布完整便携 ZIP 和 Inno Setup 安装器，便携版包含运行所需 DLL 与数据，不能只分发 EXE。
 - Linux 分别构建 x64 和 arm64，包格式由 `packaging/linux/package.sh` 决定。修改包装后运行 `bash packaging/linux/package_test.sh`，并在对应系统验证安装与桌面入口。
-- macOS 在 `macos-15` runner 上以无签名（Ad-hoc）方式构建 Universal `.app`，由 `packaging/macos/package.sh` 打包为 DMG（`arknights_story_player-v<版本>-macos-universal.dmg`）。修改包装后运行 `bash packaging/macos/package_test.sh`。
+- macOS 在 `macos-26` runner 上以无签名（Ad-hoc）方式构建 Universal `.app`，由 `packaging/macos/package.sh` 打包为 DMG（`arknights_story_player-v<版本>-macos-universal.dmg`）。修改包装后运行 `bash packaging/macos/package_test.sh`。
 - 客户端匹配文件名与工作流必须一起维护。当前 Android x86_64 产物名使用 `-android-x64.apk`，ABI 匹配器寻找 `-x86_64.`，因而会退到 universal；这是现有限制，后续修复需覆盖命名与选择测试。
 
 版本来源为 `pubspec.yaml` 的 `version: <展示版本>+<构建号>`。发布时核对 tag、展示版本、Android 版本码和产物名一致，不能仅凭旧文档推断真实 Release 已上传的文件。Android 当前还通过 `-P force-version-code-ignoring-abi=true` 保持各 ABI 版本码一致；改动时检查 Android 工程和工作流的配合。

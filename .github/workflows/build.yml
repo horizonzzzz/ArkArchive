@@ -247,9 +247,12 @@ jobs:
   # ==========================================
   build-macos:
     name: macOS (Universal)
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check Xcode Version
+        run: xcodebuild -version
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
