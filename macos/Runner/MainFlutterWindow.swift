@@ -4,11 +4,20 @@ import FlutterMacOS
 class MainFlutterWindow: NSWindow {
   private var cacheAccess: [String: URL] = [:]
 
+  private var isSandboxed: Bool {
+    ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+  }
+
   private func configureCacheDirectoryChannel(_ controller: FlutterViewController) {
     let channel = FlutterMethodChannel(name: "story_cache_directory", binaryMessenger: controller.engine.binaryMessenger)
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self, let path = call.arguments as? String else {
         result(FlutterError(code: "invalid_path", message: "缓存目录无效", details: nil))
+        return
+      }
+      // 非沙盒进程不需要（也不能使用）security-scoped bookmark，直接放行即可。
+      if !self.isSandboxed {
+        result(nil)
         return
       }
       do {

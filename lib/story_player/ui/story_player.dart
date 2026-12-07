@@ -180,6 +180,7 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
       return VideoPlayerStoryVideo(
         catalog,
         assets,
+        volume: widget.settings.master,
         onWarning: (message) {
           if (mounted) {
             engine.warn(message);

@@ -1441,6 +1441,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             const _SelectAllCommandsIntent(),
         const SingleActivator(LogicalKeyboardKey.delete):
             const _DeleteCommandsIntent(),
+        const SingleActivator(LogicalKeyboardKey.backspace):
+            const _DeleteCommandsIntent(),
         const SingleActivator(LogicalKeyboardKey.keyK, control: true):
             const _CommandPaletteIntent(),
         const SingleActivator(LogicalKeyboardKey.keyK, meta: true):

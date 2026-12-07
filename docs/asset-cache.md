@@ -56,7 +56,7 @@
 
 目录设置记录在 `story_cache_directory.json`。选择的目录是父目录，实际使用其中的 `story_assets/`；迁移流程为复制到临时目录、重命名目标、原子更新配置、切换后端。已有目标不覆盖，失败回滚临时/目标目录，原目录保留。存在在途请求时禁止迁移或清空，切换前等待设置写入；不能仅更新路径字符串而留下后台写入旧目录。
 
-macOS 通过 `story_cache_directory` MethodChannel 保存和恢复安全书签。Windows 本地音频对非 ASCII 路径有兼容性风险，入口对任意非 ASCII 字符提示；即使资源文件名已哈希，父目录含中文仍可能触发。原生音频用文件 URI，保留正确编码，不手工拼接 `file://` 字符串。
+macOS 沙盒模式下通过 `story_cache_directory` MethodChannel 保存和恢复安全书签；非沙盒发行版（`Release.entitlements` 关闭 `app-sandbox`）直接放行，避免隔离用户下载目录或拦截 `open` 命令。Windows 本地音频对非 ASCII 路径有兼容性风险，入口对任意非 ASCII 字符提示；即使资源文件名已哈希，父目录含中文仍可能触发。原生音频用文件 URI，保留正确编码，不手工拼接 `file://` 字符串。
 
 Web 使用持久的 CacheStorage：共享缓存名为 `story-assets-v1`，每篇为 `story-<SHA-256>-v1`，删除单篇会删除对应 Cache。音频使用 data URI。Web 不提供本地目录路径、选择或迁移，不能沿用旧文档的「只有内存缓存」描述；浏览器存储仍可能被用户或浏览器回收。
 

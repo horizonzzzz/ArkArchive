@@ -19,10 +19,16 @@ import 'video_player_factory.dart';
 ///   缺失探测：缺失资源在 initialize 阶段报错，行为等价且少一个请求）；
 /// - 播放期间会话标识防止旧请求复活（参考端 ++sessionId）。
 class VideoPlayerStoryVideo implements StoryVideo {
-  VideoPlayerStoryVideo(this.catalog, this.assets, {this.onWarning});
+  VideoPlayerStoryVideo(
+    this.catalog,
+    this.assets, {
+    this.volume = 1,
+    this.onWarning,
+  });
 
   final MediaCatalog catalog;
   final AssetStore assets;
+  final double volume;
   final void Function(String message)? onWarning;
 
   VideoPlayerController? _controller;
@@ -94,6 +100,7 @@ class VideoPlayerStoryVideo implements StoryVideo {
           onWarning?.call('第 $line 行：video 无法播放 $uri（初始化未就绪）');
           return;
         }
+        await controller.setVolume(volume.clamp(0.0, 1.0));
         // 仅在没有暂停意图时开播；初始化期间切后台/暂停的意图不丢。
         if (!_paused) {
           await controller.play();

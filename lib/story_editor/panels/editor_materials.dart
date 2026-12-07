@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -160,6 +162,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
   bool loading = true;
   Object? error;
   final _player = AudioPlayer();
+  final _audioFiles = EditorAudioFiles();
   String? playing;
 
   bool get image => {
@@ -301,16 +304,38 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
     }
   }
 
-  Uri? _audioUri(String key) => widget.assets[key]?.uri ?? catalog?.audio(key);
-
   Future<void> _play(String key) async {
     if (playing == key) {
       await _player.stop();
       if (mounted) setState(() => playing = null);
       return;
     }
-    final uri = _audioUri(key);
-    if (uri == null) return;
+    final local = widget.assets[key];
+    if (local != null &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.macOS &&
+        local.extension == 'ogg') {
+      if (mounted) {
+        AkToast.show(
+          context,
+          'macOS 原生播放器不支持 OGG 音频，请改用 MP3 / M4A / WAV',
+          tone: AkToastTone.warning,
+        );
+      }
+      return;
+    }
+    final Uri? uri;
+    try {
+      uri = local != null
+          ? await _audioFiles.resolve(local.uri, () async => local.bytes)
+          : catalog?.audio(key);
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
+      }
+      return;
+    }
+    if (uri == null || !mounted) return;
     try {
       await _player.setAudioSource(AudioSource.uri(uri));
       if (mounted) setState(() => playing = key);
@@ -327,6 +352,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
   void dispose() {
     _searchController.dispose();
     _player.dispose();
+    unawaited(_audioFiles.dispose());
     super.dispose();
   }
 
