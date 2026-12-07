@@ -12,7 +12,7 @@
 | `lib/app/update/app_update.dart` | 项目链接、Release API 与订阅备用通道、版本比较、代理多源下载、sha256 校验与取消 |
 | `lib/app/update/app_update_io.dart`、`lib/app/update/app_update_stub.dart` | 下载路径、Android ABI 探测、sha256 计算、平台文件操作与 Android 安装通道 |
 | `.github/workflows/build.yml` | 构建矩阵、签名、产物与 tag 发布 |
-| `packaging/windows/installer.iss`、`packaging/linux/package.sh` | Windows 安装器与 Linux 包装 |
+| `packaging/windows/installer.iss`、`packaging/linux/package.sh`、`packaging/macos/package.sh` | Windows 安装器、Linux 包装与 macOS DMG 包装 |
 
 播放设置默认值为总音量 0.8、BGM 0.75、音效 0.85、自动等待 2 秒、打字间隔 40ms。读取时校验有限数值，音量限制在 0–1，自动等待为 1–5 秒，打字间隔为 10–80ms；无效字段回退默认值。新增字段必须保持旧 JSON 可读，并同步默认值、界面和序列化。
 
@@ -49,6 +49,7 @@
 
 - Android 先筛选 `-android-`，通过 `getprop ro.product.cpu.abilist` 选择支持的 ABI，再优先匹配 `-<abi>.`。找不到时回退 universal，再考虑唯一候选；探测失败同样优先 universal。
 - Windows 筛选 `-windows-`，同时发布便携 ZIP 与 `-setup.exe` 安装器时展示两者；仅有一个候选时直接选中，否则转到发布页面，不自动判断桌面 CPU 架构。
+- macOS 筛选 `-macos-`，当前仅发布通用 DMG（`-macos-universal.dmg`），直接选中并下载到下载目录，完成后通过「打开所在文件夹」手动挂载安装。
 - Linux 筛选 `-linux-`，候选为多个架构或包格式时转到发布页面。
 - Web 展示所有产物；未定义发布产物的平台转到发布页面。新增平台必须同步 `_assetPlatformToken`、产物选择和工作流。
 
@@ -64,11 +65,12 @@
 
 当前工作流固定 Flutter 3.47.9；构建环境要求同时检查 `pubspec.yaml` 的 Dart 约束和锁文件，不自动升级依赖。Windows 的 `just_audio_windows` 固定在 Git 提交，升级时要单独验证真实音频播放。
 
-推送 tag 触发构建，Android、Windows、Linux x64 和 Linux arm64 全部成功后发布该 tag 的 GitHub Release；发布说明优先读取 `.github/release-notes/<tag>.md`。当前工作流没有 macOS 或 iOS 发行任务，不将源码平台目录写成已有安装包承诺。
+推送 tag 触发构建，Android、Windows、Linux x64、Linux arm64 和 macOS 全部成功后发布该 tag 的 GitHub Release；发布说明优先读取 `.github/release-notes/<tag>.md`。当前工作流没有 iOS 发行任务，不将源码平台目录写成已有安装包承诺。
 
 - Android 同时构建分 ABI APK 和 universal APK，使用固定上传密钥签名并校验；分 ABI 构建使用 `--split-per-abi -P force-version-code-ignoring-abi=true`。安装包升级还取决于 application ID、签名和版本码，不能只增加展示版本。
 - Windows 发布完整便携 ZIP 和 Inno Setup 安装器，便携版包含运行所需 DLL 与数据，不能只分发 EXE。
 - Linux 分别构建 x64 和 arm64，包格式由 `packaging/linux/package.sh` 决定。修改包装后运行 `bash packaging/linux/package_test.sh`，并在对应系统验证安装与桌面入口。
+- macOS 在 `macos-15` runner 上以无签名（Ad-hoc）方式构建 Universal `.app`，由 `packaging/macos/package.sh` 打包为 DMG（`arknights_story_player-v<版本>-macos-universal.dmg`）。修改包装后运行 `bash packaging/macos/package_test.sh`。
 - 客户端匹配文件名与工作流必须一起维护。当前 Android x86_64 产物名使用 `-android-x64.apk`，ABI 匹配器寻找 `-x86_64.`，因而会退到 universal；这是现有限制，后续修复需覆盖命名与选择测试。
 
 版本来源为 `pubspec.yaml` 的 `version: <展示版本>+<构建号>`。发布时核对 tag、展示版本、Android 版本码和产物名一致，不能仅凭旧文档推断真实 Release 已上传的文件。Android 当前还通过 `-P force-version-code-ignoring-abi=true` 保持各 ABI 版本码一致；改动时检查 Android 工程和工作流的配合。

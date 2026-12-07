@@ -10,7 +10,7 @@
 
 ![Flutter](https://img.shields.io/badge/Flutter-02569B?logo=flutter&logoColor=white)
 ![Dart](https://img.shields.io/badge/Dart-0175C2?logo=dart&logoColor=white)
-![平台](https://img.shields.io/badge/平台-Android%20%7C%20Windows%20%7C%20Linux-555555)
+![平台](https://img.shields.io/badge/平台-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux-555555)
 ![许可证](https://img.shields.io/github/license/horizonzzzz/ArkArchive)
 ![Release](https://img.shields.io/github/v/release/horizonzzzz/ArkArchive)
 
@@ -82,7 +82,7 @@
 - **播放断点记忆**：自动保存每篇未看完剧情的进度，列表显示「继续观看」标识，进入播放器后可选择「从上次继续」，恢复到上次对白或选项；清理离线资源不会清除断点，断点失效时会提示并保留记录，播完后自动清除。
 - **播放进度调整与预览**：拖动进度条可预览目标停顿点的背景与立绘，松手后吸附到最近的稳定停顿点并跳转；支持回退到任意已播放位置、长按 2/4/8/16 倍速快进，以及从历史对白记录跳转。
 
-应用原生支持 Android、Windows 与 Linux；设置页可查看版本与开源信息并检查 GitHub 最新发布。更新包在应用内下载，显示进度、速度与剩余时间；GitHub 下载具备完整性校验信息时自动尝试公开加速代理并支持换源，缺少校验信息时直连 GitHub，检测接口受限时改用备用通道。Android 下载完成后可直接安装（首次需「未知来源」授权），Windows 可直接运行安装程序。
+应用原生支持 Android、Windows、macOS 与 Linux；设置页可查看版本与开源信息并检查 GitHub 最新发布。更新包在应用内下载，显示进度、速度与剩余时间；GitHub 下载具备完整性校验信息时自动尝试公开加速代理并支持换源，缺少校验信息时直连 GitHub，检测接口受限时改用备用通道。Android 下载完成后可直接安装（首次需「未知来源」授权），Windows 可直接运行安装程序。
 
 ## 后续开发计划
 
@@ -96,11 +96,12 @@
 
 - **Android**：提供通用版及主流架构（ARM64、ARM32、x86_64）的 APK 安装包。
 - **Windows (x64)**：提供快速安装包（Setup）与免安装便携包（Zip）。
+- **macOS (Universal)**：提供通用 DMG 镜像安装包（支持 Apple Silicon 与 Intel 芯片），打开后将应用拖入「应用程序」文件夹即可。
 - **Linux (x64 / ARM64)**：提供 DEB 安装包、开箱即用的 AppImage 以及独立 tar.gz 压缩包。
 
 ## 版本与兼容性
 
-Android Release 从签名变更后的版本起使用固定密钥签名，可以直接覆盖安装；从更早的版本升级到该版本仍需卸载一次，本地缓存和观看断点会随之丢失。Windows 安装包未配置代码签名，系统可能显示安全提示。正式安装前请备份本地数据，并从本项目的 GitHub Releases 下载文件。
+Android Release 从签名变更后的版本起使用固定密钥签名，可以直接覆盖安装；从更早的版本升级到该版本仍需卸载一次，本地缓存和观看断点会随之丢失。Windows 与 macOS 安装包未配置代码签名，系统可能显示安全提示；macOS 首次打开如被 Gatekeeper 拦截，将应用拖入「应用程序」后可在终端执行 `xattr -cr /Applications/arknights_story_player.app` 放行。正式安装前请备份本地数据，并从本项目的 GitHub Releases 下载文件。
 
 ## 鸣谢与声明
 

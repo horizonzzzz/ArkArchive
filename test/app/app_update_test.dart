@@ -273,6 +273,10 @@ void main() {
         names,
         contains('arknights_story_player-v0.5.0-windows-x64-setup.exe'),
       );
+      expect(
+        names,
+        contains('arknights_story_player-v0.5.0-macos-universal.dmg'),
+      );
       final universal = update.assets.singleWhere(
         (asset) => asset.name.contains('android-universal'),
       );

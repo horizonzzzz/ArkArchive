@@ -29,6 +29,11 @@ const _defaultAssets = [
     'browser_download_url': 'https://example.com/arm64.apk',
     'size': 4096,
   },
+  {
+    'name': 'arknights_story_player-v0.5.0-macos-universal.dmg',
+    'browser_download_url': 'https://example.com/macos.dmg',
+    'size': 8192,
+  },
 ];
 
 String _releaseBody({
@@ -77,6 +82,7 @@ Widget _host(SettingsPage page) => MaterialApp(home: Scaffold(body: page));
 void main() {
   for (final platform in [
     TargetPlatform.windows,
+    TargetPlatform.macOS,
     TargetPlatform.android,
     TargetPlatform.iOS,
   ]) {
@@ -104,7 +110,9 @@ void main() {
             concurrency: 4,
             onConcurrencyChanged: (_) {},
             isMobile: mobile,
-            isDesktop: platform == TargetPlatform.windows,
+            isDesktop:
+                platform == TargetPlatform.windows ||
+                platform == TargetPlatform.macOS,
             caching: false,
             directoryBusy: false,
             onOpenDirectory: () {},
@@ -174,6 +182,42 @@ void main() {
               (entity) => entity.path.split(Platform.pathSeparator).last,
             ),
             contains('arknights_story_player-v0.5.0-windows-x64-setup.exe'),
+          );
+        case TargetPlatform.macOS:
+          expect(
+            find.text('arknights_story_player-v0.5.0-macos-universal.dmg'),
+            findsOneWidget,
+          );
+          expect(find.textContaining('windows-x64'), findsNothing);
+          expect(find.textContaining('android-arm64'), findsNothing);
+          await tester.ensureVisible(
+            find.text('arknights_story_player-v0.5.0-macos-universal.dmg'),
+          );
+          await tester.tap(
+            find.byKey(
+              const ValueKey(
+                'about-download-arknights_story_player-v0.5.0-macos-universal.dmg',
+              ),
+            ),
+          );
+          await tester.runAsync(() async {
+            final deadline = DateTime.now().add(const Duration(seconds: 5));
+            while (find.text('已保存到下载目录').evaluate().isEmpty &&
+                DateTime.now().isBefore(deadline)) {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+              await tester.pump();
+            }
+          });
+          expect(find.text('已保存到下载目录'), findsOneWidget);
+          // 先推进 SnackBar 关闭计时器，避免其动作与行内按钮文本重复匹配。
+          await tester.pump(const Duration(seconds: 4));
+          await tester.pumpAndSettle();
+          expect(find.text('打开所在文件夹'), findsOneWidget);
+          expect(
+            directory.listSync().map(
+              (entity) => entity.path.split(Platform.pathSeparator).last,
+            ),
+            contains('arknights_story_player-v0.5.0-macos-universal.dmg'),
           );
         case TargetPlatform.android:
           expect(

@@ -918,6 +918,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return switch (defaultTargetPlatform) {
       TargetPlatform.android => '-android-',
       TargetPlatform.windows => '-windows-',
+      TargetPlatform.macOS => '-macos-',
       TargetPlatform.linux => '-linux-',
       _ => null,
     };

@@ -180,6 +180,7 @@ List<AppUpdateAsset> _conventionalAssets(String tag) {
     '$base-v$version-linux-arm64.deb',
     '$base-v$version-linux-arm64.AppImage',
     '$base-v$version-linux-arm64.tar.gz',
+    '$base-v$version-macos-universal.dmg',
   ];
   return [
     for (final name in names)
