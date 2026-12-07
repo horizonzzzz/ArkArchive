@@ -135,6 +135,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
 
   int? _cacheBytes;
   String? _cacheLocation;
+  int? _editorDraftBytes;
+  String? _editorDraftLocation;
   static const _categories = ['全部', '主线篇章', '支线活动', '微型故事集', '玩法衍生篇', '其他档案'];
   static const _navigation = [
     (Icons.library_books_outlined, '剧情馆', '01'),
@@ -183,6 +185,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
       );
     }
     unawaited(_refreshCacheInfo());
+    unawaited(_refreshEditorDraftInfo());
     try {
       final details = await _repository.cachedStoryDetails();
       if (mounted) {
@@ -312,6 +315,38 @@ class _StoryLauncherState extends State<StoryLauncher> {
     } catch (_) {
       if (mounted) {
         AkToast.show(context, '作品播放失败，请检查脚本后重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
+  Future<void> _refreshEditorDraftInfo() async {
+    try {
+      final size = await _editorStorage.storageBytes();
+      final location = _repository.store.isDesktop
+          ? await _editorStorage.directoryPath()
+          : null;
+      if (mounted) {
+        setState(() {
+          _editorDraftBytes = size;
+          _editorDraftLocation = location;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _editorDraftBytes = null;
+          _editorDraftLocation = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _openEditorDraftDirectory() async {
+    try {
+      await _editorStorage.openDirectory();
+    } catch (error) {
+      if (mounted) {
+        AkToast.show(context, '无法打开草稿目录：$error', tone: AkToastTone.danger);
       }
     }
   }
@@ -652,6 +687,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
     unawaited(subscription?.cancel());
     _repository.store.releaseMemory();
     unawaited(_refreshCacheInfo());
+    unawaited(_refreshEditorDraftInfo());
     if (!mounted) return;
     final stopped = _networkStopped;
     final completed = _cacheJobs.values
@@ -1001,6 +1037,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
       unawaited(_loadGroupCovers(groups));
       unawaited(_repository.restoreCachedMetadata(groups).catchError((_) {}));
       unawaited(_refreshCacheInfo());
+    unawaited(_refreshEditorDraftInfo());
     } catch (e) {
       if (mounted) setState(() => _indexError = '剧情目录加载失败：$e');
     }
@@ -1181,6 +1218,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
         });
       }
       unawaited(_refreshCacheInfo());
+    unawaited(_refreshEditorDraftInfo());
     }
   }
 
@@ -1335,6 +1373,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     appVersion: _appVersion,
                                     update: _updateClient,
                                     onOpenLink: _openExternalLink,
+                                    editorDraftBytes: _editorDraftBytes,
+                                    editorDraftLocation: _editorDraftLocation,
+                                    onOpenEditorDraftDirectory:
+                                        _openEditorDraftDirectory,
                                     directoryBusy:
                                         _movingDirectory ||
                                         _hasActiveJobs ||
@@ -1348,6 +1390,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                       child: StoryEditorPage(
                                         storage: _editorStorage,
                                         store: _repository.store,
+                                        settings:
+                                            _repository.store.playbackSettings,
                                         incoming: _editorIncoming,
                                         active: _page == 4,
                                         onPlayProject: _playEditorProject,

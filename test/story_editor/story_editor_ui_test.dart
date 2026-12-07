@@ -2,6 +2,7 @@ import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -109,14 +110,7 @@ void main() {
         dialogue,
       );
 
-      if (size.width <= 600) {
-        await select('作品操作', '试播范围：从头播放');
-      } else {
-        await tester.tap(find.byTooltip('选择试播范围'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('从头播放'));
-        await tester.pumpAndSettle();
-      }
+      expect(find.byTooltip('选择试播范围'), findsNothing);
       await tester.tap(
         size.width <= 600 ? find.byTooltip('全屏试播') : find.text('全屏试播'),
       );
@@ -134,7 +128,9 @@ void main() {
       expect(store.playbackProgresses, isEmpty);
       expect(store.completedStories, isEmpty);
 
-      await select('作品操作', '导出作品（含上传素材）');
+      await select('作品操作', '导出…');
+      await tester.tap(find.text('导出作品（含上传素材）'));
+      await tester.pumpAndSettle();
       expect(storage.lastExportedBytes, isNull);
       final confirmExport = find.widgetWithText(AkButton, '导出作品');
       expect(confirmExport, findsOneWidget);
@@ -180,5 +176,69 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(storage.projects.values.single.title, '新的作品');
+  });
+
+  testWidgets('创作页遵循全局创作设置与基础播放设置', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final storage = EditorStorageFake(roundTripJsonImport: true);
+    final project = EditorProject.create('设置联动测试').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('分镜 1', [
+            EditCommand('dialogue', {'name': '博士', 'text': '第一句'}),
+          ]),
+          StoryBeat('分镜 2', [
+            EditCommand('blocker', {'a': '0.5', 'r': '0', 'g': '0', 'b': '0'}),
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '第二句'}),
+          ]),
+        ]),
+      ],
+    );
+    storage.projects[project.id] = project;
+    final store = AssetStore();
+    addTearDown(store.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(
+            storage: storage,
+            store: store,
+            incoming: project,
+            settings: const PlaybackSettings(
+              typingMs: 20,
+              autoDelay: 4,
+              editorPreviewRange: EditorPreviewRange.full,
+              editorExpandAdvanced: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 切到分镜 2 并选中遮罩指令，验证高级分组默认展开。
+    await tester.tap(find.text('分镜 2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('遮罩'));
+    await tester.pumpAndSettle();
+    expect(find.text('高级'), findsOneWidget);
+    expect(find.text('等待演出完成'), findsOneWidget);
+
+    // 默认试播范围为「从头播放」，点击全屏试播从分镜 1 开始，并应用基础设置的出字间隔与自动等待。
+    await tester.tap(find.text('全屏试播'));
+    await tester.pump(const Duration(milliseconds: 500));
+    final stage = tester.widget<StoryStage>(
+      find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(StoryStage),
+      ),
+    );
+    expect(stage.engine.typingInterval, const Duration(milliseconds: 20));
+    expect(stage.engine.autoWaitSeconds, 4);
+    expect(stage.engine.state.text, '第一句');
+    await tester.tap(find.byTooltip('退出试播'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

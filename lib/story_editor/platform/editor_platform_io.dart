@@ -23,6 +23,40 @@ class EditorStorage {
     return Directory('${support.path}/story-editor-v1').create(recursive: true);
   }
 
+  /// 返回本地草稿目录路径。
+  Future<String?> directoryPath() async => (await _root).path;
+
+  /// 统计本地草稿及随稿素材的总体积（字节）。
+  Future<int?> storageBytes() async {
+    final root = await _root;
+    var total = 0;
+    await for (final entity in root.list(recursive: true, followLinks: false)) {
+      if (entity is File) {
+        try {
+          total += await entity.length();
+        } on FileSystemException {
+          // 跳过并发写入或删除中的临时文件。
+        }
+      }
+    }
+    return total;
+  }
+
+  /// 在桌面文件管理器中打开本地草稿目录。
+  Future<void> openDirectory() async {
+    final root = await _root;
+    final path = await root.resolveSymbolicLinks();
+    if (Platform.isWindows) {
+      await Process.start('explorer.exe', ['/n,', path]);
+    } else if (Platform.isMacOS) {
+      await Process.start('open', [path]);
+    } else if (Platform.isLinux) {
+      await Process.start('xdg-open', [path]);
+    } else {
+      throw UnsupportedError('当前平台不支持打开草稿目录');
+    }
+  }
+
   Future<Directory> _assetsRoot(String id) async {
     if (!_validId.hasMatch(id)) {
       throw const FormatException('作品标识无效');

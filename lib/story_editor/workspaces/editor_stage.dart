@@ -76,6 +76,7 @@ class EditorStage extends StatefulWidget {
     this.playing = false,
     this.loop = false,
     this.speed = 1,
+    this.snapEnabled = true,
     this.onPlayhead,
     this.onPlaybackEnded,
     this.onSelectCommand,
@@ -101,6 +102,9 @@ class EditorStage extends StatefulWidget {
 
   /// 播放节奏倍率：1 / 2 / 4。
   final int speed;
+
+  /// 是否启用舞台拖动吸附对齐；关闭后不再吸附参考线与其他对象。
+  final bool snapEnabled;
 
   /// 播放推进时同步页面播放头高亮（分镜内指令索引）。
   final void Function(int index)? onPlayhead;
@@ -961,7 +965,9 @@ class _EditorStageState extends State<EditorStage> {
     Offset raw,
     List<_Handle> allHandles,
   ) {
-    if (HardwareKeyboard.instance.isAltPressed) return (raw, null, null);
+    if (!widget.snapEnabled || HardwareKeyboard.instance.isAltPressed) {
+      return (raw, null, null);
+    }
     const threshold = 6.0;
     final anchorOffset =
         drag.anchor -

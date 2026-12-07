@@ -141,9 +141,9 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       label: '$_speed×',
     );
     final fullBtn = AkIconButton(
-      tooltip: '全屏试播（含音频，从当前分镜开始）',
+      tooltip: '全屏试播（含音频）',
       size: AkControlSize.sm,
-      onPressed: _busy ? null : () => _preview(_PreviewMode.fromBeat),
+      onPressed: _busy ? null : () => _preview(widget.settings.editorPreviewRange),
       icon: Icons.fullscreen,
     );
     if (compact) {
@@ -516,7 +516,9 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             tooltip: '全屏试播',
             size: AkControlSize.sm,
             variant: AkButtonVariant.primary,
-            onPressed: _busy ? null : () => _preview(_lastPreviewMode),
+            onPressed: _busy
+                ? null
+                : () => _preview(widget.settings.editorPreviewRange),
             icon: Icons.play_arrow,
           )
         else ...[
@@ -524,38 +526,11 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           AkButton(
             variant: AkButtonVariant.primary,
             size: AkControlSize.sm,
-            onPressed: _busy ? null : () => _preview(_lastPreviewMode),
+            onPressed: _busy
+                ? null
+                : () => _preview(widget.settings.editorPreviewRange),
             icon: Icons.play_arrow,
             label: '全屏试播',
-          ),
-          IgnorePointer(
-            ignoring: _busy,
-            child: Opacity(
-              opacity: _busy ? 0.45 : 1,
-              child: AkMenuButton<_PreviewMode>(
-                tooltip: '选择试播范围',
-                size: AkControlSize.sm,
-                icon: Icons.arrow_drop_down,
-                onSelected: (mode) => setState(() => _lastPreviewMode = mode),
-                itemBuilder: (_) => [
-                  AkMenuEntry(
-                    value: _PreviewMode.beat,
-                    label: '仅当前分镜',
-                    selected: _lastPreviewMode == _PreviewMode.beat,
-                  ),
-                  AkMenuEntry(
-                    value: _PreviewMode.fromBeat,
-                    label: '从当前分镜开始',
-                    selected: _lastPreviewMode == _PreviewMode.fromBeat,
-                  ),
-                  AkMenuEntry(
-                    value: _PreviewMode.full,
-                    label: '从头播放',
-                    selected: _lastPreviewMode == _PreviewMode.full,
-                  ),
-                ],
-              ),
-            ),
           ),
         ],
         IgnorePointer(
@@ -575,26 +550,12 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                     if (widget.onPlayProject != null) {
                       await widget.onPlayProject!(project);
                     }
-                  case 'range_beat':
-                    setState(() => _lastPreviewMode = _PreviewMode.beat);
-                  case 'range_from':
-                    setState(() => _lastPreviewMode = _PreviewMode.fromBeat);
-                  case 'range_full':
-                    setState(() => _lastPreviewMode = _PreviewMode.full);
                   case 'assets':
                     await _assets();
-                  case 'export':
-                    await _export(scriptOnly: false);
+                  case 'export_menu':
+                    await _openExportMenu();
                   case 'duplicate':
                     await _duplicateProject();
-                  case 'script':
-                    await _export(scriptOnly: true);
-                  case 'export_txt':
-                    await _exportScriptFormat('txt');
-                  case 'export_csv':
-                    await _exportScriptFormat('csv');
-                  case 'export_srt':
-                    await _exportScriptFormat('srt');
                   case 'delete':
                     await _deleteProject();
                   case 'check':
@@ -620,19 +581,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                   label: '播放作品',
                 ),
                 const AkMenuEntry(value: 'assets', label: '作品素材管理'),
-                if (compact) ...[
-                  const AkMenuEntry(value: 'range_beat', label: '试播范围：仅当前分镜'),
-                  const AkMenuEntry(
-                    value: 'range_from',
-                    label: '试播范围：从当前分镜开始',
-                  ),
-                  const AkMenuEntry(value: 'range_full', label: '试播范围：从头播放'),
-                ],
-                const AkMenuEntry(value: 'export', label: '导出作品（含上传素材）'),
-                const AkMenuEntry(value: 'script', label: '导出纯脚本'),
-                const AkMenuEntry(value: 'export_txt', label: '导出台本 TXT'),
-                const AkMenuEntry(value: 'export_csv', label: '导出台本 CSV'),
-                const AkMenuEntry(value: 'export_srt', label: '导出字幕 SRT'),
+                const AkMenuEntry(value: 'export_menu', label: '导出…'),
                 const AkMenuEntry(value: 'duplicate', label: '复制作品'),
                 const AkMenuEntry(value: 'check', label: '检查作品'),
                 const AkMenuEntry.divider(),
@@ -1204,7 +1153,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       onFocusTypingEnd: (fieldKey) {
         if (_typing == fieldKey) setState(() => _typing = null);
       },
-
+      expandAdvancedByDefault: widget.settings.editorExpandAdvanced,
       onContinueDialogue: _continueDialogue,
       onResetCommand: _resetCurrentCommand,
     );

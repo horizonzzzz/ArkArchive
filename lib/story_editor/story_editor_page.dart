@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 import 'package:arknights_story_player/story_editor/workspaces/editor_board.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_import.dart';
@@ -29,8 +30,6 @@ part 'workspaces/story_editor_project_flows.dart';
 part 'workspaces/story_editor_page_navigation.dart';
 part 'workspaces/story_editor_page_project_editing.dart';
 part 'workspaces/story_editor_page_command_selection.dart';
-
-enum _PreviewMode { beat, fromBeat, full }
 
 enum _EditorWorkspace { stage, board, script }
 
@@ -121,12 +120,14 @@ class StoryEditorPage extends StatefulWidget {
     super.key,
     required this.storage,
     required this.store,
+    this.settings = const PlaybackSettings(),
     this.incoming,
     this.onPlayProject,
     this.active = true,
   });
   final EditorStorage storage;
   final AssetStore store;
+  final PlaybackSettings settings;
   final EditorProject? incoming;
   final Future<void> Function(EditorProject project)? onPlayProject;
   final bool active;
@@ -165,7 +166,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   bool _loaded = false;
   bool _playing = false, _loop = false;
   int _speed = 1;
-  _PreviewMode _lastPreviewMode = _PreviewMode.fromBeat;
   _EditorWorkspace _workspace = _EditorWorkspace.stage;
   final _stageKey = GlobalKey();
   TrackAddress? _timelineSource;
@@ -610,6 +610,21 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       (label: '快速副本（选中指令）', hint: 'Ctrl+D', run: _duplicateSelectedCommands),
       (label: '删除选中指令', hint: 'Delete', run: _deleteSelectedCommands),
       (label: '标记当前分镜', hint: '标记', run: () => _markBeat(_scene, _beat)),
+      (
+        label: '全屏试播：仅当前分镜',
+        hint: '试播',
+        run: () => _preview(EditorPreviewRange.beat),
+      ),
+      (
+        label: '全屏试播：从当前分镜开始',
+        hint: '试播',
+        run: () => _preview(EditorPreviewRange.fromBeat),
+      ),
+      (
+        label: '全屏试播：从头播放',
+        hint: '试播',
+        run: () => _preview(EditorPreviewRange.full),
+      ),
       (label: '导出 TXT 台本', hint: '台本', run: () => _exportScriptFormat('txt')),
       (label: '导出 CSV 台本', hint: '台本', run: () => _exportScriptFormat('csv')),
       (label: '导出 SRT 字幕', hint: '台本', run: () => _exportScriptFormat('srt')),
@@ -950,17 +965,26 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _updateCommand({field.key: result.$1}, asset: result.$2);
   }
 
-  Future<void> _preview(_PreviewMode mode) async {
+  Future<void> _preview(EditorPreviewRange mode) async {
     if (_busy) return;
-    _lastPreviewMode = mode;
     setState(() => _busy = true);
     PreparedStage? prepared;
+    Timer? autoTimer;
+    Completer<void>? autoWaiter;
+    void cancelAutoWait() {
+      autoTimer?.cancel();
+      autoTimer = null;
+      final waiter = autoWaiter;
+      autoWaiter = null;
+      if (waiter != null && !waiter.isCompleted) waiter.complete();
+    }
+
     try {
       final current = project;
       final compiled = current.compile();
       final range = compiled.ranges[(_scene, _beat)]!;
-      final start = mode == _PreviewMode.full ? 0 : range.$1;
-      final end = mode == _PreviewMode.beat
+      final start = mode == EditorPreviewRange.full ? 0 : range.$1;
+      final end = mode == EditorPreviewRange.beat
           ? range.$2
           : compiled.script.commands.length;
       prepared = await _resources.prepare(
@@ -968,6 +992,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         compiled,
         end: end,
         audible: true,
+        settings: widget.settings,
         active: () => mounted,
       );
       if (!mounted) return;
@@ -986,10 +1011,20 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       };
       var autoPlay = true;
       var stopped = false;
+      final waitDuration = Duration(
+        milliseconds: (widget.settings.autoDelay * 1000).round(),
+      );
       Future<void> runAutoPlay() async {
         while (!stopped && autoPlay && !stage.engine.finished && mounted) {
           await stage.engine.advance();
-          await Future<void>.delayed(const Duration(milliseconds: 250));
+          if (stopped || !autoPlay || stage.engine.finished || !mounted) break;
+          final waiter = Completer<void>();
+          autoWaiter = waiter;
+          autoTimer = Timer(waitDuration, () {
+            autoWaiter = null;
+            if (!waiter.isCompleted) waiter.complete();
+          });
+          await waiter.future;
         }
       }
 
@@ -1031,7 +1066,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                               size: AkControlSize.sm,
                               onPressed: () {
                                 setDialogState(() => autoPlay = !autoPlay);
-                                if (autoPlay) unawaited(runAutoPlay());
+                                if (autoPlay) {
+                                  unawaited(runAutoPlay());
+                                } else {
+                                  cancelAutoWait();
+                                }
                               },
                               icon: autoPlay ? Icons.pause : Icons.play_arrow,
                             ),
@@ -1041,6 +1080,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                               size: AkControlSize.sm,
                               onPressed: () async {
                                 setDialogState(() => autoPlay = false);
+                                cancelAutoWait();
                                 await stage.engine.rebuildBefore(
                                   start,
                                   resumeAudio: true,
@@ -1090,6 +1130,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                               size: AkControlSize.sm,
                               onPressed: () {
                                 stopped = true;
+                                cancelAutoWait();
                                 Navigator.pop(dialog);
                               },
                               icon: Icons.close,
@@ -1105,9 +1146,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           },
         ),
       );
+      stopped = true;
+      cancelAutoWait();
     } catch (e) {
       _message('试播失败，请检查脚本和素材后重试');
     } finally {
+      cancelAutoWait();
       prepared?.dispose();
       if (mounted) setState(() => _busy = false);
     }
@@ -1491,6 +1535,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         playing: _playing,
         loop: _loop,
         speed: _speed,
+        snapEnabled: widget.settings.editorStageSnap,
         onPlayhead: _onPlayhead,
         onPlaybackEnded: () => setState(() => _playing = false),
         onSelectCommand: _selectCommand,

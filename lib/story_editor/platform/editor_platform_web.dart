@@ -179,6 +179,14 @@ class EditorStorage {
     await Future<void>.delayed(const Duration(seconds: 1));
     web.URL.revokeObjectURL(url);
   }
+
+  Future<String?> directoryPath() async => null;
+
+  Future<int?> storageBytes() async => null;
+
+  Future<void> openDirectory() async {
+    throw UnsupportedError('Web 端不支持打开本地草稿目录');
+  }
 }
 
 class EditorAudioFiles {

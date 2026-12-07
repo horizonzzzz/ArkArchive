@@ -237,6 +237,66 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     }
   }
 
+  Future<void> _openExportMenu() async {
+    final choice = await showAkDialog<String>(
+      context: context,
+      builder: (dialog) => AkDialog(
+        title: '导出',
+        size: AkDialogSize.sm,
+        contentPadding: const EdgeInsets.symmetric(vertical: AkSpacing.s2),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AkListItem(
+              showBottomBorder: true,
+              leading: const Icon(Icons.folder_zip_outlined),
+              title: const Text('导出作品（含上传素材）'),
+              subtitle: const Text('完整工程 .json，可跨设备继续编辑或分享'),
+              onTap: () => Navigator.pop(dialog, 'project'),
+            ),
+            AkListItem(
+              showBottomBorder: true,
+              leading: const Icon(Icons.code),
+              title: const Text('导出纯脚本'),
+              subtitle: const Text('原版剧情指令文本 .txt'),
+              onTap: () => Navigator.pop(dialog, 'script'),
+            ),
+            AkListItem(
+              showBottomBorder: true,
+              leading: const Icon(Icons.description_outlined),
+              title: const Text('导出台本 TXT'),
+              subtitle: const Text('适合阅读和校对的对白文稿'),
+              onTap: () => Navigator.pop(dialog, 'txt'),
+            ),
+            AkListItem(
+              showBottomBorder: true,
+              leading: const Icon(Icons.table_chart_outlined),
+              title: const Text('导出台本 CSV'),
+              subtitle: const Text('表格格式，便于配音表与分工核对'),
+              onTap: () => Navigator.pop(dialog, 'csv'),
+            ),
+            AkListItem(
+              leading: const Icon(Icons.subtitles_outlined),
+              title: const Text('导出字幕 SRT'),
+              subtitle: const Text('带估算时间轴的视频字幕文件'),
+              onTap: () => Navigator.pop(dialog, 'srt'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'project':
+        await _export(scriptOnly: false);
+      case 'script':
+        await _export(scriptOnly: true);
+      case 'txt' || 'csv' || 'srt':
+        await _exportScriptFormat(choice);
+    }
+  }
+
   Future<void> _export({required bool scriptOnly}) async {
     _scriptKey.currentState?.commitPendingEdits();
     try {
@@ -333,7 +393,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
         .where((n) => n <= maxPrtsAssetBytes)
         .fold<int>(0, (sum, n) => sum + base64Size(n));
     String mib(int size) => (size / (1024 * 1024)).toStringAsFixed(1);
-    var embed = false;
+    var embed = widget.settings.editorExportEmbedPrts && assets.isNotEmpty;
     var packing = false;
     var tooLarge = false;
     var done = 0;

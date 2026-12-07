@@ -312,6 +312,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
             if (_typing == fieldKey) _typing = null;
           },
           allowDialogueContinuation: false,
+          expandAdvancedByDefault: widget.settings.editorExpandAdvanced,
           onContinueDialogue: _continueDialogue,
           onResetCommand: () {
             final definition = editorFields[current.tag];

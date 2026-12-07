@@ -77,6 +77,7 @@ class EditorInspector extends StatefulWidget {
     required this.onResetCommand,
     required this.onFocusTypingEnd,
     this.allowDialogueContinuation = true,
+    this.expandAdvancedByDefault = false,
     required this.onContinueDialogue,
   });
 
@@ -99,14 +100,25 @@ class EditorInspector extends StatefulWidget {
   final VoidCallback onContinueDialogue;
   final bool allowDialogueContinuation;
 
+  /// 是否默认展开「高级」字段分组（来自系统创作设置）。
+  final bool expandAdvancedByDefault;
+
   @override
   State<EditorInspector> createState() => _EditorInspectorState();
 }
 
 class _EditorInspectorState extends State<EditorInspector> {
-  bool _advancedExpanded = false;
+  late bool _advancedExpanded = widget.expandAdvancedByDefault;
   bool _layoutExpanded = true;
   bool _timingExpanded = true;
+
+  @override
+  void didUpdateWidget(EditorInspector oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.expandAdvancedByDefault != widget.expandAdvancedByDefault) {
+      _advancedExpanded = widget.expandAdvancedByDefault;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

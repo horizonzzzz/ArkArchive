@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/fx/fx_asset.dart';
 import 'package:arknights_story_player/story_player/fx/fx_loader.dart';
 import 'package:arknights_story_player/story_player/runtime/just_audio_output.dart';
@@ -439,6 +440,7 @@ class EditorPreviewResources extends ChangeNotifier {
     required int end,
     required bool audible,
     required bool Function() active,
+    PlaybackSettings settings = const PlaybackSettings(),
   }) async {
     final script = StoryScript(
       compiled.script.commands.take(end).toList(growable: false),
@@ -549,6 +551,9 @@ class EditorPreviewResources extends ChangeNotifier {
         : JustAudioOutput(
             catalog,
             store,
+            masterVolume: settings.master,
+            bgmVolume: settings.bgm,
+            sfxVolume: settings.sfx,
             resolveSource: (u) => audioFiles.resolve(u, () async {
               try {
                 return await bytes(u);
@@ -568,6 +573,8 @@ class EditorPreviewResources extends ChangeNotifier {
       audio: audio,
       variables: catalog.variables,
       effectAssets: effects,
+      typingInterval: Duration(milliseconds: settings.typingMs.round()),
+      autoWaitSeconds: settings.autoDelay,
       characterArtSize: (key) {
         final art = catalog.character(key);
         return art == null ? null : ui.Offset(art.size.width, art.size.height);

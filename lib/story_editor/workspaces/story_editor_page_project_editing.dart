@@ -4,38 +4,46 @@ part of '../story_editor_page.dart';
 
 extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
   Future<void> _handleInheritedStageDrag(StageInheritedRequest req) async {
-    final choice = await showAkDialog<String>(
-      context: context,
-      builder: (dialog) => AkDialog(
-        title: '「${req.label}」继承自前序分镜',
-        size: AkDialogSize.md,
-        content: Text(
-          '该对象由「${project.scenes[req.sourceScene].title} / '
-          '${project.scenes[req.sourceScene].beats[req.sourceBeat].title}」继承而来。\n'
-          '你可以直接跳到来源指令修改（会影响后续所有继承该状态的分镜），或在当前分镜插入一条覆盖指令。',
-        ),
-        actions: [
-          AkButton(
-            variant: AkButtonVariant.ghost,
-            size: AkControlSize.sm,
-            onPressed: () => Navigator.pop(dialog),
-            label: '取消',
+    String? choice;
+    switch (widget.settings.editorInheritedDragAction) {
+      case EditorInheritedDragAction.gotoSource:
+        choice = 'goto';
+      case EditorInheritedDragAction.override:
+        choice = 'override';
+      case EditorInheritedDragAction.ask:
+        choice = await showAkDialog<String>(
+          context: context,
+          builder: (dialog) => AkDialog(
+            title: '「${req.label}」继承自前序分镜',
+            size: AkDialogSize.md,
+            content: Text(
+              '该对象由「${project.scenes[req.sourceScene].title} / '
+              '${project.scenes[req.sourceScene].beats[req.sourceBeat].title}」继承而来。\n'
+              '你可以直接跳到来源指令修改（会影响后续所有继承该状态的分镜），或在当前分镜插入一条覆盖指令。',
+            ),
+            actions: [
+              AkButton(
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.sm,
+                onPressed: () => Navigator.pop(dialog),
+                label: '取消',
+              ),
+              AkButton(
+                variant: AkButtonVariant.standard,
+                size: AkControlSize.sm,
+                onPressed: () => Navigator.pop(dialog, 'goto'),
+                label: '跳转到来源指令',
+              ),
+              AkButton(
+                variant: AkButtonVariant.primary,
+                size: AkControlSize.sm,
+                onPressed: () => Navigator.pop(dialog, 'override'),
+                label: '在当前分镜插入覆盖指令',
+              ),
+            ],
           ),
-          AkButton(
-            variant: AkButtonVariant.standard,
-            size: AkControlSize.sm,
-            onPressed: () => Navigator.pop(dialog, 'goto'),
-            label: '跳转到来源指令',
-          ),
-          AkButton(
-            variant: AkButtonVariant.primary,
-            size: AkControlSize.sm,
-            onPressed: () => Navigator.pop(dialog, 'override'),
-            label: '在当前分镜插入覆盖指令',
-          ),
-        ],
-      ),
-    );
+        );
+    }
     if (!mounted || choice == null) return;
     if (choice == 'goto') {
       _navigateTo(
@@ -43,6 +51,10 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
         req.sourceBeat,
         commandIndex: req.sourceCommand,
       );
+      if (widget.settings.editorInheritedDragAction ==
+          EditorInheritedDragAction.gotoSource) {
+        _toast('已跳转到继承来源指令');
+      }
       return;
     }
     final insertAt = _command < 0

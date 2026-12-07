@@ -57,6 +57,9 @@ class SettingsPage extends StatefulWidget {
     this.update,
     this.onOpenLink,
     this.androidAbi,
+    this.editorDraftBytes,
+    this.editorDraftLocation,
+    this.onOpenEditorDraftDirectory,
   });
   final bool concurrencyBusy;
   final bool active;
@@ -91,6 +94,15 @@ class SettingsPage extends StatefulWidget {
 
   /// 设备 Android 架构（如 `arm64-v8a`）；为 null 时关于页自动探测。
   final String? androidAbi;
+
+  /// 本地创作草稿占用字节数；为 null 表示暂不可读取。
+  final int? editorDraftBytes;
+
+  /// 桌面端本地创作草稿目录路径。
+  final String? editorDraftLocation;
+
+  /// 打开本地创作草稿目录（桌面端）。
+  final VoidCallback? onOpenEditorDraftDirectory;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -119,7 +131,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   /// 网络设置分类在 categories 中的下标。
-  static const _networkCategory = 2;
+  static const _networkCategory = 3;
 
   /// 下钻设置分类；进入网络设置时自动检测一次，无需手动触发。
   void _openCategory(int index) {
@@ -178,6 +190,7 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: (context, constraints) {
         const categories = [
           (Icons.tune, '基础设置', '主题、音量与播放速度'),
+          (Icons.edit_note, '创作设置', '试播范围、舞台辅助、导出偏好与草稿目录'),
           (Icons.storage_outlined, '缓存设置', '缓存占用、下载并发与本地文件'),
           (Icons.public, '网络设置', '检查剧情与素材连接'),
           (Icons.info_outline, '关于', '版本、更新与开源信息'),
@@ -186,9 +199,10 @@ class _SettingsPageState extends State<SettingsPage> {
         final wide = constraints.maxWidth >= 880;
         final content = switch (_category) {
           0 => _playback(),
-          1 => _storage(wide),
-          2 => _network(),
-          3 => _about(),
+          1 => _editor(),
+          2 => _storage(wide),
+          3 => _network(),
+          4 => _about(),
           _ => AkPanel(
             padding: EdgeInsets.zero,
             child: Column(
@@ -314,6 +328,129 @@ class _SettingsPageState extends State<SettingsPage> {
       divisions: 14,
     ),
   ]);
+
+  Widget _editor() {
+    final c = AkControlTheme.colorsOf(context);
+    return _section([
+      Text(
+        '默认全屏试播范围',
+        style: TextStyle(fontSize: AkTypography.md, color: c.fg),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        '决定创作页点击「全屏试播」时的默认起点与终点；音量与打字速度跟随「基础设置」。',
+        style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+      ),
+      const SizedBox(height: 10),
+      AkSegmentedControl<EditorPreviewRange>(
+        key: const ValueKey('setting-editor-preview-range'),
+        expand: true,
+        selected: _settings.editorPreviewRange,
+        onChanged: (value) =>
+            _changeSettings(_settings.copyWith(editorPreviewRange: value)),
+        segments: const [
+          AkSegment(value: EditorPreviewRange.beat, label: '仅当前分镜'),
+          AkSegment(value: EditorPreviewRange.fromBeat, label: '从当前分镜开始'),
+          AkSegment(value: EditorPreviewRange.full, label: '从头播放'),
+        ],
+      ),
+      const AkDivider(spacing: 14),
+      Text(
+        '拖动继承对象时的行为',
+        style: TextStyle(fontSize: AkTypography.md, color: c.fg),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        '在舞台上拖动继承自前序分镜的背景、立绘或 CG 时的默认处理方式。',
+        style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+      ),
+      const SizedBox(height: 10),
+      AkSegmentedControl<EditorInheritedDragAction>(
+        key: const ValueKey('setting-editor-inherited-drag'),
+        expand: true,
+        selected: _settings.editorInheritedDragAction,
+        onChanged: (value) => _changeSettings(
+          _settings.copyWith(editorInheritedDragAction: value),
+        ),
+        segments: const [
+          AkSegment(value: EditorInheritedDragAction.ask, label: '每次询问'),
+          AkSegment(
+            value: EditorInheritedDragAction.override,
+            label: '自动插入覆盖',
+          ),
+          AkSegment(
+            value: EditorInheritedDragAction.gotoSource,
+            label: '跳到来源',
+          ),
+        ],
+      ),
+      const AkDivider(spacing: 14),
+      AkListItem.switchTile(
+        key: const ValueKey('setting-editor-stage-snap'),
+        padding: EdgeInsets.zero,
+        title: '舞台拖动吸附对齐',
+        subtitle: '拖动立绘、背景与文字时自动吸附到参考线与对齐位置（桌面端按住 Alt 可临时关闭）',
+        value: _settings.editorStageSnap,
+        onChanged: (value) =>
+            _changeSettings(_settings.copyWith(editorStageSnap: value)),
+      ),
+      const AkDivider(spacing: 10),
+      AkListItem.switchTile(
+        key: const ValueKey('setting-editor-expand-advanced'),
+        padding: EdgeInsets.zero,
+        title: '默认展开指令高级参数',
+        subtitle: '开启后，属性检查器默认展开「高级」字段分组',
+        value: _settings.editorExpandAdvanced,
+        onChanged: (value) =>
+            _changeSettings(_settings.copyWith(editorExpandAdvanced: value)),
+      ),
+      const AkDivider(spacing: 10),
+      AkListItem.switchTile(
+        key: const ValueKey('setting-editor-export-embed-prts'),
+        padding: EdgeInsets.zero,
+        title: '导出作品默认打包 PRTS 素材',
+        subtitle: '导出 .json 作品时默认勾选内嵌引用的官方素材，导出弹窗内仍可临时切换',
+        value: _settings.editorExportEmbedPrts,
+        onChanged: (value) =>
+            _changeSettings(_settings.copyWith(editorExportEmbedPrts: value)),
+      ),
+      if (widget.editorDraftBytes != null ||
+          (widget.isDesktop && widget.editorDraftLocation != null)) ...[
+        const AkDivider(spacing: 14),
+        Text(
+          widget.editorDraftBytes == null
+              ? '本地草稿占用：无法读取'
+              : '本地草稿占用：${(widget.editorDraftBytes! / 1048576).toStringAsFixed(1)} MB',
+          style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+        ),
+        if (widget.isDesktop && widget.editorDraftLocation != null) ...[
+          const SizedBox(height: 10),
+          Text(
+            '本地草稿目录',
+            style: TextStyle(fontSize: AkTypography.md, color: c.fg),
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            widget.editorDraftLocation!,
+            style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+          ),
+          if (widget.onOpenEditorDraftDirectory != null) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: AkButton(
+                key: const ValueKey('setting-open-editor-draft-dir'),
+                size: AkControlSize.sm,
+                onPressed: widget.onOpenEditorDraftDirectory,
+                icon: Icons.folder_open,
+                label: '打开草稿目录',
+              ),
+            ),
+          ],
+        ],
+      ],
+    ]);
+  }
 
   Widget _storage(bool wide) {
     final c = AkControlTheme.colorsOf(context);

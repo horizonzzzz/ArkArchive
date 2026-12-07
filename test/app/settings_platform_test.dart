@@ -126,7 +126,7 @@ void main() {
         ),
       ),
     );
-    final categories = ['基础设置', '缓存设置', '网络设置', '关于'];
+    final categories = ['基础设置', '创作设置', '缓存设置', '网络设置', '关于'];
     final positions = categories
         .map((label) => tester.getTopLeft(find.text(label)).dy)
         .toList();
@@ -194,4 +194,91 @@ void main() {
       expect(cleared, isTrue);
     });
   }
+
+  testWidgets('创作设置可调整偏好、持久化解析并展示桌面草稿目录', (tester) async {
+    var settings = const PlaybackSettings();
+    var openedDraftDir = false;
+    await tester.pumpWidget(
+      StatefulBuilder(
+        builder: (context, setState) => MaterialApp(
+          home: Scaffold(
+            body: SettingsPage(
+              concurrency: 4,
+              onConcurrencyChanged: (_) {},
+              isMobile: false,
+              isDesktop: true,
+              caching: false,
+              onOpenDirectory: () {},
+              onMoveDirectory: () {},
+              onClearCache: () {},
+              directoryBusy: false,
+              settings: settings,
+              onSettingsChanged: (value) => setState(() => settings = value),
+              editorDraftBytes: 2 * 1048576,
+              editorDraftLocation: 'C:/drafts/story-editor-v1',
+              onOpenEditorDraftDirectory: () => openedDraftDir = true,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('从头播放'));
+    await tester.pumpAndSettle();
+    expect(settings.editorPreviewRange, EditorPreviewRange.full);
+
+    await tester.tap(find.text('自动插入覆盖'));
+    await tester.pumpAndSettle();
+    expect(
+      settings.editorInheritedDragAction,
+      EditorInheritedDragAction.override,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('setting-editor-stage-snap')));
+    await tester.pumpAndSettle();
+    expect(settings.editorStageSnap, isFalse);
+
+    await tester.tap(
+      find.byKey(const ValueKey('setting-editor-expand-advanced')),
+    );
+    await tester.pumpAndSettle();
+    expect(settings.editorExpandAdvanced, isTrue);
+
+    await tester.tap(
+      find.byKey(const ValueKey('setting-editor-export-embed-prts')),
+    );
+    await tester.pumpAndSettle();
+    expect(settings.editorExportEmbedPrts, isTrue);
+
+    expect(find.text('本地草稿占用：2.0 MB'), findsOneWidget);
+    expect(find.text('C:/drafts/story-editor-v1'), findsOneWidget);
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('setting-open-editor-draft-dir')),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('setting-open-editor-draft-dir')),
+    );
+    expect(openedDraftDir, isTrue);
+
+    // 校验 JSON 往返与旧版 JSON 缺省兼容。
+    final restored = PlaybackSettings.fromJson(settings.toJson());
+    expect(restored.editorPreviewRange, EditorPreviewRange.full);
+    expect(
+      restored.editorInheritedDragAction,
+      EditorInheritedDragAction.override,
+    );
+    expect(restored.editorStageSnap, isFalse);
+    expect(restored.editorExpandAdvanced, isTrue);
+    expect(restored.editorExportEmbedPrts, isTrue);
+
+    final legacy = PlaybackSettings.fromJson(const {'master': 0.5});
+    expect(legacy.editorPreviewRange, EditorPreviewRange.fromBeat);
+    expect(legacy.editorInheritedDragAction, EditorInheritedDragAction.ask);
+    expect(legacy.editorStageSnap, isTrue);
+    expect(legacy.editorExpandAdvanced, isFalse);
+    expect(legacy.editorExportEmbedPrts, isFalse);
+  });
 }
