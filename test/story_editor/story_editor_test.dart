@@ -424,4 +424,44 @@ void main() {
     expect(decoded.beatCount, 3);
     expect(decoded.estimatedSeconds, greaterThan(0));
   });
+
+  test('空标题分镜与含 dialog() 的派生脚本可正常保存并往返解码', () async {
+    final legacyEmptyBeat = EditorProject(
+      id: '33333333333333333333333333333333',
+      title: '空分镜标题兼容',
+      scenes: [
+        EditorScene('第 1 幕', [
+          StoryBeat('', [EditCommand('dialog', const {})]),
+        ]),
+      ],
+    );
+    final restoredLegacy = await EditorProject.decodeDraft(
+      legacyEmptyBeat.encodeDraft(),
+      (_) async => null,
+    );
+    expect(restoredLegacy.scenes.single.beats.single.title, isEmpty);
+    expect(
+      EditorProject.decode(legacyEmptyBeat.export()).scenes.single.beats.single.title,
+      isEmpty,
+    );
+
+    final derived = EditorProject.fromScript(
+      '官方派生',
+      StoryScript.parse('''
+[blocker(a=1, fadetime=0, block=true)]
+[dialog()]
+[name="阿米娅"]准备出发。
+[dialog()]
+'''),
+    );
+    expect(
+      derived.scenes.single.beats.every((beat) => beat.title.trim().isNotEmpty),
+      isTrue,
+    );
+    final restoredDerived = await EditorProject.decodeDraft(
+      derived.encodeDraft(),
+      (_) async => null,
+    );
+    expect(restoredDerived.beatCount, derived.beatCount);
+  });
 }

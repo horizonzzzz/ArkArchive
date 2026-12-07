@@ -824,8 +824,10 @@ class EditorProject {
         }
         prtsAssets[uri] = asset;
       }
-      String title(dynamic value) {
-        if (value is! String || value.trim().isEmpty || value.length > 120) {
+      String title(dynamic value, {bool allowEmpty = false}) {
+        if (value is! String ||
+            (!allowEmpty && value.trim().isEmpty) ||
+            value.length > 120) {
           throw const FormatException('标题无效');
         }
         return value;
@@ -845,7 +847,7 @@ class EditorProject {
           }
           beats.add(
             StoryBeat(
-              title(beat['title']),
+              title(beat['title'], allowEmpty: true),
               commands,
               EditorMarker.fromJson(beat['marker']),
             ),
@@ -885,27 +887,44 @@ class EditorProject {
 
     String short(String value, [int length = 14]) =>
         value.length <= length ? value : '${value.substring(0, length)}…';
+    String clampTitle(String value) =>
+        value.length <= 120 ? value : '${value.substring(0, 119)}…';
     String beatTitle(List<EditCommand> items) {
       final option = items.where((c) => c.tag == 'decision').firstOrNull;
       if (option != null) {
-        return '选项 · ${option.args['option'] ?? option.args['name'] ?? '分支'}';
+        return clampTitle(
+          '选项 · ${option.args['option'] ?? option.args['name'] ?? '分支'}',
+        );
       }
       final dialogue = items
-          .where((c) => const {'dialogue', 'dialog', 'aside'}.contains(c.tag))
+          .where(
+            (c) =>
+                const {'dialogue', 'dialog', 'aside'}.contains(c.tag) &&
+                ((c.args['text'] ?? '').trim().isNotEmpty ||
+                    (c.args['name'] ?? '').trim().isNotEmpty),
+          )
           .firstOrNull;
       if (dialogue != null) {
         final text = dialogue.args['text'] ?? dialogue.args['name'] ?? '';
         final speaker = dialogue.args['name'] ?? '';
-        return '${speaker.isEmpty || dialogue.tag == 'aside' ? '' : '$speaker：'}${short(text)}';
+        return clampTitle(
+          '${speaker.isEmpty || dialogue.tag == 'aside' ? '' : '$speaker：'}${short(text)}',
+        );
       }
       final subtitle = items.where((c) => c.tag == 'subtitle').firstOrNull;
-      if (subtitle != null) return '字幕 · ${short(subtitle.args['text'] ?? '')}';
+      if (subtitle != null) {
+        return clampTitle('字幕 · ${short(subtitle.args['text'] ?? '')}');
+      }
       final scene = items
           .where((c) => c.tag == 'background' || c.tag == 'image')
           .firstOrNull;
-      if (scene != null) return '场景 · ${scene.args['image'] ?? ''}';
+      if (scene != null) {
+        return clampTitle('场景 · ${scene.args['image'] ?? ''}');
+      }
       final first = items.first;
-      return '动作 · ${rawTagNames[first.tag] ?? editorFields[first.tag]?.$1 ?? first.tag}';
+      return clampTitle(
+        '动作 · ${rawTagNames[first.tag] ?? editorFields[first.tag]?.$1 ?? first.tag}',
+      );
     }
 
     void flushScene() {
@@ -913,7 +932,7 @@ class EditorProject {
       final title = '第 ${scenes.length + 1} 幕';
       scenes.add(
         EditorScene(
-          sceneSubtitle == null ? title : '$title · $sceneSubtitle',
+          clampTitle(sceneSubtitle == null ? title : '$title · $sceneSubtitle'),
           List.unmodifiable(beats),
         ),
       );

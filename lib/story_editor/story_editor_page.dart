@@ -1203,7 +1203,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     final name = await _title('重命名作品', target.title);
     if (!mounted || name == null || name == target.title) return;
     final next = target.copyWith(title: name);
-    if (target.id == project.id) {
+    if (target.id == _project?.id) {
       _change(next);
       return;
     }
@@ -1217,7 +1217,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   Future<void> _duplicateProject([EditorProject? source]) async {
-    final original = source ?? project;
+    final original = source ?? _project;
+    if (original == null) return;
     final name = await _title('复制作品', '${original.title} 副本');
     if (!mounted || name == null) return;
     _open(

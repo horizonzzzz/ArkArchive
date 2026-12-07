@@ -59,7 +59,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
                       in _drafts.values.toList()
                         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)))
                     AkListItem(
-                      selected: draft.id == project.id,
+                      selected: draft.id == _project?.id,
                       showBottomBorder: true,
                       leading: const Icon(Icons.auto_stories_outlined),
                       title: Text(draft.title),
@@ -131,7 +131,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
           case 'delete':
             await _deleteProject(target);
         }
-      } else if (selection != project.id && _drafts.containsKey(selection)) {
+      } else if (selection != _project?.id && _drafts.containsKey(selection)) {
         _open(_drafts[selection]!);
       }
     }
@@ -181,7 +181,8 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
   }
 
   Future<void> _deleteProject([EditorProject? target]) async {
-    final current = target ?? project;
+    final current = target ?? _project;
+    if (current == null) return;
 
     final confirmed = await showAkDialog<bool>(
       context: context,
@@ -215,7 +216,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       await widget.storage.delete(current.id);
       if (!mounted) return;
       _drafts.remove(current.id);
-      if (current.id != project.id) {
+      if (current.id != _project?.id) {
         setState(() {});
         return;
       }

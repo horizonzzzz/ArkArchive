@@ -241,4 +241,45 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('我的作品列表页重命名和删除作品不误报失败', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final storage = EditorStorageFake(roundTripJsonImport: true);
+    final first = EditorProject.create('作品甲');
+    final second = EditorProject.create('作品乙');
+    storage.projects[first.id] = first;
+    storage.projects[second.id] = second;
+    final store = AssetStore();
+    addTearDown(store.close);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(storage: storage, store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('我的作品'), findsOneWidget);
+    await tester.tap(find.byTooltip('作品操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重命名'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '作品甲改');
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(find.text('重命名失败，请稍后重试'), findsNothing);
+    expect(find.text('作品甲改'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('作品操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    expect(find.text('删除失败，请稍后重试'), findsNothing);
+    expect(storage.projects, hasLength(1));
+  });
 }
