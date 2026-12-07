@@ -14,12 +14,14 @@ class CharacterArchivePage extends StatefulWidget {
     this.active = true,
     this.onBrowse,
     this.onReplay,
+    this.onSearchAllLines,
   });
   final AssetStore store;
   final CharacterRepository? repository;
   final bool active;
   final VoidCallback? onBrowse;
   final CharacterReplay? onReplay;
+  final ValueChanged<CharacterSummary>? onSearchAllLines;
   @override
   State<CharacterArchivePage> createState() => _CharacterArchivePageState();
 }
@@ -309,6 +311,7 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
           repository: _repository,
           store: widget.store,
           onReplay: widget.onReplay,
+          onSearchAllLines: widget.onSearchAllLines,
         ),
       ),
     );

@@ -96,6 +96,9 @@ flutter:
     - assets/images/prts_ui/
     - assets/characters/
     - assets/characters/details/
+    - assets/story_index/
+    - assets/story_index/chunks/
+    - assets/story_index/postings/
     - assets/fx-runtime/particle/avg_fire_01/
     - assets/fx-runtime/particle/avg_048_smoke_01/
     - assets/fx-runtime/particle/avg_042_fire_01/

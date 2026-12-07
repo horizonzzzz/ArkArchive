@@ -13,12 +13,14 @@ class CharacterDetailPage extends StatefulWidget {
     required this.repository,
     required this.store,
     this.onReplay,
+    this.onSearchAllLines,
   });
   final CharacterSummary person;
   final CharacterIndex index;
   final CharacterRepository repository;
   final AssetStore store;
   final CharacterReplay? onReplay;
+  final ValueChanged<CharacterSummary>? onSearchAllLines;
   @override
   State<CharacterDetailPage> createState() => _CharacterDetailPageState();
 }
@@ -362,10 +364,32 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                AkInput(
-                  prefixIcon: Icons.search,
-                  hintText: '筛选篇章或剧情标题',
-                  onChanged: (value) => setState(() => _chapterQuery = value),
+                Row(
+                  children: [
+                    Expanded(
+                      child: AkInput(
+                        prefixIcon: Icons.search,
+                        hintText: '筛选篇章或剧情标题',
+                        onChanged: (value) =>
+                            setState(() => _chapterQuery = value),
+                      ),
+                    ),
+                    if (widget.onSearchAllLines != null &&
+                        detail.appearances.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      AkButton(
+                        key: const Key('character-search-all-lines'),
+                        variant: AkButtonVariant.outline,
+                        size: AkControlSize.sm,
+                        icon: Icons.manage_search,
+                        label: '全部台词',
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          widget.onSearchAllLines!(widget.person);
+                        },
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 12),
                 if (detail.appearances.isEmpty)

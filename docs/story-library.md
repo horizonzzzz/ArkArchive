@@ -10,6 +10,8 @@
 | --- | --- |
 | `lib/app/app.dart` | `MaterialApp`、应用标题和主题入口 |
 | `lib/app/home/story_launcher.dart` | `StoryLauncher`、主导航、剧情馆、播放准备与缓存任务协调 |
+| `lib/app/story_index/` | 全量剧情全文检索格式、跨平台 GZip 解压、纯 Dart 检索引擎、台词定位与上下文面板 |
+| `tool/story_index/` | 全量剧情索引离线构建脚本（`build.dart`）与检索耗时基准测试（`benchmark.dart`） |
 | `lib/story_player/data/story_repository.dart` | `StoryRepository`、目录模型、脚本加载和预加载 |
 | `lib/app/home/activity_images.dart` | 按剧情组 ID 映射活动封面 |
 | `lib/app/theme/app_theme.dart`、`lib/app/theme/ak_control_theme.dart` | 全站主题、双主题与 HUD 语义上下文 |
@@ -29,6 +31,8 @@
 ## 搜索、分页与页面状态
 
 搜索对输入去首尾空白并转小写，匹配章节名或条目标题；命中章节名时显示整章，命中条目时只保留对应剧情。修改搜索时保留这一区别。
+
+剧情馆搜索栏右侧提供「全文 / 回目录」切换：全文模式读取随应用打包在 `assets/story_index/` 的离线分片索引（`meta.json.gz`、32 个同首字倒排桶、每 24 篇一块的紧凑二进制文本分片，覆盖 `story_review_table` 正式剧情），支持空格多词 AND、引号短语、`-词` 排除、分类/文本类型/说话人筛选、人物限定（由人物档案详情页「全部台词」入口带入）与上下文预览抽屉。点击抽屉内「从此处回放」通过 `locateStoryLineReplay` 校验定位并进入 `archiveMode: true` 播放，全程保护原有观看断点。更新脚本缓存后可用 `dart run tool/story_index/build.dart --sync --strict --bundle assets/story_index` 联网增量拉取最新目录与新增脚本、重建并同步至 `assets/story_index/`。
 
 剧情馆每页显示 10 个章节，分别记录分类的页码。搜索、分类切换和数据更新后应保证当前页有效；空结果、末页和返回原分类都需回归。分页发生在章节层级，不应拆散同一章的剧情条目。
 
@@ -55,7 +59,7 @@
 目录、入口与页面状态改动优先运行：
 
 ```sh
-flutter test test/story_player/data/story_repository_test.dart test/app/product_ui_test.dart test/app/archive_motion_test.dart
+flutter test test/story_player/data/story_repository_test.dart test/app/product_ui_test.dart test/app/archive_motion_test.dart test/tool/story_index_tool_test.dart test/app/story_fulltext_search_test.dart
 ```
 
 涉及人物入口或续播时，还需运行 `test/app/character_replay_test.dart` 和 `test/story_player/ui/playback_progress_widget_test.dart`。在窄屏与桌面宽度分别检查搜索、分类分页、空结果、播放失败后重试，以及播放器返回后的页面状态；不把历史截图作为当前布局的验收结果。

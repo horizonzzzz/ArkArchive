@@ -16,6 +16,9 @@ import 'package:arknights_story_player/app/character/character_archive_page.dart
 import 'package:arknights_story_player/app/character/character_replay.dart';
 import 'package:arknights_story_player/app/export/export_job.dart';
 import 'package:arknights_story_player/app/export/story_export_page.dart';
+import 'package:arknights_story_player/app/story_index/story_fulltext_panel.dart';
+import 'package:arknights_story_player/app/story_index/story_line_replay.dart';
+import 'package:arknights_story_player/app/story_index/story_search_engine.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/update/app_update.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
@@ -35,10 +38,12 @@ class StoryLauncher extends StatefulWidget {
     super.key,
     this.repository,
     this.editorStorage,
+    this.storyIndexLoader,
     this.onThemeChanged,
   });
   final StoryRepository? repository;
   final EditorStorage? editorStorage;
+  final Future<StorySearchEngine> Function()? storyIndexLoader;
   final ValueChanged<bool>? onThemeChanged;
 
   @override
@@ -64,6 +69,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
   StoryEntry? _busyEntry;
   String _busyHeading = '正在准备演出';
   String _filter = '';
+  bool _fulltextSearch = false;
+  String? _fulltextPersonId;
+  String? _fulltextPersonName;
   int _category = 0;
   static const _catalogPageSize = 10;
   final Map<int, int> _catalogPages = {};
@@ -1051,6 +1059,23 @@ class _StoryLauncherState extends State<StoryLauncher> {
     archiveStory: story,
     snippet: snippet,
   );
+
+  Future<void> _openLineReplay(StoryLineReplayTarget target) => _open(
+    StoryEntry(target.storyTitle, target.storyPath),
+    lineReplay: target,
+  );
+
+  void _openPersonFulltextSearch(CharacterSummary person) {
+    _search.clear();
+    setState(() {
+      _filter = '';
+      _activeGroup = null;
+      _fulltextSearch = true;
+      _fulltextPersonId = person.id;
+      _fulltextPersonName = person.name;
+      _page = 0;
+    });
+  }
   Future<void> _deriveEntry(StoryEntry entry) async {
     if (_busy || _deletingCache || _movingDirectory) return;
     final activeJob = _cacheJobs[entry.path];
@@ -1119,8 +1144,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
     StoryEntry entry, {
     CharacterStory? archiveStory,
     CharacterSnippet? snippet,
+    StoryLineReplayTarget? lineReplay,
   }) async {
-    final archive = archiveStory != null && snippet != null;
+    final archive =
+        (archiveStory != null && snippet != null) || lineReplay != null;
     if (_busy || _deletingCache || _movingDirectory) return;
     // 下载任务在后台继续执行，播放已缓存剧情不再被缓存中拦截。
     setState(() {
@@ -1144,7 +1171,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
       )) {
         throw const FormatException('脚本中没有可播放内容');
       }
-      final location = archive
+      final location = lineReplay != null
+          ? locateStoryLineReplay(document, lineReplay)
+          : (archiveStory != null && snippet != null)
           ? locateCharacterReplay(document, archiveStory, snippet)
           : null;
       final scriptHash = PlaybackProgress.fingerprint(document.script);
@@ -1308,6 +1337,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     store: _repository.store,
                                     active: _page == 1,
                                     onReplay: _openCharacterReplay,
+                                    onSearchAllLines: _openPersonFulltextSearch,
                                     onBrowse: () => setState(() => _page = 0),
                                   ),
                                   CachePage(
@@ -1590,42 +1620,83 @@ class _StoryLauncherState extends State<StoryLauncher> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              AkSearch(
-                key: const Key('story-search'),
-                controller: _search,
-                hintText: '搜索篇章、关卡或剧情标题',
-                onChanged: (value) => setState(() {
-                  _filter = value;
-                  _catalogPages.clear();
-                }),
-                onClear: () => setState(() {
-                  _filter = '';
-                  _catalogPages.clear();
-                }),
-              ),
-              const SizedBox(height: 8),
-              AkTabs(
-                selectedIndex: _category,
-                onSelected: _selectCategory,
-                items: [
-                  for (var i = 0; i < _categories.length; i++)
-                    AkTabItem(
-                      key: ValueKey('category-$i'),
-                      label: _categories[i],
+              Row(
+                children: [
+                  Expanded(
+                    child: AkSearch(
+                      key: const Key('story-search'),
+                      controller: _search,
+                      hintText: _fulltextSearch
+                          ? '搜索全量剧情台词（支持空格多词、-排除）'
+                          : '搜索篇章、关卡或剧情标题',
+                      onChanged: (value) => setState(() {
+                        _filter = value;
+                        _catalogPages.clear();
+                      }),
+                      onClear: () => setState(() {
+                        _filter = '';
+                        _catalogPages.clear();
+                      }),
                     ),
+                  ),
+                  const SizedBox(width: 8),
+                  AkButton(
+                    key: const Key('story-search-mode-toggle'),
+                    variant: _fulltextSearch
+                        ? AkButtonVariant.primary
+                        : AkButtonVariant.outline,
+                    size: AkControlSize.sm,
+                    icon: _fulltextSearch
+                        ? Icons.library_books_outlined
+                        : Icons.manage_search,
+                    label: _fulltextSearch ? '回目录' : '全文',
+                    onPressed: () =>
+                        setState(() => _fulltextSearch = !_fulltextSearch),
+                  ),
                 ],
               ),
+              if (!_fulltextSearch) ...[
+                const SizedBox(height: 8),
+                AkTabs(
+                  selectedIndex: _category,
+                  onSelected: _selectCategory,
+                  items: [
+                    for (var i = 0; i < _categories.length; i++)
+                      AkTabItem(
+                        key: ValueKey('category-$i'),
+                        label: _categories[i],
+                      ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
         Expanded(
-          child: PageView.builder(
-            key: const PageStorageKey('category-pages'),
-            controller: _categoryPageController,
-            itemCount: _categories.length,
-            onPageChanged: (value) => setState(() => _category = value),
-            itemBuilder: (context, index) => _catalogPage(index),
-          ),
+          child: _fulltextSearch
+              ? StoryFulltextPanel(
+                  key: const Key('story-fulltext-panel'),
+                  query: _filter,
+                  personId: _fulltextPersonId,
+                  personName: _fulltextPersonName,
+                  onClearPerson: () => setState(() {
+                    _fulltextPersonId = null;
+                    _fulltextPersonName = null;
+                  }),
+                  engineLoader: widget.storyIndexLoader,
+                  onQuerySuggestionTap: (sample) {
+                    _search.text = sample;
+                    setState(() => _filter = sample);
+                  },
+                  onReplay: _openLineReplay,
+                )
+              : PageView.builder(
+                  key: const PageStorageKey('category-pages'),
+                  controller: _categoryPageController,
+                  itemCount: _categories.length,
+                  onPageChanged: (value) => setState(() => _category = value),
+                  itemBuilder: (context, index) => _catalogPage(index),
+                ),
         ),
       ],
     );
