@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,6 +10,8 @@ import 'package:arknights_story_player/story_editor/project/editor_project.dart'
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline_materials.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline_view.dart';
+import 'package:arknights_story_player/story_editor/workspaces/editor_board.dart';
+import 'package:arknights_story_player/story_editor/workspaces/editor_stage.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 
@@ -46,7 +49,7 @@ void main() {
     await tester.pumpAndSettle();
     final timeline = find.byType(EditorTimelineView);
     final monitor = find.descendant(
-      of: timeline,
+      of: find.byKey(const ValueKey('timeline-monitor')),
       matching: find.byType(StoryStage),
     );
     expect(
@@ -319,6 +322,131 @@ void main() {
     await tester.tap(find.text('分镜卡片'));
     await tester.pumpAndSettle();
     expect(timeline, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('4K 宽屏右侧通栏检视面板、可调分栏比例持久化与监视器联动', (tester) async {
+    final project = EditorProject.create('4K 轨道重构测试').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('第一镜', [
+            EditCommand('blocker', {'a': '0.3', 'r': '0', 'g': '0', 'b': '0'}),
+            EditCommand('subtitle', {'text': '标题字幕', 'x': '200', 'y': '400'}),
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '准备出发。'}),
+          ]),
+          StoryBeat('第二镜', [
+            EditCommand('dialogue', {'name': '凯尔希', 'text': '注意观察。'}),
+          ]),
+        ]),
+      ],
+    );
+    final store = AssetStore();
+    addTearDown(store.close);
+    await pumpStoryEditor(tester, project, size: const Size(2560, 1440), store: store);
+    await tester.tap(find.text('编排台'));
+    await tester.pumpAndSettle();
+
+    final panel = find.byKey(const ValueKey('timeline-inspector-panel'));
+    final monitorBox = find.byKey(const ValueKey('timeline-monitor'));
+    expect(panel, findsOneWidget);
+    expect(monitorBox, findsOneWidget);
+    final initialPanelRect = tester.getRect(panel);
+    final initialMonitorRect = tester.getRect(monitorBox);
+    expect(initialPanelRect.width, greaterThanOrEqualTo(400));
+    expect(initialPanelRect.height, greaterThan(1000));
+    expect(initialMonitorRect.height, greaterThanOrEqualTo(200));
+
+    // 监视器不再被 IgnorePointer 屏蔽，可直接调用选中联动滑轨来源。
+    final stageFinder = find.descendant(
+      of: monitorBox,
+      matching: find.byType(EditorStage),
+    );
+    expect(stageFinder, findsOneWidget);
+    final stageWidget = tester.widget<EditorStage>(stageFinder);
+    stageWidget.onSelectCommand?.call(1);
+    await tester.pumpAndSettle();
+    expect(find.text('修改来源会影响整段'), findsOneWidget);
+    expect(find.text('定位来源'), findsOneWidget);
+    expect(find.text('分割更新'), findsOneWidget);
+    expect(find.text('裁尾'), findsOneWidget);
+
+    // 拖拽水平与垂直分割条调整比例并持久化偏好。
+    final boardFinder = find.byType(EditorBoardView);
+    final initialBoardH = tester.getRect(boardFinder).height;
+    final hSplitter = find.byKey(const ValueKey('board-timeline-splitter'));
+    await tester.drag(hSplitter, const Offset(0, -140));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(boardFinder).height, lessThan(initialBoardH));
+    expect(store.playbackSettings.editorBoardTimelineRatio, lessThan(0.60));
+
+    final vSplitter = find.byKey(const ValueKey('timeline-panel-splitter'));
+    // 验证极小位移（小于传统 18px 拖动阈值）以及同一帧内多步拖动也能立即累计响应。
+    final microDrag = await tester.startGesture(
+      tester.getCenter(vSplitter),
+      kind: PointerDeviceKind.mouse,
+    );
+    await microDrag.moveBy(const Offset(-6, 0));
+    await microDrag.moveBy(const Offset(-6, 0));
+    await tester.pump();
+    expect(tester.getRect(panel).width, closeTo(initialPanelRect.width + 12, 0.5));
+    await microDrag.up();
+    await tester.pumpAndSettle();
+
+    await tester.drag(vSplitter, const Offset(-68, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(panel).width, closeTo(initialPanelRect.width + 80, 1.0));
+    expect(store.playbackSettings.editorTimelinePanelWidth, isNotNull);
+
+    // 双击垂直分割条恢复自适应宽度。
+    await tester.tap(vSplitter);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(vSplitter);
+    await tester.pumpAndSettle();
+    expect(store.playbackSettings.editorTimelinePanelWidth, isNull);
+
+    // 折叠与展开右侧检视面板，以及专注滑轨模式。
+    await tester.tap(find.byKey(const ValueKey('timeline-panel-collapse')));
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(
+      find.byKey(const ValueKey('timeline-panel-collapsed-strip')),
+      findsOneWidget,
+    );
+    expect(store.playbackSettings.editorTimelinePanelCollapsed, isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('timeline-panel-expand')));
+    await tester.pumpAndSettle();
+    expect(panel, findsOneWidget);
+    expect(store.playbackSettings.editorTimelinePanelCollapsed, isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('timeline-focus-toggle')));
+    await tester.pumpAndSettle();
+    expect(boardFinder, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('timeline-focus-toggle')));
+    await tester.pumpAndSettle();
+    expect(boardFinder, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('临界桌面宽度下轨道区保持外部检视面板不重复渲染缩略监视器', (tester) async {
+    final project = EditorProject.create('临界宽度轨道').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('第一镜', [
+            EditCommand('subtitle', {'text': '临界测试'}),
+          ]),
+        ]),
+      ],
+    );
+    await pumpStoryEditor(tester, project, size: const Size(1120, 720));
+    await tester.tap(find.text('编排台'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(EditorStage), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('timeline-inspector-panel')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }

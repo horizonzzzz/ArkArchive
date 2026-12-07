@@ -17,6 +17,9 @@ class PlaybackSettings {
     this.editorStageSnap = true,
     this.editorExpandAdvanced = false,
     this.editorExportEmbedPrts = false,
+    this.editorBoardTimelineRatio = 0.60,
+    this.editorTimelinePanelWidth,
+    this.editorTimelinePanelCollapsed = false,
   });
 
   final double master, bgm, sfx, autoDelay, typingMs;
@@ -26,6 +29,15 @@ class PlaybackSettings {
   final bool editorStageSnap;
   final bool editorExpandAdvanced;
   final bool editorExportEmbedPrts;
+
+  /// 编排台故事板与可视化轨道的纵向高度比例（故事板占比，范围 0.18–0.82）。
+  final double editorBoardTimelineRatio;
+
+  /// 编排台右侧检视面板宽度（null 表示按窗口宽度自适应，拖拽后记录具体像素值）。
+  final double? editorTimelinePanelWidth;
+
+  /// 编排台右侧检视面板是否处于折叠状态。
+  final bool editorTimelinePanelCollapsed;
 
   PlaybackSettings copyWith({
     double? master,
@@ -39,6 +51,10 @@ class PlaybackSettings {
     bool? editorStageSnap,
     bool? editorExpandAdvanced,
     bool? editorExportEmbedPrts,
+    double? editorBoardTimelineRatio,
+    double? editorTimelinePanelWidth,
+    bool clearEditorTimelinePanelWidth = false,
+    bool? editorTimelinePanelCollapsed,
   }) => PlaybackSettings(
     master: master ?? this.master,
     bgm: bgm ?? this.bgm,
@@ -52,6 +68,13 @@ class PlaybackSettings {
     editorStageSnap: editorStageSnap ?? this.editorStageSnap,
     editorExpandAdvanced: editorExpandAdvanced ?? this.editorExpandAdvanced,
     editorExportEmbedPrts: editorExportEmbedPrts ?? this.editorExportEmbedPrts,
+    editorBoardTimelineRatio:
+        editorBoardTimelineRatio ?? this.editorBoardTimelineRatio,
+    editorTimelinePanelWidth: clearEditorTimelinePanelWidth
+        ? null
+        : (editorTimelinePanelWidth ?? this.editorTimelinePanelWidth),
+    editorTimelinePanelCollapsed:
+        editorTimelinePanelCollapsed ?? this.editorTimelinePanelCollapsed,
   );
 
   Map<String, Object> toJson() => {
@@ -66,12 +89,20 @@ class PlaybackSettings {
     'editorStageSnap': editorStageSnap,
     'editorExpandAdvanced': editorExpandAdvanced,
     'editorExportEmbedPrts': editorExportEmbedPrts,
+    'editorBoardTimelineRatio': editorBoardTimelineRatio,
+    'editorTimelinePanelWidth': ?editorTimelinePanelWidth,
+    'editorTimelinePanelCollapsed': editorTimelinePanelCollapsed,
   };
 
   factory PlaybackSettings.fromJson(Map<String, dynamic> json) {
     double value(String key, double fallback, double min, double max) {
       final n = json[key];
       return n is num && n.isFinite ? n.toDouble().clamp(min, max) : fallback;
+    }
+
+    double? optionalValue(String key, double min, double max) {
+      final n = json[key];
+      return n is num && n.isFinite ? n.toDouble().clamp(min, max) : null;
     }
 
     T enumValue<T extends Enum>(String key, List<T> values, T fallback) {
@@ -106,6 +137,11 @@ class PlaybackSettings {
           : true,
       editorExpandAdvanced: json['editorExpandAdvanced'] == true,
       editorExportEmbedPrts: json['editorExportEmbedPrts'] == true,
+      editorBoardTimelineRatio: value('editorBoardTimelineRatio', 0.60, 0.18, 0.82),
+      editorTimelinePanelWidth:
+          optionalValue('editorTimelinePanelWidth', 280, 680),
+      editorTimelinePanelCollapsed:
+          json['editorTimelinePanelCollapsed'] == true,
     );
   }
 }

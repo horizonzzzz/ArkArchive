@@ -595,84 +595,86 @@ class _EditorBoardViewState extends State<EditorBoardView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 编排台工具栏
+        // 编排台工具栏（单行横向滚动，避免框选增减选中数量时工具栏折行跳动卡片位置）
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: c.bgSurface,
             border: Border(bottom: BorderSide(color: c.borderSubtle)),
           ),
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                '编排台 · 故事板',
-                style: TextStyle(
-                  fontFamily: AkTypography.sans,
-                  fontSize: AkTypography.base,
-                  fontWeight: FontWeight.w700,
-                  color: c.fg,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              spacing: 6,
+              children: [
+                Text(
+                  '编排台 · 故事板',
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.sm,
+                    fontWeight: FontWeight.w700,
+                    color: c.fg,
+                  ),
                 ),
-              ),
-              AkSegmentedControl<BoardFilter>(
-                segments: const [
-                  AkSegment(value: BoardFilter.all, label: '全部'),
-                  AkSegment(value: BoardFilter.warnings, label: '有警告'),
-                  AkSegment(value: BoardFilter.marked, label: '有标记'),
-                ],
-                selected: _filter,
-                onChanged: (v) => setState(() => _filter = v),
-              ),
-              AkSegmentedControl<BoardCardSize>(
-                segments: const [
-                  AkSegment(value: BoardCardSize.small, label: '小卡'),
-                  AkSegment(value: BoardCardSize.medium, label: '中卡'),
-                  AkSegment(value: BoardCardSize.large, label: '大卡'),
-                ],
-                selected: _cardSize,
-                onChanged: (v) => setState(() => _cardSize = v),
-              ),
-              AkButton(
-                variant: AkButtonVariant.standard,
-                size: AkControlSize.sm,
-                onPressed: () => widget.onAddBeat(widget.activeScene),
-                icon: Icons.add,
-                label: '新建分镜',
-              ),
-              if (_selected.isNotEmpty) ...[
-                AkTag('已选 ${_selected.length} 镜', tone: AkTagTone.accentSoft),
+                AkSegmentedControl<BoardFilter>(
+                  segments: const [
+                    AkSegment(value: BoardFilter.all, label: '全部'),
+                    AkSegment(value: BoardFilter.warnings, label: '有警告'),
+                    AkSegment(value: BoardFilter.marked, label: '有标记'),
+                  ],
+                  selected: _filter,
+                  onChanged: (v) => setState(() => _filter = v),
+                ),
+                AkSegmentedControl<BoardCardSize>(
+                  segments: const [
+                    AkSegment(value: BoardCardSize.small, label: '小卡'),
+                    AkSegment(value: BoardCardSize.medium, label: '中卡'),
+                    AkSegment(value: BoardCardSize.large, label: '大卡'),
+                  ],
+                  selected: _cardSize,
+                  onChanged: (v) => setState(() => _cardSize = v),
+                ),
                 AkButton(
                   variant: AkButtonVariant.standard,
                   size: AkControlSize.sm,
-                  onPressed: () {
-                    final list = _selected.toList();
-                    widget.onDuplicateBeats(list);
-                    setState(_selected.clear);
-                  },
-                  icon: Icons.copy,
-                  label: '复制',
+                  onPressed: () => widget.onAddBeat(widget.activeScene),
+                  icon: Icons.add,
+                  label: '新建分镜',
                 ),
-                AkButton(
-                  variant: AkButtonVariant.danger,
-                  size: AkControlSize.sm,
-                  onPressed: () {
-                    final list = _selected.toList();
-                    widget.onDeleteBeats(list);
-                    setState(_selected.clear);
-                  },
-                  icon: Icons.delete_outline,
-                  label: '删除',
-                ),
-                AkButton(
-                  variant: AkButtonVariant.ghost,
-                  size: AkControlSize.sm,
-                  onPressed: () => setState(_selected.clear),
-                  label: '取消选择',
-                ),
+                if (_selected.isNotEmpty) ...[
+                  AkTag('已选 ${_selected.length} 镜', tone: AkTagTone.accentSoft),
+                  AkButton(
+                    variant: AkButtonVariant.standard,
+                    size: AkControlSize.sm,
+                    onPressed: () {
+                      final list = _selected.toList();
+                      widget.onDuplicateBeats(list);
+                      setState(_selected.clear);
+                    },
+                    icon: Icons.copy,
+                    label: '复制',
+                  ),
+                  AkButton(
+                    variant: AkButtonVariant.danger,
+                    size: AkControlSize.sm,
+                    onPressed: () {
+                      final list = _selected.toList();
+                      widget.onDeleteBeats(list);
+                      setState(_selected.clear);
+                    },
+                    icon: Icons.delete_outline,
+                    label: '删除',
+                  ),
+                  AkButton(
+                    variant: AkButtonVariant.ghost,
+                    size: AkControlSize.sm,
+                    onPressed: () => setState(_selected.clear),
+                    label: '取消选择',
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
         // 按幕分组的卡片墙；Scrollbar 置于框选 Listener 外层，避免右侧滚动条拖动触发框选。
@@ -745,19 +747,26 @@ class _EditorBoardViewState extends State<EditorBoardView> {
             children: [
               Text(
                 '共 ${widget.project.scenes.length} 幕 · $totalBeats 个分镜 · 估算总时长 $totalDuration',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontFamily: AkTypography.sans,
                   fontSize: AkTypography.sm,
                   color: c.fgSecondary,
                 ),
               ),
-              const Spacer(),
-              Text(
-                '空白处拖拽框选 · 双击卡片进入演出台 · 拖拽卡片可同幕或跨幕重排',
-                style: TextStyle(
-                  fontFamily: AkTypography.sans,
-                  fontSize: AkTypography.sm,
-                  color: c.fgMuted,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  '空白处拖拽框选 · 双击卡片进入演出台 · 拖拽卡片可同幕或跨幕重排',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.sm,
+                    color: c.fgMuted,
+                  ),
                 ),
               ),
             ],
@@ -790,16 +799,20 @@ class _EditorBoardViewState extends State<EditorBoardView> {
                     shape: BoxShape.circle,
                   ),
                 ),
-                Text(
-                  '${scene.title} · ${scene.beats.length} 镜 · 约 ${formatEstimatedDuration(scene.estimatedSeconds)}',
-                  style: TextStyle(
-                    fontFamily: AkTypography.sans,
-                    fontSize: AkTypography.base,
-                    fontWeight: FontWeight.w700,
-                    color: c.fg,
+                Expanded(
+                  child: Text(
+                    '${scene.title} · ${scene.beats.length} 镜 · 约 ${formatEstimatedDuration(scene.estimatedSeconds)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.base,
+                      fontWeight: FontWeight.w700,
+                      color: c.fg,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 Text(
                   '双击卡片进演出台',
                   style: TextStyle(

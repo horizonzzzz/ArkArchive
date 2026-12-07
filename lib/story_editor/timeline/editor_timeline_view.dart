@@ -27,6 +27,11 @@ class EditorTimelineView extends StatefulWidget {
     required this.onTrim,
     required this.onReplace,
     required this.onFreeze,
+    this.externalInspector = false,
+    this.inspectorExpanded = false,
+    this.onToggleInspector,
+    this.boardCollapsed = false,
+    this.onToggleBoardCollapsed,
   });
 
   final EditorTimeline timeline;
@@ -35,6 +40,13 @@ class EditorTimelineView extends StatefulWidget {
   final TrackAddress? source;
   final bool Function(TrackValue value, TrackKind kind) missing;
   final Widget monitor, materials, inspector;
+
+  /// 为 true 时由外层工作区右侧通栏承载监视器与检查器，轨道区占满全部宽度。
+  final bool externalInspector;
+  final bool inspectorExpanded;
+  final VoidCallback? onToggleInspector;
+  final bool boardCollapsed;
+  final VoidCallback? onToggleBoardCollapsed;
   final void Function(TrackAddress cursor) onSeek, onOpen;
   final void Function(TrackAddress cursor, TrackAddress source) onSelectSource;
   final void Function(
@@ -189,24 +201,18 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
       (x / _unit).floor().clamp(0, _timeline.columns.length - 1);
 
   TrackSpan? get _selectedSpan {
-    final slot = _slot;
-    if (slot == null) return null;
-    final span = _timeline.spanAt(slot, widget.playhead);
-    if (span == null || widget.source == null) return null;
-    return span.initial.source == widget.source ||
-            span.markers.any((m) => m.$2.source == widget.source)
-        ? span
-        : null;
+    final source = widget.source;
+    if (source == null) return null;
+    return _timeline.spanForSource(
+      widget.playhead,
+      source,
+      preferredSlot: _slot,
+    );
   }
 
   void _split(TrackSpan span) {
-    final command = settledTrackCommand(span.at(widget.playhead).command);
-    widget.onSplit(
-      _timeline.insertAfter(widget.playhead),
-      span.slot.kind == TrackKind.character
-          ? command.withArgs({'focus': _timeline.focusAt(widget.playhead)})
-          : command,
-    );
+    final (address, command) = _timeline.splitOperation(span, widget.playhead);
+    widget.onSplit(address, command);
   }
 
   int _trimBoundary(TrackSpan span, Offset global) {
@@ -218,41 +224,31 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   }
 
   void _finishTrim(TrackSpan span, int boundary) {
-    final clear = clearTrack(span.slot);
-    if (clear == null || boundary <= span.start || boundary >= span.end) return;
-    final address = _timeline.columns[boundary].address;
-    widget.onTrim(
-      (
-        scene: address.scene,
-        beat: address.beat,
-        command: math.max(0, address.command),
-      ),
-      span.slot.kind == TrackKind.character
-          ? clear.withArgs({'focus': _timeline.focusAt(boundary - 1)})
-          : clear,
-      [
-        for (final (column, value) in span.markers)
-          if (column >= boundary && value.field == 'name') value.source,
-      ],
-    );
+    final operation = _timeline.trimOperation(span, boundary);
+    if (operation == null) return;
+    widget.onTrim(operation.$1, operation.$2, operation.$3);
   }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final wide = box.maxWidth >= 690;
+      final useExternal = widget.externalInspector;
+      final showSideColumn = wide && !useExternal;
+      final compactInternal = !wide && !useExternal;
       final c = AkControlTheme.colorsOf(context);
       final roles = _roles;
       if (!roles.contains(_role)) _role = null;
       final rows = _rows.toList();
-      // 投影与播放头共享地址。窄屏可在轨道和来源参数间来回切换，素材箱始终可拖放。
-      final showInspector = _showInspector && widget.source != null;
-      final toolbar = _toolbar(roles);
+      // 投影与播放头共享地址。仅无外部检视面板的窄屏在轨道和来源参数间来回切换。
+      final showInspector =
+          compactInternal && _showInspector && widget.source != null;
+      final toolbar = _toolbar(roles, useExternal: useExternal);
       return ColoredBox(
         color: c.bgSurface,
         child: Column(
           children: [
-            if (wide)
+            if (!compactInternal)
               toolbar
             else
               SizedBox(
@@ -271,11 +267,9 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
-                    child: !wide && showInspector
-                        ? widget.inspector
-                        : _grid(rows),
+                    child: showInternalOrGrid(showInspector, rows),
                   ),
-                  if (wide) ...[
+                  if (showSideColumn) ...[
                     const AkDivider(vertical: true),
                     SizedBox(
                       width: 230,
@@ -283,11 +277,14 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                         children: [
                           Flexible(
                             child: SizedBox(
-                              height: showInspector ? 105 : 135,
+                              height: _showInspector && widget.source != null
+                                  ? 105
+                                  : 135,
                               child: Center(child: widget.monitor),
                             ),
                           ),
-                          if (showInspector) Expanded(child: widget.inspector),
+                          if (_showInspector && widget.source != null)
+                            Expanded(child: widget.inspector),
                         ],
                       ),
                     ),
@@ -301,6 +298,9 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     },
   );
 
+  Widget showInternalOrGrid(bool showInspector, List<TrackSlot> rows) =>
+      showInspector ? widget.inspector : _grid(rows);
+
   Set<String> get _roles => {
     for (final entry in _timeline.tracks.entries)
       if (entry.key.kind == TrackKind.character)
@@ -311,9 +311,10 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
         ],
   };
 
-  Widget _toolbar(Set<String> roles) {
+  Widget _toolbar(Set<String> roles, {required bool useExternal}) {
     final c = AkControlTheme.colorsOf(context);
     final span = _selectedSpan;
+    final useExternalPanel = useExternal;
     return SizedBox(
       height: 42,
       child: ListView(
@@ -366,7 +367,8 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
               ),
             ),
           const SizedBox(width: 6),
-          if (widget.affectedCount > 0)
+          if (widget.affectedCount > 0 &&
+              (!useExternalPanel || !widget.inspectorExpanded))
             Center(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -380,7 +382,32 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                 ),
               ),
             ),
-          if (widget.source != null) ...[
+          if (useExternalPanel) ...[
+            if (widget.onToggleBoardCollapsed != null)
+              Center(
+                child: AkIconButton(
+                  key: const ValueKey('timeline-focus-toggle'),
+                  size: AkControlSize.sm,
+                  selected: widget.boardCollapsed,
+                  tooltip: widget.boardCollapsed ? '恢复故事板与滑轨分栏' : '专注滑轨（收起故事板）',
+                  onPressed: widget.onToggleBoardCollapsed,
+                  icon: widget.boardCollapsed
+                      ? Icons.unfold_more
+                      : Icons.vertical_align_top,
+                ),
+              ),
+            if (widget.onToggleInspector != null)
+              Center(
+                child: AkIconButton(
+                  key: const ValueKey('timeline-panel-toggle'),
+                  size: AkControlSize.sm,
+                  selected: widget.inspectorExpanded,
+                  tooltip: widget.inspectorExpanded ? '收起右侧检视面板' : '展开右侧检视面板',
+                  onPressed: widget.onToggleInspector,
+                  icon: Icons.tune,
+                ),
+              ),
+          ] else if (widget.source != null)
             Center(
               child: AkIconButton(
                 size: AkControlSize.sm,
@@ -393,6 +420,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                     : Icons.tune,
               ),
             ),
+          if (widget.source != null)
             Center(
               child: AkIconButton(
                 size: AkControlSize.sm,
@@ -401,7 +429,6 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                 icon: Icons.my_location,
               ),
             ),
-          ],
           Center(
             child: AkIconButton(
               size: AkControlSize.sm,

@@ -46,11 +46,21 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
     }
     if (!mounted || choice == null) return;
     if (choice == 'goto') {
+      final keepBoardSource = _workspace == _EditorWorkspace.board;
       _navigateTo(
         req.sourceScene,
         req.sourceBeat,
         commandIndex: req.sourceCommand,
       );
+      if (keepBoardSource) {
+        setState(() {
+          _timelineSource = (
+            scene: req.sourceScene,
+            beat: req.sourceBeat,
+            command: req.sourceCommand,
+          );
+        });
+      }
       if (widget.settings.editorInheritedDragAction ==
           EditorInheritedDragAction.gotoSource) {
         _toast('已跳转到继承来源指令');
@@ -72,7 +82,13 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
           });
     final next = [...beat.commands]
       ..insert(insertAt, sourceCmd.withArgs(req.values));
-    _change(_withCommands(next), selected: insertAt);
+    _change(
+      _withCommands(next),
+      selected: insertAt,
+      timelineSource: _workspace == _EditorWorkspace.board
+          ? (scene: _scene, beat: _beat, command: insertAt)
+          : null,
+    );
     _toast('已在当前分镜插入覆盖指令');
   }
 

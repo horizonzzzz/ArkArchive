@@ -168,6 +168,40 @@ class EditorTimeline {
     return spans[low - 1];
   }
 
+  /// 查找在 [column] 处处于激活状态且匹配 [source] 的轨道区间。
+  TrackSpan? spanForSource(
+    int column,
+    TrackAddress source, {
+    TrackSlot? preferredSlot,
+  }) {
+    bool matches(TrackSpan span) =>
+        span.initial.source == source ||
+        span.markers.any((m) => m.$2.source == source);
+
+    if (preferredSlot != null) {
+      final preferred = spanAt(preferredSlot, column);
+      if (preferred != null && matches(preferred)) return preferred;
+    }
+    for (final slot in tracks.keys) {
+      final span = spanAt(slot, column);
+      if (span != null && matches(span)) return span;
+    }
+    return null;
+  }
+
+  /// 返回在 [column] 处所有正在持续的轨道区间（按轨道种类与槽位排序）。
+  List<TrackSpan> activeSpansAt(int column) {
+    final active = <TrackSpan>[
+      for (final slot in tracks.keys) ?spanAt(slot, column),
+    ];
+    active.sort(
+      (a, b) => a.slot.kind.index != b.slot.kind.index
+          ? a.slot.kind.index - b.slot.kind.index
+          : a.slot.id.compareTo(b.slot.id),
+    );
+    return active;
+  }
+
   Set<int> affectedBeats(TrackAddress source) {
     final result = <int>{};
     void add(int start, int end) {
@@ -246,6 +280,44 @@ class EditorTimeline {
         else
           settledTrackCommand(value.command),
     ];
+  }
+
+  /// 生成在 [column] 后分割 [span] 所需的插入地址与指令。
+  (TrackAddress, EditCommand) splitOperation(TrackSpan span, int column) {
+    final command = settledTrackCommand(span.at(column).command);
+    return (
+      insertAfter(column),
+      span.slot.kind == TrackKind.character
+          ? command.withArgs({'focus': focusAt(column)})
+          : command,
+    );
+  }
+
+  /// 生成在 [boundary] 处裁尾 [span] 所需的地址、清除指令及需要剥离再入场的差分地址；
+  /// 若边界无效或该轨道不支持清除则返回 null。
+  (TrackAddress, EditCommand, List<TrackAddress>)? trimOperation(
+    TrackSpan span,
+    int boundary,
+  ) {
+    final clear = clearTrack(span.slot);
+    if (clear == null || boundary <= span.start || boundary >= span.end) {
+      return null;
+    }
+    final address = columns[boundary].address;
+    return (
+      (
+        scene: address.scene,
+        beat: address.beat,
+        command: address.command < 0 ? 0 : address.command,
+      ),
+      span.slot.kind == TrackKind.character
+          ? clear.withArgs({'focus': focusAt(boundary - 1)})
+          : clear,
+      [
+        for (final (column, value) in span.markers)
+          if (column >= boundary && value.field == 'name') value.source,
+      ],
+    );
   }
 
   void _scan(EditorScene data) {

@@ -23,6 +23,7 @@ import 'package:arknights_story_player/story_editor/workspaces/editor_stage.dart
 import 'package:arknights_story_player/story_editor/panels/editor_structure.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline_materials.dart';
+import 'package:arknights_story_player/story_editor/timeline/editor_timeline_panel.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline_view.dart';
 
 part 'workspaces/story_editor_page_widgets.dart';
@@ -170,6 +171,26 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   final _stageKey = GlobalKey();
   TrackAddress? _timelineSource;
   bool _compactTimeline = false;
+  late double _boardTimelineRatio = widget.settings.editorBoardTimelineRatio;
+  late double? _timelinePanelWidth = widget.settings.editorTimelinePanelWidth;
+  late bool _timelinePanelCollapsed =
+      widget.settings.editorTimelinePanelCollapsed;
+  bool _timelineBoardCollapsed = false;
+  final ValueNotifier<int> _splitRevision = ValueNotifier<int>(0);
+  double _dragStartBoardH = 0;
+  double _dragStartPanelW = 0;
+
+  Future<void> _saveLayoutSettings({bool clearPanelWidth = false}) {
+    final current = widget.store.playbackSettings;
+    return widget.store.setPlaybackSettings(
+      current.copyWith(
+        editorBoardTimelineRatio: _boardTimelineRatio,
+        editorTimelinePanelWidth: _timelinePanelWidth,
+        clearEditorTimelinePanelWidth: clearPanelWidth,
+        editorTimelinePanelCollapsed: _timelinePanelCollapsed,
+      ),
+    );
+  }
 
   void _selectWorkspace(_EditorWorkspace target) {
     _scriptKey.currentState?.commitPendingEdits();
@@ -232,6 +253,18 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         _playing = false;
         _workspace = _EditorWorkspace.stage;
       });
+    }
+    if (oldWidget.settings.editorBoardTimelineRatio !=
+        widget.settings.editorBoardTimelineRatio) {
+      _boardTimelineRatio = widget.settings.editorBoardTimelineRatio;
+    }
+    if (oldWidget.settings.editorTimelinePanelWidth !=
+        widget.settings.editorTimelinePanelWidth) {
+      _timelinePanelWidth = widget.settings.editorTimelinePanelWidth;
+    }
+    if (oldWidget.settings.editorTimelinePanelCollapsed !=
+        widget.settings.editorTimelinePanelCollapsed) {
+      _timelinePanelCollapsed = widget.settings.editorTimelinePanelCollapsed;
     }
     final incoming = widget.incoming;
     if (incoming != null && incoming != oldWidget.incoming) {
@@ -320,6 +353,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     int? selected,
     Set<int>? selectedSet,
     String? typing,
+    TrackAddress? timelineSource,
   }) {
     if (typing == null || _typing != typing) {
       _undo.add(_selection);
@@ -333,7 +367,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         targetScene != _scene || targetBeat != _beat || targetCmd != _command;
     setState(() {
       _project = next;
-      _timelineSource = null;
+      _timelineSource = timelineSource;
       _scene = targetScene;
       _beat = targetBeat;
       _command = targetCmd;
@@ -450,6 +484,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _flush();
     _validationTimer?.cancel();
     _batchSpeakerController.dispose();
+    _splitRevision.dispose();
     _resources.dispose();
     super.dispose();
   }
@@ -1538,7 +1573,24 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         snapEnabled: widget.settings.editorStageSnap,
         onPlayhead: _onPlayhead,
         onPlaybackEnded: () => setState(() => _playing = false),
-        onSelectCommand: _selectCommand,
+        onSelectCommand: (index) {
+          _selectCommand(index);
+          if (_workspace == _EditorWorkspace.board &&
+              index >= 0 &&
+              index < beat.commands.length) {
+            setState(() {
+              _timelineSource = (
+                scene: _scene,
+                beat: _beat,
+                command: index,
+              );
+              if (_timelinePanelCollapsed) {
+                _timelinePanelCollapsed = false;
+                unawaited(_saveLayoutSettings());
+              }
+            });
+          }
+        },
         onInheritedDrag: _handleInheritedStageDrag,
         onMove: (index, values) {
           _change(
@@ -1547,6 +1599,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                 ..[index] = beat.commands[index].withArgs(values),
             ),
             selected: index,
+            timelineSource: _workspace == _EditorWorkspace.board
+                ? (scene: _scene, beat: _beat, command: index)
+                : null,
           );
         },
         onIssues: (messages, {title = '提示', allowExport = false}) => _issues(
@@ -1597,6 +1652,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                     (scene: sceneIndex, beat: beatIndex),
               };
         final compact = !wide && !landscape;
+        final useExternalPanel = !compact && size.maxHeight >= 350;
         final board = EditorBoardView(
           project: project,
           activeScene: _scene,
@@ -1622,6 +1678,22 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           source: source,
           affectedCount: affected.length,
           missing: _timelineMissing,
+          externalInspector: useExternalPanel,
+          inspectorExpanded: !_timelinePanelCollapsed,
+          onToggleInspector: useExternalPanel
+              ? () {
+                  setState(
+                    () => _timelinePanelCollapsed = !_timelinePanelCollapsed,
+                  );
+                  unawaited(_saveLayoutSettings());
+                }
+              : null,
+          boardCollapsed: _timelineBoardCollapsed,
+          onToggleBoardCollapsed: useExternalPanel
+              ? () => setState(
+                  () => _timelineBoardCollapsed = !_timelineBoardCollapsed,
+                )
+              : null,
           monitor: IgnorePointer(child: stage),
           materials: TimelineMaterialBox(
             key: ValueKey(project.id),
@@ -1679,12 +1751,180 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                   Expanded(child: _compactTimeline ? lanes : board),
                 ],
               )
-            : Column(
-                children: [
-                  Expanded(flex: 3, child: board),
-                  const AkDivider(),
-                  Expanded(flex: 2, child: lanes),
-                ],
+            : LayoutBuilder(
+                builder: (context, boardBox) {
+                  final totalW = boardBox.maxWidth;
+                  final totalH = boardBox.maxHeight;
+                  const minPanelW = 280.0;
+                  final maxPanelW = math.max(
+                    minPanelW,
+                    math.min(680.0, totalW * 0.55),
+                  );
+                  final defaultPanelW = (totalW * 0.28).clamp(
+                    math.min(310.0, maxPanelW),
+                    math.min(520.0, maxPanelW),
+                  );
+                  final selectedSpan = source == null
+                      ? null
+                      : timeline.spanForSource(playhead, source);
+                  final inspectorPanel = _timelinePanelCollapsed
+                      ? null
+                      : EditorTimelineInspectorPanel(
+                          project: project,
+                          timeline: timeline,
+                          playhead: playhead,
+                          sceneIndex: _scene,
+                          beatIndex: _beat,
+                          commandIndex: _command,
+                          source: source,
+                          selectedSpan: selectedSpan,
+                          affectedCount: affected.length,
+                          playing: _playing,
+                          busy: _busy,
+                          monitor: stage,
+                          inspector: source == null
+                              ? null
+                              : _buildTimelineInspector(
+                                  source,
+                                  includeContextHeader: false,
+                                ),
+                          onCollapse: () {
+                            setState(() => _timelinePanelCollapsed = true);
+                            unawaited(_saveLayoutSettings());
+                          },
+                          onTogglePlay: _togglePlay,
+                          onStepStop: _stepStop,
+                          onFullscreenPreview: () =>
+                              _preview(widget.settings.editorPreviewRange),
+                          onOpenInStage: () => _navigateTo(
+                            _scene,
+                            _beat,
+                            commandIndex: _command,
+                            workspace: _EditorWorkspace.stage,
+                          ),
+                          onSelectSource: (cursor, nextSource) =>
+                              _seekTimeline(cursor, source: nextSource),
+                          onOpenSource: _openTimelineAddress,
+                          onSplit: (span) {
+                            final (address, command) =
+                                timeline.splitOperation(span, playhead);
+                            _insertTimelineCommands(address, [command]);
+                            setState(() => _timelineSource = address);
+                          },
+                          onTrim: (span) {
+                            final op = timeline.trimOperation(
+                              span,
+                              playhead + 1,
+                            );
+                            if (op != null) {
+                              _trimTimeline(op.$1, op.$2, op.$3);
+                            }
+                          },
+                          onFreeze: () => _insertTimelineCommands(
+                            timeline.insertAfter(playhead),
+                            timeline.freeze(playhead),
+                          ),
+                        );
+
+                  // 仅让尺寸容器监听 _splitRevision，拖拽分割条时不触发整个页面与舞台树重建。
+                  return ValueListenableBuilder<int>(
+                    valueListenable: _splitRevision,
+                    builder: (context, _, _) {
+                      final panelWidth = (_timelinePanelWidth ?? defaultPanelW)
+                          .clamp(math.min(minPanelW, maxPanelW), maxPanelW)
+                          .toDouble();
+
+                      Widget leftArea;
+                      if (_timelineBoardCollapsed) {
+                        leftArea = lanes;
+                      } else {
+                        const splitterH = 10.0;
+                        final usableH = math.max(160.0, totalH - splitterH);
+                        final minPaneH = math.min(110.0, usableH * 0.25);
+                        final boardH = (usableH * _boardTimelineRatio).clamp(
+                          minPaneH,
+                          usableH - minPaneH,
+                        );
+                        final lanesH = usableH - boardH;
+                        leftArea = Column(
+                          children: [
+                            SizedBox(height: boardH, child: board),
+                            EditorSplitHandle(
+                              key: const ValueKey('board-timeline-splitter'),
+                              axis: Axis.vertical,
+                              tooltip: '拖拽调整故事板与滑轨高度比例（双击复位）',
+                              onDragStart: () => _dragStartBoardH = boardH,
+                              onDragDelta: (totalDy) {
+                                if (usableH <= 0) return;
+                                final nextRatio =
+                                    ((_dragStartBoardH + totalDy) / usableH)
+                                        .clamp(0.18, 0.82);
+                                if (nextRatio != _boardTimelineRatio) {
+                                  _boardTimelineRatio = nextRatio;
+                                  _splitRevision.value++;
+                                }
+                              },
+                              onDragEnd: _saveLayoutSettings,
+                              onDoubleTap: () {
+                                _boardTimelineRatio = 0.60;
+                                _splitRevision.value++;
+                                unawaited(_saveLayoutSettings());
+                              },
+                            ),
+                            SizedBox(height: lanesH, child: lanes),
+                          ],
+                        );
+                      }
+
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: leftArea),
+                          if (inspectorPanel != null) ...[
+                            EditorSplitHandle(
+                              key: const ValueKey('timeline-panel-splitter'),
+                              axis: Axis.horizontal,
+                              tooltip: '拖拽调整右侧检视面板宽度（双击恢复自适应宽度）',
+                              onDragStart: () => _dragStartPanelW = panelWidth,
+                              onDragDelta: (totalDx) {
+                                final nextWidth = (_dragStartPanelW - totalDx)
+                                    .clamp(
+                                      math.min(minPanelW, maxPanelW),
+                                      maxPanelW,
+                                    )
+                                    .toDouble();
+                                if (nextWidth != _timelinePanelWidth) {
+                                  _timelinePanelWidth = nextWidth;
+                                  _splitRevision.value++;
+                                }
+                              },
+                              onDragEnd: _saveLayoutSettings,
+                              onDoubleTap: () {
+                                _timelinePanelWidth = null;
+                                _splitRevision.value++;
+                                unawaited(
+                                  _saveLayoutSettings(clearPanelWidth: true),
+                                );
+                              },
+                            ),
+                            SizedBox(width: panelWidth, child: inspectorPanel),
+                          ] else ...[
+                            const AkDivider(vertical: true),
+                            EditorTimelineCollapsedStrip(
+                              hasSource: source != null,
+                              onExpand: () {
+                                setState(
+                                  () => _timelinePanelCollapsed = false,
+                                );
+                                unawaited(_saveLayoutSettings());
+                              },
+                            ),
+                          ],
+                        ],
+                      );
+                    },
+                  );
+                },
               );
       } else if (_workspace == _EditorWorkspace.script) {
         centerContent = EditorScriptView(

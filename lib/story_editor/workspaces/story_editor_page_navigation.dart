@@ -135,7 +135,13 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
 
   void _seekTimeline(TrackAddress cursor, {TrackAddress? source}) {
     _navigateTo(cursor.scene, cursor.beat, commandIndex: cursor.command);
-    _timelineSource = source;
+    setState(() {
+      _timelineSource = source;
+      if (source != null && _timelinePanelCollapsed) {
+        _timelinePanelCollapsed = false;
+        unawaited(_saveLayoutSettings());
+      }
+    });
   }
 
   void _openTimelineAddress(TrackAddress address) => _navigateTo(
@@ -223,8 +229,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
     if (asset != null) {
       next = next.copyWith(assets: {...next.assets, asset.key: asset});
     }
-    _change(next, typing: typing);
-    _timelineSource = address;
+    _change(next, typing: typing, timelineSource: address);
   }
 
   void _replaceTimelineMedia(
@@ -258,14 +263,19 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
         asset.isImage != (kind != TrackKind.music && kind != TrackKind.sound);
   }
 
-  Widget _buildTimelineInspector(TrackAddress address) {
+  Widget _buildTimelineInspector(
+    TrackAddress address, {
+    bool includeContextHeader = true,
+  }) {
     final target = _timelineBeat(address);
     final current = target.commands[address.command];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('修改来源会影响整段', style: Theme.of(context).textTheme.labelMedium),
-        Text('${project.scenes[address.scene].title} / ${target.title}'),
+        if (includeContextHeader) ...[
+          Text('修改来源会影响整段', style: Theme.of(context).textTheme.labelMedium),
+          Text('${project.scenes[address.scene].title} / ${target.title}'),
+        ],
         EditorInspector(
           key: ValueKey(address),
           project: project,
