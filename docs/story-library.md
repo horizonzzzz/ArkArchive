@@ -32,7 +32,9 @@
 
 搜索对输入去首尾空白并转小写，匹配章节名或条目标题；命中章节名时显示整章，命中条目时只保留对应剧情。修改搜索时保留这一区别。
 
-剧情馆搜索栏右侧提供「全文 / 回目录」切换：全文模式读取随应用打包在 `assets/story_index/` 的离线分片索引（`meta.json.gz`、32 个同首字倒排桶、每 24 篇一块的紧凑二进制文本分片，覆盖 `story_review_table` 正式剧情），支持空格多词 AND、引号短语、`-词` 排除、分类/文本类型/说话人筛选、人物限定（由人物档案详情页「全部台词」入口带入）与上下文预览抽屉。点击抽屉内「从此处回放」通过 `locateStoryLineReplay` 校验定位并进入 `archiveMode: true` 播放，全程保护原有观看断点。更新脚本缓存后可用 `dart run tool/story_index/build.dart --sync --strict --bundle assets/story_index` 联网增量拉取最新目录与新增脚本、重建并同步至 `assets/story_index/`。
+剧情馆采用统一搜索中枢（`lib/app/story_index/story_search_hub.dart`）：搜索框空输入聚焦时弹出联想浮层（会话内历史搜索、示例词，输入时实时联想剧情名与说话人）；输入非空或激活人物限定即进入结果态，顶部通过 `AkSegmentedControl` 在「剧情目录」（章节分组平铺，无分类 tab 与翻页，底部提供跨 scope CTA）与「台词全文」（带命中幕数徽标与检索中 spinner）间切换，浏览态与结果态由 `IndexedStack` 保活以保留浏览页码与滚动位置。`Esc` / 系统返回键按「关闭浮层 → 清空搜索回浏览态 → 离开章节详情」逐级回退，桌面端支持 `Ctrl+K` 聚焦搜索框。
+
+台词全文读取随应用打包在 `assets/story_index/` 的离线分片索引（`meta.json.gz`、32 个同首字倒排桶、每 24 篇一块的紧凑二进制文本分片，覆盖 `story_review_table` 正式剧情），支持空格多词 AND、引号短语、`-词` 排除、分类/文本类型/说话人筛选、窄屏折叠筛选、人物限定（由人物档案详情页「全部台词」入口直落台词全文并默认按剧情顺序排列）、内联 ±1 句上下文、幕内 20 句截断提示、引擎取消与本地切片翻页（翻页零重复检索）以及上下文预览抽屉。点击抽屉内「从此处回放」通过 `locateStoryLineReplay` 校验定位并进入 `archiveMode: true` 播放，全程保护原有观看断点。更新脚本缓存后可用 `dart run tool/story_index/build.dart --sync --strict --bundle assets/story_index` 联网增量拉取最新目录与新增脚本、重建并同步至 `assets/story_index/`。
 
 剧情馆每页显示 10 个章节，分别记录分类的页码。搜索、分类切换和数据更新后应保证当前页有效；空结果、末页和返回原分类都需回归。分页发生在章节层级，不应拆散同一章的剧情条目。
 

@@ -3,6 +3,9 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, KeyDownEvent, KeyEvent, LogicalKeyboardKey;
 import 'package:file_selector/file_selector.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -16,9 +19,12 @@ import 'package:arknights_story_player/app/character/character_archive_page.dart
 import 'package:arknights_story_player/app/character/character_replay.dart';
 import 'package:arknights_story_player/app/export/export_job.dart';
 import 'package:arknights_story_player/app/export/story_export_page.dart';
+import 'package:arknights_story_player/app/story_index/asset_bundle_reader.dart';
 import 'package:arknights_story_player/app/story_index/story_fulltext_panel.dart';
+import 'package:arknights_story_player/app/story_index/story_index_format.dart';
 import 'package:arknights_story_player/app/story_index/story_line_replay.dart';
 import 'package:arknights_story_player/app/story_index/story_search_engine.dart';
+import 'package:arknights_story_player/app/story_index/story_search_hub.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/update/app_update.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
@@ -57,6 +63,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
   late final StoryRepository _repository =
       widget.repository ?? StoryRepository(_ownedAssets!);
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
   final _categoryPageController = PageController();
   List<StoryGroup>? _groups;
   StoryGroup? _activeGroup;
@@ -69,9 +76,19 @@ class _StoryLauncherState extends State<StoryLauncher> {
   StoryEntry? _busyEntry;
   String _busyHeading = '正在准备演出';
   String _filter = '';
-  bool _fulltextSearch = false;
+  StorySearchScope _searchScope = StorySearchScope.catalog;
+  StorySearchScope _preferredScope = StorySearchScope.catalog;
+  bool _showSuggestions = false;
+  final List<String> _searchHistory = [];
+  static const _maxSearchHistory = 10;
+  StoryFulltextStatus _fulltextStatus = const StoryFulltextStatus();
+  StorySearchEngine? _storySearchEngine;
+  Future<StorySearchEngine>? _storySearchEngineFuture;
+  bool _searchHubActivated = false;
   String? _fulltextPersonId;
   String? _fulltextPersonName;
+  String? _speakerFilterOverride;
+  int _speakerFilterEpoch = 0;
   int _category = 0;
   static const _catalogPageSize = 10;
   final Map<int, int> _catalogPages = {};
@@ -156,7 +173,172 @@ class _StoryLauncherState extends State<StoryLauncher> {
   @override
   void initState() {
     super.initState();
+    _searchFocus.addListener(_onSearchFocusChanged);
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     _initialize();
+  }
+
+  bool _handleHardwareKey(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (!_busy && _page == 0 && _activeGroup == null) {
+        if (_showSuggestions) {
+          _dismissSuggestions();
+          return true;
+        }
+        if (_isSearchResultActive) {
+          _clearSearch();
+          return true;
+        }
+      }
+      return false;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.keyK &&
+        HardwareKeyboard.instance.isControlPressed) {
+      _focusSearchShortcut();
+      return true;
+    }
+    return false;
+  }
+
+  bool get _isSearchResultActive =>
+      _filter.trim().isNotEmpty ||
+      (_fulltextPersonId != null && _fulltextPersonId!.isNotEmpty) ||
+      (_speakerFilterOverride != null && _speakerFilterOverride!.isNotEmpty);
+
+  void _onSearchFocusChanged() {
+    if (!mounted) return;
+    final focused = _searchFocus.hasFocus;
+    if (focused) {
+      unawaited(_ensureSearchEngineLoaded());
+    }
+    if (_showSuggestions == focused) return;
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _showSuggestions != _searchFocus.hasFocus) {
+          setState(() => _showSuggestions = _searchFocus.hasFocus);
+        }
+      });
+    } else {
+      setState(() => _showSuggestions = focused);
+    }
+  }
+
+  Future<StorySearchEngine> _loadStorySearchEngine() {
+    if (_storySearchEngine != null) {
+      return Future<StorySearchEngine>.value(_storySearchEngine!);
+    }
+    final loader =
+        widget.storyIndexLoader ??
+        () => StorySearchEngine.open(AssetBundleStoryIndexReader());
+    final existing = _storySearchEngineFuture;
+    if (existing != null) return existing;
+    final future = loader().then((engine) {
+      if (mounted) {
+        setState(() => _storySearchEngine = engine);
+      } else {
+        _storySearchEngine = engine;
+      }
+      return engine;
+    });
+    _storySearchEngineFuture = future.catchError((Object error, StackTrace st) {
+      _storySearchEngineFuture = null;
+      Error.throwWithStackTrace(error, st);
+    });
+    return _storySearchEngineFuture!;
+  }
+
+  Future<void> _ensureSearchEngineLoaded() async {
+    if (_storySearchEngine != null) return;
+    try {
+      await _loadStorySearchEngine();
+    } catch (_) {
+      // 联想浮层的说话人词典为增强能力，加载失败时静默降级，切到台词 scope 时再展示错误。
+    }
+  }
+
+  void _recordSearchHistory(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return;
+    _searchHistory.remove(trimmed);
+    _searchHistory.insert(0, trimmed);
+    if (_searchHistory.length > _maxSearchHistory) {
+      _searchHistory.removeRange(_maxSearchHistory, _searchHistory.length);
+    }
+  }
+
+  void _dismissSuggestions() {
+    if (_showSuggestions) {
+      setState(() => _showSuggestions = false);
+    }
+    _searchFocus.unfocus();
+  }
+
+  void _clearSearch() {
+    _search.clear();
+    _searchFocus.unfocus();
+    setState(() {
+      _filter = '';
+      _fulltextPersonId = null;
+      _fulltextPersonName = null;
+      _speakerFilterOverride = null;
+      _speakerFilterEpoch++;
+      _showSuggestions = false;
+      _fulltextStatus = const StoryFulltextStatus();
+    });
+  }
+
+  void _selectSearchQuery(String query) {
+    final trimmed = query.trim();
+    _search.value = TextEditingValue(
+      text: trimmed,
+      selection: TextSelection.collapsed(offset: trimmed.length),
+    );
+    _searchFocus.unfocus();
+    setState(() {
+      _filter = trimmed;
+      _showSuggestions = false;
+      _searchHubActivated = true;
+      _recordSearchHistory(trimmed);
+      if (_fulltextPersonId == null && _speakerFilterOverride == null) {
+        _searchScope = _preferredScope;
+      }
+    });
+  }
+
+  void _selectSpeakerSuggestion(SpeakerEntry speaker) {
+    _search.clear();
+    _searchFocus.unfocus();
+    setState(() {
+      _filter = '';
+      _showSuggestions = false;
+      _searchHubActivated = true;
+      _searchScope = StorySearchScope.lines;
+      if (speaker.personId != null && speaker.personId!.isNotEmpty) {
+        _fulltextPersonId = speaker.personId;
+        _fulltextPersonName = speaker.rawName;
+        _speakerFilterOverride = null;
+        _speakerFilterEpoch++;
+      } else {
+        _fulltextPersonId = null;
+        _fulltextPersonName = null;
+        _speakerFilterOverride = speaker.rawName;
+        _speakerFilterEpoch++;
+      }
+    });
+  }
+
+  void _focusSearchShortcut() {
+    if (_busy) return;
+    setState(() {
+      _page = 0;
+      _activeGroup = null;
+      _showSuggestions = true;
+    });
+    _searchFocus.requestFocus();
   }
 
   Future<void> _loadAppVersion() async {
@@ -1060,19 +1242,29 @@ class _StoryLauncherState extends State<StoryLauncher> {
     snippet: snippet,
   );
 
-  Future<void> _openLineReplay(StoryLineReplayTarget target) => _open(
-    StoryEntry(target.storyTitle, target.storyPath),
-    lineReplay: target,
-  );
+  Future<void> _openLineReplay(StoryLineReplayTarget target) {
+    if (_filter.trim().isNotEmpty) {
+      _recordSearchHistory(_filter);
+    }
+    return _open(
+      StoryEntry(target.storyTitle, target.storyPath),
+      lineReplay: target,
+    );
+  }
 
   void _openPersonFulltextSearch(CharacterSummary person) {
     _search.clear();
+    _searchFocus.unfocus();
     setState(() {
       _filter = '';
       _activeGroup = null;
-      _fulltextSearch = true;
       _fulltextPersonId = person.id;
       _fulltextPersonName = person.name;
+      _speakerFilterOverride = null;
+      _speakerFilterEpoch++;
+      _searchScope = StorySearchScope.lines;
+      _searchHubActivated = true;
+      _showSuggestions = false;
       _page = 0;
     });
   }
@@ -1269,14 +1461,17 @@ class _StoryLauncherState extends State<StoryLauncher> {
         .toList();
   }
 
-  List<StoryGroup> _visibleGroups(int category) =>
+  List<StoryGroup> _browseGroups(int category) =>
       (_groups ?? const <StoryGroup>[])
-          .where(
-            (group) =>
-                (category == 0 || _categoryOf(group) == category) &&
-                _entries(group).isNotEmpty,
-          )
+          .where((group) => category == 0 || _categoryOf(group) == category)
           .toList();
+
+  List<StoryGroup> _searchCatalogGroups() {
+    if (_filter.trim().isEmpty) return const <StoryGroup>[];
+    return (_groups ?? const <StoryGroup>[])
+        .where((group) => _entries(group).isNotEmpty)
+        .toList();
+  }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -1305,11 +1500,21 @@ class _StoryLauncherState extends State<StoryLauncher> {
             ? c.bgSurface.withValues(alpha: 0.86)
             : null,
       );
+      final canPopLibrary =
+          _page != 0 ||
+          (_activeGroup == null &&
+              !_showSuggestions &&
+              !_isSearchResultActive);
       return PopScope(
-        canPop: !_busy && !(_page == 0 && _activeGroup != null),
+        canPop: !_busy && canPopLibrary,
         onPopInvokedWithResult: (didPop, result) {
-          if (!didPop && !_busy && _page == 0 && _activeGroup != null) {
+          if (didPop || _busy || _page != 0) return;
+          if (_activeGroup != null) {
             _leaveActivity();
+          } else if (_showSuggestions) {
+            _dismissSuggestions();
+          } else if (_isSearchResultActive) {
+            _clearSearch();
           }
         },
         child: Scaffold(
@@ -1610,6 +1815,15 @@ class _StoryLauncherState extends State<StoryLauncher> {
   void _leaveActivity() => setState(() => _activeGroup = null);
   Widget _library() {
     final active = _activeGroup;
+    final inSearchResults = _isSearchResultActive;
+    final matchedCatalogGroups = inSearchResults
+        ? _searchCatalogGroups()
+        : const <StoryGroup>[];
+    final matchedCatalogEntries = matchedCatalogGroups.fold<int>(
+      0,
+      (sum, group) => sum + _entries(group).length,
+    );
+
     final catalog = Column(
       children: [
         AkPageHeader(
@@ -1626,36 +1840,70 @@ class _StoryLauncherState extends State<StoryLauncher> {
                     child: AkSearch(
                       key: const Key('story-search'),
                       controller: _search,
-                      hintText: _fulltextSearch
-                          ? '搜索全量剧情台词（支持空格多词、-排除）'
-                          : '搜索篇章、关卡或剧情标题',
-                      onChanged: (value) => setState(() {
-                        _filter = value;
-                        _catalogPages.clear();
-                      }),
-                      onClear: () => setState(() {
-                        _filter = '';
-                        _catalogPages.clear();
-                      }),
+                      focusNode: _searchFocus,
+                      hintText: _fulltextPersonName != null
+                          ? '在$_fulltextPersonName的台词中搜索…'
+                          : '搜索剧情或台词…',
+                      onChanged: (value) {
+                        final wasActive = _isSearchResultActive;
+                        setState(() {
+                          _filter = value;
+                          if (value.trim().isNotEmpty) {
+                            _searchHubActivated = true;
+                            if (!wasActive &&
+                                _fulltextPersonId == null &&
+                                _speakerFilterOverride == null) {
+                              _searchScope = _preferredScope;
+                            }
+                          }
+                        });
+                      },
+                      onSubmitted: (value) {
+                        final trimmed = value.trim();
+                        _searchFocus.unfocus();
+                        setState(() {
+                          _showSuggestions = false;
+                          if (trimmed.isNotEmpty) {
+                            _recordSearchHistory(trimmed);
+                            _searchHubActivated = true;
+                          }
+                        });
+                      },
+                      onClear: () {
+                        setState(() {
+                          _filter = '';
+                          if (_fulltextPersonId == null &&
+                              _speakerFilterOverride == null) {
+                            _fulltextStatus = const StoryFulltextStatus();
+                          }
+                        });
+                      },
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  AkButton(
-                    key: const Key('story-search-mode-toggle'),
-                    variant: _fulltextSearch
-                        ? AkButtonVariant.primary
-                        : AkButtonVariant.outline,
-                    size: AkControlSize.sm,
-                    icon: _fulltextSearch
-                        ? Icons.library_books_outlined
-                        : Icons.manage_search,
-                    label: _fulltextSearch ? '回目录' : '全文',
-                    onPressed: () =>
-                        setState(() => _fulltextSearch = !_fulltextSearch),
-                  ),
+                  if (_fulltextPersonId != null &&
+                      _fulltextPersonId!.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    AkButton(
+                      key: const Key('search-person-chip'),
+                      variant: AkButtonVariant.outline,
+                      size: AkControlSize.sm,
+                      icon: Icons.close,
+                      label: _fulltextPersonName ?? _fulltextPersonId!,
+                      onPressed: () {
+                        setState(() {
+                          _fulltextPersonId = null;
+                          _fulltextPersonName = null;
+                          if (_filter.trim().isEmpty &&
+                              _speakerFilterOverride == null) {
+                            _fulltextStatus = const StoryFulltextStatus();
+                          }
+                        });
+                      },
+                    ),
+                  ],
                 ],
               ),
-              if (!_fulltextSearch) ...[
+              if (!inSearchResults) ...[
                 const SizedBox(height: 8),
                 AkTabs(
                   selectedIndex: _category,
@@ -1673,30 +1921,88 @@ class _StoryLauncherState extends State<StoryLauncher> {
           ),
         ),
         Expanded(
-          child: _fulltextSearch
-              ? StoryFulltextPanel(
-                  key: const Key('story-fulltext-panel'),
+          child: Stack(
+            children: [
+              IndexedStack(
+                index: inSearchResults ? 1 : 0,
+                children: [
+                  PageView.builder(
+                    key: const PageStorageKey('category-pages'),
+                    controller: _categoryPageController,
+                    itemCount: _categories.length,
+                    onPageChanged: (value) => setState(() => _category = value),
+                    itemBuilder: (context, index) => _catalogPage(index),
+                  ),
+                  if (_searchHubActivated)
+                    StorySearchHubResults(
+                      key: const Key('story-search-hub-results'),
+                      query: _filter,
+                      scope: _searchScope,
+                      onScopeChanged: (scope) => setState(() {
+                        _searchScope = scope;
+                        if (_fulltextPersonId == null &&
+                            _speakerFilterOverride == null) {
+                          _preferredScope = scope;
+                        }
+                      }),
+                      catalogGroups: matchedCatalogGroups,
+                      catalogEntryCount: matchedCatalogEntries,
+                      catalogCardBuilder: _activityCard,
+                      fulltextStatus: _fulltextStatus,
+                      personName: _fulltextPersonName,
+                      onClearSearch: _clearSearch,
+                      fulltextPanel: StoryFulltextPanel(
+                        key: const Key('story-fulltext-panel'),
+                        query: _filter,
+                        personId: _fulltextPersonId,
+                        personName: _fulltextPersonName,
+                        onClearPerson: () => setState(() {
+                          _fulltextPersonId = null;
+                          _fulltextPersonName = null;
+                          if (_filter.trim().isEmpty &&
+                              _speakerFilterOverride == null) {
+                            _fulltextStatus = const StoryFulltextStatus();
+                          }
+                        }),
+                        speakerFilter: _speakerFilterOverride,
+                        speakerFilterEpoch: _speakerFilterEpoch,
+                        engine: _storySearchEngine,
+                        engineLoader: _loadStorySearchEngine,
+                        onEngineReady: (engine) {
+                          if (mounted && _storySearchEngine != engine) {
+                            setState(() => _storySearchEngine = engine);
+                          }
+                        },
+                        onStatusChanged: (status) {
+                          if (mounted) {
+                            setState(() => _fulltextStatus = status);
+                          }
+                        },
+                        onQuerySuggestionTap: _selectSearchQuery,
+                        onReplay: _openLineReplay,
+                      ),
+                    )
+                  else
+                    const SizedBox.shrink(),
+                ],
+              ),
+              if (_showSuggestions)
+                StorySearchSuggestionsOverlay(
                   query: _filter,
-                  personId: _fulltextPersonId,
-                  personName: _fulltextPersonName,
-                  onClearPerson: () => setState(() {
-                    _fulltextPersonId = null;
-                    _fulltextPersonName = null;
-                  }),
-                  engineLoader: widget.storyIndexLoader,
-                  onQuerySuggestionTap: (sample) {
-                    _search.text = sample;
-                    setState(() => _filter = sample);
-                  },
-                  onReplay: _openLineReplay,
-                )
-              : PageView.builder(
-                  key: const PageStorageKey('category-pages'),
-                  controller: _categoryPageController,
-                  itemCount: _categories.length,
-                  onPageChanged: (value) => setState(() => _category = value),
-                  itemBuilder: (context, index) => _catalogPage(index),
+                  history: _searchHistory,
+                  groups: _groups ?? const <StoryGroup>[],
+                  speakers:
+                      _storySearchEngine?.meta.speakers ??
+                      const <SpeakerEntry>[],
+                  onSelectQuery: _selectSearchQuery,
+                  onSelectSpeaker: _selectSpeakerSuggestion,
+                  onRemoveHistory: (item) =>
+                      setState(() => _searchHistory.remove(item)),
+                  onClearHistory: () => setState(_searchHistory.clear),
+                  onDismiss: _dismissSuggestions,
                 ),
+            ],
+          ),
         ),
       ],
     );
@@ -1740,7 +2046,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
   }
 
   Widget _catalogPage(int category) {
-    final groups = _visibleGroups(category);
+    final groups = _browseGroups(category);
     final pageCount =
         (groups.length + _catalogPageSize - 1) ~/ _catalogPageSize;
     final page = (_catalogPages[category] ?? 0).clamp(
@@ -1750,7 +2056,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
     final start = page * _catalogPageSize;
     final pageGroups = groups.skip(start).take(_catalogPageSize).toList();
     return KeyedSubtree(
-      key: PageStorageKey('catalog-$category-$page-$_filter'),
+      key: PageStorageKey('catalog-$category-$page'),
       child: CustomScrollView(
         key: PageStorageKey('chapters-$category'),
         slivers: [
@@ -1760,7 +2066,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
               child: Text(
                 _groups == null
                     ? '正在读取剧情索引'
-                    : '${groups.length} 个篇章 · ${groups.fold<int>(0, (sum, group) => sum + _entries(group).length)} 幕',
+                    : '${groups.length} 个篇章 · ${groups.fold<int>(0, (sum, group) => sum + group.entries.length)} 幕',
                 style: TextStyle(
                   color: AkControlTheme.colorsOf(context).fgMuted,
                   fontSize: AkTypography.sm,
@@ -2219,7 +2525,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
       job.control.cancel();
     }
     unawaited(_cacheNetworkSubscription?.cancel());
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _categoryPageController.dispose();
+    _searchFocus.removeListener(_onSearchFocusChanged);
+    _searchFocus.dispose();
     _search.dispose();
     _updateClient.close();
     _ownedAssets?.close();

@@ -5,6 +5,17 @@ import 'dart:typed_data';
 import 'gzip_codec.dart';
 import 'story_index_format.dart';
 
+/// 检索引擎取消令牌，用于在防抖新查询到来时中断旧查询。
+class StorySearchCancelToken {
+  bool _cancelled = false;
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    _cancelled = true;
+  }
+}
+
 /// 索引数据读取接口，适配 Flutter `rootBundle`、本地目录及内存测试。
 abstract class StoryIndexReader {
   Future<Uint8List> readMetaCompressed();
@@ -189,12 +200,14 @@ class StorySearchResult {
     required this.terms,
     required this.hasMore,
     required this.diagnostics,
+    this.cancelled = false,
   });
 
   final List<StorySearchGroup> groups;
   final ParsedTerms terms;
   final bool hasMore;
   final SearchDiagnostics diagnostics;
+  final bool cancelled;
 }
 
 /// 纯 Dart 全量剧情检索引擎（支持跨平台按需分片加载与 LRU 缓存）。
@@ -282,9 +295,38 @@ class StorySearchEngine {
     return chunk[storyId];
   }
 
-  Future<StorySearchResult> search(StorySearchQuery query) async {
+  Future<StorySearchResult> search(
+    StorySearchQuery query, {
+    StorySearchCancelToken? cancelToken,
+  }) async {
     final watch = Stopwatch()..start();
     final terms = ParsedTerms.parse(query.rawQuery);
+
+    StorySearchResult cancelledResult({
+      int bucketsLoaded = 0,
+      int candidateStories = 0,
+      int chunksDecompressed = 0,
+    }) {
+      watch.stop();
+      return StorySearchResult(
+        groups: const [],
+        terms: terms,
+        hasMore: false,
+        cancelled: true,
+        diagnostics: SearchDiagnostics(
+          elapsedMicros: watch.elapsedMicroseconds,
+          bucketsLoaded: bucketsLoaded,
+          candidateStories: candidateStories,
+          chunksDecompressed: chunksDecompressed,
+          matchedStories: 0,
+          matchedLines: 0,
+        ),
+      );
+    }
+
+    if (cancelToken?.isCancelled ?? false) {
+      return cancelledResult();
+    }
     final hasFilter =
         query.groupTypes.isNotEmpty ||
         (query.chapter != null && query.chapter!.trim().isNotEmpty) ||
@@ -343,9 +385,15 @@ class StorySearchEngine {
       }
       final postingLists = <List<int>>[];
       for (final entry in bucketTokens.entries) {
+        if (cancelToken?.isCancelled ?? false) {
+          return cancelledResult(bucketsLoaded: bucketsLoaded);
+        }
         final wasCached = _bucketCache.containsKey(entry.key);
         final bucket = await _loadBucket(entry.key);
         if (!wasCached) bucketsLoaded++;
+        if (cancelToken?.isCancelled ?? false) {
+          return cancelledResult(bucketsLoaded: bucketsLoaded);
+        }
         for (final token in entry.value) {
           final list = bucket[token];
           if (list == null || list.isEmpty) {
@@ -486,10 +534,26 @@ class StorySearchEngine {
     var totalMatchedLines = 0;
     final groups = <StorySearchGroup>[];
 
+    var chunksProcessed = 0;
     for (final entry in byChunk.entries) {
+      if (cancelToken?.isCancelled ?? false) {
+        return cancelledResult(
+          bucketsLoaded: bucketsLoaded,
+          candidateStories: filteredCandidates.length,
+          chunksDecompressed: chunksDecompressed,
+        );
+      }
       final wasCached = _chunkCache.containsKey(entry.key);
       final chunk = await _loadChunk(entry.key);
       if (!wasCached) chunksDecompressed++;
+      chunksProcessed++;
+      if (cancelToken?.isCancelled ?? false) {
+        return cancelledResult(
+          bucketsLoaded: bucketsLoaded,
+          candidateStories: filteredCandidates.length,
+          chunksDecompressed: chunksDecompressed,
+        );
+      }
       for (final storyId in entry.value) {
         final block = chunk[storyId];
         if (block == null) continue;
@@ -565,9 +629,16 @@ class StorySearchEngine {
           );
         }
       }
-      // 每处理 4 个分片让出一次事件循环，防止 Web 端单线程查询造成掉帧。
-      if (chunksDecompressed > 0 && chunksDecompressed % 4 == 0) {
+      // 每处理 4 个分片让出一次事件循环，防止 Web 端单线程查询造成掉帧，同时让取消信号及时生效。
+      if (chunksProcessed % 4 == 0) {
         await Future<void>.delayed(Duration.zero);
+        if (cancelToken?.isCancelled ?? false) {
+          return cancelledResult(
+            bucketsLoaded: bucketsLoaded,
+            candidateStories: filteredCandidates.length,
+            chunksDecompressed: chunksDecompressed,
+          );
+        }
       }
     }
 
@@ -581,7 +652,7 @@ class StorySearchEngine {
       groups.sort((a, b) => a.story.storyId.compareTo(b.story.storyId));
     }
 
-    final hasMore = groups.length > query.maxStories;
+    final hasMore = query.maxStories > 0 && groups.length > query.maxStories;
     final capped = hasMore ? groups.sublist(0, query.maxStories) : groups;
 
     watch.stop();

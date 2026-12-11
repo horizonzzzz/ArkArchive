@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
@@ -8,6 +9,45 @@ import 'package:arknights_story_player/app/story_index/story_index_format.dart';
 import 'package:arknights_story_player/app/story_index/story_line_replay.dart';
 import 'package:arknights_story_player/app/story_index/story_search_engine.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
+
+/// 台词全文检索状态摘要，供统一搜索中枢渲染徽标、loading 与跨 scope CTA。
+class StoryFulltextStatus {
+  const StoryFulltextStatus({
+    this.loadingEngine = false,
+    this.searching = false,
+    this.matchedStories,
+    this.matchedLines,
+    this.hasNotice = false,
+    this.loadError,
+  });
+
+  final bool loadingEngine;
+  final bool searching;
+  final int? matchedStories;
+  final int? matchedLines;
+  final bool hasNotice;
+  final Object? loadError;
+
+  @override
+  bool operator ==(Object other) =>
+      other is StoryFulltextStatus &&
+      other.loadingEngine == loadingEngine &&
+      other.searching == searching &&
+      other.matchedStories == matchedStories &&
+      other.matchedLines == matchedLines &&
+      other.hasNotice == hasNotice &&
+      other.loadError == loadError;
+
+  @override
+  int get hashCode => Object.hash(
+    loadingEngine,
+    searching,
+    matchedStories,
+    matchedLines,
+    hasNotice,
+    loadError,
+  );
+}
 
 /// 剧情馆内置全量文本检索面板。
 class StoryFulltextPanel extends StatefulWidget {
@@ -19,7 +59,12 @@ class StoryFulltextPanel extends StatefulWidget {
     this.personId,
     this.personName,
     this.onClearPerson,
+    this.speakerFilter,
+    this.speakerFilterEpoch = 0,
+    this.engine,
     this.engineLoader,
+    this.onEngineReady,
+    this.onStatusChanged,
   });
 
   final String query;
@@ -28,7 +73,16 @@ class StoryFulltextPanel extends StatefulWidget {
   final String? personId;
   final String? personName;
   final VoidCallback? onClearPerson;
+
+  /// 由联想浮层等外部入口指定的说话人筛选词；配合 `speakerFilterEpoch` 触发同步更新。
+  final String? speakerFilter;
+  final int speakerFilterEpoch;
+
+  /// 若上层已缓存检索引擎，可直接复用避免重复加载。
+  final StorySearchEngine? engine;
   final Future<StorySearchEngine> Function()? engineLoader;
+  final ValueChanged<StorySearchEngine>? onEngineReady;
+  final ValueChanged<StoryFulltextStatus>? onStatusChanged;
 
   @override
   State<StoryFulltextPanel> createState() => _StoryFulltextPanelState();
@@ -57,6 +111,10 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
     'PRTS',
   ];
 
+  static const _pageSize = 30;
+  static const _maxHitsPerStory = 20;
+  static const _narrowBreakpoint = 720.0;
+
   StorySearchEngine? _engine;
   Object? _loadError;
   bool _loadingEngine = true;
@@ -65,39 +123,126 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
   String _selectedGroup = '';
   StoryLineType? _selectedLineType;
   StorySearchSort _sort = StorySearchSort.relevance;
+  bool _userSelectedSort = false;
   final TextEditingController _speakerController = TextEditingController();
   String _speakerFilter = '';
-  int _maxStories = 30;
+  int _visibleStories = _pageSize;
+  bool _filtersExpanded = false;
   final Set<int> _expandedStories = {};
   Timer? _debounce;
   int _searchEpoch = 0;
+  StorySearchCancelToken? _activeCancelToken;
+  StoryFulltextStatus? _lastReportedStatus;
 
   @override
   void initState() {
     super.initState();
-    _initEngine();
+    if (widget.personId != null && widget.personId!.isNotEmpty) {
+      _sort = StorySearchSort.storyOrder;
+    }
+    if (widget.speakerFilter != null && widget.speakerFilter!.isNotEmpty) {
+      _speakerFilter = widget.speakerFilter!;
+      _speakerController.text = _speakerFilter;
+    }
+    if (widget.engine != null) {
+      _engine = widget.engine;
+      _loadingEngine = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (widget.query.trim().isNotEmpty || _hasActiveFilters) {
+          _runSearch();
+        } else {
+          _reportStatus();
+        }
+      });
+    } else {
+      _initEngine();
+    }
   }
 
   @override
   void didUpdateWidget(StoryFulltextPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.query != widget.query ||
-        oldWidget.personId != widget.personId) {
-      _maxStories = 30;
+    if (widget.engine != null && widget.engine != _engine) {
+      _engine = widget.engine;
+      _loadingEngine = false;
+      _loadError = null;
+    }
+    var needImmediateSearch = false;
+    var needDebouncedSearch = false;
+
+    if (oldWidget.personId != widget.personId) {
+      _visibleStories = _pageSize;
       _expandedStories.clear();
-      if (oldWidget.personId != widget.personId) {
-        _runSearch();
-      } else {
-        _scheduleSearch();
+      if (widget.personId != null && widget.personId!.isNotEmpty) {
+        _sort = StorySearchSort.storyOrder;
+        _userSelectedSort = false;
+      } else if (!_userSelectedSort) {
+        _sort = StorySearchSort.relevance;
       }
+      needImmediateSearch = true;
+    }
+
+    if (oldWidget.speakerFilterEpoch != widget.speakerFilterEpoch) {
+      final incoming = widget.speakerFilter ?? '';
+      if (_speakerFilter != incoming) {
+        _speakerFilter = incoming;
+        _speakerController.text = incoming;
+        _visibleStories = _pageSize;
+        _expandedStories.clear();
+        needImmediateSearch = true;
+      }
+    }
+
+    if (oldWidget.query != widget.query) {
+      _visibleStories = _pageSize;
+      _expandedStories.clear();
+      if (!needImmediateSearch) {
+        needDebouncedSearch = true;
+      }
+    }
+
+    if (needImmediateSearch) {
+      _runSearch();
+    } else if (needDebouncedSearch) {
+      _scheduleSearch();
     }
   }
 
   @override
   void dispose() {
     _debounce?.cancel();
+    _activeCancelToken?.cancel();
     _speakerController.dispose();
     super.dispose();
+  }
+
+  void _reportStatus() {
+    final callback = widget.onStatusChanged;
+    if (callback == null) return;
+    final result = _result;
+    final status = StoryFulltextStatus(
+      loadingEngine: _loadingEngine,
+      searching: _searching,
+      matchedStories: result == null || result.diagnostics.notice != null
+          ? null
+          : result.diagnostics.matchedStories,
+      matchedLines: result == null || result.diagnostics.notice != null
+          ? null
+          : result.diagnostics.matchedLines,
+      hasNotice: result?.diagnostics.notice != null,
+      loadError: _loadError,
+    );
+    if (status == _lastReportedStatus) return;
+    _lastReportedStatus = status;
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onStatusChanged?.call(status);
+      });
+    } else {
+      callback(status);
+    }
   }
 
   Future<void> _initEngine() async {
@@ -105,6 +250,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
       _loadingEngine = true;
       _loadError = null;
     });
+    _reportStatus();
     try {
       final loader =
           widget.engineLoader ??
@@ -115,8 +261,11 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
         _engine = engine;
         _loadingEngine = false;
       });
+      widget.onEngineReady?.call(engine);
       if (widget.query.trim().isNotEmpty || _hasActiveFilters) {
         _runSearch();
+      } else {
+        _reportStatus();
       }
     } catch (error) {
       if (!mounted) return;
@@ -124,6 +273,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
         _loadError = error;
         _loadingEngine = false;
       });
+      _reportStatus();
     }
   }
 
@@ -133,12 +283,38 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
       _speakerFilter.trim().isNotEmpty ||
       (widget.personId != null && widget.personId!.isNotEmpty);
 
+  int get _activeFilterCount {
+    var count = 0;
+    if (_selectedGroup.isNotEmpty) count++;
+    if (_selectedLineType != null) count++;
+    if (_speakerFilter.trim().isNotEmpty) count++;
+    return count;
+  }
+
   void _scheduleSearch() {
     _debounce?.cancel();
+    _activeCancelToken?.cancel();
+    final raw = widget.query.trim();
+    if (raw.isEmpty && !_hasActiveFilters) {
+      if (mounted) {
+        setState(() {
+          _searching = false;
+          _result = null;
+        });
+        _reportStatus();
+      }
+      return;
+    }
+    if (mounted && !_searching) {
+      setState(() => _searching = true);
+      _reportStatus();
+    }
     _debounce = Timer(const Duration(milliseconds: 220), _runSearch);
   }
 
   Future<void> _runSearch() async {
+    _debounce?.cancel();
+    _activeCancelToken?.cancel();
     final engine = _engine;
     if (engine == null) return;
     final epoch = ++_searchEpoch;
@@ -149,11 +325,17 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
           _searching = false;
           _result = null;
         });
+        _reportStatus();
       }
       return;
     }
 
-    if (mounted) setState(() => _searching = true);
+    final cancelToken = StorySearchCancelToken();
+    _activeCancelToken = cancelToken;
+    if (mounted && !_searching) {
+      setState(() => _searching = true);
+      _reportStatus();
+    }
     final result = await engine.search(
       StorySearchQuery(
         rawQuery: raw,
@@ -164,16 +346,64 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
             : _speakerFilter.trim(),
         lineTypes: _selectedLineType == null ? const {} : {_selectedLineType!},
         sort: _sort,
-        maxStories: _maxStories,
-        maxHitsPerStory: 20,
+        // 一次拉回全部分组缓存于本地，翻页纯内存切片不再重复检索。
+        maxStories: 0,
+        maxHitsPerStory: _maxHitsPerStory,
         contextRadius: 1,
       ),
+      cancelToken: cancelToken,
     );
-    if (!mounted || epoch != _searchEpoch) return;
+    if (!mounted || epoch != _searchEpoch || result.cancelled) return;
     setState(() {
       _searching = false;
       _result = result;
     });
+    _reportStatus();
+  }
+
+  void _toggleSort() {
+    final nextSort = _sort == StorySearchSort.relevance
+        ? StorySearchSort.storyOrder
+        : StorySearchSort.relevance;
+    setState(() {
+      _sort = nextSort;
+      _userSelectedSort = true;
+      _visibleStories = _pageSize;
+      final current = _result;
+      if (current != null && current.groups.length > 1) {
+        final resorted = List<StorySearchGroup>.of(current.groups);
+        if (nextSort == StorySearchSort.relevance) {
+          resorted.sort((a, b) {
+            final scoreCmp = b.score.compareTo(a.score);
+            if (scoreCmp != 0) return scoreCmp;
+            return a.story.storyId.compareTo(b.story.storyId);
+          });
+        } else {
+          resorted.sort((a, b) => a.story.storyId.compareTo(b.story.storyId));
+        }
+        _result = StorySearchResult(
+          groups: resorted,
+          terms: current.terms,
+          hasMore: current.hasMore,
+          diagnostics: current.diagnostics,
+        );
+      }
+    });
+    if (_result == null && (widget.query.trim().isNotEmpty || _hasActiveFilters)) {
+      _runSearch();
+    }
+  }
+
+  Future<void> _copyHitQuote(IndexedStoryMeta story, StoryLineHit hit) async {
+    final prefix = story.chapter.isEmpty
+        ? story.displayTitle
+        : '${story.chapter} · ${story.displayTitle}';
+    final speaker = hit.rawSpeaker.isEmpty ? '' : '${hit.rawSpeaker}：';
+    final quote = '【$prefix】\n$speaker${hit.line.text}';
+    await Clipboard.setData(ClipboardData(text: quote));
+    if (mounted) {
+      AkToast.show(context, '已复制台词与出处', tone: AkToastTone.success);
+    }
   }
 
   void _openContextSheet(
@@ -193,8 +423,15 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
     );
   }
 
-  Widget _filterBar(BuildContext context) {
+  Widget _filterBar(BuildContext context, {required bool narrow}) {
     final c = AkControlTheme.colorsOf(context);
+    final hasPerson = widget.personId != null && widget.personId!.isNotEmpty;
+    final showExpandedFilters = !narrow || _filtersExpanded;
+
+    if (narrow && !showExpandedFilters && !hasPerson) {
+      return const SizedBox.shrink();
+    }
+
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
       decoration: BoxDecoration(
@@ -204,13 +441,15 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (widget.personId != null && widget.personId!.isNotEmpty) ...[
+          if (hasPerson) ...[
             Row(
               children: [
-                AkTag(
-                  '限定人物：${widget.personName ?? widget.personId}',
-                  tone: AkTagTone.accentSoft,
-                  icon: Icons.person,
+                Flexible(
+                  child: AkTag(
+                    '限定人物：${widget.personName ?? widget.personId}',
+                    tone: AkTagTone.accentSoft,
+                    icon: Icons.person,
+                  ),
                 ),
                 const SizedBox(width: 8),
                 if (widget.onClearPerson != null)
@@ -222,104 +461,110 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
                     label: '取消限定',
                     onPressed: widget.onClearPerson,
                   ),
+                if (narrow && !showExpandedFilters) ...[
+                  const Spacer(),
+                  AkButton(
+                    key: const Key('fulltext-sort-toggle'),
+                    variant: AkButtonVariant.outline,
+                    size: AkControlSize.xs,
+                    icon: Icons.swap_vert,
+                    label: _sort.label,
+                    onPressed: _toggleSort,
+                  ),
+                ],
+              ],
+            ),
+            if (showExpandedFilters) const SizedBox(height: 8),
+          ],
+          if (showExpandedFilters) ...[
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final (code, label) in _groupOptions)
+                  AkButton(
+                    key: ValueKey('fulltext-group-${code.isEmpty ? 'all' : code}'),
+                    variant: _selectedGroup == code
+                        ? AkButtonVariant.primary
+                        : AkButtonVariant.outline,
+                    size: AkControlSize.xs,
+                    label: label,
+                    onPressed: () {
+                      if (_selectedGroup == code) return;
+                      setState(() {
+                        _selectedGroup = code;
+                        _visibleStories = _pageSize;
+                      });
+                      _runSearch();
+                    },
+                  ),
+                Container(width: 1, height: 16, color: c.border),
+                for (final (type, label) in _lineTypeOptions)
+                  AkButton(
+                    key: ValueKey('fulltext-type-${type?.name ?? 'all'}'),
+                    variant: _selectedLineType == type
+                        ? AkButtonVariant.primary
+                        : AkButtonVariant.ghost,
+                    size: AkControlSize.xs,
+                    label: label,
+                    onPressed: () {
+                      if (_selectedLineType == type) return;
+                      setState(() {
+                        _selectedLineType = type;
+                        _visibleStories = _pageSize;
+                      });
+                      _runSearch();
+                    },
+                  ),
               ],
             ),
             const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: AkInput(
+                    key: const Key('fulltext-speaker-filter'),
+                    controller: _speakerController,
+                    compact: true,
+                    prefixIcon: Icons.person_outline,
+                    hintText: '按说话人筛选（可选，如 凯尔希 / 阿米娅）',
+                    suffix: _speakerFilter.isEmpty
+                        ? null
+                        : AkIconButton(
+                            size: AkControlSize.xs,
+                            tooltip: '清除说话人筛选',
+                            icon: Icons.close,
+                            onPressed: () {
+                              _speakerController.clear();
+                              setState(() {
+                                _speakerFilter = '';
+                                _visibleStories = _pageSize;
+                              });
+                              _runSearch();
+                            },
+                          ),
+                    onChanged: (value) {
+                      setState(() {
+                        _speakerFilter = value;
+                        _visibleStories = _pageSize;
+                      });
+                      _scheduleSearch();
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                AkButton(
+                  key: const Key('fulltext-sort-toggle'),
+                  variant: AkButtonVariant.outline,
+                  size: AkControlSize.sm,
+                  icon: Icons.swap_vert,
+                  label: _sort.label,
+                  onPressed: _toggleSort,
+                ),
+              ],
+            ),
           ],
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              for (final (code, label) in _groupOptions)
-                AkButton(
-                  key: ValueKey('fulltext-group-${code.isEmpty ? 'all' : code}'),
-                  variant: _selectedGroup == code
-                      ? AkButtonVariant.primary
-                      : AkButtonVariant.outline,
-                  size: AkControlSize.xs,
-                  label: label,
-                  onPressed: () {
-                    if (_selectedGroup == code) return;
-                    setState(() {
-                      _selectedGroup = code;
-                      _maxStories = 30;
-                    });
-                    _runSearch();
-                  },
-                ),
-              Container(width: 1, height: 16, color: c.border),
-              for (final (type, label) in _lineTypeOptions)
-                AkButton(
-                  key: ValueKey('fulltext-type-${type?.name ?? 'all'}'),
-                  variant: _selectedLineType == type
-                      ? AkButtonVariant.primary
-                      : AkButtonVariant.ghost,
-                  size: AkControlSize.xs,
-                  label: label,
-                  onPressed: () {
-                    if (_selectedLineType == type) return;
-                    setState(() {
-                      _selectedLineType = type;
-                      _maxStories = 30;
-                    });
-                    _runSearch();
-                  },
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: AkInput(
-                  key: const Key('fulltext-speaker-filter'),
-                  controller: _speakerController,
-                  compact: true,
-                  prefixIcon: Icons.person_outline,
-                  hintText: '按说话人筛选（可选，如 凯尔希 / 阿米娅）',
-                  suffix: _speakerFilter.isEmpty
-                      ? null
-                      : AkIconButton(
-                          size: AkControlSize.xs,
-                          tooltip: '清除说话人筛选',
-                          icon: Icons.close,
-                          onPressed: () {
-                            _speakerController.clear();
-                            setState(() {
-                              _speakerFilter = '';
-                              _maxStories = 30;
-                            });
-                            _runSearch();
-                          },
-                        ),
-                  onChanged: (value) {
-                    setState(() {
-                      _speakerFilter = value;
-                      _maxStories = 30;
-                    });
-                    _scheduleSearch();
-                  },
-                ),
-              ),
-              const SizedBox(width: 8),
-              AkButton(
-                key: const Key('fulltext-sort-toggle'),
-                variant: AkButtonVariant.outline,
-                size: AkControlSize.sm,
-                icon: Icons.swap_vert,
-                label: _sort.label,
-                onPressed: () {
-                  setState(() {
-                    _sort = _sort == StorySearchSort.relevance
-                        ? StorySearchSort.storyOrder
-                        : StorySearchSort.relevance;
-                  });
-                  _runSearch();
-                },
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -499,9 +744,30 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
                 ),
               ),
             ),
+          if (!hasHidden && group.totalHitsInStory > group.hits.length)
+            Container(
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: c.borderSubtle)),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              child: Text(
+                '仅显示前 ${group.hits.length} 句命中（本幕共 ${group.totalHitsInStory} 句）',
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.xs,
+                  color: c.fgMuted,
+                ),
+              ),
+            ),
         ],
       ),
     );
+  }
+
+  String _formatContextLine(IndexedLine line) {
+    final speaker = _engine?.speakerNameOf(line.speakerId) ?? '';
+    if (speaker.isNotEmpty) return '…$speaker：${line.text}';
+    return '…${line.text}';
   }
 
   Widget _hitRow(
@@ -512,6 +778,12 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
     required bool showDivider,
   }) {
     final c = AkControlTheme.colorsOf(context);
+    final contextStyle = TextStyle(
+      fontFamily: AkTypography.sans,
+      fontSize: AkTypography.xs,
+      color: c.fgMuted,
+      height: 1.4,
+    );
     return InkWell(
       onTap: () => _openContextSheet(story, hit, highlightTerms),
       child: Container(
@@ -547,7 +819,17 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 6),
+                  if (hit.contextBefore.isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    for (final ctx in hit.contextBefore)
+                      Text(
+                        _formatContextLine(ctx),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: contextStyle,
+                      ),
+                  ],
+                  const SizedBox(height: 4),
                   _HighlightedText(
                     text: hit.line.text,
                     terms: highlightTerms,
@@ -560,11 +842,33 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
                     highlightBg: c.accentSubtle,
                     highlightFg: c.accent,
                   ),
+                  if (hit.contextAfter.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    for (final ctx in hit.contextAfter)
+                      Text(
+                        _formatContextLine(ctx),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: contextStyle,
+                      ),
+                  ],
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
+            const SizedBox(width: 4),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AkIconButton(
+                  size: AkControlSize.xs,
+                  tooltip: '复制台词',
+                  icon: Icons.copy_outlined,
+                  onPressed: () => _copyHitQuote(story, hit),
+                ),
+                const SizedBox(height: 2),
+                Icon(Icons.chevron_right, size: 16, color: c.fgMuted),
+              ],
+            ),
           ],
         ),
       ),
@@ -602,87 +906,127 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
     }
 
     final result = _result;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _filterBar(context),
-        if (result != null && result.diagnostics.notice != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-            child: AkNotice(
-              text: result.diagnostics.notice!,
-              tone: AkNoticeTone.warning,
-            ),
-          ),
-        if (result != null && result.diagnostics.notice == null)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            color: c.bgCanvas,
-            child: Row(
-              children: [
-                Text(
-                  '命中 ${result.diagnostics.matchedStories} 幕 · '
-                  '共 ${result.diagnostics.matchedLines} 句'
-                  '（${(result.diagnostics.elapsedMicros / 1000).toStringAsFixed(1)} ms）',
-                  style: TextStyle(
-                    fontFamily: AkTypography.bender,
-                    fontSize: AkTypography.xs,
-                    color: c.fgMuted,
-                  ),
+    final allGroups = result?.groups ?? const <StorySearchGroup>[];
+    final shownCount = _visibleStories.clamp(0, allGroups.length);
+    final hasMoreLocal = shownCount < allGroups.length;
+    final filterCount = _activeFilterCount;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final narrow = constraints.maxWidth < _narrowBreakpoint;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _filterBar(context, narrow: narrow),
+            if (result != null && result.diagnostics.notice != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                child: AkNotice(
+                  text: result.diagnostics.notice!,
+                  tone: AkNoticeTone.warning,
                 ),
-                const Spacer(),
-                if (_searching)
-                  Text(
-                    '检索中…',
-                    style: TextStyle(
-                      fontFamily: AkTypography.sans,
-                      fontSize: AkTypography.xs,
-                      color: c.accent,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        Expanded(
-          child: result == null
-              ? _idleGuide(context)
-              : result.groups.isEmpty
-              ? Center(
-                  child: AkEmpty(
-                    icon: Icons.search_off,
-                    title: '未找到匹配的剧情台词',
-                    message: '尝试缩短关键词、更换同义词或清除筛选条件。',
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                  itemCount: result.groups.length + (result.hasMore ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    if (index == result.groups.length) {
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Center(
-                          child: AkButton(
-                            variant: AkButtonVariant.outline,
-                            size: AkControlSize.sm,
-                            label: '加载更多幕次',
-                            onPressed: () {
-                              setState(() => _maxStories += 30);
-                              _runSearch();
-                            },
+              ),
+            if ((result != null && result.diagnostics.notice == null) ||
+                narrow)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 6,
+                ),
+                color: c.bgCanvas,
+                child: Row(
+                  children: [
+                    if (result != null && result.diagnostics.notice == null)
+                      Flexible(
+                        child: Text(
+                          '命中 ${result.diagnostics.matchedStories} 幕 · '
+                          '共 ${result.diagnostics.matchedLines} 句'
+                          '（${(result.diagnostics.elapsedMicros / 1000).toStringAsFixed(1)} ms）',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AkTypography.bender,
+                            fontSize: AkTypography.xs,
+                            color: c.fgMuted,
                           ),
                         ),
-                      );
-                    }
-                    return _groupCard(
-                      context,
-                      result.groups[index],
-                      result.terms.includes,
-                    );
-                  },
+                      )
+                    else
+                      const Spacer(),
+                    if (result != null && result.diagnostics.notice == null)
+                      const Spacer(),
+                    if (_searching) ...[
+                      Text(
+                        '检索中…',
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.xs,
+                          color: c.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    if (narrow)
+                      AkButton(
+                        key: const Key('fulltext-filter-toggle'),
+                        variant: _filtersExpanded || filterCount > 0
+                            ? AkButtonVariant.primary
+                            : AkButtonVariant.outline,
+                        size: AkControlSize.xs,
+                        icon: Icons.tune,
+                        label: filterCount > 0 ? '筛选 · $filterCount' : '筛选',
+                        onPressed: () => setState(
+                          () => _filtersExpanded = !_filtersExpanded,
+                        ),
+                      ),
+                  ],
                 ),
-        ),
-      ],
+              ),
+            Expanded(
+              child: result == null
+                  ? _idleGuide(context)
+                  : allGroups.isEmpty
+                  ? Center(
+                      child: AkEmpty(
+                        icon: Icons.search_off,
+                        title: '未找到匹配的剧情台词',
+                        message: '尝试缩短关键词、更换同义词或清除筛选条件。',
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                      itemCount: shownCount + (hasMoreLocal ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        if (index == shownCount) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Center(
+                              child: AkButton(
+                                key: const Key('fulltext-load-more'),
+                                variant: AkButtonVariant.outline,
+                                size: AkControlSize.sm,
+                                label:
+                                    '加载更多幕次（已显示 $shownCount / ${allGroups.length}）',
+                                onPressed: () {
+                                  setState(
+                                    () => _visibleStories += _pageSize,
+                                  );
+                                },
+                              ),
+                            ),
+                          );
+                        }
+                        return _groupCard(
+                          context,
+                          allGroups[index],
+                          result.terms.includes,
+                        );
+                      },
+                    ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

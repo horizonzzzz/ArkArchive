@@ -252,14 +252,18 @@ class AkSegment<T> {
   const AkSegment({
     required this.value,
     required this.label,
+    this.key,
     this.icon,
     this.tooltip,
+    this.trailing,
   });
 
   final T value;
   final String label;
+  final Key? key;
   final IconData? icon;
   final String? tooltip;
+  final Widget? trailing;
 }
 
 /// 30px 细框直角分段控件（替代 M3 `SegmentedButton`）。
@@ -285,6 +289,7 @@ class AkSegmentedControl<T> extends StatelessWidget {
     final items = <Widget>[
       for (int i = 0; i < segments.length; i++)
         _AkSegmentTile<T>(
+          key: segments[i].key,
           segment: segments[i],
           selected: segments[i].value == selected,
           showLeftBorder: i > 0,
@@ -311,6 +316,7 @@ class AkSegmentedControl<T> extends StatelessWidget {
 
 class _AkSegmentTile<T> extends StatefulWidget {
   const _AkSegmentTile({
+    super.key,
     required this.segment,
     required this.selected,
     required this.showLeftBorder,
@@ -383,6 +389,10 @@ class _AkSegmentTileState<T> extends State<_AkSegmentTile<T>> {
                     ),
                   ),
                 ),
+                if (widget.segment.trailing != null) ...[
+                  const SizedBox(width: 6),
+                  widget.segment.trailing!,
+                ],
               ],
             ),
           ),

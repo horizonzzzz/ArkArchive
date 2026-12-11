@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:arknights_story_player/app/story_index/story_index_format.dart';
+import 'package:arknights_story_player/app/story_index/story_search_engine.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/home/story_launcher.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
@@ -131,6 +135,107 @@ class _Repository extends StoryRepository {
   }
 }
 
+class _StubIndexReader implements StoryIndexReader {
+  _StubIndexReader(this.metaGz, this.bucketsGz, this.chunksGz);
+  final Uint8List metaGz;
+  final Map<int, Uint8List> bucketsGz;
+  final Map<int, Uint8List> chunksGz;
+
+  @override
+  Future<Uint8List> readMetaCompressed() async => metaGz;
+
+  @override
+  Future<Uint8List> readPostingBucketCompressed(int bucketId) async =>
+      bucketsGz[bucketId]!;
+
+  @override
+  Future<Uint8List> readChunkCompressed(int chunkId) async =>
+      chunksGz[chunkId]!;
+}
+
+Future<StorySearchEngine> _createStubSearchEngine() {
+  const bucketCount = 4;
+  final meta = StoryIndexMeta(
+    version: storyIndexFormatVersion,
+    bucketCount: bucketCount,
+    storiesPerChunk: 24,
+    stories: const [
+      IndexedStoryMeta(
+        storyId: 0,
+        path: 'main/14-1',
+        groupType: 'MAINLINE',
+        chapter: '慈悲灯塔',
+        code: '14-1',
+        name: '余火',
+        tag: '行动前',
+        scriptHash: 'hash-14-1',
+        chunkId: 0,
+        lineCount: 3,
+      ),
+    ],
+    speakers: const [
+      SpeakerEntry(id: 0, rawName: '凯尔希', personId: 'op:char_003_kalts'),
+      SpeakerEntry(id: 1, rawName: '特蕾西娅', personId: 'npc:theresia'),
+    ],
+    personStories: const {
+      'op:char_003_kalts': [0],
+      'npc:theresia': [0],
+    },
+  );
+  const blocks = [
+    IndexedStoryBlock(
+      storyId: 0,
+      lines: [
+        IndexedLine(
+          commandIndex: 0,
+          line: 1,
+          type: StoryLineType.dialogue,
+          speakerId: 1,
+          text: '欢迎回到慈悲灯塔。',
+        ),
+        IndexedLine(
+          commandIndex: 1,
+          line: 2,
+          type: StoryLineType.dialogue,
+          speakerId: 0,
+          text: '源石与巴别塔的命运早已交织。',
+        ),
+        IndexedLine(
+          commandIndex: 2,
+          line: 3,
+          type: StoryLineType.narration,
+          speakerId: -1,
+          text: '行动后的余烬仍在燃烧。',
+        ),
+      ],
+    ),
+  ];
+  final buckets = <int, Map<String, List<int>>>{
+    for (var b = 0; b < bucketCount; b++) b: <String, List<int>>{},
+  };
+  for (final block in blocks) {
+    final tokens = <String>{};
+    for (final line in block.lines) {
+      tokens.addAll(tokenizeForIndex(line.text));
+    }
+    for (final token in tokens) {
+      final b = postingBucketOf(token, bucketCount);
+      buckets[b]!.putIfAbsent(token, () => []).add(block.storyId);
+    }
+  }
+  final reader = _StubIndexReader(
+    Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(meta.toJson())))),
+    {
+      for (final entry in buckets.entries)
+        entry.key: Uint8List.fromList(
+          gzip.encode(encodePostingBucket(entry.value)),
+        ),
+    },
+    {0: Uint8List.fromList(gzip.encode(encodeStoryChunk(blocks)))},
+  );
+  return StorySearchEngine.open(reader);
+}
+
 Future<_Repository> _mount(
   WidgetTester tester, {
   Size size = const Size(390, 844),
@@ -139,6 +244,7 @@ Future<_Repository> _mount(
   bool highContrast = false,
   _Repository? repository,
   EditorStorage? editorStorage,
+  Future<StorySearchEngine> Function()? storyIndexLoader,
 }) async {
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -155,7 +261,11 @@ Future<_Repository> _mount(
         ),
         child: child!,
       ),
-      home: StoryLauncher(repository: repo, editorStorage: editorStorage),
+      home: StoryLauncher(
+        repository: repo,
+        editorStorage: editorStorage,
+        storyIndexLoader: storyIndexLoader ?? _createStubSearchEngine,
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -684,6 +794,7 @@ void main() {
         expect(tester.widget<AkBottomNav>(nav).destinations, hasLength(4));
       }
       await tester.enterText(find.byKey(const Key('story-search')), '行动后');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
       await tester.pumpAndSettle();
@@ -898,17 +1009,24 @@ void main() {
       isNull,
     );
     await tester.enterText(find.byKey(const Key('story-search')), '篇章1');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump(const Duration(milliseconds: 260));
     await tester.pumpAndSettle();
+    // 统一搜索中枢的剧情目录结果直接平铺展示全部命中章节，不分页。
     expect(find.byKey(const ValueKey('chapter-篇章1')), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.byTooltip('下一页'),
+      find.byKey(const ValueKey('chapter-篇章19')),
       500,
       scrollable: find.descendant(
-        of: find.byKey(const PageStorageKey('chapters-0')),
+        of: find.byKey(const PageStorageKey('search-catalog-results')),
         matching: find.byType(Scrollable),
       ),
     );
-    expect(find.text('1 / 2'), findsOneWidget);
+    expect(find.byKey(const ValueKey('chapter-篇章19')), findsOneWidget);
+    // 清空搜索后回到浏览态，保留原有第 3 页状态。
+    await tester.tap(find.byTooltip('清空'));
+    await tester.pumpAndSettle();
+    expect(find.text('3 / 3'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -936,6 +1054,7 @@ void main() {
     await tester.tap(find.text('查看全部剧情'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('story-search')), '行动后');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('main/14-1-end')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
@@ -945,8 +1064,10 @@ void main() {
     await tester.tap(find.byTooltip('返回剧情馆'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('story-search')), '不存在的剧情');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump(const Duration(milliseconds: 260));
     await tester.pumpAndSettle();
-    expect(find.text('没有匹配的剧情'), findsOneWidget);
+    expect(find.text('没有找到「不存在的剧情」'), findsOneWidget);
   });
 
   testWidgets('派生到创作后立即在离线列表按章节显示原剧情', (tester) async {
@@ -1177,6 +1298,75 @@ void main() {
     expect(find.text('正在派生剧情'), findsNothing);
     expect(find.byTooltip('本地作品'), findsOneWidget);
     expect(find.text('演出'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('统一搜索中枢支持 scope 徽标、跨 scope CTA、联想与 Esc 回退', (tester) async {
+    await _mount(tester, size: const Size(1280, 800));
+    // 不再存在旧的「全文 / 回目录」模式切换按钮
+    expect(find.byKey(const Key('story-search-mode-toggle')), findsNothing);
+
+    // 1. 聚焦空输入展示联想浮层与示例词
+    await tester.tap(find.byKey(const Key('story-search')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('search-suggestions-panel')), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-sample-巴别塔')), findsOneWidget);
+
+    // 2. 点击示例词「巴别塔」：补全输入、落历史并进入结果态（默认剧情目录）
+    await tester.tap(find.byKey(const ValueKey('search-sample-巴别塔')));
+    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('story-search-scope')), findsOneWidget);
+    // 剧情目录无名为「巴别塔」的剧情，但台词全文命中 1 幕，展示放大 CTA 与徽标
+    expect(find.text('没有名为「巴别塔」的剧情'), findsOneWidget);
+    expect(find.byKey(const Key('search-scope-lines-badge')), findsOneWidget);
+    expect(find.text('1幕'), findsOneWidget);
+    expect(find.byKey(const Key('search-cross-scope-cta-button')), findsOneWidget);
+
+    // 3. 点击跨 scope CTA 直达台词全文结果
+    await tester.tap(find.byKey(const Key('search-cross-scope-cta-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('14-1 余火 行动前'), findsOneWidget);
+    expect(find.text('凯尔希'), findsOneWidget);
+
+    // 4. Esc 从结果态清空并返回浏览态
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('story-search-scope')), findsNothing);
+    expect(find.byKey(const ValueKey('category-0')), findsOneWidget);
+
+    // 5. 再次聚焦应看到历史搜索「巴别塔」，输入「凯尔」应看到说话人联想
+    await tester.tap(find.byKey(const Key('story-search')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('search-history-巴别塔')), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('story-search')), '凯尔');
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('search-suggest-speaker-凯尔希')),
+      findsOneWidget,
+    );
+
+    // 6. 点击说话人联想直接进入台词 scope 并限定人物（默认按剧情顺序）
+    await tester.tap(find.byKey(const ValueKey('search-suggest-speaker-凯尔希')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('search-person-chip')), findsOneWidget);
+    expect(find.text('限定人物：凯尔希'), findsOneWidget);
+    expect(find.text('按剧情顺序'), findsOneWidget);
+
+    // 7. 剧情目录与台词双命中时，在剧情目录底部展示跨 scope CTA
+    await tester.tap(find.byKey(const Key('search-person-chip')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('story-search')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('story-search')), '慈悲灯塔');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump(const Duration(milliseconds: 260));
+    await tester.pumpAndSettle();
+    // 切回剧情目录 scope 检查章节卡片与底部 CTA
+    await tester.tap(find.byKey(const Key('search-scope-catalog')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chapter-慈悲灯塔')), findsOneWidget);
+    expect(find.text('想找的是台词？'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
