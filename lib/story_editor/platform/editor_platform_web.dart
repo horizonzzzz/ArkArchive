@@ -46,9 +46,14 @@ class EditorStorage {
       _loadAsset('$id/$assetKey');
 
   /// 扫描本地所有草稿的轻量元数据，不加载素材字节。
-  Future<List<EditorRawDraft>> listRawDrafts() async {
+  Future<List<EditorRawDraft>> listRawDrafts() async =>
+      (await scanRawDrafts()).drafts;
+
+  /// 扫描本地草稿并返回因损坏而被跳过的数量，供备份前风险提示使用。
+  Future<EditorDraftScanResult> scanRawDrafts() async {
     final cache = await _drafts;
     final result = <EditorRawDraft>[];
+    var skippedCorrupted = 0;
     for (final request in (await cache.keys().toDart).toDart) {
       if (request.url.endsWith('/position')) continue;
       final response = await cache.match(request).toDart;
@@ -67,11 +72,14 @@ class EditorStorage {
         }
         result.add(parseEditorRawDraft(bytes, positionBytes: positionBytes));
       } on FormatException {
-        // 跳过损坏草稿，不中断其余作品备份。
+        skippedCorrupted++;
       }
     }
     result.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    return result;
+    return EditorDraftScanResult(
+      drafts: result,
+      skippedCorruptedCount: skippedCorrupted,
+    );
   }
 
   /// 原子写入恢复的草稿结构、可选游标与随稿素材。

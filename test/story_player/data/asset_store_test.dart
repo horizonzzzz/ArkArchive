@@ -125,26 +125,18 @@ void main() {
     final restored = AssetStore(cache: cache);
     addTearDown(store.close);
     addTearDown(restored.close);
-    await store.setPlaybackSettings(
-      const PlaybackSettings(
-        master: .3,
-        bgm: .4,
-        sfx: .5,
-        autoDelay: 3,
-        typingMs: 60,
-        lightTheme: true,
-      ),
+    const expected = PlaybackSettings(
+      master: .3,
+      bgm: .4,
+      sfx: .5,
+      autoDelay: 3,
+      typingMs: 60,
+      lightTheme: true,
     );
+    await store.setPlaybackSettings(expected);
     await store.clearCache();
     await restored.loadSettings();
-    expect(restored.playbackSettings.toJson(), {
-      'master': .3,
-      'bgm': .4,
-      'sfx': .5,
-      'autoDelay': 3.0,
-      'typingMs': 60.0,
-      'lightTheme': true,
-    });
+    expect(restored.playbackSettings.toJson(), expected.toJson());
   });
 
   test('节点诊断绕过缓存并检查响应状态', () async {

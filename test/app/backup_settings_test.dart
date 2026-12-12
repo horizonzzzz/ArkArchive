@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/backup/backup_config.dart';
+import 'package:arknights_story_player/app/backup/backup_manifest.dart';
 import 'package:arknights_story_player/app/backup/backup_remote.dart';
 import 'package:arknights_story_player/app/backup/backup_service.dart';
 import 'package:arknights_story_player/app/home/settings_page.dart';
@@ -68,6 +69,10 @@ class _MemorySecretStore implements BackupSecretStore {
 class _MemoryEditorStorage extends EditorStorage {
   @override
   Future<List<EditorRawDraft>> listRawDrafts() async => const [];
+
+  @override
+  Future<EditorDraftScanResult> scanRawDrafts() async =>
+      const EditorDraftScanResult(drafts: []);
 
   @override
   Future<int?> storageBytes() async => 0;
@@ -214,5 +219,82 @@ void main() {
     expect(find.textContaining('恢复完成'), findsOneWidget);
     expect(restoredResult, isNotNull);
     expect(restoredResult!.restoredProgress, isTrue);
+  });
+
+  testWidgets('远端存在本机缺失作品时，备份前弹出差异确认弹窗', (tester) async {
+    final store = AssetStore(cache: _MemoryFileCache());
+    addTearDown(store.close);
+    final repo = BackupConfigRepository(
+      store: store,
+      secretStore: _MemorySecretStore(),
+    );
+    await repo.saveConfig(
+      const BackupConfig(
+        activeProvider: BackupProviderType.webdav,
+        webdav: WebDavConfig(
+          baseUrl: 'https://dav.example.com/dav/',
+          username: 'doctor',
+          password: 'app-password',
+        ),
+      ),
+    );
+    final remote = _MemoryRemoteClient();
+    final remoteManifest = BackupManifest(
+      appVersion: '1.4.1',
+      updatedAt: DateTime.utc(2026, 12, 12, 9),
+      deviceName: 'OtherDevice',
+      projects: [
+        BackupProjectEntry(
+          id: '11111111111111111111111111111111',
+          title: '另一台设备的作品',
+          updatedAt: DateTime.utc(2026, 12, 12, 9),
+          metaSha256:
+              'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        ),
+      ],
+    );
+    remote.objects[BackupRemotePaths.manifest] = remoteManifest.encodeBytes();
+
+    final service = BackupService(
+      store: store,
+      editorStorage: _MemoryEditorStorage(),
+      configRepository: repo,
+      remoteFactory: (_) => remote,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(light: false),
+        home: Scaffold(
+          body: SettingsPage(
+            concurrency: 4,
+            onConcurrencyChanged: (_) {},
+            isMobile: false,
+            isDesktop: true,
+            caching: false,
+            onOpenDirectory: () {},
+            onMoveDirectory: () {},
+            directoryBusy: false,
+            onClearCache: () {},
+            backupService: service,
+            backupConfigRepository: repo,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('数据备份'));
+    await tester.pumpAndSettle();
+
+    final uploadBtn = find.byKey(const ValueKey('backup-upload-now'));
+    await tester.ensureVisible(uploadBtn);
+    await tester.tap(uploadBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('确认覆盖远端备份索引'), findsOneWidget);
+    expect(find.textContaining('另一台设备的作品'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('backup-confirm-overwrite-remote')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('备份完成'), findsWidgets);
   });
 }

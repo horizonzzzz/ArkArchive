@@ -1494,3 +1494,14 @@ Uint8List rewriteRawDraftAsCopy(
     ..['updatedAt'] = updatedAt.toUtc().toIso8601String();
   return Uint8List.fromList(utf8.encode(jsonEncode(copy)));
 }
+
+/// 扫描本地创作草稿的结果（同时记录因损坏被跳过的草稿数量）。
+class EditorDraftScanResult {
+  const EditorDraftScanResult({
+    required this.drafts,
+    this.skippedCorruptedCount = 0,
+  });
+
+  final List<EditorRawDraft> drafts;
+  final int skippedCorruptedCount;
+}

@@ -73,9 +73,18 @@ abstract class BackupRemoteClient {
   void close();
 }
 
-/// 规范化逻辑路径，去除首尾斜杠并过滤空段。
-List<String> splitLogicalPath(String logicalPath) =>
-    logicalPath.split('/').where((segment) => segment.isNotEmpty).toList();
+/// 规范化逻辑路径，去除首尾斜杠、过滤空段并拒绝路径穿越段。
+List<String> splitLogicalPath(String logicalPath) {
+  final segments = <String>[];
+  for (final raw in logicalPath.split('/')) {
+    if (raw.isEmpty) continue;
+    if (raw == '.' || raw == '..' || raw.contains('\\')) {
+      throw BackupException('远端路径包含非法路径段：$logicalPath');
+    }
+    segments.add(raw);
+  }
+  return segments;
+}
 
 /// 将 HTTP 错误状态码映射为可读的中文提示。
 BackupException mapHttpStatusError(

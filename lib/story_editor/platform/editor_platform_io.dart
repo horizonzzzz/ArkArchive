@@ -81,7 +81,11 @@ class EditorStorage {
       _loadAsset('$id/$assetKey');
 
   /// 扫描本地所有草稿的轻量元数据，不加载素材字节。
-  Future<List<EditorRawDraft>> listRawDrafts() async {
+  Future<List<EditorRawDraft>> listRawDrafts() async =>
+      (await scanRawDrafts()).drafts;
+
+  /// 扫描本地草稿并返回因损坏或超限而被跳过的数量，供备份前风险提示使用。
+  Future<EditorDraftScanResult> scanRawDrafts() async {
     final root = await _root;
     final files = await root
         .list()
@@ -89,9 +93,13 @@ class EditorStorage {
         .cast<File>()
         .toList();
     final result = <EditorRawDraft>[];
+    var skippedCorrupted = 0;
     for (final file in files) {
       try {
-        if (await file.length() > maxProjectBytes) continue;
+        if (await file.length() > maxProjectBytes) {
+          skippedCorrupted++;
+          continue;
+        }
         final bytes = await file.readAsBytes();
         final idFromName = file.uri.pathSegments.last.replaceAll('.json', '');
         Uint8List? positionBytes;
@@ -103,13 +111,16 @@ class EditorStorage {
         }
         result.add(parseEditorRawDraft(bytes, positionBytes: positionBytes));
       } on FormatException {
-        // 跳过损坏草稿，不中断其余作品备份。
+        skippedCorrupted++;
       } on FileSystemException {
         // 忽略并发删除的临时状态。
       }
     }
     result.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    return result;
+    return EditorDraftScanResult(
+      drafts: result,
+      skippedCorruptedCount: skippedCorrupted,
+    );
   }
 
   /// 原子写入恢复的草稿结构、可选游标与随稿素材。

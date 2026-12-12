@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:arknights_story_player/app/backup/backup_config.dart';
+import 'package:arknights_story_player/app/backup/backup_manifest.dart';
 import 'package:arknights_story_player/app/backup/backup_remote.dart';
 import 'package:arknights_story_player/app/backup/s3_client.dart';
 import 'package:arknights_story_player/app/backup/webdav_client.dart';
@@ -137,7 +138,10 @@ void main() {
       expect(await pathClient.head('missing'), isFalse);
       final bytes = await pathClient.get('manifest.json');
       expect(utf8.decode(bytes!), 'ok');
-      expect(seenUris[0].toString(), 'https://r2.example.com/ark-bucket');
+      expect(
+        seenUris[0].toString(),
+        'https://r2.example.com/ark-bucket/backup/manifest.json',
+      );
       expect(
         seenUris[2].toString(),
         'https://r2.example.com/ark-bucket/backup/manifest.json',
@@ -299,10 +303,15 @@ void main() {
       expect(loaded, config);
     });
 
-    test('安全存储不可用时自动降级并标记状态，清空缓存后仍保留', () async {
+    test('安全存储不可用时仅内存暂存且不落盘明文，并清理历史降级文件', () async {
       final cache = _MemoryFileCache();
       final store = AssetStore(cache: cache);
       addTearDown(store.close);
+      // 预置旧版本可能残留的明文降级文件，验证读写时会被自动清理。
+      await store.writeLocalRecord(
+        AssetStore.backupSecretFallbackUri,
+        Uint8List.fromList(utf8.encode('{"webdavPassword":"legacy-plain"}')),
+      );
       final brokenSecrets = _MemorySecretStore(shouldThrow: true);
       final repo = BackupConfigRepository(
         store: store,
@@ -313,17 +322,94 @@ void main() {
         webdav: WebDavConfig(
           baseUrl: 'https://dav.example.com/dav/',
           username: 'alice',
-          password: 'fallback-password',
+          password: 'memory-only-password',
         ),
       );
 
       await repo.saveConfig(config);
       expect(repo.usingFallbackSecretStorage, isTrue);
+      // 磁盘缓存中不应存在明文降级记录。
+      expect(cache.data.containsKey(AssetStore.backupSecretFallbackUri), isFalse);
 
-      await store.clearCache();
+      // 同一次运行期内可从内存读取。
       final loaded = await repo.loadConfig();
-      expect(loaded.webdav.password, 'fallback-password');
+      expect(loaded.webdav.password, 'memory-only-password');
       expect(repo.usingFallbackSecretStorage, isTrue);
+
+      // 模拟应用重启（新建 Repository 实例）：内存清空后不再恢复明文密码。
+      final restartedRepo = BackupConfigRepository(
+        store: store,
+        secretStore: brokenSecrets,
+      );
+      final afterRestart = await restartedRepo.loadConfig();
+      expect(afterRestart.webdav.password, isEmpty);
+      expect(restartedRepo.usingFallbackSecretStorage, isTrue);
+    });
+
+    test('S3 连接测试使用对象级 HEAD 探针，404 视为可达，403 报错', () async {
+      final seenPaths = <String>[];
+      final mockOk = MockClient((request) async {
+        seenPaths.add('${request.method} ${request.url.path}');
+        return http.Response('', 404);
+      });
+      final s3Ok = S3Client(
+        config: const S3Config(
+          endpoint: 'https://s3.example.com',
+          region: 'us-east-1',
+          bucket: 'my-bucket',
+          accessKeyId: 'AK',
+          secretAccessKey: 'SK',
+          prefix: 'ArkArchive',
+        ),
+        client: mockOk,
+      );
+      await s3Ok.testConnection();
+      expect(seenPaths, ['HEAD /my-bucket/ArkArchive/manifest.json']);
+
+      final s3Denied = S3Client(
+        config: const S3Config(
+          endpoint: 'https://s3.example.com',
+          region: 'us-east-1',
+          bucket: 'my-bucket',
+          accessKeyId: 'AK',
+          secretAccessKey: 'SK',
+        ),
+        client: MockClient((_) async => http.Response('', 403)),
+      );
+      await expectLater(
+        s3Denied.testConnection(),
+        throwsA(
+          isA<BackupException>().having((e) => e.statusCode, 'statusCode', 403),
+        ),
+      );
+    });
+
+    test('路径穿越、畸形摘要与长标题冲突副本截断校验', () {
+      expect(
+        () => splitLogicalPath('blobs/../secret'),
+        throwsA(isA<BackupException>()),
+      );
+      expect(
+        () => BackupRemotePaths.blob('short'),
+        throwsFormatException,
+      );
+      expect(
+        () => BackupProjectEntry.fromJson({
+          'id': '11111111111111111111111111111111',
+          'title': 't',
+          'updatedAt': '2026-12-12T00:00:00Z',
+          'metaSha256': 'not-a-sha256',
+        }),
+        throwsFormatException,
+      );
+
+      final longTitle = 'A' * 115;
+      final copyTitle = buildConflictCopyTitle(
+        longTitle,
+        DateTime.utc(2026, 12, 12, 8, 30),
+      );
+      expect(copyTitle.length, lessThanOrEqualTo(120));
+      expect(copyTitle, contains('冲突副本'));
     });
   });
 }

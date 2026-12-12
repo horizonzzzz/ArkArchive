@@ -381,13 +381,17 @@ void main() {
       await tester.pump();
       repo.pending!.completeError(StateError('网络暂不可用'));
       await tester.pumpAndSettle();
+      final savedMain = repo.store.getPlaybackProgress(_main.path)!;
+      final savedAfter = repo.store.getPlaybackProgress(_after.path)!;
+      expect(savedMain.updatedAt, isNotNull);
+      expect(savedAfter.updatedAt, isNotNull);
       expect(
-        repo.store.getPlaybackProgress(_main.path)!.toJson(),
-        mainProgress.toJson(),
+        savedMain.toJson(),
+        mainProgress.withUpdatedAt(savedMain.updatedAt!).toJson(),
       );
       expect(
-        repo.store.getPlaybackProgress(_after.path)!.toJson(),
-        afterProgress.toJson(),
+        savedAfter.toJson(),
+        afterProgress.withUpdatedAt(savedAfter.updatedAt!).toJson(),
       );
       // 重试后旧断点作为可选恢复点展示，不提前拦截。
       await tester.tap(find.text('重试'));
@@ -407,9 +411,10 @@ void main() {
       // 未点恢复直接退出，进度保持原样。
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
+      final retainedMain = repo.store.getPlaybackProgress(_main.path)!;
       expect(
-        repo.store.getPlaybackProgress(_main.path)!.toJson(),
-        mainProgress.toJson(),
+        retainedMain.toJson(),
+        mainProgress.withUpdatedAt(retainedMain.updatedAt!).toJson(),
       );
       expect(repo.prepareCalls, 1);
       expect(tester.takeException(), isNull);

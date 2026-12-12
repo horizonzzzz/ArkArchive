@@ -9,16 +9,45 @@ import 'package:arknights_story_player/story_player/data/playback_progress.dart'
 /// 备份清单格式版本；高于此版本时拒绝盲目解析，提示升级客户端。
 const int backupSchemaVersion = 1;
 
+final _validSha256Pattern = RegExp(r'^[a-f0-9]{64}$');
+final _validAssetKeyPattern = RegExp(r'^(local|prts)_[a-f0-9]{64}$');
+
+/// 校验 64 位小写十六进制 SHA-256 摘要，防止畸形清单引发越界或路径穿越。
+bool isValidBackupSha256(String value) => _validSha256Pattern.hasMatch(value);
+
 /// 远端对象逻辑路径约定（WebDAV 与 S3 共用）。
 abstract final class BackupRemotePaths {
   static const manifest = 'manifest.json';
-  static const readingProgress = 'progress/reading-progress.json';
-  static const playbackSettings = 'settings/playback-settings.json';
 
-  static String projectMeta(String id) => 'projects/$id/meta.json';
-  static String projectPosition(String id) => 'projects/$id/position.json';
-  static String blob(String sha256Hex) =>
-      'blobs/${sha256Hex.substring(0, 2)}/$sha256Hex';
+  // 旧版固定路径（用于读取早期未开启内容寻址的备份清单）。
+  static const legacyReadingProgress = 'progress/reading-progress.json';
+  static const legacyPlaybackSettings = 'settings/playback-settings.json';
+  static String legacyProjectMeta(String id) => 'projects/$id/meta.json';
+  static String legacyProjectPosition(String id) =>
+      'projects/$id/position.json';
+
+  // 兼容旧测试与既有引用的别名。
+  static const readingProgress = legacyReadingProgress;
+  static const playbackSettings = legacyPlaybackSettings;
+  static String projectMeta(String id) => legacyProjectMeta(id);
+  static String projectPosition(String id) => legacyProjectPosition(id);
+
+  /// 内容寻址结构化对象路径（阅读进度、偏好、作品元数据与游标），
+  /// 写入时不覆盖旧快照引用的对象，确保中途取消/失败后远端仍保持一致。
+  static String object(String sha256Hex) {
+    if (!isValidBackupSha256(sha256Hex)) {
+      throw FormatException('远端对象摘要格式无效：$sha256Hex');
+    }
+    return 'objects/${sha256Hex.substring(0, 2)}/$sha256Hex';
+  }
+
+  /// 内容寻址素材数据块路径。
+  static String blob(String sha256Hex) {
+    if (!isValidBackupSha256(sha256Hex)) {
+      throw FormatException('远端素材摘要格式无效：$sha256Hex');
+    }
+    return 'blobs/${sha256Hex.substring(0, 2)}/$sha256Hex';
+  }
 }
 
 /// 恢复策略。
@@ -53,8 +82,13 @@ class BackupProgressSummary {
     final hash = raw['sha256'];
     final checkpoints = raw['checkpointCount'];
     final completed = raw['completedCount'];
-    if (hash is! String || checkpoints is! int || completed is! int) {
-      return null;
+    if (hash is! String ||
+        !isValidBackupSha256(hash) ||
+        checkpoints is! int ||
+        checkpoints < 0 ||
+        completed is! int ||
+        completed < 0) {
+      throw const FormatException('远端阅读进度摘要格式无效');
     }
     return BackupProgressSummary(
       sha256: hash,
@@ -75,7 +109,9 @@ class BackupSettingsSummary {
   static BackupSettingsSummary? fromJson(Object? raw) {
     if (raw is! Map) return null;
     final hash = raw['sha256'];
-    if (hash is! String || hash.isEmpty) return null;
+    if (hash is! String || !isValidBackupSha256(hash)) {
+      throw const FormatException('远端应用偏好摘要格式无效');
+    }
     return BackupSettingsSummary(sha256: hash);
   }
 }
@@ -121,8 +157,17 @@ class BackupProjectEntry {
         !RegExp(r'^[a-f0-9]{32}$').hasMatch(id) ||
         title is! String ||
         updatedAtRaw is! String ||
-        metaSha256 is! String) {
+        metaSha256 is! String ||
+        !isValidBackupSha256(metaSha256)) {
       throw const FormatException('远端作品索引格式无效');
+    }
+    final rawPositionSha = json['positionSha256'];
+    String? positionSha256;
+    if (rawPositionSha != null) {
+      if (rawPositionSha is! String || !isValidBackupSha256(rawPositionSha)) {
+        throw const FormatException('远端作品游标摘要格式无效');
+      }
+      positionSha256 = rawPositionSha;
     }
     final updatedAt = DateTime.tryParse(updatedAtRaw)?.toUtc();
     if (updatedAt == null) throw const FormatException('远端作品更新时间无效');
@@ -130,21 +175,29 @@ class BackupProjectEntry {
     final assets = <String, String>{};
     if (rawAssets is Map) {
       for (final entry in rawAssets.entries) {
-        if (entry.key is String && entry.value is String) {
-          assets[entry.key as String] = entry.value as String;
+        final key = entry.key;
+        final value = entry.value;
+        if (key is! String ||
+            !_validAssetKeyPattern.hasMatch(key) ||
+            value is! String ||
+            !isValidBackupSha256(value)) {
+          throw const FormatException('远端作品素材索引格式无效');
         }
+        assets[key] = value;
       }
     }
+    final rawTotalBytes = json['totalBytes'];
+    final totalBytes = rawTotalBytes is int && rawTotalBytes >= 0
+        ? rawTotalBytes
+        : 0;
     return BackupProjectEntry(
       id: id,
       title: title,
       updatedAt: updatedAt,
       metaSha256: metaSha256,
-      positionSha256: json['positionSha256'] is String
-          ? json['positionSha256'] as String
-          : null,
+      positionSha256: positionSha256,
       assets: Map.unmodifiable(assets),
-      totalBytes: json['totalBytes'] is int ? json['totalBytes'] as int : 0,
+      totalBytes: totalBytes,
     );
   }
 }
@@ -156,6 +209,7 @@ class BackupManifest {
     required this.appVersion,
     required this.updatedAt,
     required this.deviceName,
+    this.contentAddressedObjects = true,
     this.progress,
     this.settings,
     this.projects = const [],
@@ -166,6 +220,10 @@ class BackupManifest {
   final String appVersion;
   final DateTime updatedAt;
   final String deviceName;
+
+  /// 结构化对象（阅读进度、偏好、作品元数据与游标）是否存储在内容寻址 `objects/` 路径。
+  /// 旧版备份清单缺少该字段时按 `false` 处理，回退读取旧固定路径以保持向后兼容。
+  final bool contentAddressedObjects;
   final BackupProgressSummary? progress;
   final BackupSettingsSummary? settings;
   final List<BackupProjectEntry> projects;
@@ -176,11 +234,29 @@ class BackupManifest {
   int get totalProjectBytes =>
       projects.fold(0, (sum, entry) => sum + entry.totalBytes);
 
+  String readingProgressPath() => contentAddressedObjects && progress != null
+      ? BackupRemotePaths.object(progress!.sha256)
+      : BackupRemotePaths.legacyReadingProgress;
+
+  String playbackSettingsPath() => contentAddressedObjects && settings != null
+      ? BackupRemotePaths.object(settings!.sha256)
+      : BackupRemotePaths.legacyPlaybackSettings;
+
+  String projectMetaPath(BackupProjectEntry entry) => contentAddressedObjects
+      ? BackupRemotePaths.object(entry.metaSha256)
+      : BackupRemotePaths.legacyProjectMeta(entry.id);
+
+  String projectPositionPath(BackupProjectEntry entry) =>
+      contentAddressedObjects && entry.positionSha256 != null
+      ? BackupRemotePaths.object(entry.positionSha256!)
+      : BackupRemotePaths.legacyProjectPosition(entry.id);
+
   Map<String, Object> toJson() => {
     'schemaVersion': schemaVersion,
     'appVersion': appVersion,
     'updatedAt': updatedAt.toUtc().toIso8601String(),
     'deviceName': deviceName,
+    'contentAddressedObjects': contentAddressedObjects,
     if (progress != null) 'progress': progress!.toJson(),
     if (settings != null) 'settings': settings!.toJson(),
     'projects': [for (final project in projects) project.toJson()],
@@ -222,9 +298,15 @@ class BackupManifest {
     final blobs = <String, int>{};
     if (rawBlobs is Map) {
       for (final entry in rawBlobs.entries) {
-        if (entry.key is String && entry.value is int) {
-          blobs[entry.key as String] = entry.value as int;
+        final key = entry.key;
+        final value = entry.value;
+        if (key is! String ||
+            !isValidBackupSha256(key) ||
+            value is! int ||
+            value < 0) {
+          throw const FormatException('远端素材索引格式无效');
         }
+        blobs[key] = value;
       }
     }
     return BackupManifest(
@@ -234,6 +316,7 @@ class BackupManifest {
       updatedAt: updatedAt,
       deviceName:
           decoded['deviceName'] is String ? decoded['deviceName'] as String : '',
+      contentAddressedObjects: decoded['contentAddressedObjects'] == true,
       progress: BackupProgressSummary.fromJson(decoded['progress']),
       settings: BackupSettingsSummary.fromJson(decoded['settings']),
       projects: List.unmodifiable(projects),
@@ -365,7 +448,12 @@ ProjectRestoreAction planProjectRestoreAction({
 }) {
   if (local == null) return ProjectRestoreAction.downloadNew;
   final localMetaSha = sha256.convert(local.metadataBytes).toString();
+  final localPosBytes = local.positionBytes;
+  final localPosSha = localPosBytes != null && localPosBytes.isNotEmpty
+      ? sha256.convert(localPosBytes).toString()
+      : null;
   if (localMetaSha == remote.metaSha256 &&
+      localPosSha == remote.positionSha256 &&
       _mapsEqual(local.assetDigests, remote.assets)) {
     return ProjectRestoreAction.skipIdentical;
   }
@@ -378,7 +466,7 @@ ProjectRestoreAction planProjectRestoreAction({
   return ProjectRestoreAction.localNewerSaveRemoteCopy;
 }
 
-/// 生成冲突副本标题（附加精确到分钟的本地时间标签）。
+/// 生成冲突副本标题（附加精确到分钟的本地时间标签），并保证总长度不超过编辑器 120 字符上限。
 String buildConflictCopyTitle(String originalTitle, DateTime sourceUpdatedAt) {
   final local = sourceUpdatedAt.toLocal();
   final y = local.year.toString().padLeft(4, '0');
@@ -386,8 +474,27 @@ String buildConflictCopyTitle(String originalTitle, DateTime sourceUpdatedAt) {
   final d = local.day.toString().padLeft(2, '0');
   final hh = local.hour.toString().padLeft(2, '0');
   final mm = local.minute.toString().padLeft(2, '0');
-  final base = originalTitle.trim().isEmpty ? '未命名作品' : originalTitle.trim();
-  return '$base（冲突副本 $y-$m-$d $hh:$mm）';
+  final suffix = '（冲突副本 $y-$m-$d $hh:$mm）';
+  final rawBase = originalTitle.trim().isEmpty ? '未命名作品' : originalTitle.trim();
+  final maxBaseUnits = 120 - suffix.length;
+  final base = _truncateUtf16Safe(rawBase, maxBaseUnits);
+  return '$base$suffix';
+}
+
+/// 按 Unicode 码点边界截断，保证 UTF-16 `length <= maxCodeUnits` 且不切坏代理对。
+String _truncateUtf16Safe(String input, int maxCodeUnits) {
+  if (maxCodeUnits <= 0) return '';
+  if (input.length <= maxCodeUnits) return input;
+  final buffer = StringBuffer();
+  var used = 0;
+  for (final rune in input.runes) {
+    final unitCount = rune > 0xFFFF ? 2 : 1;
+    if (used + unitCount > maxCodeUnits) break;
+    buffer.writeCharCode(rune);
+    used += unitCount;
+  }
+  final truncated = buffer.toString().trimRight();
+  return truncated.isEmpty ? '未命名作品' : truncated;
 }
 
 bool _mapsEqual(Map<String, String> a, Map<String, String> b) {

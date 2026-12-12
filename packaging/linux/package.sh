@@ -37,13 +37,21 @@ Package: arknights-story-player
 Version: $version
 Architecture: $deb_arch
 Maintainer: horizonzzzz <horizonzzzz@users.noreply.github.com>
-Depends: libgtk-3-0, liblzma5, libstdc++6, libc6
+Depends: libgtk-3-0, liblzma5, libstdc++6, libc6, libsecret-1-0, libjsoncpp25 | libjsoncpp26
 Description: Unofficial Arknights story player
 CONTROL
 chmod 755 "$work/app/DEBIAN"
 dpkg-deb --build --root-owner-group "$work/app" "dist/arknights_story_player-${tag_version}-linux-$arch.deb"
 
 rm -rf "$work/app/DEBIAN"
+# 为 AppImage 收集 flutter_secure_storage_linux 运行时依赖（若构建机存在），
+# 避免干净系统缺少 libsecret 或 libjsoncpp 导致无法启动。
+mkdir -p "$work/app/opt/arknights-story-player/lib"
+for lib_pattern in "libsecret-1.so.*" "libjsoncpp.so.*"; do
+  while IFS= read -r lib_path; do
+    [[ -n "$lib_path" && -e "$lib_path" ]] && cp -L "$lib_path" "$work/app/opt/arknights-story-player/lib/"
+  done < <(ldconfig -p 2>/dev/null | awk -v pat="${lib_pattern%\*}" '$1 ~ "^"pat {print $NF}' | sort -u)
+done
 cp "$work/app/usr/share/applications/com.example.arknights_story_player.desktop" "$work/app/arknights_story_player.desktop"
 sed -i 's|^Exec=.*|Exec=arknights_story_player|' "$work/app/arknights_story_player.desktop"
 cp "$icon" "$work/app/arknights_story_player.png"

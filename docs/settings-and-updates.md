@@ -27,7 +27,7 @@
 - `editorExpandAdvanced`（默认 `false`）：检查器「高级」字段分组是否默认展开。
 - `editorExportEmbedPrts`（默认 `false`）：导出 `.json` 作品时是否默认勾选打包引用的 PRTS 官方素材。
 
-设置入口按“基础设置”“创作设置”“缓存设置”“数据备份”“网络设置”“关于”排列。基础设置集中主题、音频和演出速度；创作设置集中编辑器偏好与本地草稿存储信息（桌面端提供打开草稿目录）；数据备份提供 WebDAV 与 S3 兼容存储的手动备份和恢复（支持阅读进度、创作作品与可选应用偏好，采用清单 + SHA-256 去重数据块增量传输；密钥通过 `flutter_secure_storage` 托管，macOS 关闭 `usesDataProtectionKeychain` 以兼容无签名构建，受限环境自动降级至私有存储并提示）；网络设置仍在进入时自动检测。
+设置入口按“基础设置”“创作设置”“缓存设置”“数据备份”“网络设置”“关于”排列。基础设置集中主题、音频和演出速度；创作设置集中编辑器偏好与本地草稿存储信息（桌面端提供打开草稿目录）；数据备份提供 WebDAV 与 S3 兼容存储的手动备份和恢复（支持阅读进度、创作作品与可选应用偏好，结构化对象与素材均采用 SHA-256 内容寻址去重、最后提交 `manifest.json` 原子切换，备份前比对远端差异并提示损坏草稿，恢复采用先全量校验再统一落盘的两阶段流程；密钥通过 `flutter_secure_storage` 托管，macOS 关闭 `usesDataProtectionKeychain` 以兼容无签名构建，Android 关闭 `allowBackup`，安全存储不可用时仅在当次运行期内存暂存而不落盘明文并提示）；网络设置仍在进入时自动检测。
 
 本地记录借用 `FileCache` 的 URI 键存储，并非真正发往这些地址的接口：
 
@@ -40,7 +40,7 @@
 | `https://local.invalid/story-mobile-data-approved-v1` | 移动数据批准状态 |
 | `https://local.invalid/story-backup-config-v1` | 远程备份公开配置（不含明文密码/密钥） |
 | `https://local.invalid/story-backup-state-v1` | 最近一次备份或恢复的结果记录 |
-| `https://local.invalid/story-backup-secrets-fallback-v1` | 系统安全存储不可用时的密钥降级记录 |
+| `https://local.invalid/story-backup-secrets-fallback-v1` | 历史版本遗留的降级密钥键（现行实现不再写入明文，读写时主动清理） |
 
 这些记录在清空媒体缓存时保留，目录迁移要等待已有写入。不能只改 URI 的版本后缀而不处理旧数据。原生目录配置另外保存在 `story_cache_directory.json`；Web 不提供目录操作。关于页中的项目、反馈和发布链接由 `AppUpdateLinks` 集中定义，仓库地址变更时一起检查 API 地址和外部链接。
 

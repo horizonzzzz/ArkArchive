@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'backup_config.dart';
+import 'backup_manifest.dart';
 import 'backup_remote.dart';
 
 /// AWS Signature Version 4 (SigV4) 请求签名器（纯 Dart 实现）。
@@ -262,9 +263,14 @@ class S3Client implements BackupRemoteClient {
   Future<void> testConnection({BackupCancelToken? cancelToken}) async {
     final validation = config.validate();
     if (validation != null) throw BackupException(validation);
-    final bucketUri = _buildUri(null);
-    final resp = await _signedRequest('HEAD', bucketUri, cancelToken: cancelToken);
-    if (resp.statusCode >= 200 && resp.statusCode < 300) return;
+    // 使用目标前缀下的 manifest 对象做 HEAD 探针：200 或 404 均说明签名、网络与桶可达，
+    // 避免仅授予对象级权限（GetObject/PutObject）的最小权限子账号在 HEAD bucket 时误报 403。
+    final probeUri = _buildUri(BackupRemotePaths.manifest);
+    final resp = await _signedRequest('HEAD', probeUri, cancelToken: cancelToken);
+    if ((resp.statusCode >= 200 && resp.statusCode < 300) ||
+        resp.statusCode == 404) {
+      return;
+    }
     throw mapHttpStatusError('S3', resp.statusCode);
   }
 

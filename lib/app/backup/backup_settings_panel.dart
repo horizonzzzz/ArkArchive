@@ -47,6 +47,7 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
   bool _saving = false;
   bool _testing = false;
   bool _running = false;
+  String? _runningAction;
   bool _obscureWebdavPass = true;
   bool _obscureS3Secret = true;
 
@@ -182,9 +183,17 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
     } catch (error) {
       if (!mounted) return false;
       setState(() => _saving = false);
-      _setConfigFeedback('保存配置失败：$error', tone: AkToastTone.danger);
+      _setConfigFeedback(
+        _describeError(error, '保存配置失败，请稍后重试'),
+        tone: AkToastTone.danger,
+      );
       return false;
     }
+  }
+
+  String _describeError(Object error, String fallback) {
+    if (error is BackupException) return error.message;
+    return fallback;
   }
 
   Future<void> _testConnection() async {
@@ -208,7 +217,10 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
     } catch (error) {
       if (!mounted) return;
       setState(() => _testing = false);
-      _setConfigFeedback('$error', tone: AkToastTone.danger);
+      _setConfigFeedback(
+        _describeError(error, '连接测试失败，请检查网络与服务配置'),
+        tone: AkToastTone.danger,
+      );
     }
   }
 
@@ -229,9 +241,52 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
       if (!saved) return;
     }
 
+    final preflightToken = BackupCancelToken();
+    setState(() {
+      _running = true;
+      _runningAction = 'backup';
+      _cancelToken = preflightToken;
+      _progress = const BackupTaskProgress(stage: '正在检查远端备份差异…');
+      _taskStatusMessage = null;
+    });
+    BackupPreflightReport preflight;
+    try {
+      preflight = await widget.service.inspectBackupPlan(
+        current,
+        cancelToken: preflightToken,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      final cancelled = error is BackupException && error.isCancelled;
+      setState(() {
+        _running = false;
+        _runningAction = null;
+        _cancelToken = null;
+        _progress = null;
+      });
+      _setTaskFeedback(
+        cancelled ? '备份已取消' : '检查远端备份失败：${_describeError(error, '请检查网络与服务配置')}',
+        tone: cancelled ? AkToastTone.info : AkToastTone.danger,
+      );
+      return;
+    }
+
+    if (!mounted) return;
+    if (preflight.hasWarnings) {
+      setState(() {
+        _running = false;
+        _runningAction = null;
+        _cancelToken = null;
+        _progress = null;
+      });
+      final proceed = await _confirmBackupRiskDialog(preflight);
+      if (proceed != true || !mounted) return;
+    }
+
     final cancelToken = BackupCancelToken();
     setState(() {
       _running = true;
+      _runningAction = 'backup';
       _cancelToken = cancelToken;
       _progress = const BackupTaskProgress(stage: '正在准备备份…');
       _taskStatusMessage = null;
@@ -250,14 +305,18 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
       if (!mounted) return;
       setState(() {
         _running = false;
+        _runningAction = null;
         _cancelToken = null;
         _progress = null;
         _lastRecord = record;
         _localSummary = summary;
       });
+      final summaryText = result.toSummaryText();
       _setTaskFeedback(
-        '备份完成：${result.toSummaryText()}',
-        tone: AkToastTone.success,
+        summaryText == '备份完成' ? '备份完成' : '备份完成：$summaryText',
+        tone: result.skippedCorruptedDrafts > 0
+            ? AkToastTone.warning
+            : AkToastTone.success,
       );
     } catch (error) {
       final record = await widget.configRepository.loadLastRecord();
@@ -265,15 +324,78 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
       final cancelled = error is BackupException && error.isCancelled;
       setState(() {
         _running = false;
+        _runningAction = null;
         _cancelToken = null;
         _progress = null;
         _lastRecord = record;
       });
       _setTaskFeedback(
-        cancelled ? '备份已取消' : '备份失败：$error',
+        cancelled ? '备份已取消' : '备份失败：${_describeError(error, '请稍后重试')}',
         tone: cancelled ? AkToastTone.info : AkToastTone.danger,
       );
     }
+  }
+
+  Future<bool?> _confirmBackupRiskDialog(BackupPreflightReport report) {
+    final reasons = <String>[];
+    if (report.remoteOnlyProjects.isNotEmpty) {
+      final titles = report.remoteOnlyProjects
+          .take(3)
+          .map((e) => '「${e.title}」')
+          .join('、');
+      final more = report.remoteOnlyProjects.length > 3
+          ? ' 等 ${report.remoteOnlyProjects.length} 篇'
+          : '（共 ${report.remoteOnlyProjects.length} 篇）';
+      reasons.add('远端存在本机没有的创作作品：$titles$more。继续备份会以本机作品列表替换远端索引。');
+    }
+    if (report.remoteHasMoreProgress) {
+      reasons.add(
+        '远端阅读进度多于本机（远端断点 ${report.remoteCheckpointCount} 条 / 已读 ${report.remoteCompletedCount} 篇；'
+        '本机断点 ${report.localCheckpointCount} 条 / 已读 ${report.localCompletedCount} 篇）。',
+      );
+    }
+    if (report.skippedCorruptedDrafts > 0) {
+      reasons.add(
+        '检测到本地有 ${report.skippedCorruptedDrafts} 篇草稿已损坏或无法解析，本次备份将跳过这些草稿。',
+      );
+    }
+    return showAkDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final c = AkControlTheme.colorsOf(dialogContext);
+        return AkDialog(
+          title: '确认覆盖远端备份索引',
+          subtitle: '检测到本机数据与远端快照存在差异，建议先执行一次「从远端恢复（智能合并）」再备份。',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < reasons.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 8),
+                  Text(
+                    '• ${reasons[i]}',
+                    style: TextStyle(fontSize: AkTypography.sm, color: c.fg),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            AkButton(
+              label: '取消',
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+            ),
+            AkButton(
+              key: const ValueKey('backup-confirm-overwrite-remote'),
+              label: '仍以本机覆盖远端',
+              variant: AkButtonVariant.danger,
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> _startRestore() async {
@@ -296,6 +418,7 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
     final fetchToken = BackupCancelToken();
     setState(() {
       _running = true;
+      _runningAction = 'restore';
       _cancelToken = fetchToken;
       _progress = const BackupTaskProgress(stage: '正在读取远端备份清单…');
       _taskStatusMessage = null;
@@ -312,11 +435,14 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
       final cancelled = error is BackupException && error.isCancelled;
       setState(() {
         _running = false;
+        _runningAction = null;
         _cancelToken = null;
         _progress = null;
       });
       _setTaskFeedback(
-        cancelled ? '已取消读取远端清单' : '读取远端清单失败：$error',
+        cancelled
+            ? '已取消读取远端清单'
+            : '读取远端清单失败：${_describeError(error, '请检查网络与服务配置')}',
         tone: cancelled ? AkToastTone.info : AkToastTone.danger,
       );
       return;
@@ -325,6 +451,7 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
     if (!mounted) return;
     setState(() {
       _running = false;
+      _runningAction = null;
       _cancelToken = null;
       _progress = null;
     });
@@ -340,6 +467,7 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
     final restoreToken = BackupCancelToken();
     setState(() {
       _running = true;
+      _runningAction = 'restore';
       _cancelToken = restoreToken;
       _progress = const BackupTaskProgress(stage: '正在准备恢复…');
       _taskStatusMessage = null;
@@ -361,6 +489,7 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
       if (!mounted) return;
       setState(() {
         _running = false;
+        _runningAction = null;
         _cancelToken = null;
         _progress = null;
         _lastRecord = record;
@@ -377,12 +506,13 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
       final cancelled = error is BackupException && error.isCancelled;
       setState(() {
         _running = false;
+        _runningAction = null;
         _cancelToken = null;
         _progress = null;
         _lastRecord = record;
       });
       _setTaskFeedback(
-        cancelled ? '恢复已取消' : '恢复失败：$error',
+        cancelled ? '恢复已取消' : '恢复失败：${_describeError(error, '请稍后重试')}',
         tone: cancelled ? AkToastTone.info : AkToastTone.danger,
       );
     }
@@ -548,7 +678,7 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
             icon: Icons.shield_outlined,
             color: c.warning,
             text:
-                '当前环境无法访问系统加密钥匙串，备份密钥已降级保存至应用私有目录。建议使用应用专用密码或最小权限子账号密钥。',
+                '当前环境无法访问系统加密钥匙串，备份密钥仅在本次运行期间暂存于内存（不写入本地磁盘），重启应用后需重新输入。',
           ),
           const SizedBox(height: 12),
         ],
@@ -737,13 +867,14 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
                     label: '立即备份到远端',
                     icon: Icons.cloud_upload_outlined,
                     variant: AkButtonVariant.primary,
-                    loading: _running && _progress != null,
+                    loading: _running && _runningAction == 'backup',
                     onPressed: busy ? null : _startBackup,
                   ),
                   AkButton(
                     key: const ValueKey('backup-restore-now'),
                     label: '从远端恢复',
                     icon: Icons.cloud_download_outlined,
+                    loading: _running && _runningAction == 'restore',
                     onPressed: busy ? null : _startRestore,
                   ),
                   if (_running)

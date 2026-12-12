@@ -91,18 +91,30 @@ class _MemoryEditorStorage extends EditorStorage {
       assets[id]?[assetKey];
 
   @override
-  Future<List<EditorRawDraft>> listRawDrafts() async {
+  Future<List<EditorRawDraft>> listRawDrafts() async =>
+      (await scanRawDrafts()).drafts;
+
+  @override
+  Future<EditorDraftScanResult> scanRawDrafts() async {
     final result = <EditorRawDraft>[];
+    var skipped = 0;
     for (final entry in drafts.entries) {
-      result.add(
-        parseEditorRawDraft(
-          entry.value,
-          positionBytes: positions[entry.key],
-        ),
-      );
+      try {
+        result.add(
+          parseEditorRawDraft(
+            entry.value,
+            positionBytes: positions[entry.key],
+          ),
+        );
+      } on FormatException {
+        skipped++;
+      }
     }
     result.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    return result;
+    return EditorDraftScanResult(
+      drafts: result,
+      skippedCorruptedCount: skipped,
+    );
   }
 
   @override
@@ -517,6 +529,204 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('内容寻址对象保证中途取消后旧快照仍完整可恢复', () async {
+      final remote = _MemoryRemoteClient();
+      final storeA = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeA.close);
+      final editorA = _MemoryEditorStorage();
+      final repoA = BackupConfigRepository(
+        store: storeA,
+        secretStore: _MemorySecretStore(),
+      );
+      await storeA.markStoryCompleted('story/v1');
+      final serviceA = BackupService(
+        store: storeA,
+        editorStorage: editorA,
+        configRepository: repoA,
+        remoteFactory: (_) => remote,
+        appVersionProvider: () => '1.5.0+20',
+      );
+      await serviceA.backup(_testConfig);
+
+      // 确认 appVersionProvider 写入了动态版本号。
+      final firstManifest = await serviceA.fetchRemoteManifest(_testConfig);
+      expect(firstManifest!.appVersion, '1.5.0+20');
+      expect(firstManifest.contentAddressedObjects, isTrue);
+
+      // 第二次备份修改进度，但在提交 manifest 之前取消。
+      await storeA.markStoryCompleted('story/v2');
+      final cancelToken = BackupCancelToken();
+      await expectLater(
+        serviceA.backup(
+          _testConfig,
+          cancelToken: cancelToken,
+          onProgress: (p) {
+            if (p.stage.contains('提交远端备份清单')) {
+              cancelToken.cancel();
+            }
+          },
+        ),
+        throwsA(
+          isA<BackupException>().having((e) => e.isCancelled, 'cancelled', isTrue),
+        ),
+      );
+
+      // 另一台设备恢复仍应完整拿到 v1，不会因旧固定路径被覆盖而校验失败。
+      final storeB = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeB.close);
+      final serviceB = BackupService(
+        store: storeB,
+        editorStorage: _MemoryEditorStorage(),
+        configRepository: BackupConfigRepository(
+          store: storeB,
+          secretStore: _MemorySecretStore(),
+        ),
+        remoteFactory: (_) => remote,
+      );
+      await serviceB.restore(_testConfig, mode: BackupRestoreMode.merge);
+      expect(storeB.completedStories, {'story/v1'});
+    });
+
+    test('恢复两阶段校验失败时不污染本地进度，且严格校验 position 哈希', () async {
+      final remote = _MemoryRemoteClient();
+      final storeA = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeA.close);
+      final editorA = _MemoryEditorStorage();
+      final repoA = BackupConfigRepository(
+        store: storeA,
+        secretStore: _MemorySecretStore(),
+      );
+      await storeA.markStoryCompleted('story/from-remote');
+      final project = _buildProject(
+        id: '55555555555555555555555555555555',
+        title: '带游标作品',
+        updatedAt: DateTime.utc(2026, 12, 12, 10),
+        lineText: '内容',
+      );
+      await editorA.writeRawDraft(
+        id: project.id,
+        metadataBytes: project.encodeDraft(),
+        positionBytes: Uint8List.fromList(utf8.encode('{"scene":0,"beat":0}')),
+      );
+      final serviceA = BackupService(
+        store: storeA,
+        editorStorage: editorA,
+        configRepository: repoA,
+        remoteFactory: (_) => remote,
+      );
+      await serviceA.backup(_testConfig);
+
+      // 篡改远端 position 内容寻址对象。
+      final manifest = (await serviceA.fetchRemoteManifest(_testConfig))!;
+      final posPath = manifest.projectPositionPath(manifest.projects.single);
+      remote.objects[posPath] = Uint8List.fromList(utf8.encode('{"tampered":1}'));
+
+      final storeB = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeB.close);
+      await storeB.markStoryCompleted('story/local-only');
+      final editorB = _MemoryEditorStorage();
+      final serviceB = BackupService(
+        store: storeB,
+        editorStorage: editorB,
+        configRepository: BackupConfigRepository(
+          store: storeB,
+          secretStore: _MemorySecretStore(),
+        ),
+        remoteFactory: (_) => remote,
+      );
+
+      await expectLater(
+        serviceB.restore(_testConfig, mode: BackupRestoreMode.overwrite),
+        throwsA(
+          isA<BackupException>().having(
+            (e) => e.message,
+            'message',
+            contains('游标校验失败'),
+          ),
+        ),
+      );
+      // 阶段一失败后，本地阅读进度完全未被覆盖或污染。
+      expect(storeB.completedStories, {'story/local-only'});
+    });
+
+    test('备份前预检可识别远端独有作品与本地损坏草稿，且长标题冲突副本可正常解码并保留游标', () async {
+      final remote = _MemoryRemoteClient();
+      final storeA = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeA.close);
+      final editorA = _MemoryEditorStorage();
+      final repoA = BackupConfigRepository(
+        store: storeA,
+        secretStore: _MemorySecretStore(),
+      );
+      final longTitle = '很长的作品标题' * 16; // 112 字符
+      const sharedId = '66666666666666666666666666666666';
+      final projectA = _buildProject(
+        id: sharedId,
+        title: longTitle,
+        updatedAt: DateTime.utc(2026, 12, 12, 12),
+        lineText: '远端版本',
+      );
+      await editorA.writeRawDraft(
+        id: sharedId,
+        metadataBytes: projectA.encodeDraft(),
+        positionBytes: Uint8List.fromList(utf8.encode('{"scene":0,"beat":0}')),
+      );
+      final serviceA = BackupService(
+        store: storeA,
+        editorStorage: editorA,
+        configRepository: repoA,
+        remoteFactory: (_) => remote,
+      );
+      await serviceA.backup(_testConfig);
+
+      // 设备 B 无该作品，且本地存在 1 篇损坏草稿。
+      final storeB = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeB.close);
+      final editorB = _MemoryEditorStorage();
+      editorB.drafts['77777777777777777777777777777777'] = Uint8List.fromList(
+        utf8.encode('{corrupted-json'),
+      );
+      final serviceB = BackupService(
+        store: storeB,
+        editorStorage: editorB,
+        configRepository: BackupConfigRepository(
+          store: storeB,
+          secretStore: _MemorySecretStore(),
+        ),
+        remoteFactory: (_) => remote,
+      );
+
+      final preflight = await serviceB.inspectBackupPlan(_testConfig);
+      expect(preflight.hasWarnings, isTrue);
+      expect(preflight.remoteOnlyProjects.map((e) => e.id), [sharedId]);
+      expect(preflight.skippedCorruptedDrafts, 1);
+
+      // 放一个同 ID 的本地旧版触发长标题冲突副本。
+      final localOlder = _buildProject(
+        id: sharedId,
+        title: longTitle,
+        updatedAt: DateTime.utc(2026, 12, 11, 8),
+        lineText: '本地旧版',
+      );
+      await editorB.writeRawDraft(
+        id: sharedId,
+        metadataBytes: localOlder.encodeDraft(),
+        positionBytes: Uint8List.fromList(utf8.encode('{"scene":0,"beat":0}')),
+      );
+      final restored = await serviceB.restore(
+        _testConfig,
+        mode: BackupRestoreMode.merge,
+      );
+      expect(restored.conflictCopies, 1);
+      final validDrafts = await editorB.listRawDrafts();
+      final copy = validDrafts.singleWhere((d) => d.id != sharedId);
+      expect(copy.title.length, lessThanOrEqualTo(120));
+      expect(copy.positionBytes, isNotNull);
+      // 确认编辑器可正常完整解码该长标题冲突副本。
+      final decodedCopy = EditorProject.decode(copy.metadataBytes);
+      expect(decodedCopy.title, copy.title);
     });
   });
 }

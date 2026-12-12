@@ -24,12 +24,46 @@ class LocalBackupSummary {
     required this.completedCount,
     required this.projectCount,
     required this.projectBytes,
+    this.skippedCorruptedDrafts = 0,
   });
 
   final int checkpointCount;
   final int completedCount;
   final int projectCount;
   final int? projectBytes;
+  final int skippedCorruptedDrafts;
+}
+
+/// 备份前与远端清单比对得到的风险预检报告。
+class BackupPreflightReport {
+  const BackupPreflightReport({
+    required this.remoteManifest,
+    required this.remoteOnlyProjects,
+    required this.localCheckpointCount,
+    required this.remoteCheckpointCount,
+    required this.localCompletedCount,
+    required this.remoteCompletedCount,
+    required this.skippedCorruptedDrafts,
+  });
+
+  final BackupManifest? remoteManifest;
+
+  /// 远端存在但当前设备不存在的作品（继续覆盖将把它们从远端索引移除）。
+  final List<BackupProjectEntry> remoteOnlyProjects;
+  final int localCheckpointCount;
+  final int remoteCheckpointCount;
+  final int localCompletedCount;
+  final int remoteCompletedCount;
+  final int skippedCorruptedDrafts;
+
+  bool get remoteHasMoreProgress =>
+      remoteCheckpointCount > localCheckpointCount ||
+      remoteCompletedCount > localCompletedCount;
+
+  bool get hasWarnings =>
+      remoteOnlyProjects.isNotEmpty ||
+      remoteHasMoreProgress ||
+      skippedCorruptedDrafts > 0;
 }
 
 /// 备份或恢复执行中的实时进度汇报。
@@ -59,6 +93,7 @@ class BackupResult {
     required this.checkpointCount,
     required this.completedCount,
     required this.includedSettings,
+    this.skippedCorruptedDrafts = 0,
   });
 
   final DateTime completedAt;
@@ -70,6 +105,7 @@ class BackupResult {
   final int checkpointCount;
   final int completedCount;
   final bool includedSettings;
+  final int skippedCorruptedDrafts;
 
   String toSummaryText() {
     final parts = <String>[];
@@ -83,6 +119,9 @@ class BackupResult {
     }
     if (includedSettings) {
       parts.add('含应用偏好');
+    }
+    if (skippedCorruptedDrafts > 0) {
+      parts.add('已跳过损坏草稿 $skippedCorruptedDrafts 篇');
     }
     return parts.isEmpty ? '备份完成' : parts.join('；');
   }
@@ -148,6 +187,7 @@ class BackupService {
     required this.configRepository,
     BackupRemoteClient Function(BackupConfig config)? remoteFactory,
     this.appVersion = '',
+    this.appVersionProvider,
     String? deviceName,
     DateTime Function()? clock,
   }) : _remoteFactory = remoteFactory ?? _defaultRemoteFactory,
@@ -161,8 +201,11 @@ class BackupService {
   final BackupConfigRepository configRepository;
   final BackupRemoteClient Function(BackupConfig config) _remoteFactory;
   final String appVersion;
+  final String Function()? appVersionProvider;
   final String _deviceName;
   final DateTime Function() _clock;
+
+  String get _currentAppVersion => appVersionProvider?.call() ?? appVersion;
 
   static BackupRemoteClient _defaultRemoteFactory(BackupConfig config) =>
       switch (config.activeProvider) {
@@ -184,7 +227,7 @@ class BackupService {
 
   /// 读取本地待备份数据摘要。
   Future<LocalBackupSummary> inspectLocalSummary() async {
-    final drafts = await editorStorage.listRawDrafts();
+    final scan = await editorStorage.scanRawDrafts();
     int? bytes;
     try {
       bytes = await editorStorage.storageBytes();
@@ -194,8 +237,58 @@ class BackupService {
     return LocalBackupSummary(
       checkpointCount: store.playbackProgresses.length,
       completedCount: store.completedStories.length,
-      projectCount: drafts.length,
+      projectCount: scan.drafts.length,
       projectBytes: bytes,
+      skippedCorruptedDrafts: scan.skippedCorruptedCount,
+    );
+  }
+
+  /// 备份前拉取远端清单并与本地数据比对，识别可能覆盖他机数据或遗漏损坏草稿的风险。
+  Future<BackupPreflightReport> inspectBackupPlan(
+    BackupConfig config, {
+    BackupCancelToken? cancelToken,
+  }) async {
+    final validation = config.validateActiveProvider();
+    if (validation != null) throw BackupException(validation);
+    if (!config.scope.hasAny) {
+      throw const BackupException('请至少勾选一项要备份的内容');
+    }
+    final remoteManifest = await fetchRemoteManifest(
+      config,
+      cancelToken: cancelToken,
+    );
+    var skippedCorrupted = 0;
+    final remoteOnlyProjects = <BackupProjectEntry>[];
+    if (config.scope.includeCreations) {
+      final scan = await editorStorage.scanRawDrafts();
+      skippedCorrupted = scan.skippedCorruptedCount;
+      if (remoteManifest != null) {
+        final localIds = {for (final d in scan.drafts) d.id};
+        for (final entry in remoteManifest.projects) {
+          if (!localIds.contains(entry.id)) {
+            remoteOnlyProjects.add(entry);
+          }
+        }
+      }
+    }
+    final localCheckpoints = store.playbackProgresses.length;
+    final localCompleted = store.completedStories.length;
+    final remoteCheckpoints =
+        config.scope.includeReadingProgress
+        ? (remoteManifest?.progress?.checkpointCount ?? 0)
+        : 0;
+    final remoteCompleted =
+        config.scope.includeReadingProgress
+        ? (remoteManifest?.progress?.completedCount ?? 0)
+        : 0;
+    return BackupPreflightReport(
+      remoteManifest: remoteManifest,
+      remoteOnlyProjects: List.unmodifiable(remoteOnlyProjects),
+      localCheckpointCount: localCheckpoints,
+      remoteCheckpointCount: remoteCheckpoints,
+      localCompletedCount: localCompleted,
+      remoteCompletedCount: remoteCompleted,
+      skippedCorruptedDrafts: skippedCorrupted,
     );
   }
 
@@ -273,7 +366,7 @@ class BackupService {
       var uploadedProjects = 0;
       var skippedProjects = 0;
 
-      // 1. 阅读进度
+      // 1. 阅读进度（内容寻址写入，不覆盖旧快照引用的对象）
       var nextProgress = previous?.progress;
       var checkpointCount = 0;
       var completedCount = 0;
@@ -288,14 +381,18 @@ class BackupService {
         completedCount = snapshot.completed.length;
         final bytes = snapshot.encodeBytes();
         final digest = sha256.convert(bytes).toString();
-        if (previous?.progress?.sha256 != digest) {
-          await remote.put(
-            BackupRemotePaths.readingProgress,
+        final needsUpload =
+            previous == null ||
+            !previous.contentAddressedObjects ||
+            previous.progress?.sha256 != digest;
+        if (needsUpload) {
+          uploadedBytes += await _putContentAddressedObject(
+            remote,
+            digest,
             bytes,
             contentType: 'application/json',
             cancelToken: cancelToken,
           );
-          uploadedBytes += bytes.length;
         }
         nextProgress = BackupProgressSummary(
           sha256: digest,
@@ -304,7 +401,7 @@ class BackupService {
         );
       }
 
-      // 2. 应用偏好（可选）
+      // 2. 应用偏好（可选，内容寻址写入）
       var nextSettings = previous?.settings;
       if (config.scope.includeSettings) {
         cancelToken?.throwIfCancelled();
@@ -313,14 +410,18 @@ class BackupService {
           utf8.encode(jsonEncode(store.playbackSettings.toJson())),
         );
         final digest = sha256.convert(bytes).toString();
-        if (previous?.settings?.sha256 != digest) {
-          await remote.put(
-            BackupRemotePaths.playbackSettings,
+        final needsUpload =
+            previous == null ||
+            !previous.contentAddressedObjects ||
+            previous.settings?.sha256 != digest;
+        if (needsUpload) {
+          uploadedBytes += await _putContentAddressedObject(
+            remote,
+            digest,
             bytes,
             contentType: 'application/json',
             cancelToken: cancelToken,
           );
-          uploadedBytes += bytes.length;
         }
         nextSettings = BackupSettingsSummary(sha256: digest);
       }
@@ -328,10 +429,13 @@ class BackupService {
       // 3. 创作作品与去重素材
       var nextProjects = previous?.projects ?? const <BackupProjectEntry>[];
       final nextBlobs = Map<String, int>.of(previous?.blobs ?? const {});
+      var skippedCorruptedDrafts = 0;
       if (config.scope.includeCreations) {
         cancelToken?.throwIfCancelled();
         onProgress?.call(const BackupTaskProgress(stage: '正在扫描本地创作草稿…'));
-        final drafts = await editorStorage.listRawDrafts();
+        final scan = await editorStorage.scanRawDrafts();
+        final drafts = scan.drafts;
+        skippedCorruptedDrafts = scan.skippedCorruptedCount;
         final previousById = {
           for (final entry in previous?.projects ?? const <BackupProjectEntry>[])
             entry.id: entry,
@@ -429,34 +533,31 @@ class BackupService {
               ? sha256.convert(posBytes).toString()
               : null;
           final prevEntry = previousById[draft.id];
+          final canSkipExisting = previous?.contentAddressedObjects == true;
           final metaChanged =
-              prevEntry == null || prevEntry.metaSha256 != metaSha;
-          final posChanged = prevEntry?.positionSha256 != posSha;
+              !canSkipExisting ||
+              prevEntry == null ||
+              prevEntry.metaSha256 != metaSha;
+          final posChanged =
+              !canSkipExisting || prevEntry?.positionSha256 != posSha;
 
           if (metaChanged) {
-            await remote.put(
-              BackupRemotePaths.projectMeta(draft.id),
+            uploadedBytes += await _putContentAddressedObject(
+              remote,
+              metaSha,
               draft.metadataBytes,
               contentType: 'application/json',
               cancelToken: cancelToken,
             );
-            uploadedBytes += draft.metadataBytes.length;
           }
-          if (posChanged) {
-            if (posBytes != null && posBytes.isNotEmpty) {
-              await remote.put(
-                BackupRemotePaths.projectPosition(draft.id),
-                posBytes,
-                contentType: 'application/json',
-                cancelToken: cancelToken,
-              );
-              uploadedBytes += posBytes.length;
-            } else if (prevEntry?.positionSha256 != null) {
-              await remote.delete(
-                BackupRemotePaths.projectPosition(draft.id),
-                cancelToken: cancelToken,
-              );
-            }
+          if (posChanged && posBytes != null && posBytes.isNotEmpty) {
+            uploadedBytes += await _putContentAddressedObject(
+              remote,
+              posSha!,
+              posBytes,
+              contentType: 'application/json',
+              cancelToken: cancelToken,
+            );
           }
           if (metaChanged || posChanged) {
             uploadedProjects++;
@@ -483,14 +584,15 @@ class BackupService {
         nextProjects = builtProjects;
       }
 
-      // 4. 最后提交 manifest.json 作为原子快照点。
+      // 4. 最后提交 manifest.json 作为唯一原子快照点。
       cancelToken?.throwIfCancelled();
       onProgress?.call(const BackupTaskProgress(stage: '正在提交远端备份清单…'));
       final completedAt = _clock().toUtc();
       final manifest = BackupManifest(
-        appVersion: appVersion,
+        appVersion: _currentAppVersion,
         updatedAt: completedAt,
         deviceName: _deviceName,
+        contentAddressedObjects: true,
         progress: nextProgress,
         settings: nextSettings,
         projects: nextProjects,
@@ -515,8 +617,9 @@ class BackupService {
         checkpointCount: checkpointCount,
         completedCount: completedCount,
         includedSettings: config.scope.includeSettings,
+        skippedCorruptedDrafts: skippedCorruptedDrafts,
       );
-      await configRepository.saveLastRecord(
+      await _safeSaveLastRecord(
         BackupLastRecord(
           action: 'backup',
           provider: config.activeProvider,
@@ -528,7 +631,7 @@ class BackupService {
       return result;
     } catch (error) {
       if (error is! BackupException || !error.isCancelled) {
-        await configRepository.saveLastRecord(
+        await _safeSaveLastRecord(
           BackupLastRecord(
             action: 'backup',
             provider: config.activeProvider,
@@ -578,15 +681,13 @@ class BackupService {
             }
           }();
 
-      // 1. 恢复阅读进度
-      var restoredProgress = false;
-      var checkpointCount = store.playbackProgresses.length;
-      var completedCount = store.completedStories.length;
+      // ===== 阶段一：全量下载与完整性校验（此阶段不修改任何本地持久化数据） =====
+      ReadingProgressSnapshot? plannedProgress;
       if (config.scope.includeReadingProgress && manifest.progress != null) {
         cancelToken?.throwIfCancelled();
-        onProgress?.call(const BackupTaskProgress(stage: '正在下载并合并阅读进度…'));
+        onProgress?.call(const BackupTaskProgress(stage: '正在下载并校验阅读进度…'));
         final bytes = await remote.get(
-          BackupRemotePaths.readingProgress,
+          manifest.readingProgressPath(),
           cancelToken: cancelToken,
         );
         if (bytes == null) {
@@ -601,27 +702,19 @@ class BackupService {
           progresses: Map.of(store.playbackProgresses),
           completed: Set.of(store.completedStories),
         );
-        final merged = mergeReadingProgress(
+        plannedProgress = mergeReadingProgress(
           local: localSnapshot,
           remote: remoteSnapshot,
           mode: mode,
         );
-        await store.replacePlaybackData(
-          progresses: merged.progresses,
-          completed: merged.completed,
-        );
-        restoredProgress = true;
-        checkpointCount = merged.progresses.length;
-        completedCount = merged.completed.length;
       }
 
-      // 2. 恢复应用偏好（可选）
-      var restoredSettings = false;
+      PlaybackSettings? plannedSettings;
       if (config.scope.includeSettings && manifest.settings != null) {
         cancelToken?.throwIfCancelled();
-        onProgress?.call(const BackupTaskProgress(stage: '正在恢复应用偏好…'));
+        onProgress?.call(const BackupTaskProgress(stage: '正在下载并校验应用偏好…'));
         final bytes = await remote.get(
-          BackupRemotePaths.playbackSettings,
+          manifest.playbackSettingsPath(),
           cancelToken: cancelToken,
         );
         if (bytes == null) {
@@ -635,16 +728,17 @@ class BackupService {
         if (decoded is! Map<String, dynamic>) {
           throw const BackupException('远端应用偏好格式无效');
         }
-        await store.setPlaybackSettings(PlaybackSettings.fromJson(decoded));
-        restoredSettings = true;
+        plannedSettings = PlaybackSettings.fromJson(decoded);
       }
 
-      // 3. 恢复创作作品
       var addedProjects = 0;
       var updatedProjects = 0;
       var skippedProjects = 0;
       var conflictCopies = 0;
       var deletedProjects = 0;
+
+      final plannedWrites = <_PlannedDraftWrite>[];
+      final plannedDeletes = <String>[];
 
       if (config.scope.includeCreations) {
         cancelToken?.throwIfCancelled();
@@ -732,7 +826,7 @@ class BackupService {
           );
           onProgress?.call(
             BackupTaskProgress(
-              stage: '正在恢复作品「${entry.title}」（${i + 1}/${remoteProjects.length}）…',
+              stage: '正在下载并校验作品「${entry.title}」（${i + 1}/${remoteProjects.length}）…',
               completed: i + 1,
               total: remoteProjects.length,
             ),
@@ -743,7 +837,7 @@ class BackupService {
           }
 
           final remoteMetaBytes = await remote.get(
-            BackupRemotePaths.projectMeta(entry.id),
+            manifest.projectMetaPath(entry),
             cancelToken: cancelToken,
           );
           if (remoteMetaBytes == null) {
@@ -755,27 +849,38 @@ class BackupService {
           Uint8List? remotePosBytes;
           if (entry.positionSha256 != null) {
             remotePosBytes = await remote.get(
-              BackupRemotePaths.projectPosition(entry.id),
+              manifest.projectPositionPath(entry),
               cancelToken: cancelToken,
             );
+            if (remotePosBytes == null) {
+              throw BackupException('远端缺少作品游标文件（${entry.title}）');
+            }
+            if (sha256.convert(remotePosBytes).toString() !=
+                entry.positionSha256) {
+              throw BackupException('远端作品「${entry.title}」游标校验失败，文件可能已损坏');
+            }
           }
           final remoteAssets = await loadRemoteProjectAssets(entry, local);
 
           switch (action) {
             case ProjectRestoreAction.downloadNew:
-              await editorStorage.writeRawDraft(
-                id: entry.id,
-                metadataBytes: remoteMetaBytes,
-                positionBytes: remotePosBytes,
-                assets: remoteAssets,
+              plannedWrites.add(
+                _PlannedDraftWrite(
+                  id: entry.id,
+                  metadataBytes: remoteMetaBytes,
+                  positionBytes: remotePosBytes,
+                  assets: remoteAssets,
+                ),
               );
               addedProjects++;
             case ProjectRestoreAction.overwriteLocal:
-              await editorStorage.writeRawDraft(
-                id: entry.id,
-                metadataBytes: remoteMetaBytes,
-                positionBytes: remotePosBytes,
-                assets: remoteAssets,
+              plannedWrites.add(
+                _PlannedDraftWrite(
+                  id: entry.id,
+                  metadataBytes: remoteMetaBytes,
+                  positionBytes: remotePosBytes,
+                  assets: remoteAssets,
+                ),
               );
               updatedProjects++;
             case ProjectRestoreAction.remoteNewerSaveLocalCopy:
@@ -791,16 +896,21 @@ class BackupService {
                 updatedAt: local.updatedAt,
               );
               final localAssets = await loadLocalDraftAssets(local);
-              await editorStorage.writeRawDraft(
-                id: copyId,
-                metadataBytes: copyMeta,
-                assets: localAssets,
+              plannedWrites.add(
+                _PlannedDraftWrite(
+                  id: copyId,
+                  metadataBytes: copyMeta,
+                  positionBytes: local.positionBytes,
+                  assets: localAssets,
+                ),
               );
-              await editorStorage.writeRawDraft(
-                id: entry.id,
-                metadataBytes: remoteMetaBytes,
-                positionBytes: remotePosBytes,
-                assets: remoteAssets,
+              plannedWrites.add(
+                _PlannedDraftWrite(
+                  id: entry.id,
+                  metadataBytes: remoteMetaBytes,
+                  positionBytes: remotePosBytes,
+                  assets: remoteAssets,
+                ),
               );
               updatedProjects++;
               conflictCopies++;
@@ -816,10 +926,13 @@ class BackupService {
                 newTitle: copyTitle,
                 updatedAt: entry.updatedAt,
               );
-              await editorStorage.writeRawDraft(
-                id: copyId,
-                metadataBytes: copyMeta,
-                assets: remoteAssets,
+              plannedWrites.add(
+                _PlannedDraftWrite(
+                  id: copyId,
+                  metadataBytes: copyMeta,
+                  positionBytes: remotePosBytes,
+                  assets: remoteAssets,
+                ),
               );
               conflictCopies++;
             case ProjectRestoreAction.skipIdentical:
@@ -831,11 +944,55 @@ class BackupService {
           final remoteIds = {for (final entry in remoteProjects) entry.id};
           for (final local in localDrafts) {
             if (!remoteIds.contains(local.id)) {
-              await editorStorage.delete(local.id);
+              plannedDeletes.add(local.id);
               deletedProjects++;
             }
           }
         }
+      }
+
+      // ===== 阶段二：全部校验通过后统一写入本地，避免网络/校验失败留下半恢复态 =====
+      cancelToken?.throwIfCancelled();
+      onProgress?.call(const BackupTaskProgress(stage: '正在应用已校验的恢复数据…'));
+      var appliedAny = false;
+      var restoredProgress = false;
+      var checkpointCount = store.playbackProgresses.length;
+      var completedCount = store.completedStories.length;
+      var restoredSettings = false;
+      try {
+        if (plannedProgress != null) {
+          await store.replacePlaybackData(
+            progresses: plannedProgress.progresses,
+            completed: plannedProgress.completed,
+          );
+          appliedAny = true;
+          restoredProgress = true;
+          checkpointCount = plannedProgress.progresses.length;
+          completedCount = plannedProgress.completed.length;
+        }
+        if (plannedSettings != null) {
+          await store.setPlaybackSettings(plannedSettings);
+          appliedAny = true;
+          restoredSettings = true;
+        }
+        for (final write in plannedWrites) {
+          await editorStorage.writeRawDraft(
+            id: write.id,
+            metadataBytes: write.metadataBytes,
+            positionBytes: write.positionBytes,
+            assets: write.assets,
+          );
+          appliedAny = true;
+        }
+        for (final id in plannedDeletes) {
+          await editorStorage.delete(id);
+          appliedAny = true;
+        }
+      } catch (error) {
+        if (appliedAny) {
+          throw BackupException('写入本地数据时中断，恢复可能仅部分生效，请重试恢复：$error');
+        }
+        rethrow;
       }
 
       final completedAt = _clock().toUtc();
@@ -851,7 +1008,7 @@ class BackupService {
         conflictCopies: conflictCopies,
         deletedProjects: deletedProjects,
       );
-      await configRepository.saveLastRecord(
+      await _safeSaveLastRecord(
         BackupLastRecord(
           action: 'restore',
           provider: config.activeProvider,
@@ -863,7 +1020,7 @@ class BackupService {
       return result;
     } catch (error) {
       if (error is! BackupException || !error.isCancelled) {
-        await configRepository.saveLastRecord(
+        await _safeSaveLastRecord(
           BackupLastRecord(
             action: 'restore',
             provider: config.activeProvider,
@@ -876,6 +1033,35 @@ class BackupService {
       rethrow;
     } finally {
       remote.close();
+    }
+  }
+
+  /// 将结构化 JSON 对象写入内容寻址路径；远端已存在时直接复用。
+  Future<int> _putContentAddressedObject(
+    BackupRemoteClient remote,
+    String sha256Hex,
+    Uint8List bytes, {
+    required String contentType,
+    BackupCancelToken? cancelToken,
+  }) async {
+    final path = BackupRemotePaths.object(sha256Hex);
+    final exists = await remote.head(path, cancelToken: cancelToken);
+    if (exists) return 0;
+    await remote.put(
+      path,
+      bytes,
+      contentType: contentType,
+      cancelToken: cancelToken,
+    );
+    return bytes.length;
+  }
+
+  /// 持久化最近一次备份/恢复摘要时隔离异常，避免掩盖主流程结果或原始错误。
+  Future<void> _safeSaveLastRecord(BackupLastRecord record) async {
+    try {
+      await configRepository.saveLastRecord(record);
+    } catch (_) {
+      // 状态摘要写入失败不影响已完成的备份/恢复结果。
     }
   }
 }
@@ -909,4 +1095,18 @@ Future<void> _runBounded<T>(
   if (firstError != null) {
     Error.throwWithStackTrace(firstError!, firstStack!);
   }
+}
+
+class _PlannedDraftWrite {
+  const _PlannedDraftWrite({
+    required this.id,
+    required this.metadataBytes,
+    this.positionBytes,
+    this.assets = const {},
+  });
+
+  final String id;
+  final Uint8List metadataBytes;
+  final Uint8List? positionBytes;
+  final Map<String, Uint8List> assets;
 }

@@ -419,7 +419,7 @@ class PlatformBackupSecretStore implements BackupSecretStore {
 }
 
 /// 备份配置与密钥持久化管理：非敏感字段存 `AssetStore`，密钥优先存系统安全存储，
-/// 不可用时自动降级到应用私有存储并标记状态。
+/// 不可用时仅在本次运行期间暂存于内存（不落盘明文）并标记状态。
 class BackupConfigRepository {
   BackupConfigRepository({
     required this.store,
@@ -432,8 +432,10 @@ class BackupConfigRepository {
   final AssetStore store;
   final BackupSecretStore _secretStore;
 
-  /// 最近一次读写密钥时是否降级到了应用私有存储。
+  /// 最近一次读写密钥时是否因系统安全存储不可用而降级为仅内存暂存（不落盘明文）。
   bool usingFallbackSecretStorage = false;
+  String _memoryWebDavPassword = '';
+  String _memoryS3Secret = '';
 
   Future<BackupConfig> loadConfig() async {
     Object? publicJson;
@@ -480,25 +482,26 @@ class BackupConfigRepository {
     try {
       final webdavPassword = await _secretStore.read(_webdavPasswordKey);
       final s3Secret = await _secretStore.read(_s3SecretKey);
-      if (webdavPassword != null || s3Secret != null) {
-        usingFallbackSecretStorage = false;
-        return (webdavPassword ?? '', s3Secret ?? '');
-      }
-      // 安全存储无值时检查是否存在降级记录（例如先前在受限环境写入）。
-      final fallback = await _readFallbackSecrets();
-      if (fallback.$1.isNotEmpty || fallback.$2.isNotEmpty) {
-        usingFallbackSecretStorage = true;
-        return fallback;
-      }
       usingFallbackSecretStorage = false;
+      // 清理早期版本可能残留的明文降级文件。
+      await _purgeLegacyFallbackFile();
+      if (webdavPassword != null || s3Secret != null) {
+        _memoryWebDavPassword = webdavPassword ?? '';
+        _memoryS3Secret = s3Secret ?? '';
+        return (_memoryWebDavPassword, _memoryS3Secret);
+      }
       return ('', '');
     } catch (_) {
       usingFallbackSecretStorage = true;
-      return _readFallbackSecrets();
+      // 安全存储不可用时绝不将明文写入磁盘，仅使用本次运行期的内存暂存。
+      await _purgeLegacyFallbackFile();
+      return (_memoryWebDavPassword, _memoryS3Secret);
     }
   }
 
   Future<void> _writeSecrets(String webdavPassword, String s3Secret) async {
+    _memoryWebDavPassword = webdavPassword;
+    _memoryS3Secret = s3Secret;
     try {
       if (webdavPassword.isEmpty) {
         await _secretStore.delete(_webdavPasswordKey);
@@ -511,38 +514,19 @@ class BackupConfigRepository {
         await _secretStore.write(_s3SecretKey, s3Secret);
       }
       usingFallbackSecretStorage = false;
-      await store.deleteLocalRecord(AssetStore.backupSecretFallbackUri);
+      await _purgeLegacyFallbackFile();
     } catch (_) {
+      // 系统安全存储不可用时仅保留内存暂存，避免在可迁移缓存目录落盘明文密码。
       usingFallbackSecretStorage = true;
-      final payload = jsonEncode({
-        'webdavPassword': webdavPassword,
-        's3SecretAccessKey': s3Secret,
-      });
-      await store.writeLocalRecord(
-        AssetStore.backupSecretFallbackUri,
-        Uint8List.fromList(utf8.encode(payload)),
-      );
+      await _purgeLegacyFallbackFile();
     }
   }
 
-  Future<(String, String)> _readFallbackSecrets() async {
+  Future<void> _purgeLegacyFallbackFile() async {
     try {
-      final raw = await store.readLocalRecord(
-        AssetStore.backupSecretFallbackUri,
-      );
-      if (raw == null || raw.isEmpty) return ('', '');
-      final decoded = jsonDecode(utf8.decode(raw));
-      if (decoded is! Map) return ('', '');
-      return (
-        decoded['webdavPassword'] is String
-            ? decoded['webdavPassword'] as String
-            : '',
-        decoded['s3SecretAccessKey'] is String
-            ? decoded['s3SecretAccessKey'] as String
-            : '',
-      );
+      await store.deleteLocalRecord(AssetStore.backupSecretFallbackUri);
     } catch (_) {
-      return ('', '');
+      // 清理旧降级文件失败不阻断主流程。
     }
   }
 }

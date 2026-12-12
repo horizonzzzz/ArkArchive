@@ -105,7 +105,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
     store: _repository.store,
     editorStorage: _editorStorage,
     configRepository: _backupConfigRepository,
-    appVersion: _appVersion ?? '',
+    appVersionProvider: () => _appVersion ?? '',
   );
   int _editorReloadRevision = 0;
   int _cacheReturnPage = 0;
