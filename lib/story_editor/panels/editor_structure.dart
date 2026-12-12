@@ -75,7 +75,15 @@ List<EditorSearchHit> searchProjectContent(EditorProject project, String raw) {
                   ? cmd.value('name')
                   : cmd.value('image').isNotEmpty
                   ? cmd.value('image')
-                  : cmd.value('key'));
+                  : cmd.value('key').isNotEmpty
+                  ? cmd.value('key')
+                  : cmd.value('effect').isNotEmpty
+                  ? cmd.value('effect')
+                  : cmd.value('type').isNotEmpty
+                  ? cmd.value('type')
+                  : cmd.value('channel').isNotEmpty
+                  ? cmd.value('channel')
+                  : cmd.value('direction'));
           hits.add(
             EditorSearchHit(
               sceneIndex: si,

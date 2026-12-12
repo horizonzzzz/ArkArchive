@@ -849,17 +849,37 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   Future<void> _showCommandChooser({int? insertAt}) async {
-    final groups = <String, List<MapEntry<String, dynamic>>>{};
+    final groups = <String, List<MapEntry<String, dynamic>>>{
+      '文字': [],
+      '画面': [],
+      '镜头': [],
+      '音频': [],
+      '流程': [],
+      '效果': [],
+    };
     for (final entry in editorFields.entries) {
       final group = switch (entry.key) {
         'dialogue' || 'dialog' || 'aside' || 'subtitle' => '文字',
         'background' || 'image' || 'charslot' || 'character' => '画面',
-        'playmusic' || 'stopmusic' || 'playsound' || 'stopsound' => '音频',
+        'backgroundtween' ||
+        'imagetween' ||
+        'cameraeffect' ||
+        'camerashake' ||
+        'focusout' ||
+        'focusparam' ||
+        'curtain' => '镜头',
+        'playmusic' ||
+        'stopmusic' ||
+        'musicvolume' ||
+        'playsound' ||
+        'stopsound' ||
+        'soundvolume' => '音频',
         'delay' || 'blocker' => '流程',
         _ => '效果',
       };
       groups.putIfAbsent(group, () => []).add(entry);
     }
+    groups.removeWhere((_, items) => items.isEmpty);
     final tag = await showAkDialog<String>(
       context: context,
       builder: (context) {

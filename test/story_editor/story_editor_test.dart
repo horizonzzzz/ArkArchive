@@ -464,4 +464,79 @@ void main() {
     );
     expect(restoredDerived.beatCount, derived.beatCount);
   });
+
+  test('镜头与混音第一梯队指令可结构化解析、往返导出并通过校验与时长估算', () {
+    const tier1Tags = [
+      'musicvolume',
+      'soundvolume',
+      'backgroundtween',
+      'imagetween',
+      'cameraeffect',
+      'camerashake',
+      'focusout',
+      'focusparam',
+      'curtain',
+    ];
+    for (final tag in tier1Tags) {
+      expect(editorFields.containsKey(tag), isTrue, reason: '缺少 $tag 定义');
+    }
+
+    final imported = EditorProject.fromScript(
+      '镜头与混音',
+      StoryScript.parse('''
+[Background(image="bg_corridor")]
+[PlayMusic(key="\$bgm_test", volume=0.8)]
+[MusicVolume(volume=0.3, fadetime=1.5)]
+[SoundVolume(channel="rain", volume=0.5, fadetime=1)]
+[BackgroundTween(xfrom=0, xto=80, xscaleto=1.15, yscaleto=1.15, duration=2, ease="OutQuad", block=true)]
+[ImageTween(xscalefrom=1.1, xscaleto=1, duration=1.5, loop=true)]
+[CameraEffect(effect="Grayscale", amount=0.8, keep=true, fadetime=0.4, block=true)]
+[CameraShake(duration=0.6, xstrength=25, ystrength=20, vibrato=30, fadeout=true, block=true)]
+[FocusParam(blur=true, effect="Grayscale")]
+[FocusOut(type="bg", to=0.8, duration=0.5, block=true)]
+[Curtain(direction=0, fillfrom=0, fillto=0.15, a=1, fadetime=0.4, delay=0.2, block=true)]
+'''),
+    );
+    final commands = imported.scenes.single.beats.single.commands;
+    for (final command in commands) {
+      expect(command.raw, isNull, reason: '${command.tag} 应解析为结构化指令');
+    }
+    expect(imported.scenes.single.beats.single.hasAudio, isTrue);
+    expect(imported.scenes.single.beats.single.hasFx, isTrue);
+    expect(imported.validate(), isEmpty);
+
+    // 验证估算时长：backgroundtween(2) + cameraeffect(0.4) + camerashake(0.6) + focusout(0.5) + curtain(0.4+0.2) = 4.1s
+    expect(
+      imported.scenes.single.beats.single.estimatedSeconds,
+      closeTo(4.1, 1e-6),
+    );
+
+    final restored = EditorProject.decode(imported.export());
+    expect(
+      restored.compile().script.commands.map((c) => c.tag),
+      imported.compile().script.commands.map((c) => c.tag),
+    );
+
+    // 边界校验：循环运镜 + block、cgitem 缺 ID、curtain 方向越界
+    final invalid = EditorProject.create('异常镜头').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('校验分镜', [
+            EditCommand('backgroundtween', {
+              'xto': '50',
+              'duration': '2',
+              'loop': 'true',
+              'block': 'true',
+            }),
+            EditCommand('focusout', {'type': 'cgitem', 'to': '0.5'}),
+            EditCommand('curtain', {'direction': '9', 'fillto': '0.2'}),
+          ]),
+        ]),
+      ],
+    );
+    final messages = invalid.validate();
+    expect(messages, contains(contains('循环运镜与等待演出完成同时开启')));
+    expect(messages, contains(contains('CG 道具景深模糊缺少道具 ID')));
+    expect(messages, contains(contains('幕布方向应为 0–7')));
+  });
 }

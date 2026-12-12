@@ -305,7 +305,9 @@ class StoryBeat {
         c.tag == 'playmusic' ||
         c.tag == 'playsound' ||
         c.tag == 'stopmusic' ||
-        c.tag == 'stopsound',
+        c.tag == 'stopsound' ||
+        c.tag == 'musicvolume' ||
+        c.tag == 'soundvolume',
   );
 
   bool get hasFx => commands.any(
@@ -314,7 +316,12 @@ class StoryBeat {
         c.tag == 'effect' ||
         c.tag == 'blocker' ||
         c.tag == 'camerashake' ||
-        c.tag == 'cameraeffect',
+        c.tag == 'cameraeffect' ||
+        c.tag == 'focusout' ||
+        c.tag == 'focusparam' ||
+        c.tag == 'curtain' ||
+        c.tag == 'backgroundtween' ||
+        c.tag == 'imagetween',
   );
 
   bool get hasBranch => commands.any(
@@ -326,11 +333,17 @@ class StoryBeat {
     final buf = StringBuffer();
     for (final c in commands) {
       if (c.tag == 'background' ||
+          c.tag == 'backgroundtween' ||
           c.tag == 'image' ||
+          c.tag == 'imagetween' ||
           c.tag == 'charslot' ||
           c.tag == 'character' ||
           c.tag == 'subtitle' ||
           c.tag == 'blocker' ||
+          c.tag == 'cameraeffect' ||
+          c.tag == 'focusout' ||
+          c.tag == 'focusparam' ||
+          c.tag == 'curtain' ||
           c.tag == 'dialogue') {
         buf
           ..write(c.tag)
@@ -361,6 +374,27 @@ double estimateCommandSeconds(EditCommand c) {
     case 'effect':
       final fade = double.tryParse(c.value('fadetime')) ?? 0;
       return c.value('block') == 'true' ? fade.clamp(0.0, 15.0) : 0.0;
+    case 'cameraeffect':
+      final fade = double.tryParse(c.value('fadetime')) ?? 0.4;
+      return c.value('block') == 'true' ? fade.clamp(0.0, 15.0) : 0.0;
+    case 'curtain':
+      final fade = double.tryParse(c.value('fadetime')) ?? 0.4;
+      final delay = double.tryParse(c.value('delay')) ?? 0;
+      return c.value('block') == 'true'
+          ? (fade + (delay > 0 ? delay : 0)).clamp(0.0, 15.0)
+          : 0.0;
+    case 'camerashake':
+      if (c.value('stop') == 'true') return 0.0;
+      final dur = double.tryParse(c.value('duration')) ?? -1;
+      return c.value('block') == 'true' && dur > 0 ? dur.clamp(0.0, 15.0) : 0.0;
+    case 'focusout':
+      final dur = double.tryParse(c.value('duration')) ?? 0;
+      return c.value('block') == 'true' ? dur.clamp(0.0, 15.0) : 0.0;
+    case 'backgroundtween':
+    case 'imagetween':
+      if (c.value('loop') == 'true') return 0.0;
+      final dur = double.tryParse(c.value('duration')) ?? 0;
+      return c.value('block') == 'true' ? dur.clamp(0.0, 15.0) : 0.0;
     case 'character':
       final fade = double.tryParse(c.value('fadetime')) ?? .15;
       return fade.clamp(0.0, 15.0);
@@ -512,6 +546,23 @@ class EditorProject {
       final place = compiled.locations[i];
       if (command.tag == 'warp' && !labels.contains(command.value('name'))) {
         issues.add(issue(i, '$place：跳转目标不存在：${command.value('name')}'));
+      }
+      if ((command.tag == 'backgroundtween' || command.tag == 'imagetween') &&
+          command.flag('loop') &&
+          command.flag('block')) {
+        issues.add(issue(i, '$place：循环运镜与等待演出完成同时开启时，播放会忽略等待'));
+      }
+      if (command.tag == 'focusout' &&
+          command.value('type') == 'cgitem' &&
+          command.value('id').trim().isEmpty) {
+        issues.add(issue(i, '$place：CG 道具景深模糊缺少道具 ID'));
+      }
+      if (command.tag == 'curtain' &&
+          command.value('direction').trim().isNotEmpty) {
+        final dir = int.tryParse(command.value('direction').trim());
+        if (dir == null || dir < 0 || dir > 7) {
+          issues.add(issue(i, '$place：幕布方向应为 0–7 或留空清除全部'));
+        }
       }
       for (final field
           in editorFields[command.tag]?.$2 ?? const <EditorField>[]) {
@@ -1071,11 +1122,55 @@ const _fx = [
   _block,
 ];
 
+const _easeOptions = <String, String>{
+  'OutQuad': 'OutQuad（缓出）',
+  'Linear': 'Linear（匀速）',
+  'InQuad': 'InQuad（缓入）',
+  'InOutQuad': 'InOutQuad（缓入缓出）',
+  'OutCubic': 'OutCubic（强缓出）',
+  'InCubic': 'InCubic（强缓入）',
+  'InOutCubic': 'InOutCubic（强缓入缓出）',
+  'OutSine': 'OutSine（柔和缓出）',
+  'InSine': 'InSine（柔和缓入）',
+  'InOutSine': 'InOutSine（柔和缓入缓出）',
+  'OutQuart': 'OutQuart',
+  'InQuart': 'InQuart',
+  'InOutQuart': 'InOutQuart',
+  'OutQuint': 'OutQuint',
+  'InQuint': 'InQuint',
+  'InOutQuint': 'InOutQuint',
+  'OutExpo': 'OutExpo',
+  'InExpo': 'InExpo',
+  'InOutExpo': 'InOutExpo',
+  'OutCirc': 'OutCirc',
+  'InCirc': 'InCirc',
+  'InOutCirc': 'InOutCirc',
+  'OutBack': 'OutBack（回弹缓出）',
+  'InBack': 'InBack（回弹缓入）',
+  'OutBounce': 'OutBounce（弹跳缓出）',
+  'InBounce': 'InBounce',
+  'InOutBounce': 'InOutBounce',
+  'Flash': 'Flash',
+  'InFlash': 'InFlash',
+  'OutFlash': 'OutFlash',
+  'InOutFlash': 'InOutFlash',
+};
+const _tweenFields = [
+  EditorField('xto', '终点 X', FieldType.number),
+  EditorField('yto', '终点 Y', FieldType.number),
+  EditorField('xscaleto', '目标水平缩放', FieldType.number),
+  EditorField('yscaleto', '目标垂直缩放', FieldType.number),
+  EditorField('xfrom', '起点 X（可选）', FieldType.number),
+  EditorField('yfrom', '起点 Y（可选）', FieldType.number),
+  EditorField('xscalefrom', '起始水平缩放（可选）', FieldType.number),
+  EditorField('yscalefrom', '起始垂直缩放（可选）', FieldType.number),
+  EditorField('duration', '时长（秒）', FieldType.number, '1'),
+  EditorField('ease', '缓动曲线', FieldType.choice, 'OutQuad', _easeOptions),
+  EditorField('loop', '循环播放', FieldType.toggle, 'false'),
+  _block,
+];
+
 const rawTagNames = <String, String>{
-  'backgroundtween': '背景运镜',
-  'imagetween': '插图运镜',
-  'camerashake': '镜头震动',
-  'cameraeffect': '镜头滤镜',
   'showitem': '展示道具',
   'hideitem': '隐藏道具',
   'sticker': '浮层文字',
@@ -1179,6 +1274,7 @@ const editorFields = <String, (String, List<EditorField>)>{
     ],
   ),
   'stopmusic': ('停止 BGM', [_fade]),
+  'musicvolume': ('调整 BGM 音量', [_volume, _fade]),
   'playsound': (
     '播放音效',
     [
@@ -1189,6 +1285,10 @@ const editorFields = <String, (String, List<EditorField>)>{
     ],
   ),
   'stopsound': ('停止音效', [EditorField('channel', '声道（留空停止全部）'), _fade]),
+  'soundvolume': (
+    '调整音效音量',
+    [EditorField('channel', '声道'), _volume, _fade],
+  ),
   'delay': ('等待', [EditorField('time', '秒', FieldType.number, '1')]),
   'blocker': (
     '遮罩',
@@ -1198,6 +1298,87 @@ const editorFields = <String, (String, List<EditorField>)>{
       EditorField('b', '蓝（0–1）', FieldType.number, '0'),
       EditorField('a', '不透明度（0–1）', FieldType.number, '1'),
       _fade,
+      _block,
+    ],
+  ),
+  'backgroundtween': ('背景运镜', _tweenFields),
+  'imagetween': ('插图运镜', _tweenFields),
+  'cameraeffect': (
+    '镜头滤镜',
+    [
+      EditorField('effect', '滤镜类型', FieldType.choice, 'Grayscale', {
+        'Grayscale': '灰度',
+        'Colorinverse': '反色',
+      }),
+      EditorField('keep', '保持生效', FieldType.toggle, 'true'),
+      EditorField('amount', '强度（0–1）', FieldType.number, '1'),
+      EditorField('initamount', '起始强度（可选，0–1）', FieldType.number),
+      EditorField('fadetime', '淡入淡出（秒）', FieldType.number, '0.4'),
+      _block,
+    ],
+  ),
+  'camerashake': (
+    '镜头震动',
+    [
+      EditorField('duration', '时长（秒，<0 为持续震动）', FieldType.number, '0.5'),
+      EditorField('xstrength', '水平强度', FieldType.number, '20'),
+      EditorField('ystrength', '垂直强度', FieldType.number, '20'),
+      EditorField('vibrato', '震动频率', FieldType.number, '30'),
+      EditorField('randomness', '随机性', FieldType.number, '90'),
+      EditorField('fadeout', '逐渐衰减', FieldType.toggle, 'true'),
+      EditorField('stop', '停止持续震动', FieldType.toggle, 'false'),
+      _block,
+    ],
+  ),
+  'focusout': (
+    '景深模糊',
+    [
+      EditorField('type', '目标图层', FieldType.choice, 'bg', {
+        'bg': '背景',
+        'char': '立绘',
+        'cg': '插图 / CG',
+        'lbg': '大背景',
+        'cgitem': 'CG 道具',
+      }),
+      EditorField('to', '目标模糊度（0–1）', FieldType.number, '0.8'),
+      EditorField('from', '起始模糊度（可选，0–1）', FieldType.number),
+      EditorField('duration', '过渡（秒）', FieldType.number, '0.5'),
+      _block,
+      EditorField('id', 'CG 道具 ID（仅 CG 道具）'),
+    ],
+  ),
+  'focusparam': (
+    '景深样式',
+    [
+      EditorField('blur', '启用高斯模糊', FieldType.toggle, 'true'),
+      EditorField('effect', '失焦附加滤镜', FieldType.choice, 'None', {
+        'None': '无',
+        'Grayscale': '灰度',
+        'Colorinverse': '反色',
+      }),
+    ],
+  ),
+  'curtain': (
+    '方向幕布',
+    [
+      EditorField('direction', '方向（留空清除全部）', FieldType.choice, '0', {
+        '': '清除全部',
+        '0': '从上（0）',
+        '1': '右上斜向（1）',
+        '2': '从右（2）',
+        '3': '右下斜向（3）',
+        '4': '从下（4）',
+        '5': '左下斜向（5）',
+        '6': '从左（6）',
+        '7': '左上斜向（7）',
+      }),
+      EditorField('fillfrom', '起始占比（0–1）', FieldType.number, '0'),
+      EditorField('fillto', '目标占比（0–1）', FieldType.number, '0.15'),
+      EditorField('a', '不透明度（0–1）', FieldType.number, '1'),
+      EditorField('afrom', '起始不透明度（可选，0–1）', FieldType.number),
+      EditorField('grad', '边缘渐变', FieldType.toggle, 'false'),
+      EditorField('fadetime', '过渡（秒）', FieldType.number, '0.4'),
+      EditorField('delay', '延迟（秒）', FieldType.number, '0'),
       _block,
     ],
   ),

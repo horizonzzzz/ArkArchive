@@ -176,4 +176,107 @@ void main() {
       [('l', 'actor_a', '40,20', 'r'), ('r', 'actor_b', '', 'r')],
     );
   });
+
+  test('镜头滤镜、持续/瞬时震动、景深与幕布的轨道投影、裁尾与跨幕固化', () {
+    const graySlot = (kind: TrackKind.camera, id: 'grayscale');
+    const inverseSlot = (kind: TrackKind.camera, id: 'inverse');
+    const shakeSlot = (kind: TrackKind.camera, id: 'shake');
+    const focusBgSlot = (kind: TrackKind.camera, id: 'focus:bg');
+    const topCurtainSlot = (kind: TrackKind.curtain, id: '0');
+
+    final project = EditorProject.create('镜头轨道').copyWith(
+      scenes: const [
+        EditorScene('前幕', [
+          StoryBeat('建立镜头状态', [
+            EditCommand('cameraeffect', {
+              'effect': 'Grayscale',
+              'amount': '0.8',
+              'keep': 'true',
+              'fadetime': '0.4',
+            }),
+            EditCommand('cameraeffect', {
+              'effect': 'Colorinverse',
+              'keep': 'true',
+            }),
+            EditCommand('camerashake', {
+              'duration': '-1',
+              'xstrength': '15',
+              'ystrength': '15',
+            }),
+            EditCommand('focusout', {
+              'type': 'bg',
+              'from': '0',
+              'to': '0.75',
+              'duration': '0.5',
+            }),
+            EditCommand('curtain', {
+              'direction': '0',
+              'fillfrom': '0',
+              'fillto': '0.15',
+              'fadetime': '0.4',
+            }),
+          ]),
+        ]),
+        EditorScene('当前幕', [
+          StoryBeat('继承与清除', [
+            EditCommand('camerashake', {'stop': 'true'}),
+            EditCommand('camerashake', {'duration': '0.5', 'xstrength': '20'}),
+            EditCommand('focusout', {'type': 'bg', 'to': '0', 'duration': '0.3'}),
+            EditCommand('curtain', {'fadetime': '0.4'}),
+          ]),
+        ]),
+      ],
+    );
+
+    final timeline = EditorTimeline.of(project, 1);
+    expect(trackSlotLabel(graySlot), '镜头 灰度');
+    expect(trackSlotLabel(focusBgSlot), '景深 背景');
+    expect(trackSlotLabel(topCurtainSlot), '幕布 上');
+
+    expect(timeline.incoming[graySlot]!.label, '灰度 80%');
+    expect(timeline.incoming[inverseSlot]!.label, '反色');
+    expect(timeline.incoming[shakeSlot]!.label, '持续震动');
+    expect(timeline.incoming[focusBgSlot]!.label, '模糊 75%');
+    expect(timeline.incoming[topCurtainSlot]!.label, '占比 15%');
+
+    // 列 0 停止震动，列 1 产生有限震动事件，列 2 恢复清晰，列 3 清除全部幕布
+    expect(timeline.spanAt(shakeSlot, 0), isNull);
+    expect(timeline.events[shakeSlot]!.map((e) => e.$2.label), [
+      '停止震动',
+      '震动 0.5s',
+    ]);
+    expect(timeline.spanAt(focusBgSlot, 2), isNull);
+    expect(timeline.spanAt(topCurtainSlot, 3), isNull);
+
+    // 裁尾清除指令正确生成
+    expect(clearTrack(graySlot)!.args['keep'], 'false');
+    expect(clearTrack(inverseSlot)!.args['effect'], 'Colorinverse');
+    expect(clearTrack(shakeSlot)!.args['stop'], 'true');
+    expect(clearTrack(focusBgSlot)!.args, {
+      'type': 'bg',
+      'to': '0',
+      'duration': '0',
+    });
+    expect(clearTrack(topCurtainSlot)!.args['fillto'], '0');
+
+    // 固化在列 0 前（仍处于跨幕继承态，在列 0 执行了 stop shake，故仅灰度/反色/景深/幕布活跃）
+    final frozen = timeline.freeze(0);
+    final frozenCurtain = frozen.lastWhere((c) => c.tag == 'curtain');
+    expect(frozenCurtain.value('direction'), '0');
+    expect(frozenCurtain.value('fillfrom'), '0.15');
+    expect(frozenCurtain.value('fillto'), '0.15');
+    expect(frozenCurtain.value('fadetime'), '0');
+    final frozenGray = frozen.firstWhere(
+      (c) => c.tag == 'cameraeffect' && c.value('effect') == 'Grayscale',
+    );
+    expect(frozenGray.value('fadetime'), '0');
+    final frozenFocus = frozen.firstWhere((c) => c.tag == 'focusout');
+    expect(frozenFocus.value('from'), isEmpty);
+    expect(frozenFocus.value('duration'), '0');
+    // 未激活的持续震动在固化时写入停止指令，防止上游泄露
+    expect(
+      frozen.any((c) => c.tag == 'camerashake' && c.value('stop') == 'true'),
+      isTrue,
+    );
+  });
 }

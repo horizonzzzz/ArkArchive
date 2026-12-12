@@ -151,8 +151,8 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
       TrackKind.character => palette.character,
       TrackKind.subtitle => palette.subtitle,
       TrackKind.music || TrackKind.sound => palette.audio,
-      TrackKind.effect => palette.effect,
-      TrackKind.blocker => c.bgSurface3,
+      TrackKind.effect || TrackKind.camera => palette.effect,
+      TrackKind.curtain || TrackKind.blocker => c.bgSurface3,
       _ => c.bgSurface2,
     };
   }

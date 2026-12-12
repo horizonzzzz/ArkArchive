@@ -21,7 +21,25 @@ _FieldGroup _groupOf(String tag, EditorField field) {
       field.key == 'r' ||
       field.key == 'g' ||
       field.key == 'b' ||
-      field.key == 'a') {
+      field.key == 'a' ||
+      field.key == 'effect' ||
+      field.key == 'keep' ||
+      field.key == 'amount' ||
+      field.key == 'type' ||
+      field.key == 'to' ||
+      field.key == 'blur' ||
+      field.key == 'direction' ||
+      field.key == 'fillto' ||
+      field.key == 'grad' ||
+      field.key == 'xstrength' ||
+      field.key == 'ystrength' ||
+      field.key == 'stop' ||
+      field.key == 'xto' ||
+      field.key == 'yto' ||
+      field.key == 'xscaleto' ||
+      field.key == 'yscaleto' ||
+      (field.key == 'channel' &&
+          (tag == 'soundvolume' || tag == 'stopsound'))) {
     return _FieldGroup.content;
   }
   if (field.key == 'x' ||
@@ -30,7 +48,12 @@ _FieldGroup _groupOf(String tag, EditorField field) {
       field.key == 'size' ||
       field.key == 'posfrom' ||
       field.key == 'posto' ||
-      field.key == 'screenadapt') {
+      field.key == 'screenadapt' ||
+      field.key == 'xfrom' ||
+      field.key == 'yfrom' ||
+      field.key == 'xscalefrom' ||
+      field.key == 'yscalefrom' ||
+      field.key == 'fillfrom') {
     return _FieldGroup.layout;
   }
   if (field.key == 'fadetime' ||
@@ -39,7 +62,9 @@ _FieldGroup _groupOf(String tag, EditorField field) {
       field.key == 'delay' ||
       field.key == 'volume' ||
       field.key == 'crossfade' ||
-      field.key == 'loop') {
+      field.key == 'loop' ||
+      field.key == 'ease' ||
+      field.key == 'fadeout') {
     return _FieldGroup.timing;
   }
   if (tag == 'bgeffect' || tag == 'effect') {
@@ -385,6 +410,139 @@ class _EditorInspectorState extends State<EditorInspector> {
           ],
         ),
         if (current.tag == 'blocker') _blockerColorPresets(context, current),
+        if (current.tag == 'cameraeffect')
+          _commandPresets(context, const [
+            ('回忆灰度', {
+              'effect': 'Grayscale',
+              'amount': '1',
+              'keep': 'true',
+              'fadetime': '0.4',
+            }),
+            ('轻度褪色', {
+              'effect': 'Grayscale',
+              'amount': '0.5',
+              'keep': 'true',
+              'fadetime': '0.4',
+            }),
+            ('反色', {'effect': 'Colorinverse', 'keep': 'true'}),
+            ('清除滤镜', {
+              'effect': 'Grayscale',
+              'amount': '0',
+              'keep': 'false',
+              'fadetime': '0.4',
+            }),
+          ]),
+        if (current.tag == 'camerashake') ...[
+          _commandPresets(context, const [
+            ('轻震', {
+              'duration': '0.4',
+              'xstrength': '12',
+              'ystrength': '12',
+              'vibrato': '25',
+              'fadeout': 'true',
+              'stop': 'false',
+            }),
+            ('重击', {
+              'duration': '0.6',
+              'xstrength': '35',
+              'ystrength': '35',
+              'vibrato': '40',
+              'fadeout': 'true',
+              'stop': 'false',
+            }),
+            ('持续震动', {
+              'duration': '-1',
+              'xstrength': '15',
+              'ystrength': '15',
+              'vibrato': '30',
+              'fadeout': 'false',
+              'stop': 'false',
+            }),
+            ('停止震动', {'stop': 'true'}),
+          ]),
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              '有限时长震动不在静止预览停留，点击播放或全屏试播可预览动态效果。',
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.overline,
+                color: c.fgMuted,
+              ),
+            ),
+          ),
+        ],
+        if (current.tag == 'focusout')
+          _commandPresets(context, const [
+            ('背景虚化', {'type': 'bg', 'to': '0.8', 'duration': '0.5'}),
+            ('立绘虚化', {'type': 'char', 'to': '0.8', 'duration': '0.5'}),
+            ('恢复清晰', {'to': '0', 'duration': '0.5'}),
+          ]),
+        if (current.tag == 'curtain')
+          _commandPresets(context, const [
+            ('顶部黑边', {
+              'direction': '0',
+              'fillfrom': '0',
+              'fillto': '0.15',
+              'a': '1',
+              'grad': 'false',
+              'fadetime': '0.4',
+            }),
+            ('底部黑边', {
+              'direction': '4',
+              'fillfrom': '0',
+              'fillto': '0.15',
+              'a': '1',
+              'grad': 'false',
+              'fadetime': '0.4',
+            }),
+            ('右侧渐变', {
+              'direction': '2',
+              'fillfrom': '0',
+              'fillto': '0.5',
+              'a': '1',
+              'grad': 'true',
+              'fadetime': '0.4',
+            }),
+            ('清除全部', {'direction': '', 'fadetime': '0.4'}),
+          ]),
+        if (current.tag == 'backgroundtween' || current.tag == 'imagetween')
+          _commandPresets(context, const [
+            ('缓慢推进', {
+              'xscalefrom': '',
+              'yscalefrom': '',
+              'xscaleto': '1.15',
+              'yscaleto': '1.15',
+              'duration': '2',
+              'ease': 'OutQuad',
+              'loop': 'false',
+            }),
+            ('缓慢拉远', {
+              'xscalefrom': '1.15',
+              'yscalefrom': '1.15',
+              'xscaleto': '1',
+              'yscaleto': '1',
+              'duration': '2',
+              'ease': 'OutQuad',
+              'loop': 'false',
+            }),
+            ('向右平移', {
+              'xfrom': '0',
+              'xto': '80',
+              'duration': '1.5',
+              'ease': 'InOutSine',
+              'loop': 'false',
+            }),
+            ('复位归中', {
+              'xto': '0',
+              'yto': '0',
+              'xscaleto': '1',
+              'yscaleto': '1',
+              'duration': '0.6',
+              'ease': 'OutQuad',
+              'loop': 'false',
+            }),
+          ]),
         if (!hasMultipleGroups)
           for (final field in fields)
             Padding(
@@ -542,6 +700,27 @@ class _EditorInspectorState extends State<EditorInspector> {
               }
             },
           ),
+        ],
+      ),
+    );
+  }
+
+  /// 通用指令预设芯片组（镜头滤镜 / 震动 / 景深 / 幕布 / 运镜）。
+  Widget _commandPresets(
+    BuildContext context,
+    List<(String, Map<String, String>)> presets,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final (label, values) in presets)
+            AkChip(
+              label: label,
+              onTap: () => widget.onUpdateCommand(values),
+            ),
         ],
       ),
     );
@@ -870,17 +1049,34 @@ class _EditorInspectorState extends State<EditorInspector> {
     }
 
     // 时长/淡入淡出/延迟：数值框 + 0–5s 滑杆（P0-5）。
-    final isDurationField = const {
-      'fadetime',
-      'duration',
-      'time',
-      'delay',
-      'crossfade',
-    }.contains(field.key);
+    // 镜头震动的负时长表示持续震动，负值时不显示 0–5s 滑杆，避免误触覆盖。
+    final rawNum = double.tryParse(value);
+    final isDurationField =
+        const {'fadetime', 'duration', 'time', 'delay', 'crossfade'}.contains(
+          field.key,
+        ) &&
+        !(current.tag == 'camerashake' &&
+            field.key == 'duration' &&
+            rawNum != null &&
+            rawNum < 0);
     final isAlphaOrChannel =
-        current.tag == 'blocker' &&
-        const {'r', 'g', 'b', 'a'}.contains(field.key);
-    final isCoordinate = field.key == 'x' || field.key == 'y';
+        (current.tag == 'blocker' &&
+            const {'r', 'g', 'b', 'a'}.contains(field.key)) ||
+        (current.tag == 'cameraeffect' &&
+            const {'amount', 'initamount'}.contains(field.key)) ||
+        (current.tag == 'focusout' &&
+            const {'to', 'from'}.contains(field.key)) ||
+        (current.tag == 'curtain' &&
+            const {'fillfrom', 'fillto', 'a', 'afrom'}.contains(field.key));
+    final isCoordinate = const {
+      'x',
+      'y',
+      'xfrom',
+      'yfrom',
+      'xto',
+      'yto',
+    }.contains(field.key);
+    final isXAxis = field.key.startsWith('x');
 
     final input = Focus(
       key: key,
@@ -905,8 +1101,8 @@ class _EditorInspectorState extends State<EditorInspector> {
                   onHorizontalDragUpdate: (d) {
                     final currentNum = double.tryParse(value) ?? 0;
                     final next = (currentNum + d.delta.dx).clamp(
-                      field.key == 'x' ? -1280.0 : -720.0,
-                      field.key == 'x' ? 1280.0 : 720.0,
+                      isXAxis ? -1280.0 : -720.0,
+                      isXAxis ? 1280.0 : 720.0,
                     );
                     widget.onUpdateCommand({
                       field.key: next.toStringAsFixed(1),

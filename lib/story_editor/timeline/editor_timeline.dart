@@ -13,6 +13,8 @@ enum TrackKind {
   music('BGM', FieldType.music),
   sound('音效'),
   effect('持续特效'),
+  camera('镜头'),
+  curtain('幕布'),
   blocker('遮罩');
 
   const TrackKind(this.label, [this.media]);
@@ -20,9 +22,37 @@ enum TrackKind {
   final FieldType? media;
 }
 
-String trackSlotLabel(TrackSlot slot) => slot.id.isEmpty
-    ? slot.kind.label
-    : '${slot.kind.label} ${slot.kind == TrackKind.character ? slot.id.toUpperCase() : slot.id}';
+String trackSlotLabel(TrackSlot slot) {
+  if (slot.id.isEmpty) return slot.kind.label;
+  if (slot.kind == TrackKind.camera) {
+    return switch (slot.id) {
+      'grayscale' => '镜头 灰度',
+      'inverse' => '镜头 反色',
+      'shake' => '镜头 震动',
+      'focus:bg' => '景深 背景',
+      'focus:char' => '景深 立绘',
+      'focus:cg' => '景深 CG',
+      'focus:lbg' => '景深 大背景',
+      final other when other.startsWith('focus:cgitem:') =>
+        '景深 道具 ${other.substring('focus:cgitem:'.length)}',
+      final other => '${slot.kind.label} $other',
+    };
+  }
+  if (slot.kind == TrackKind.curtain) {
+    return switch (slot.id) {
+      '0' => '幕布 上',
+      '1' => '幕布 右上',
+      '2' => '幕布 右',
+      '3' => '幕布 右下',
+      '4' => '幕布 下',
+      '5' => '幕布 左下',
+      '6' => '幕布 左',
+      '7' => '幕布 左上',
+      final other => '${slot.kind.label} $other',
+    };
+  }
+  return '${slot.kind.label} ${slot.kind == TrackKind.character ? slot.id.toUpperCase() : slot.id}';
+}
 
 class TrackValue {
   const TrackValue(
@@ -260,6 +290,14 @@ class EditorTimeline {
     final state = {
       for (final slot in tracks.keys) slot: ?spanAt(slot, column)?.at(column),
     };
+    final knownCameraSlots = {
+      for (final slot in [...incoming.keys, ...tracks.keys])
+        if (slot.kind == TrackKind.camera) slot,
+    };
+    final hasCurtainHistory = [
+      ...incoming.keys,
+      ...tracks.keys,
+    ].any((slot) => slot.kind == TrackKind.curtain);
     return [
       for (final kind in [
         TrackKind.background,
@@ -273,6 +311,10 @@ class EditorTimeline {
       const EditCommand('charslot'),
       const EditCommand('stopsound'),
       const EditCommand('bgeffect'),
+      if (hasCurtainHistory) const EditCommand('curtain', {'fadetime': '0'}),
+      for (final slot in knownCameraSlots)
+        if (!state.containsKey(slot) && clearTrack(slot) != null)
+          clearTrack(slot)!,
       for (final value in state.values)
         if (value.command.tag == 'charslot')
           settledTrackCommand(value.command)
@@ -579,6 +621,65 @@ class EditorTimeline {
                 field: 'name',
               );
             }
+          case 'cameraeffect':
+            final effect = c.value('effect');
+            final keep = c.flag('keep');
+            if (effect == 'Colorinverse') {
+              set(TrackKind.camera, keep ? '反色' : '', id: 'inverse');
+            } else if (effect == 'Grayscale') {
+              final amount = c.number('amount', 1).clamp(0, 1);
+              set(
+                TrackKind.camera,
+                keep && amount > 0 ? '灰度 ${(amount * 100).round()}%' : '',
+                id: 'grayscale',
+              );
+            }
+          case 'camerashake':
+            const slot = (kind: TrackKind.camera, id: 'shake');
+            if (c.flag('stop')) {
+              events.putIfAbsent(slot, () => []).add((column, value('停止震动')));
+              close(slot);
+            } else {
+              final dur = c.number('duration', -1);
+              if (dur < 0) {
+                set(TrackKind.camera, '持续震动', id: 'shake');
+              } else if (dur > 0) {
+                close(slot);
+                events.putIfAbsent(slot, () => []).add((
+                  column,
+                  value('震动 ${dur}s'),
+                ));
+              }
+            }
+          case 'focusout':
+            final type = c.value('type');
+            final id = c.value('id');
+            if (const ['char', 'bg', 'cg', 'lbg'].contains(type) ||
+                (type == 'cgitem' && id.isNotEmpty)) {
+              final key = type == 'cgitem' ? 'cgitem:$id' : type;
+              final to = c.number('to', 0).clamp(0, 1);
+              set(
+                TrackKind.camera,
+                to > 0 ? '模糊 ${(to * 100).round()}%' : '',
+                id: 'focus:$key',
+              );
+            }
+          case 'curtain':
+            final rawDir = c.value('direction').trim();
+            final dir = rawDir.isEmpty ? -1 : (int.tryParse(rawDir) ?? -1);
+            if (dir < 0) {
+              events.putIfAbsent((kind: TrackKind.curtain, id: ''), () => []).add(
+                (column, value('清除全部幕布')),
+              );
+              clearKind(TrackKind.curtain);
+            } else if (dir <= 7) {
+              final fillTo = c.number('fillto', 0).clamp(0, 1);
+              set(
+                TrackKind.curtain,
+                fillTo > 0 ? '占比 ${(fillTo * 100).round()}%' : '',
+                id: '$dir',
+              );
+            }
           case 'blocker':
             final alpha = c.number('a', 1).clamp(0, 1);
             set(
@@ -642,6 +743,19 @@ EditCommand settledTrackCommand(EditCommand command) {
     args.remove(key);
   }
   if (command.tag == 'character') args['fadetime'] = '0';
+  if (command.tag == 'cameraeffect') {
+    args.remove('initamount');
+    args['fadetime'] = '0';
+  }
+  if (command.tag == 'focusout') {
+    args.remove('from');
+    args['duration'] = '0';
+  }
+  if (command.tag == 'curtain') {
+    args['fillfrom'] = args['fillto'] ?? '0';
+    args.remove('afrom');
+    args['fadetime'] = '0';
+  }
   if (command.tag == 'charslot' && args['action'] != 'zoom') {
     args.remove('action');
   }
@@ -664,6 +778,40 @@ EditCommand? clearTrack(TrackSlot slot) => switch (slot.kind) {
     'channel': slot.id,
   }),
   TrackKind.effect => EditCommand('bgeffect', {'layer': slot.id, 'name': ''}),
+  TrackKind.camera => switch (slot.id) {
+    'grayscale' => const EditCommand('cameraeffect', {
+      'effect': 'Grayscale',
+      'amount': '0',
+      'keep': 'false',
+      'fadetime': '0',
+    }),
+    'inverse' => const EditCommand('cameraeffect', {
+      'effect': 'Colorinverse',
+      'keep': 'false',
+    }),
+    'shake' => const EditCommand('camerashake', {'stop': 'true'}),
+    final id when id.startsWith('focus:cgitem:') => EditCommand('focusout', {
+      'type': 'cgitem',
+      'id': id.substring('focus:cgitem:'.length),
+      'to': '0',
+      'duration': '0',
+    }),
+    final id when id.startsWith('focus:') => EditCommand('focusout', {
+      'type': id.substring('focus:'.length),
+      'to': '0',
+      'duration': '0',
+    }),
+    _ => null,
+  },
+  TrackKind.curtain =>
+    slot.id.isEmpty
+        ? const EditCommand('curtain', {'fadetime': '0'})
+        : EditCommand('curtain', {
+            'direction': slot.id,
+            'fillfrom': '0',
+            'fillto': '0',
+            'fadetime': '0',
+          }),
   TrackKind.blocker => const EditCommand('blocker', {'a': '0'}),
   _ => null,
 };

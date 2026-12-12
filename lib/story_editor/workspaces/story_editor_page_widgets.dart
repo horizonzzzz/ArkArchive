@@ -911,12 +911,98 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       'character' =>
         '立绘：${value('name')}${value('name2').isEmpty ? '' : ' / ${value('name2')}'}',
       'playmusic' => '播放音乐：${value('key')}',
+      'stopmusic' =>
+        value('fadetime').isEmpty ? '停止音乐' : '停止音乐（${value('fadetime')}s）',
+      'musicvolume' =>
+        'BGM 音量：${value('volume').isEmpty ? '1' : value('volume')}${value('fadetime').isEmpty || value('fadetime') == '0' ? '' : ' · ${value('fadetime')}s'}',
       'playsound' => '播放音效：${value('key')}',
+      'stopsound' =>
+        value('channel').isEmpty ? '停止全部音效' : '停止音效：${value('channel')}',
+      'soundvolume' =>
+        '音效音量：${value('channel').isEmpty ? '默认声道' : value('channel')} → ${value('volume').isEmpty ? '1' : value('volume')}',
+      'backgroundtween' || 'imagetween' => _tweenSummary(entry),
+      'cameraeffect' => _cameraEffectSummary(entry),
+      'camerashake' => _cameraShakeSummary(entry),
+      'focusout' => _focusOutSummary(entry),
+      'focusparam' =>
+        '模糊 ${value('blur') == 'false' ? '关' : '开'} · 滤镜 ${switch (value('effect')) {
+          'Grayscale' => '灰度',
+          'Colorinverse' => '反色',
+          _ => '无',
+        }}',
+      'curtain' => _curtainSummary(entry),
       'delay' =>
         '等待：${value('time').isEmpty ? value('duration') : value('time')} 秒',
       'bgeffect' || 'effect' => '特效：${value('name')}',
       _ => entry.tag,
     };
+  }
+
+  String _tweenSummary(EditCommand entry) {
+    final parts = <String>[];
+    if (entry.value('xto').isNotEmpty || entry.value('yto').isNotEmpty) {
+      parts.add(
+        '位移(${entry.value('xto').isEmpty ? '-' : entry.value('xto')},${entry.value('yto').isEmpty ? '-' : entry.value('yto')})',
+      );
+    }
+    if (entry.value('xscaleto').isNotEmpty ||
+        entry.value('yscaleto').isNotEmpty) {
+      parts.add(
+        '缩放(${entry.value('xscaleto').isEmpty ? '-' : entry.value('xscaleto')},${entry.value('yscaleto').isEmpty ? '-' : entry.value('yscaleto')})',
+      );
+    }
+    final dur = entry.value('duration');
+    if (dur.isNotEmpty) parts.add('${dur}s');
+    if (entry.value('loop') == 'true') parts.add('循环');
+    return parts.isEmpty ? entry.tag : parts.join(' · ');
+  }
+
+  String _cameraEffectSummary(EditCommand entry) {
+    final effect = switch (entry.value('effect')) {
+      'Colorinverse' => '反色',
+      'Grayscale' => '灰度',
+      final other => other.isEmpty ? '灰度' : other,
+    };
+    final keep = entry.value('keep') == 'true';
+    final amount = entry.value('amount');
+    if (!keep) return '关闭$effect';
+    return effect == '灰度' && amount.isNotEmpty
+        ? '$effect $amount'
+        : '$effect（保持）';
+  }
+
+  String _cameraShakeSummary(EditCommand entry) {
+    if (entry.value('stop') == 'true') return '停止持续震动';
+    final dur = double.tryParse(entry.value('duration'));
+    final x = entry.value('xstrength').isEmpty ? '1' : entry.value('xstrength');
+    final y = entry.value('ystrength').isEmpty ? '0' : entry.value('ystrength');
+    final timing = dur != null && dur < 0
+        ? '持续'
+        : entry.value('duration').isEmpty
+        ? '持续'
+        : '${entry.value('duration')}s';
+    return '强度 $x×$y · $timing';
+  }
+
+  String _focusOutSummary(EditCommand entry) {
+    final target = switch (entry.value('type')) {
+      'bg' => '背景',
+      'char' => '立绘',
+      'cg' => '插图',
+      'lbg' => '大背景',
+      'cgitem' => 'CG道具',
+      final other => other.isEmpty ? '背景' : other,
+    };
+    final to = entry.value('to').isEmpty ? '0' : entry.value('to');
+    return '$target → 模糊 $to';
+  }
+
+  String _curtainSummary(EditCommand entry) {
+    final dir = entry.value('direction').trim();
+    if (dir.isEmpty) return '清除全部幕布';
+    final label = editorFields['curtain']!.$2.first.options[dir] ?? '方向 $dir';
+    final to = entry.value('fillto').isEmpty ? '0' : entry.value('fillto');
+    return '$label → $to';
   }
 
   Widget _commands({required bool inlineInspector}) => Column(
