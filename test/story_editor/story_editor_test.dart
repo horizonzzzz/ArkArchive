@@ -539,4 +539,97 @@ void main() {
     expect(messages, contains(contains('CG 道具景深模糊缺少道具 ID')));
     expect(messages, contains(contains('幕布方向应为 0–7')));
   });
+
+  test('分支跳转、立绘切入与扩展参数可结构化导入、校验与往返编译', () {
+    final script = StoryScript.parse('''
+[Background(image="bg_corridor", xscale=1.2, yscale=1.2)]
+[Image(image="cg_01", xscale=1.1, yscale=1.1)]
+[Blocker(style="slider", inverse=true, afrom=0, a=1, r=0, g=0, b=0, fadetime=0.5)]
+[CharSlot(slot="m", name="char_002_amiya", focus="m", action="zoom", scale=1.2, poszoom="0.5,0.5", afrom=0, ato=1, bstart=0.2, bend=0.8, duration=0.4)]
+[CharacterCutin(widgetID="1", name="char_002_amiya", fadestyle="horiz_expand_center", offsetx=-120, offsety=0, width=220, zoom=1.1, fadetime=0.4, block=true)]
+[Decision(options="继续前进;&暂缓行动", values="1;2")]
+[Predicate(references="1")]
+[Warp(name="ending")]
+[Predicate(references="")]
+[Label(name="ending")]
+''');
+    final imported = EditorProject.fromScript('分支与切入', script);
+    final allCommands = [
+      for (final s in imported.scenes)
+        for (final b in s.beats) ...b.commands,
+    ];
+    expect(allCommands.every((c) => c.raw == null), isTrue);
+    expect(imported.validate(), isEmpty);
+
+    // decision 导入分镜标题正确提取首项文案
+    final decisionBeat = imported.scenes
+        .expand((s) => s.beats)
+        .firstWhere((b) => b.commands.any((c) => c.tag == 'decision'));
+    expect(decisionBeat.title, '选项 · 继续前进');
+    expect(decisionBeat.hasBranch, isTrue);
+
+    // charactercutin 影响 visualSignature 与阻塞耗时
+    final cutin = allCommands.firstWhere((c) => c.tag == 'charactercutin');
+    expect(cutin.value('widgetid'), '1');
+    expect(estimateCommandSeconds(cutin), closeTo(0.4, 1e-6));
+    expect(
+      StoryBeat('a', [cutin]).visualSignature,
+      isNot(StoryBeat('a', const []).visualSignature),
+    );
+
+    // 导出解码往返一致
+    final restored = EditorProject.decode(imported.export());
+    expect(
+      restored.compile().script.commands.map((c) => c.tag),
+      imported.compile().script.commands.map((c) => c.tag),
+    );
+
+    // 边界校验覆盖：decision/predicate/label/warp/charactercutin/charslot
+    final invalid = EditorProject.create('异常分支与参数').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('校验分镜', [
+            EditCommand('decision', {
+              'options': '一;二;三;四;五',
+              'values': '1;1;0;abc',
+            }),
+            EditCommand('predicate', {'references': '1;bad'}),
+            EditCommand('label', {'name': ''}),
+            EditCommand('label', {'name': 'dup'}),
+            EditCommand('label', {'name': 'dup'}),
+            EditCommand('warp', {'name': ''}),
+            EditCommand('charactercutin', {
+              'widgetid': '',
+              'width': '0',
+              'zoom': '-1',
+            }),
+            EditCommand('charslot', {
+              'slot': 'm',
+              'name': 'char_002_amiya',
+              'action': 'zoom',
+              'poszoom': 'bad',
+              'afrom': '0.2',
+              'bstart': '0.3',
+            }),
+          ]),
+        ]),
+      ],
+    );
+    final messages = invalid.validate();
+    expect(messages, contains(contains('分支选项超过 4 个')));
+    expect(messages, contains(contains('文案数与选项值数不一致')));
+    expect(messages, contains(contains('分支选项的值应为正整数')));
+    expect(messages, contains(contains('包含重复的选项值')));
+    expect(messages, contains(contains('分支条件的选项值应为以分号分隔的正整数')));
+    expect(messages, contains(contains('跳转标签缺少名称')));
+    expect(messages, contains(contains('存在重复的跳转标签：dup')));
+    expect(messages, contains(contains('未填写跳转目标标签')));
+    expect(messages, contains(contains('立绘切入缺少窗口 ID')));
+    expect(messages, contains(contains('立绘切入宽度应大于 0')));
+    expect(messages, contains(contains('立绘切入缩放应大于 0')));
+    expect(messages, contains(contains('立绘透明度过渡需同时填写')));
+    expect(messages, contains(contains('顶部黑化需将终点设为大于 0')));
+    expect(messages, contains(contains('立绘缩放动作需填写缩放倍数')));
+    expect(messages, contains(contains('缩放轴心')));
+  });
 }

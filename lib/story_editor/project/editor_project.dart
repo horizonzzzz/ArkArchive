@@ -338,6 +338,7 @@ class StoryBeat {
           c.tag == 'imagetween' ||
           c.tag == 'charslot' ||
           c.tag == 'character' ||
+          c.tag == 'charactercutin' ||
           c.tag == 'subtitle' ||
           c.tag == 'blocker' ||
           c.tag == 'cameraeffect' ||
@@ -375,6 +376,7 @@ double estimateCommandSeconds(EditCommand c) {
       final fade = double.tryParse(c.value('fadetime')) ?? 0;
       return c.value('block') == 'true' ? fade.clamp(0.0, 15.0) : 0.0;
     case 'cameraeffect':
+    case 'charactercutin':
       final fade = double.tryParse(c.value('fadetime')) ?? 0.4;
       return c.value('block') == 'true' ? fade.clamp(0.0, 15.0) : 0.0;
     case 'curtain':
@@ -540,12 +542,113 @@ class EditorProject {
     final issues = <EditorIssue>[];
     final labels = {
       for (final c in compiled.script.commands)
-        if (c.tag == 'label') c.value('name'),
+        if (c.tag == 'label' && c.value('name').trim().isNotEmpty)
+          c.value('name'),
     };
+    final seenLabels = <String>{};
     for (final (i, command) in compiled.script.commands.indexed) {
       final place = compiled.locations[i];
-      if (command.tag == 'warp' && !labels.contains(command.value('name'))) {
-        issues.add(issue(i, '$place：跳转目标不存在：${command.value('name')}'));
+      if (command.tag == 'label') {
+        final name = command.value('name').trim();
+        if (name.isEmpty) {
+          issues.add(issue(i, '$place：跳转标签缺少名称'));
+        } else if (!seenLabels.add(name)) {
+          issues.add(issue(i, '$place：存在重复的跳转标签：$name'));
+        }
+      }
+      if (command.tag == 'warp') {
+        final target = command.value('name');
+        if (target.trim().isEmpty) {
+          issues.add(issue(i, '$place：未填写跳转目标标签'));
+        } else if (!labels.contains(target)) {
+          issues.add(issue(i, '$place：跳转目标不存在：$target'));
+        }
+      }
+      if (command.tag == 'decision') {
+        final rawOptions = command.value('options');
+        if (rawOptions.trim().isEmpty) {
+          issues.add(issue(i, '$place：分支选项缺少选项文案'));
+        } else {
+          final opts = rawOptions.split(';');
+          if (opts.any(
+            (item) => item.replaceFirst(RegExp(r'^&'), '').trim().isEmpty,
+          )) {
+            issues.add(issue(i, '$place：分支选项包含空白选项'));
+          }
+          if (opts.length > 4) {
+            issues.add(issue(i, '$place：分支选项超过 4 个，播放器不建议超过 4 项'));
+          }
+          final rawValues = command.value('values');
+          final vals = rawValues.isEmpty
+              ? const <String>[]
+              : rawValues.split(';');
+          if (vals.length != opts.length) {
+            issues.add(issue(i, '$place：分支选项的文案数与选项值数不一致'));
+          }
+          final parsedVals = <int>[];
+          var badValue = false;
+          for (final item in vals) {
+            final parsed = int.tryParse(item.trim());
+            if (parsed == null || parsed <= 0) {
+              badValue = true;
+            } else {
+              parsedVals.add(parsed);
+            }
+          }
+          if (badValue) {
+            issues.add(issue(i, '$place：分支选项的值应为正整数'));
+          }
+          if (parsedVals.toSet().length != parsedVals.length) {
+            issues.add(issue(i, '$place：分支选项包含重复的选项值'));
+          }
+        }
+      }
+      if (command.tag == 'predicate') {
+        final rawRefs = command.value('references').trim();
+        if (rawRefs.isNotEmpty) {
+          final validRefs = rawRefs.split(';').every((item) {
+            final parsed = int.tryParse(item.trim());
+            return parsed != null && parsed > 0;
+          });
+          if (!validRefs) {
+            issues.add(issue(i, '$place：分支条件的选项值应为以分号分隔的正整数'));
+          }
+        }
+      }
+      if (command.tag == 'charactercutin') {
+        if (command.value('widgetid').trim().isEmpty) {
+          issues.add(issue(i, '$place：立绘切入缺少窗口 ID（widgetid）'));
+        }
+        final width = double.tryParse(command.value('width'));
+        if (command.value('width').trim().isNotEmpty &&
+            width != null &&
+            width <= 0) {
+          issues.add(issue(i, '$place：立绘切入宽度应大于 0'));
+        }
+        final zoom = double.tryParse(command.value('zoom'));
+        if (command.value('zoom').trim().isNotEmpty &&
+            zoom != null &&
+            zoom <= 0) {
+          issues.add(issue(i, '$place：立绘切入缩放应大于 0'));
+        }
+      }
+      if (command.tag == 'charslot') {
+        final hasAFrom = command.value('afrom').trim().isNotEmpty;
+        final hasATo = command.value('ato').trim().isNotEmpty;
+        if (hasAFrom != hasATo) {
+          issues.add(issue(i, '$place：立绘透明度过渡需同时填写起始与目标不透明度'));
+        }
+        final bStart = double.tryParse(command.value('bstart'));
+        final bEnd = double.tryParse(command.value('bend'));
+        if (bStart != null && bStart >= 0 && (bEnd == null || bEnd <= 0)) {
+          issues.add(issue(i, '$place：顶部黑化需将终点设为大于 0 才会生效'));
+        }
+        if (command.value('action').trim().toLowerCase() == 'zoom' &&
+            command.value('scale').trim().isEmpty &&
+            command.value('xscale').trim().isEmpty &&
+            command.value('yscale').trim().isEmpty) {
+          issues.add(issue(i, '$place：立绘缩放动作需填写缩放倍数'));
+        }
       }
       if ((command.tag == 'backgroundtween' || command.tag == 'imagetween') &&
           command.flag('loop') &&
@@ -589,6 +692,12 @@ class EditorProject {
             issues.add(issue(i, '$place：${field.label}应为两个数字，以逗号分隔'));
           } else if (point[0]!.abs() > 1280 || point[1]!.abs() > 720) {
             issues.add(issue(i, '$place：${field.label}超出舞台范围'));
+          }
+        }
+        if (field.key == 'poszoom') {
+          final point = value.split(',').map(double.tryParse).toList();
+          if (point.length != 2 || point.any((n) => n == null || !n.isFinite)) {
+            issues.add(issue(i, '$place：${field.label}应为两个数字，以逗号分隔'));
           }
         }
         if (field.type != FieldType.number) continue;
@@ -943,8 +1052,18 @@ class EditorProject {
     String beatTitle(List<EditCommand> items) {
       final option = items.where((c) => c.tag == 'decision').firstOrNull;
       if (option != null) {
+        final rawOptions =
+            option.args['options'] ??
+            option.args['option'] ??
+            option.args['name'] ??
+            '';
+        final firstOption = rawOptions
+            .split(';')
+            .first
+            .replaceFirst(RegExp(r'^&'), '')
+            .trim();
         return clampTitle(
-          '选项 · ${option.args['option'] ?? option.args['name'] ?? '分支'}',
+          '选项 · ${firstOption.isEmpty ? '分支' : short(firstOption)}',
         );
       }
       final dialogue = items
@@ -1094,6 +1213,8 @@ const _adapt = EditorField('screenadapt', '画面适配', FieldType.choice, '', 
 });
 const _x = EditorField('x', 'X', FieldType.number, '0');
 const _y = EditorField('y', 'Y', FieldType.number, '0');
+const _xScale = EditorField('xscale', '水平缩放（默认 1）', FieldType.number);
+const _yScale = EditorField('yscale', '垂直缩放（默认 1）', FieldType.number);
 const _fade = EditorField('fadetime', '淡入淡出（秒）', FieldType.number, '0');
 const _volume = EditorField('volume', '音量（0–1）', FieldType.number, '1');
 const _block = EditorField('block', '等待演出完成', FieldType.toggle, 'false');
@@ -1170,16 +1291,21 @@ const _tweenFields = [
   _block,
 ];
 
+const _fadeStyleOptions = <String, String>{
+  'fade': '淡入淡出',
+  'horiz_expand_center': '水平居中展开',
+  'horiz_expand_left2right': '从左向右展开',
+  'horiz_expand_right2left': '从右向左展开',
+  'vert_expand_center': '垂直居中展开',
+  'vert_expand_top2bottom': '从上向下展开',
+  'vert_expand_bottom2top': '从下向上展开',
+};
+
 const rawTagNames = <String, String>{
   'showitem': '展示道具',
   'hideitem': '隐藏道具',
   'sticker': '浮层文字',
-  'charactercutin': '角色立绘切入',
   'interlude': '幕间转场',
-  'decision': '分支选项',
-  'label': '跳转标签',
-  'warp': '跳转至标签',
-  'predicate': '分支条件',
 };
 
 const editorFields = <String, (String, List<EditorField>)>{
@@ -1197,6 +1323,8 @@ const editorFields = <String, (String, List<EditorField>)>{
       EditorField('image', '背景（留空清除）', FieldType.background),
       _x,
       _y,
+      _xScale,
+      _yScale,
       _adapt,
       _fade,
       _block,
@@ -1204,7 +1332,15 @@ const editorFields = <String, (String, List<EditorField>)>{
   ),
   'image': (
     '插图 / CG',
-    [EditorField('image', '插图（留空清除）', FieldType.cg), _x, _y, _fade, _block],
+    [
+      EditorField('image', '插图（留空清除）', FieldType.cg),
+      _x,
+      _y,
+      _xScale,
+      _yScale,
+      _fade,
+      _block,
+    ],
   ),
   'character': (
     '立绘（旧版双人指令）',
@@ -1243,10 +1379,62 @@ const editorFields = <String, (String, List<EditorField>)>{
     [
       _slot,
       EditorField('name', '立绘或表情差分', FieldType.character),
+      EditorField('focus', '焦点站位', FieldType.choice, '', {
+        '': '跟随默认（全部明亮）',
+        'all': '全部明亮',
+        'l': '左明亮',
+        'm': '中明亮',
+        'r': '右明亮',
+        'l,r': '左右明亮',
+        'l,m': '左中明亮',
+        'm,r': '中右明亮',
+        'none': '全部压暗',
+      }),
+      EditorField('action', '动作', FieldType.choice, '', {
+        '': '无',
+        'move': '位移',
+        'setpos': '瞬移定位',
+        'jump': '跳跃',
+        'shake': '震动',
+        'shakemove': '震动位移',
+        'zoom': '缩放',
+      }),
       EditorField('posfrom', '起点坐标 X,Y', FieldType.text),
       EditorField('posto', '终点坐标 X,Y', FieldType.text, '0,0'),
+      EditorField('scale', '缩放倍数（仅缩放动作）', FieldType.number),
+      EditorField('poszoom', '缩放轴心 X,Y（0–1）', FieldType.text),
       EditorField('duration', '过渡（秒）', FieldType.number, '0'),
       EditorField('isblock', '等待演出完成', FieldType.toggle, 'false'),
+      EditorField('power', '动作幅度（跳跃/震动）', FieldType.number),
+      EditorField('times', '动作次数（跳跃/震动）', FieldType.number),
+      EditorField('afrom', '起始不透明度（0–1，需与目标同填）', FieldType.number),
+      EditorField('ato', '目标不透明度（0–1，需与起始同填）', FieldType.number),
+      EditorField('bstart', '顶部黑化起点（0–1，-1 关闭）', FieldType.number),
+      EditorField('bend', '顶部黑化终点（0–1，>0 生效）', FieldType.number),
+    ],
+  ),
+  'charactercutin': (
+    '立绘切入',
+    [
+      EditorField('widgetid', '窗口 ID', FieldType.text, '1'),
+      EditorField('name', '切入立绘（留空关闭窗口）', FieldType.character),
+      EditorField(
+        'fadestyle',
+        '展开样式',
+        FieldType.choice,
+        'fade',
+        _fadeStyleOptions,
+      ),
+      EditorField('offsetx', '窗口 X 偏移', FieldType.number, '0'),
+      EditorField('offsety', '窗口 Y 偏移', FieldType.number, '0'),
+      EditorField('width', '窗口宽度', FieldType.number, '200'),
+      EditorField('povx', '立绘视口 X（可选）', FieldType.number),
+      EditorField('povy', '立绘视口 Y（可选）', FieldType.number),
+      EditorField('zoom', '立绘缩放（可选）', FieldType.number),
+      EditorField('fadetime', '淡入淡出（秒）', FieldType.number, '0.4'),
+      _block,
+      EditorField('charoffsetx', '立绘初始 X 偏移（可选）', FieldType.number),
+      EditorField('charoffsety', '立绘初始 Y 偏移（可选）', FieldType.number),
     ],
   ),
   'subtitle': (
@@ -1290,15 +1478,35 @@ const editorFields = <String, (String, List<EditorField>)>{
     [EditorField('channel', '声道'), _volume, _fade],
   ),
   'delay': ('等待', [EditorField('time', '秒', FieldType.number, '1')]),
+  'decision': (
+    '分支选项',
+    [
+      EditorField('options', '选项文案（分号分隔）', FieldType.text, '选项一;选项二'),
+      EditorField('values', '选项值（分号分隔）', FieldType.text, '1;2'),
+    ],
+  ),
+  'predicate': (
+    '分支条件',
+    [EditorField('references', '匹配选项值（分号分隔，留空=全部汇合）')],
+  ),
+  'label': ('跳转标签', [EditorField('name', '标签名称')]),
+  'warp': ('跳转至标签', [EditorField('name', '目标标签名称')]),
   'blocker': (
     '遮罩',
     [
+      EditorField('style', '遮罩样式', FieldType.choice, '', {
+        'default': '标准淡入',
+        'slider': '水平滑动幕布',
+        'verticalslider': '垂直滑动幕布',
+      }),
       EditorField('r', '红（0–1）', FieldType.number, '0'),
       EditorField('g', '绿（0–1）', FieldType.number, '0'),
       EditorField('b', '蓝（0–1）', FieldType.number, '0'),
       EditorField('a', '不透明度（0–1）', FieldType.number, '1'),
       _fade,
       _block,
+      EditorField('inverse', '滑动反向（仅滑动幕布）', FieldType.toggle),
+      EditorField('afrom', '起始不透明度（可选，0–1）', FieldType.number),
     ],
   ),
   'backgroundtween': ('背景运镜', _tweenFields),

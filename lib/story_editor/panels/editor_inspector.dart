@@ -38,12 +38,29 @@ _FieldGroup _groupOf(String tag, EditorField field) {
       field.key == 'yto' ||
       field.key == 'xscaleto' ||
       field.key == 'yscaleto' ||
+      field.key == 'widgetid' ||
+      field.key == 'fadestyle' ||
+      field.key == 'options' ||
+      field.key == 'values' ||
+      field.key == 'references' ||
+      (tag == 'charslot' &&
+          (field.key == 'focus' || field.key == 'action')) ||
+      (tag == 'blocker' && field.key == 'style') ||
       (field.key == 'channel' &&
           (tag == 'soundvolume' || tag == 'stopsound'))) {
     return _FieldGroup.content;
   }
   if (field.key == 'x' ||
       field.key == 'y' ||
+      field.key == 'xscale' ||
+      field.key == 'yscale' ||
+      field.key == 'scale' ||
+      field.key == 'poszoom' ||
+      field.key == 'offsetx' ||
+      field.key == 'offsety' ||
+      field.key == 'povx' ||
+      field.key == 'povy' ||
+      field.key == 'zoom' ||
       field.key == 'width' ||
       field.key == 'size' ||
       field.key == 'posfrom' ||
@@ -409,7 +426,84 @@ class _EditorInspectorState extends State<EditorInspector> {
               ),
           ],
         ),
-        if (current.tag == 'blocker') _blockerColorPresets(context, current),
+        if (current.tag == 'blocker') ...[
+          _blockerColorPresets(context, current),
+          _commandPresets(context, const [
+            ('左滑黑幕', {
+              'style': 'slider',
+              'inverse': 'false',
+              'r': '0',
+              'g': '0',
+              'b': '0',
+              'afrom': '0',
+              'a': '1',
+              'fadetime': '0.5',
+            }),
+            ('右滑黑幕', {
+              'style': 'slider',
+              'inverse': 'true',
+              'r': '0',
+              'g': '0',
+              'b': '0',
+              'afrom': '0',
+              'a': '1',
+              'fadetime': '0.5',
+            }),
+            ('下划黑幕', {
+              'style': 'verticalslider',
+              'inverse': 'false',
+              'r': '0',
+              'g': '0',
+              'b': '0',
+              'afrom': '0',
+              'a': '1',
+              'fadetime': '0.5',
+            }),
+          ]),
+        ],
+        if (current.tag == 'charslot')
+          _commandPresets(context, const [
+            ('跳跃', {
+              'action': 'jump',
+              'power': '20',
+              'times': '1',
+              'duration': '0.4',
+            }),
+            ('震动', {
+              'action': 'shake',
+              'power': '15',
+              'times': '10',
+              'duration': '0.5',
+            }),
+            ('拉近 1.2×', {
+              'action': 'zoom',
+              'scale': '1.2',
+              'poszoom': '0.5,0.5',
+              'duration': '0.5',
+            }),
+            ('顶部黑化', {'bstart': '0.2', 'bend': '0.8'}),
+            ('清除动作', {
+              'action': '',
+              'power': '',
+              'times': '',
+              'scale': '',
+              'poszoom': '',
+            }),
+          ]),
+        if (current.tag == 'charactercutin')
+          _commandPresets(context, const [
+            ('水平展开', {
+              'fadestyle': 'horiz_expand_center',
+              'width': '220',
+              'fadetime': '0.4',
+            }),
+            ('左向右展开', {
+              'fadestyle': 'horiz_expand_left2right',
+              'width': '220',
+              'fadetime': '0.4',
+            }),
+            ('关闭窗口', {'name': '', 'fadetime': '0.4'}),
+          ]),
         if (current.tag == 'cameraeffect')
           _commandPresets(context, const [
             ('回忆灰度', {
@@ -543,7 +637,9 @@ class _EditorInspectorState extends State<EditorInspector> {
               'loop': 'false',
             }),
           ]),
-        if (!hasMultipleGroups)
+        if (current.tag == 'decision')
+          _decisionRowsEditor(context, current)
+        else if (!hasMultipleGroups)
           for (final field in fields)
             Padding(
               padding: const EdgeInsets.only(top: 10),
@@ -554,6 +650,9 @@ class _EditorInspectorState extends State<EditorInspector> {
             if (byGroup[group] != null && byGroup[group]!.isNotEmpty)
               _buildGroupSection(context, group, byGroup[group]!, current),
         ],
+        if (current.tag == 'predicate')
+          _predicateQuickChips(context, current),
+        if (current.tag == 'warp') _warpLabelChips(context, current),
         if (current.tag == 'dialogue' && widget.allowDialogueContinuation) ...[
           const SizedBox(height: 12),
           AkButton(
@@ -635,7 +734,8 @@ class _EditorInspectorState extends State<EditorInspector> {
                   current.tag == 'image' ||
                   current.tag == 'subtitle' ||
                   current.tag == 'charslot' ||
-                  current.tag == 'character'))
+                  current.tag == 'character' ||
+                  current.tag == 'charactercutin'))
             _quickCoordinateActions(context, current),
           for (final field in fields)
             Padding(
@@ -671,6 +771,8 @@ class _EditorInspectorState extends State<EditorInspector> {
                 final w = double.tryParse(current.value('width')) ?? 800;
                 final cx = ((1280 - w) / 2).clamp(0, 1279).toStringAsFixed(0);
                 widget.onUpdateCommand({'x': cx, 'y': '300'});
+              } else if (current.tag == 'charactercutin') {
+                widget.onUpdateCommand({'offsetx': '0', 'offsety': '0'});
               } else {
                 widget.onUpdateCommand({'x': '0', 'y': '0'});
               }
@@ -687,6 +789,15 @@ class _EditorInspectorState extends State<EditorInspector> {
                   'ypos1': '0',
                   'xpos2': '0',
                   'ypos2': '0',
+                });
+              } else if (current.tag == 'charactercutin') {
+                widget.onUpdateCommand({
+                  'offsetx': '0',
+                  'offsety': '0',
+                  'width': '200',
+                  'povx': '',
+                  'povy': '',
+                  'zoom': '',
                 });
               } else if (current.tag == 'subtitle') {
                 widget.onUpdateCommand({
@@ -705,7 +816,7 @@ class _EditorInspectorState extends State<EditorInspector> {
     );
   }
 
-  /// 通用指令预设芯片组（镜头滤镜 / 震动 / 景深 / 幕布 / 运镜）。
+  /// 通用指令预设芯片组（镜头滤镜 / 震动 / 景深 / 幕布 / 运镜 / 立绘动作 / 切入）。
   Widget _commandPresets(
     BuildContext context,
     List<(String, Map<String, String>)> presets,
@@ -721,6 +832,345 @@ class _EditorInspectorState extends State<EditorInspector> {
               label: label,
               onTap: () => widget.onUpdateCommand(values),
             ),
+        ],
+      ),
+    );
+  }
+
+  /// 分支选项（decision）成对行编辑器：值 + 文案 + 禁用开关 + 增删。
+  Widget _decisionRowsEditor(BuildContext context, EditCommand current) {
+    final c = AkControlTheme.colorsOf(context);
+    final rawOpts = current.value('options');
+    final rawVals = current.value('values');
+    final opts = rawOpts.isEmpty ? [''] : rawOpts.split(';');
+    final vals = rawVals.isEmpty ? <String>[] : rawVals.split(';');
+    final count = math.max(1, math.max(opts.length, vals.length));
+    final rows = [
+      for (var i = 0; i < count; i++)
+        (
+          rawText: i < opts.length ? opts[i] : '',
+          value: i < vals.length ? vals[i] : '${i + 1}',
+        ),
+    ];
+
+    void commit(
+      List<({String rawText, String value})> next, {
+      String? typing,
+    }) {
+      widget.onUpdateCommand({
+        'options': next.map((r) => r.rawText).join(';'),
+        'values': next.map((r) => r.value).join(';'),
+      }, typing: typing);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '选项列表',
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w600,
+              color: c.fgSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          for (var i = 0; i < rows.length; i++) ...[
+            Builder(
+              builder: (context) {
+                final row = rows[i];
+                final disabled = row.rawText.startsWith('&');
+                final plain = disabled
+                    ? row.rawText.substring(1)
+                    : row.rawText;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: 56,
+                        child: Focus(
+                          onFocusChange: (focused) {
+                            if (!focused) widget.onFocusTypingEnd('decision');
+                          },
+                          child: TextFormField(
+                            key: ValueKey((
+                              widget.formVersion,
+                              'decision_val_$i',
+                            )),
+                            initialValue: row.value,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: '值',
+                              border: OutlineInputBorder(
+                                borderRadius: AkRadius.input,
+                              ),
+                              isDense: true,
+                            ),
+                            onChanged: (v) {
+                              final updated = [...rows];
+                              updated[i] = (
+                                rawText: row.rawText,
+                                value: v.replaceAll(';', ''),
+                              );
+                              commit(updated, typing: 'decision');
+                            },
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Focus(
+                          onFocusChange: (focused) {
+                            if (!focused) widget.onFocusTypingEnd('decision');
+                          },
+                          child: TextFormField(
+                            key: ValueKey((
+                              widget.formVersion,
+                              'decision_opt_$i',
+                            )),
+                            initialValue: plain,
+                            decoration: InputDecoration(
+                              labelText: '选项 ${i + 1}',
+                              border: const OutlineInputBorder(
+                                borderRadius: AkRadius.input,
+                              ),
+                              isDense: true,
+                            ),
+                            onChanged: (v) {
+                              // 避免半角分号破坏分号分隔结构。
+                              final safe = v.replaceAll(';', '；');
+                              final updated = [...rows];
+                              updated[i] = (
+                                rawText: disabled ? '&$safe' : safe,
+                                value: row.value,
+                              );
+                              commit(updated, typing: 'decision');
+                            },
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      AkIconButton(
+                        tooltip: disabled ? '取消禁用' : '设为禁用（&前缀）',
+                        size: AkControlSize.xs,
+                        iconSize: 16,
+                        selected: disabled,
+                        onPressed: () {
+                          final updated = [...rows];
+                          updated[i] = (
+                            rawText: disabled ? plain : '&$plain',
+                            value: row.value,
+                          );
+                          commit(updated);
+                        },
+                        icon: Icons.block,
+                      ),
+                      if (rows.length > 1)
+                        AkIconButton(
+                          tooltip: '删除选项 ${i + 1}',
+                          size: AkControlSize.xs,
+                          iconSize: 16,
+                          onPressed: () {
+                            final updated = [...rows]..removeAt(i);
+                            commit(updated);
+                          },
+                          icon: Icons.delete_outline,
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+          AkButton(
+            key: const ValueKey('decision-add-option'),
+            label: '添加选项',
+            icon: Icons.add,
+            variant: AkButtonVariant.standard,
+            size: AkControlSize.sm,
+            onPressed: () {
+              var maxVal = 0;
+              for (final r in rows) {
+                final n = int.tryParse(r.value.trim());
+                if (n != null && n > maxVal) maxVal = n;
+              }
+              final nextVal = '${maxVal + 1}';
+              final updated = [
+                ...rows,
+                (rawText: '选项 ${rows.length + 1}', value: nextVal),
+              ];
+              commit(updated);
+            },
+          ),
+          if (rows.length > 4)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '当前共 ${rows.length} 项，播放器建议不超过 4 个选项。',
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.overline,
+                  color: c.warning,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 查找与当前指令最近的前置 decision（用于 predicate 快捷勾选选项值）。
+  EditCommand? _nearestDecision() {
+    EditCommand? lastBefore;
+    EditCommand? lastAny;
+    var foundCurrent = false;
+    for (final scene in widget.project.scenes) {
+      for (final beat in scene.beats) {
+        final isCurrentBeat = identical(beat.commands, widget.commands);
+        for (var i = 0; i < beat.commands.length; i++) {
+          if (isCurrentBeat && i == widget.activeIndex) {
+            foundCurrent = true;
+          }
+          final cmd = beat.commands[i];
+          if (cmd.tag == 'decision') {
+            lastAny = cmd;
+            if (!foundCurrent) lastBefore = cmd;
+          }
+        }
+      }
+    }
+    if (foundCurrent && lastBefore != null) return lastBefore;
+    for (var i = widget.activeIndex - 1; i >= 0; i--) {
+      if (widget.commands[i].tag == 'decision') return widget.commands[i];
+    }
+    return lastAny;
+  }
+
+  Widget _predicateQuickChips(BuildContext context, EditCommand current) {
+    final c = AkControlTheme.colorsOf(context);
+    final selected = {
+      for (final item in current.value('references').split(';'))
+        if (item.trim().isNotEmpty) item.trim(),
+    };
+    final decision = _nearestDecision();
+    final options = <(String, String)>[];
+    if (decision != null) {
+      final opts = decision.value('options').split(';');
+      final vals = decision.value('values').split(';');
+      for (var i = 0; i < opts.length && i < vals.length; i++) {
+        final val = vals[i].trim();
+        final label = opts[i].replaceFirst(RegExp(r'^&'), '').trim();
+        if (val.isNotEmpty) options.add((val, label));
+      }
+    }
+    void toggleRef(String val) {
+      final next = {...selected};
+      if (!next.add(val)) next.remove(val);
+      final sorted = next.toList()
+        ..sort((a, b) {
+          final na = int.tryParse(a);
+          final nb = int.tryParse(b);
+          if (na != null && nb != null) return na.compareTo(nb);
+          return a.compareTo(b);
+        });
+      widget.onUpdateCommand({'references': sorted.join(';')});
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            options.isEmpty ? '快捷操作' : '匹配前置选项',
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.overline,
+              color: c.fgMuted,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              AkChip(
+                label: '全部汇合（放行）',
+                selected: selected.isEmpty,
+                onTap: () => widget.onUpdateCommand({'references': ''}),
+              ),
+              for (final (val, label) in options)
+                AkChip(
+                  label: label.isEmpty ? '选项 $val' : '$val · $label',
+                  selected: selected.contains(val),
+                  onTap: () => toggleRef(val),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _warpLabelChips(BuildContext context, EditCommand current) {
+    final c = AkControlTheme.colorsOf(context);
+    final labels = <String>[];
+    final seen = <String>{};
+    for (final scene in widget.project.scenes) {
+      for (final beat in scene.beats) {
+        for (final cmd in beat.commands) {
+          if (cmd.tag == 'label') {
+            final name = cmd.value('name').trim();
+            if (name.isNotEmpty && seen.add(name)) labels.add(name);
+          }
+        }
+      }
+    }
+    if (labels.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text(
+          '当前作品尚未创建跳转标签（label），添加标签后可在此一键选择。',
+          style: TextStyle(
+            fontFamily: AkTypography.sans,
+            fontSize: AkTypography.overline,
+            color: c.fgMuted,
+          ),
+        ),
+      );
+    }
+    final active = current.value('name').trim();
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '已有跳转标签',
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.overline,
+              color: c.fgMuted,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final name in labels)
+                AkChip(
+                  label: name,
+                  selected: active == name,
+                  onTap: () => widget.onUpdateCommand({'name': name}),
+                ),
+            ],
+          ),
         ],
       ),
     );
@@ -1061,7 +1511,12 @@ class _EditorInspectorState extends State<EditorInspector> {
             rawNum < 0);
     final isAlphaOrChannel =
         (current.tag == 'blocker' &&
-            const {'r', 'g', 'b', 'a'}.contains(field.key)) ||
+            const {'r', 'g', 'b', 'a', 'afrom'}.contains(field.key)) ||
+        (current.tag == 'charslot' &&
+            (const {'afrom', 'ato'}.contains(field.key) ||
+                (const {'bstart', 'bend'}.contains(field.key) &&
+                    rawNum != null &&
+                    rawNum >= 0))) ||
         (current.tag == 'cameraeffect' &&
             const {'amount', 'initamount'}.contains(field.key)) ||
         (current.tag == 'focusout' &&
@@ -1075,8 +1530,14 @@ class _EditorInspectorState extends State<EditorInspector> {
       'yfrom',
       'xto',
       'yto',
+      'offsetx',
+      'offsety',
+      'povx',
+      'povy',
+      'charoffsetx',
+      'charoffsety',
     }.contains(field.key);
-    final isXAxis = field.key.startsWith('x');
+    final isXAxis = field.key.startsWith('x') || field.key.endsWith('x');
 
     final input = Focus(
       key: key,

@@ -77,6 +77,12 @@ List<EditorSearchHit> searchProjectContent(EditorProject project, String raw) {
                   ? cmd.value('image')
                   : cmd.value('key').isNotEmpty
                   ? cmd.value('key')
+                  : cmd.value('options').isNotEmpty
+                  ? cmd.value('options')
+                  : cmd.value('references').isNotEmpty
+                  ? cmd.value('references')
+                  : cmd.value('widgetid').isNotEmpty
+                  ? cmd.value('widgetid')
                   : cmd.value('effect').isNotEmpty
                   ? cmd.value('effect')
                   : cmd.value('type').isNotEmpty

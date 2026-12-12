@@ -279,4 +279,111 @@ void main() {
       isTrue,
     );
   });
+
+  test('立绘切入轨道投影、属性继承、裁尾与扩展参数固化', () {
+    const cutin1 = (kind: TrackKind.cutin, id: '1');
+    const cutin2 = (kind: TrackKind.cutin, id: '2');
+
+    final project = EditorProject.create('切入与扩展参数').copyWith(
+      scenes: const [
+        EditorScene('前幕', [
+          StoryBeat('创建切入与动作', [
+            EditCommand('charactercutin', {
+              'widgetid': '1',
+              'name': 'char_002_amiya',
+              'offsetx': '-100',
+              'width': '220',
+              'fadetime': '0.4',
+            }),
+            EditCommand('charactercutin', {
+              'widgetid': '2',
+              'name': 'char_003_kalts',
+              'offsetx': '120',
+              'fadetime': '0.4',
+            }),
+            EditCommand('charslot', {
+              'slot': 'm',
+              'name': 'char_002_amiya',
+              'action': 'shake',
+              'power': '15',
+              'times': '8',
+              'afrom': '0',
+              'ato': '0.6',
+              'duration': '0.5',
+            }),
+            EditCommand('blocker', {
+              'style': 'slider',
+              'inverse': 'true',
+              'afrom': '0',
+              'a': '0.8',
+              'fadetime': '0.5',
+            }),
+          ]),
+        ]),
+        EditorScene('当前幕', [
+          StoryBeat('更新与关闭', [
+            EditCommand('charactercutin', {
+              'widgetid': '1',
+              'name': 'char_002_amiya#2',
+            }),
+            EditCommand('charactercutin', {'widgetid': '2', 'name': ''}),
+          ]),
+        ]),
+      ],
+    );
+
+    final timeline = EditorTimeline.of(project, 1);
+    expect(trackSlotLabel(cutin1), '切入 1');
+    expect(timeline.incoming[cutin1]!.label, 'char_002_amiya');
+    expect(timeline.incoming[cutin2]!.label, 'char_003_kalts');
+
+    // 列 0 更新切入 1 保留前序 offsetx/width，列 1 关闭切入 2
+    final updated = timeline.spanAt(cutin1, 0)!.at(0);
+    expect(updated.label, 'char_002_amiya#2');
+    expect(updated.command.value('offsetx'), '-100');
+    expect(updated.command.value('width'), '220');
+    expect(timeline.spanAt(cutin2, 1), isNull);
+
+    // clearTrack 与 trackMaterialCommand
+    expect(clearTrack(cutin1)!.args, {
+      'widgetid': '1',
+      'name': '',
+      'fadetime': '0',
+    });
+    expect(trackMaterialCommand(cutin1, 'char_002_amiya')!.tag, 'charactercutin');
+
+    // 固化在列 1：切入 1 保留且 fadetime=0，切入 2 输出关闭指令，
+    // charslot 移除非 zoom 动作参数并把 afrom 固化为 ato，blocker 移除 afrom。
+    final frozen = timeline.freeze(1);
+    final activeCutin = frozen.firstWhere(
+      (c) =>
+          c.tag == 'charactercutin' &&
+          c.value('widgetid') == '1' &&
+          c.value('name').isNotEmpty,
+    );
+    expect(activeCutin.value('fadetime'), '0');
+    expect(activeCutin.value('offsetx'), '-100');
+    expect(
+      frozen.any(
+        (c) =>
+            c.tag == 'charactercutin' &&
+            c.value('widgetid') == '2' &&
+            c.value('name').isEmpty,
+      ),
+      isTrue,
+    );
+    final settledChar = frozen.firstWhere(
+      (c) => c.tag == 'charslot' && c.value('name').isNotEmpty,
+    );
+    expect(settledChar.value('action'), isEmpty);
+    expect(settledChar.value('power'), isEmpty);
+    expect(settledChar.value('times'), isEmpty);
+    expect(settledChar.value('afrom'), '0.6');
+    expect(settledChar.value('ato'), '0.6');
+
+    final settledBlocker = frozen.firstWhere((c) => c.tag == 'blocker');
+    expect(settledBlocker.value('style'), 'slider');
+    expect(settledBlocker.value('inverse'), 'true');
+    expect(settledBlocker.value('afrom'), isEmpty);
+  });
 }

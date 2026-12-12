@@ -148,7 +148,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     return switch (kind) {
       TrackKind.background => c.accentMuted,
       TrackKind.cg => palette.cg,
-      TrackKind.character => palette.character,
+      TrackKind.character || TrackKind.cutin => palette.character,
       TrackKind.subtitle => palette.subtitle,
       TrackKind.music || TrackKind.sound => palette.audio,
       TrackKind.effect || TrackKind.camera => palette.effect,
@@ -829,7 +829,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     final width = (span.end - span.start) * _unit;
     final fg = switch (span.slot.kind) {
       TrackKind.background => c.fg,
-      TrackKind.blocker => c.fg,
+      TrackKind.blocker || TrackKind.curtain => c.fg,
       _ => palette.clipFg,
     };
     final content = Material(

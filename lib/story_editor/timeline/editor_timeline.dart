@@ -9,6 +9,7 @@ enum TrackKind {
   background('背景', FieldType.background),
   cg('CG', FieldType.cg),
   character('立绘', FieldType.character),
+  cutin('切入', FieldType.character),
   subtitle('舞台文字'),
   music('BGM', FieldType.music),
   sound('音效'),
@@ -294,6 +295,10 @@ class EditorTimeline {
       for (final slot in [...incoming.keys, ...tracks.keys])
         if (slot.kind == TrackKind.camera) slot,
     };
+    final knownCutinSlots = {
+      for (final slot in [...incoming.keys, ...tracks.keys])
+        if (slot.kind == TrackKind.cutin) slot,
+    };
     final hasCurtainHistory = [
       ...incoming.keys,
       ...tracks.keys,
@@ -312,6 +317,9 @@ class EditorTimeline {
       const EditCommand('stopsound'),
       const EditCommand('bgeffect'),
       if (hasCurtainHistory) const EditCommand('curtain', {'fadetime': '0'}),
+      for (final slot in knownCutinSlots)
+        if (!state.containsKey(slot) && clearTrack(slot) != null)
+          clearTrack(slot)!,
       for (final slot in knownCameraSlots)
         if (!state.containsKey(slot) && clearTrack(slot) != null)
           clearTrack(slot)!,
@@ -551,6 +559,32 @@ class EditorTimeline {
                 }),
               );
             }
+          case 'charactercutin':
+            final widgetId = c.value('widgetid');
+            if (widgetId.isEmpty) break;
+            final name = c.value('name');
+            final slot = (kind: TrackKind.cutin, id: widgetId);
+            if (name.isEmpty) {
+              close(slot);
+            } else {
+              final previous = current(slot);
+              final merged = previous == null
+                  ? normalized
+                  : EditCommand('charactercutin', {
+                      ...previous.command.args,
+                      ...c.args,
+                      'widgetid': widgetId,
+                      'name': name,
+                    });
+              final isEmptyWindow = name == 'char_empty';
+              set(
+                TrackKind.cutin,
+                isEmptyWindow ? '空切入' : name,
+                id: widgetId,
+                field: isEmptyWindow ? null : 'name',
+                state: merged,
+              );
+            }
           case 'playmusic':
             if (c.value('key').isNotEmpty) {
               set(TrackKind.music, c.value('key'), field: 'key');
@@ -743,6 +777,8 @@ EditCommand settledTrackCommand(EditCommand command) {
     args.remove(key);
   }
   if (command.tag == 'character') args['fadetime'] = '0';
+  if (command.tag == 'charactercutin') args['fadetime'] = '0';
+  if (command.tag == 'blocker') args.remove('afrom');
   if (command.tag == 'cameraeffect') {
     args.remove('initamount');
     args['fadetime'] = '0';
@@ -756,8 +792,15 @@ EditCommand settledTrackCommand(EditCommand command) {
     args.remove('afrom');
     args['fadetime'] = '0';
   }
-  if (command.tag == 'charslot' && args['action'] != 'zoom') {
-    args.remove('action');
+  if (command.tag == 'charslot') {
+    if (args['action'] != 'zoom') {
+      args.remove('action');
+      args.remove('power');
+      args.remove('times');
+    }
+    if (args.containsKey('afrom') && args.containsKey('ato')) {
+      args['afrom'] = args['ato']!;
+    }
   }
   return EditCommand(command.tag, args);
 }
@@ -771,6 +814,11 @@ EditCommand? clearTrack(TrackSlot slot) => switch (slot.kind) {
   TrackKind.character => EditCommand('charslot', {
     'slot': slot.id,
     'name': 'char_empty',
+  }),
+  TrackKind.cutin => EditCommand('charactercutin', {
+    'widgetid': slot.id,
+    'name': '',
+    'fadetime': '0',
   }),
   TrackKind.subtitle => const EditCommand('subtitle', {'text': ''}),
   TrackKind.music => const EditCommand('stopmusic'),
@@ -822,6 +870,10 @@ EditCommand? trackMaterialCommand(TrackSlot slot, String key) =>
       TrackKind.cg => EditCommand('image', {'image': key}),
       TrackKind.character => EditCommand('charslot', {
         'slot': slot.id,
+        'name': key,
+      }),
+      TrackKind.cutin => EditCommand('charactercutin', {
+        'widgetid': slot.id,
         'name': key,
       }),
       TrackKind.music => EditCommand('playmusic', {'key': key}),

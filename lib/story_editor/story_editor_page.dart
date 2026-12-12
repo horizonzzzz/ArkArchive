@@ -860,7 +860,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     for (final entry in editorFields.entries) {
       final group = switch (entry.key) {
         'dialogue' || 'dialog' || 'aside' || 'subtitle' => '文字',
-        'background' || 'image' || 'charslot' || 'character' => '画面',
+        'background' ||
+        'image' ||
+        'charslot' ||
+        'character' ||
+        'charactercutin' => '画面',
         'backgroundtween' ||
         'imagetween' ||
         'cameraeffect' ||
@@ -874,7 +878,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         'playsound' ||
         'stopsound' ||
         'soundvolume' => '音频',
-        'delay' || 'blocker' => '流程',
+        'delay' ||
+        'decision' ||
+        'predicate' ||
+        'label' ||
+        'warp' ||
+        'blocker' => '流程',
         _ => '效果',
       };
       groups.putIfAbsent(group, () => []).add(entry);

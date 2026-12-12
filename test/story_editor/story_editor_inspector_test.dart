@@ -139,5 +139,164 @@ void main() {
       expect(commands.last.value('xscaleto'), '1.15');
       expect(commands.last.value('duration'), '2');
     });
+
+    testWidgets('分支行编辑器、条件/标签快捷芯片、切入与滑动遮罩/立绘预设生效', (tester) async {
+      final storage = await pumpStoryEditor(tester, phase2SampleProject());
+
+      // 1. 新增「分支选项」并通过行编辑器增删与切换禁用
+      await tester.tap(find.byTooltip('添加演出指令'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('分支选项'),
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(find.text('分支选项'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      var commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.tag, 'decision');
+      expect(commands.last.value('options'), '选项一;选项二');
+      expect(commands.last.value('values'), '1;2');
+
+      // 点击「添加选项」追加第 3 项，再将第 2 项设为禁用
+      await tester.tap(find.byKey(const ValueKey('decision-add-option')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.value('values'), '1;2;3');
+      expect(commands.last.value('options'), '选项一;选项二;选项 3');
+
+      await tester.tap(find.byTooltip('设为禁用（&前缀）').at(1));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.value('options'), '选项一;&选项二;选项 3');
+
+      // 2. 新增「分支条件」，点击前置选项芯片切换 references，再点「全部汇合」清空
+      await tester.tap(find.byTooltip('添加演出指令'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('分支条件'),
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(find.text('分支条件'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(AkChip, '1 · 选项一'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.tag, 'predicate');
+      expect(commands.last.value('references'), '1');
+
+      await tester.tap(find.widgetWithText(AkChip, '全部汇合（放行）'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.value('references'), '');
+
+      // 3. 新增「跳转标签」命名后，新增「跳转至标签」并通过快捷芯片一键选择
+      await tester.tap(find.byTooltip('添加演出指令'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('跳转标签'),
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(find.text('跳转标签'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '标签名称'),
+        'route_end',
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      await tester.tap(find.byTooltip('添加演出指令'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('跳转至标签'),
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(find.text('跳转至标签'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(AkChip, 'route_end'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.tag, 'warp');
+      expect(commands.last.value('name'), 'route_end');
+
+      // 4. 新增「立绘切入」并点击「水平展开」预设
+      await tester.tap(find.byTooltip('添加演出指令'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('立绘切入'),
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(find.text('立绘切入'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(AkChip, '水平展开'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.tag, 'charactercutin');
+      expect(commands.last.value('widgetid'), '1');
+      expect(commands.last.value('fadestyle'), 'horiz_expand_center');
+      expect(commands.last.value('width'), '220');
+
+      // 5. 新增「立绘」并点击「拉近 1.2×」预设
+      await tester.tap(find.byTooltip('添加演出指令'));
+      await tester.pumpAndSettle();
+      final charslotInDialog = find.descendant(
+        of: find.byType(AkDialog),
+        matching: find.text('charslot'),
+      );
+      await tester.scrollUntilVisible(
+        charslotInDialog,
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(charslotInDialog);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(AkChip, '拉近 1.2×'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.tag, 'charslot');
+      expect(commands.last.value('action'), 'zoom');
+      expect(commands.last.value('scale'), '1.2');
+      expect(commands.last.value('poszoom'), '0.5,0.5');
+
+      // 6. 新增「遮罩」并点击「左滑黑幕」预设
+      await tester.tap(find.byTooltip('添加演出指令'));
+      await tester.pumpAndSettle();
+      final blockerInDialog = find.descendant(
+        of: find.byType(AkDialog),
+        matching: find.text('blocker'),
+      );
+      await tester.scrollUntilVisible(
+        blockerInDialog,
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.ensureVisible(blockerInDialog);
+      await tester.pumpAndSettle();
+      await tester.tap(blockerInDialog);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(AkChip, '左滑黑幕'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.tag, 'blocker');
+      expect(commands.last.value('style'), 'slider');
+      expect(commands.last.value('inverse'), 'false');
+      expect(commands.last.value('afrom'), '0');
+      expect(commands.last.value('a'), '1');
+    });
   });
 }

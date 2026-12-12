@@ -907,9 +907,23 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             : '文字：${value('text').replaceAll('\n', ' ')}',
       'background' => '背景：${value('image')}',
       'image' => 'CG：${value('image')}',
-      'charslot' => '人物：${value('name')}（${value('slot')}）',
+      'charslot' => _charSlotSummary(entry),
       'character' =>
         '立绘：${value('name')}${value('name2').isEmpty ? '' : ' / ${value('name2')}'}',
+      'charactercutin' => _cutinSummary(entry),
+      'decision' => _decisionSummary(entry),
+      'predicate' =>
+        value('references').trim().isEmpty
+            ? '分支汇合（全部放行）'
+            : '分支条件：${value('references')}',
+      'label' => '标签：${value('name')}',
+      'warp' => '跳转 → ${value('name')}',
+      'blocker' => switch (value('style')) {
+        'slider' => '滑动幕布（水平${value('inverse') == 'true' ? '反向' : ''}）',
+        'verticalslider' =>
+          '滑动幕布（垂直${value('inverse') == 'true' ? '反向' : ''}）',
+        _ => 'blocker',
+      },
       'playmusic' => '播放音乐：${value('key')}',
       'stopmusic' =>
         value('fadetime').isEmpty ? '停止音乐' : '停止音乐（${value('fadetime')}s）',
@@ -936,6 +950,35 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       'bgeffect' || 'effect' => '特效：${value('name')}',
       _ => entry.tag,
     };
+  }
+
+  String _charSlotSummary(EditCommand entry) {
+    final name = entry.value('name');
+    final slot = entry.value('slot');
+    final action = entry.value('action');
+    final base = name.isNotEmpty
+        ? '人物：$name（$slot）'
+        : slot.isEmpty
+        ? '人物：清除全部'
+        : '人物：（$slot）';
+    return action.isEmpty ? base : '$base · $action';
+  }
+
+  String _cutinSummary(EditCommand entry) {
+    final id = entry.value('widgetid');
+    final name = entry.value('name');
+    if (name.isEmpty) return '关闭切入${id.isEmpty ? '' : ' #$id'}';
+    return '切入${id.isEmpty ? '' : ' #$id'}：$name';
+  }
+
+  String _decisionSummary(EditCommand entry) {
+    final raw = entry.value('options');
+    if (raw.trim().isEmpty) return '分支选项（空）';
+    final labels = [
+      for (final item in raw.split(';'))
+        item.replaceFirst(RegExp(r'^&'), '').trim(),
+    ].where((s) => s.isNotEmpty).join(' / ');
+    return '选项：${labels.isEmpty ? raw : labels}';
   }
 
   String _tweenSummary(EditCommand entry) {
