@@ -19,6 +19,13 @@
 
 外观主题保存在同一份偏好 JSON 的 `lightTheme` 字段中；缺失、无效或为 `false` 时使用原有暗色，`true` 时使用明亮色。加载偏好及切换设置后更新应用主题，清空素材缓存时保留该字段。剧情演出画面保留独立配色。
 
+剧本阅读偏好同样保存在同一份偏好 JSON 中（旧 JSON 缺省时自动回退默认值）：
+
+- `storyOpenMode`（默认 `theater`，可选 `theater` / `script`）：剧情馆与离线列表点击幕次时的默认打开模式（剧场播放 / 剧本阅读），「基础设置」中可直接切换。
+- `readerFontSize`（默认 `16`，范围 `13–24`）：剧本阅读模式正文字号。
+- `readerShowAvatars`（默认 `true`）、`readerShowCg`（默认 `true`）：是否显示人物头像与内联 CG 缩略图。
+- `readerBranchExpandMode`（默认 `first`，可选 `first` / `all` / `collapsed`）：选项分支默认展开策略。
+
 创作设置同样保存在同一份偏好 JSON 中，用于减轻创作页顶栏与弹窗负担：
 
 - `editorPreviewRange`（默认 `fromBeat`，可选 `beat` / `fromBeat` / `full`）：创作页「全屏试播」的默认范围；试播音量、打字间隔与自动等待复用基础设置。

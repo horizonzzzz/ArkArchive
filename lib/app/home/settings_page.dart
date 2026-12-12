@@ -247,7 +247,7 @@ class _SettingsPageState extends State<SettingsPage> {
     child: LayoutBuilder(
       builder: (context, constraints) {
         final categories = [
-          (Icons.tune, '基础设置', '主题、博士称呼、音量与播放速度'),
+          (Icons.tune, '基础设置', '主题、默认打开模式、博士称呼与播放速度'),
           (Icons.edit_note, '创作设置', '试播范围、舞台辅助、导出偏好与草稿目录'),
           (Icons.storage_outlined, '缓存设置', '缓存占用、下载并发与本地文件'),
           if (_hasBackup)
@@ -352,6 +352,28 @@ class _SettingsPageState extends State<SettingsPage> {
         value: _settings.lightTheme,
         onChanged: (value) =>
             _changeSettings(_settings.copyWith(lightTheme: value)),
+      ),
+      const AkDivider(spacing: 12),
+      Text(
+        '剧情默认打开模式',
+        style: TextStyle(fontSize: AkTypography.md, color: c.fg),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        '点击剧情幕次时默认以剧场动画播放或剧本纯文本阅读打开；随时可在更多菜单或阅读器中互相切换。',
+        style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+      ),
+      const SizedBox(height: 10),
+      AkSegmentedControl<StoryOpenMode>(
+        key: const ValueKey('setting-story-open-mode'),
+        expand: true,
+        selected: _settings.storyOpenMode,
+        onChanged: (value) =>
+            _changeSettings(_settings.copyWith(storyOpenMode: value)),
+        segments: const [
+          AkSegment(value: StoryOpenMode.theater, label: '剧场播放'),
+          AkSegment(value: StoryOpenMode.script, label: '剧本阅读'),
+        ],
       ),
       const AkDivider(spacing: 12),
       Row(

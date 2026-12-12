@@ -28,6 +28,8 @@ import '../runtime/playback_checkpoint.dart';
 import '../stage_state.dart';
 import '../fx/fx_asset.dart';
 import '../fx/fx_loader.dart';
+import '../reader/script_reader_document.dart';
+import '../reader/script_reader_view.dart';
 import 'story_stage.dart';
 import 'stage_painter.dart';
 import 'story_text.dart';
@@ -40,10 +42,12 @@ class StoryPlayer extends StatefulWidget {
     this.audio,
     this.video,
     this.settings = const PlaybackSettings(),
+    this.onSettingsChanged,
     this.resumable,
     this.onProgress,
     this.archiveMode = false,
     this.initialCommandIndex,
+    this.initialChoiceOverrides = const {},
     this.archiveNotice,
     this.collections,
     this.chapterName = '',
@@ -60,6 +64,9 @@ class StoryPlayer extends StatefulWidget {
   final StoryVideo? video;
   final PlaybackSettings settings;
 
+  /// 播放器内切换到剧本阅读模式调整排版偏好时回传持久化。
+  final ValueChanged<PlaybackSettings>? onSettingsChanged;
+
   /// 可选恢复点：存在时开始画面额外提供「从上次继续」入口，
   /// 点击后才校验并恢复；不传入或进度失效时仅可从头播放。
   final PlaybackProgress? resumable;
@@ -68,6 +75,9 @@ class StoryPlayer extends StatefulWidget {
   /// 档案回放在用户明确继续观看前，不产生任何观看进度写入。
   final bool archiveMode;
   final int? initialCommandIndex;
+
+  /// 初始跳转经过分支决策时需选中的选项值覆盖表（由剧本阅读模式传入）。
+  final Map<int, String> initialChoiceOverrides;
   final String? archiveNotice;
 
   /// 可选个人收藏仓库；存在时开放播放器内摘录台词功能。
@@ -90,6 +100,9 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
   static const fontFamily = 'StoryNotoSans';
   bool ready = false;
   bool _showingHistory = false;
+  bool _readingScript = false;
+  bool _wasPausedBeforeScript = false;
+  late PlaybackSettings _settings = widget.settings;
   int _fastForwarding = 0;
   bool _resumeFailed = false, _progressErrorReported = false;
 
@@ -325,12 +338,17 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
       engine.warn('字体加载失败：$e');
     }
     if (!mounted) return;
-    if (_archiveMode && widget.initialCommandIndex != null) {
-      final reached = await engine.seekToCommand(widget.initialCommandIndex!);
+    if (widget.initialCommandIndex != null) {
+      final reached = await engine.seekToCommand(
+        widget.initialCommandIndex!,
+        choiceOverrides: widget.initialChoiceOverrides,
+      );
       if (!mounted) return;
       if (!reached) {
         await engine.restart();
-        _archiveNotice = '所选台词无法在默认分支中定位，已回到剧情开头。';
+        if (_archiveMode) {
+          _archiveNotice = '所选台词无法在默认分支中定位，已回到剧情开头。';
+        }
       }
     }
     if (!mounted) return;
@@ -593,27 +611,45 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
   }
 
   /// 统一的 seek 通道：黑闪 100ms 入 → 确定性重放 → 黑闪 180ms 出（§5-A8）。
-  /// 进度条松手、单击轨道与 Log 行跳转共用。
+  /// 进度条松手、单击轨道、Log 行跳转与剧本阅读模式跳转共用。
   Future<void> _seekWithFlash(
     int commandIndex, {
     bool preserveScrubPosition = false,
+    Map<int, String> choiceOverrides = const {},
   }) {
     final revision = ++_seekRevision;
     if (!preserveScrubPosition && !_scrubbing) _scrubPosition = null;
     final previous = _seekQueue;
     final operation = previous == null
-        ? _performSeekWithFlash(commandIndex, revision)
-        : previous.then((_) => _performSeekWithFlash(commandIndex, revision));
+        ? _performSeekWithFlash(
+            commandIndex,
+            revision,
+            choiceOverrides: choiceOverrides,
+          )
+        : previous.then(
+            (_) => _performSeekWithFlash(
+              commandIndex,
+              revision,
+              choiceOverrides: choiceOverrides,
+            ),
+          );
     _seekQueue = operation;
     return operation;
   }
 
-  Future<void> _performSeekWithFlash(int commandIndex, int revision) async {
+  Future<void> _performSeekWithFlash(
+    int commandIndex,
+    int revision, {
+    Map<int, String> choiceOverrides = const {},
+  }) async {
     if (!mounted) return;
 
     setState(() => _seekFlash = true);
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    final ok = await engine.seekToCommand(commandIndex);
+    final ok = await engine.seekToCommand(
+      commandIndex,
+      choiceOverrides: choiceOverrides,
+    );
 
     if (!mounted) return;
     if (!ok) {
@@ -1565,7 +1601,66 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
     _setFastForward(0);
   }
 
+  int? get _currentScriptCommandIndex {
+    for (var i = engine.state.history.length - 1; i >= 0; i--) {
+      final stop = engine.state.history[i].stopCommandIndex;
+      if (stop != null) return stop;
+    }
+    return engine.cursor > 0 ? engine.cursor - 1 : null;
+  }
+
+  Future<void> _enterScriptMode() async {
+    if (_readingScript || !ready || _resumeFailed) return;
+    _fastForwardEnd();
+    _cancelScrub();
+    _wasPausedBeforeScript = engine.paused;
+    if (!_wasPausedBeforeScript) {
+      await engine.setPaused(true);
+    }
+    if (!mounted) return;
+    unawaited(SystemChrome.setPreferredOrientations(DeviceOrientation.values));
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    setState(() => _readingScript = true);
+  }
+
+  Future<void> _exitScriptMode({ScriptJumpTarget? jumpTarget}) async {
+    if (!_readingScript) return;
+    unawaited(
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]),
+    );
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
+    );
+    setState(() => _readingScript = false);
+    if (jumpTarget != null) {
+      if (engine.state.metadata.isVideoOnly) {
+        if (engine.paused) await engine.setPaused(false);
+        return;
+      }
+      await _seekWithFlash(
+        jumpTarget.commandIndex,
+        choiceOverrides: jumpTarget.choiceOverrides,
+      );
+      if (mounted && engine.paused) {
+        await engine.setPaused(false);
+      }
+      return;
+    }
+    if (!_wasPausedBeforeScript && mounted && engine.paused) {
+      await engine.setPaused(false);
+    }
+  }
+
+  void _updateReaderSettings(PlaybackSettings next) {
+    setState(() => _settings = next);
+    widget.onSettingsChanged?.call(next);
+  }
+
   Widget _overlayButton({
+    Key? key,
     required String tooltip,
     required IconData icon,
     required VoidCallback? onPressed,
@@ -1574,6 +1669,7 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
   }) {
     final hud = AkSemantic.hudOverlay;
     final button = AkIconButton(
+      key: key,
       tooltip: tooltip,
       icon: icon,
       onPressed: onPressed,
@@ -1599,8 +1695,13 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => PopScope<void>(
+    canPop: !_readingScript,
     onPopInvokedWithResult: (didPop, _) {
-      if (didPop) unawaited(_saveProgress(force: true));
+      if (didPop) {
+        unawaited(_saveProgress(force: true));
+      } else if (_readingScript) {
+        unawaited(_exitScriptMode());
+      }
     },
     child: Scaffold(
       backgroundColor: Colors.black,
@@ -1609,21 +1710,24 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
         children: [
           if (ready && !_resumeFailed)
             Positioned.fill(
-              child: AnimatedOpacity(
-                opacity: _scrubbing ? .55 : 1,
-                duration: const Duration(milliseconds: 120),
-                child: StoryStage(
-                  engine: engine,
-                  catalog: widget.story.catalog,
-                  textures: textures,
-                  slideMask: slideMask,
-                  slideMaskShader: slideMaskShader,
-                  sprites: sprites,
-                  fontFamily: fontFamily,
-                  showDialogue: !_showingHistory,
-                  onFastForwardStart: _fastForwardStart,
-                  onFastForwardMove: _fastForwardMove,
-                  onFastForwardEnd: _fastForwardEnd,
+              child: Offstage(
+                offstage: _readingScript,
+                child: AnimatedOpacity(
+                  opacity: _scrubbing ? .55 : 1,
+                  duration: const Duration(milliseconds: 120),
+                  child: StoryStage(
+                    engine: engine,
+                    catalog: widget.story.catalog,
+                    textures: textures,
+                    slideMask: slideMask,
+                    slideMaskShader: slideMaskShader,
+                    sprites: sprites,
+                    fontFamily: fontFamily,
+                    showDialogue: !_showingHistory,
+                    onFastForwardStart: _fastForwardStart,
+                    onFastForwardMove: _fastForwardMove,
+                    onFastForwardEnd: _fastForwardEnd,
+                  ),
                 ),
               ),
             ),
@@ -1631,8 +1735,11 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
           // 盖住舞台与对白，但让位给进度条、顶部工具条与 seek 黑闪层。
           // 点击穿透到舞台：引擎播放视频时 advance 无效，与参考端一致。
           Positioned.fill(
-            child: IgnorePointer(
-              child: engine.video.buildSurface() ?? const SizedBox.shrink(),
+            child: Offstage(
+              offstage: _readingScript,
+              child: IgnorePointer(
+                child: engine.video.buildSurface() ?? const SizedBox.shrink(),
+              ),
             ),
           ),
           if (!ready)
@@ -1867,6 +1974,14 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                         ],
                                       ),
                                       const SizedBox(width: AkSpacing.s1),
+                                      _overlayButton(
+                                        key: const Key('player-script-mode-btn'),
+                                        tooltip: '剧本模式',
+                                        icon: Icons.menu_book_outlined,
+                                        onPressed: () =>
+                                            unawaited(_enterScriptMode()),
+                                      ),
+                                      const SizedBox(width: AkSpacing.s1),
                                     ],
                                     _overlayButton(
                                       tooltip: '对话记录',
@@ -1921,7 +2036,7 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
               },
             ),
           ),
-          if (_archiveMode && ready)
+          if (_archiveMode && ready && !_readingScript)
             Positioned(
               left: AkSpacing.s4,
               right: AkSpacing.s4,
@@ -1946,6 +2061,26 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
+              ),
+            ),
+          if (_readingScript)
+            Positioned.fill(
+              child: ScriptReaderView(
+                key: const Key('player-script-reader-view'),
+                story: widget.story,
+                settings: _settings,
+                onSettingsChanged: _updateReaderSettings,
+                initialCommandIndex: _currentScriptCommandIndex,
+                fromTheater: true,
+                preloadedTextures: textures,
+                collections: widget.collections,
+                chapterName: widget.chapterName,
+                storyTitle: _effectiveStoryTitle,
+                storyPath: _effectiveStoryPath,
+                scriptHash: widget.scriptHash,
+                onClose: () => unawaited(_exitScriptMode()),
+                onJumpToTheater: (target) =>
+                    _exitScriptMode(jumpTarget: target),
               ),
             ),
         ],

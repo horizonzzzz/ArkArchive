@@ -1553,14 +1553,102 @@ class _StoryLauncherState extends State<StoryLauncher> {
     }
   }
 
+  Future<void> _openScriptReader(
+    StoryEntry entry, {
+    int? initialCommandIndex,
+  }) async {
+    if (_busy || _deletingCache || _movingDirectory) return;
+    setState(() {
+      _busy = true;
+      _busyHeading = '正在读取剧本';
+      _busyEntry = entry;
+      _playError = null;
+      _opening = entry;
+      _done = 0;
+      _total = 0;
+    });
+    _repository.store.playbackScope = _cached.contains(entry.path)
+        ? entry.path
+        : null;
+    ScriptJumpTarget? pendingTheaterJump;
+    try {
+      final document = await _repository.loadEntry(entry);
+      if (!document.script.commands.any(
+        (c) => c.tag == 'dialogue' || c.text.isNotEmpty,
+      )) {
+        throw const FormatException('脚本中没有可阅读内容');
+      }
+      final prepared = await _repository.prepareForReader(document);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _busyEntry = null;
+        _done = 0;
+        _total = 0;
+      });
+      final matchedGroup = _lookupGroup(entry.path);
+      pendingTheaterJump = await Navigator.of(context).push<ScriptJumpTarget?>(
+        MaterialPageRoute<ScriptJumpTarget?>(
+          builder: (_) => ScriptReaderPage(
+            story: prepared,
+            settings: _repository.store.playbackSettings,
+            onSettingsChanged: _changePlaybackSettings,
+            initialCommandIndex: initialCommandIndex,
+            collections: _collections,
+            chapterName: matchedGroup?.name ?? '',
+            storyTitle: entry.title,
+            storyPath: entry.path,
+            scriptHash: document.sourceHash,
+          ),
+        ),
+      );
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) {
+        setState(() => _playError = '加载失败：$e');
+        if (_page == 2) {
+          AkToast.show(context, '加载失败：$e', tone: AkToastTone.danger);
+        }
+      }
+    } finally {
+      _repository.store.playbackScope = null;
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyEntry = null;
+          _done = 0;
+          _total = 0;
+        });
+      }
+      unawaited(_refreshCacheInfo());
+      unawaited(_refreshEditorDraftInfo());
+    }
+    if (pendingTheaterJump != null && mounted) {
+      await _open(
+        entry,
+        mode: StoryOpenMode.theater,
+        initialJump: pendingTheaterJump,
+      );
+    }
+  }
+
   Future<void> _open(
     StoryEntry entry, {
     CharacterStory? archiveStory,
     CharacterSnippet? snippet,
     StoryLineReplayTarget? lineReplay,
+    StoryOpenMode? mode,
+    ScriptJumpTarget? initialJump,
   }) async {
     final archive =
         (archiveStory != null && snippet != null) || lineReplay != null;
+    if (!archive &&
+        initialJump == null &&
+        (mode ?? _repository.store.playbackSettings.storyOpenMode) ==
+            StoryOpenMode.script) {
+      await _openScriptReader(entry);
+      return;
+    }
     if (_busy || _deletingCache || _movingDirectory) return;
     // 下载任务在后台继续执行，播放已缓存剧情不再被缓存中拦截。
     setState(() {
@@ -1617,9 +1705,13 @@ class _StoryLauncherState extends State<StoryLauncher> {
           builder: (_) => StoryPlayer(
             story: prepared,
             settings: _repository.store.playbackSettings,
-            resumable: archive ? null : saved,
+            onSettingsChanged: _changePlaybackSettings,
+            resumable: archive || initialJump != null ? null : saved,
             archiveMode: archive,
-            initialCommandIndex: location?.commandIndex,
+            initialCommandIndex:
+                location?.commandIndex ?? initialJump?.commandIndex,
+            initialChoiceOverrides:
+                initialJump?.choiceOverrides ?? const {},
             archiveNotice: location?.notice,
             collections: _collections,
             chapterName: matchedGroup?.name ?? '',
@@ -1666,7 +1758,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
         });
       }
       unawaited(_refreshCacheInfo());
-    unawaited(_refreshEditorDraftInfo());
+      unawaited(_refreshEditorDraftInfo());
     }
   }
 
@@ -2891,9 +2983,17 @@ class _StoryLauncherState extends State<StoryLauncher> {
         children: [
           AkIconButton(
             size: AkControlSize.sm,
-            tooltip: '播放 ${entry.title}',
+            tooltip:
+                _repository.store.playbackSettings.storyOpenMode ==
+                    StoryOpenMode.script
+                ? '阅读 ${entry.title}'
+                : '播放 ${entry.title}',
             onPressed: () => _open(entry),
-            icon: Icons.play_arrow,
+            icon:
+                _repository.store.playbackSettings.storyOpenMode ==
+                    StoryOpenMode.script
+                ? Icons.menu_book_outlined
+                : Icons.play_arrow,
           ),
           const SizedBox(width: 2),
           AkMenuButton<String>(
@@ -2901,12 +3001,29 @@ class _StoryLauncherState extends State<StoryLauncher> {
             tooltip: '${entry.title}的更多操作',
             mobileSheetTitle: entry.title,
             onSelected: (value) => switch (value) {
+              'read_script' => _open(entry, mode: StoryOpenMode.script),
+              'play_theater' => _open(entry, mode: StoryOpenMode.theater),
               'cache' => _cacheEntry(entry),
               'derive' => _deriveEntry(entry),
               'export' => _openExportDialog(entry),
               _ => null,
             },
             itemBuilder: (context) => [
+              if (_repository.store.playbackSettings.storyOpenMode ==
+                  StoryOpenMode.script)
+                AkMenuEntry(
+                  value: 'play_theater',
+                  label: '剧场播放',
+                  icon: Icons.play_arrow,
+                  enabled: !_busy && !_deletingCache && !_movingDirectory,
+                )
+              else
+                AkMenuEntry(
+                  value: 'read_script',
+                  label: '剧本阅读',
+                  icon: Icons.menu_book_outlined,
+                  enabled: !_busy && !_deletingCache && !_movingDirectory,
+                ),
               AkMenuEntry(
                 value: 'derive',
                 label: '派生到创作',

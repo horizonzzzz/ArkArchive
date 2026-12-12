@@ -1290,17 +1290,59 @@ class StoryEngine extends ChangeNotifier {
     return null;
   }
 
+  /// 判断 `subtitle` / `sticker` 是否满足静态可阻塞停点条件。
+  ///
+  /// 与 `_subtitle` / `_sticker` 执行器保持对齐：`subtitle` 校验文本非空与舞台坐标边界；
+  /// `sticker` 校验 `id` 非空，并结合 [stickerAlreadyActive] 判定 `block` 默认值
+  /// （首次出现默认阻塞，同 `id` 再次出现默认不阻塞）及新建贴纸的坐标边界。
+  static bool canSeekOverlayCommand(
+    StoryCommand command, {
+    bool stickerAlreadyActive = false,
+  }) {
+    if (command.tag == 'subtitle') {
+      if (command.value('text').isEmpty) return false;
+      final x = command.number('x'), y = command.number('y');
+      return x >= 0 && x <= 1280 && y >= 0 && y <= 720;
+    }
+    if (command.tag == 'sticker') {
+      if (command.value('id').isEmpty) return false;
+      final block = command.flag('block', !stickerAlreadyActive);
+      if (!block) return false;
+      if (stickerAlreadyActive) return true;
+      if (command.value('text').isEmpty) return false;
+      final x = command.number('x'), y = command.number('y');
+      return x >= 0 && x <= 1280 && y >= 0 && y <= 720;
+    }
+    return false;
+  }
+
+  /// 除进度条停顿点外，剧本阅读模式点击阻塞型字幕/贴纸也可作为跳转停点。
+  bool _canSeekStopAt(int index, StoryCommand command) {
+    if (_stopPointFor(index, command) != null) return true;
+    return canSeekOverlayCommand(command);
+  }
+
   double get progress => script.commands.isEmpty
       ? 0
       : (cursor / script.commands.length).clamp(0.0, 1.0);
 
   /// 从头重放到指定停顿点，确保分支、舞台状态、历史和音轨保持一致。
-  /// 未记录的 decision 使用第一个未禁用选项，符合进度条跳转规则。
-  Future<bool> seekToStop(StoryStopPoint point) =>
-      seekToCommand(point.commandIndex);
+  /// 未在 [choiceOverrides] 指定的 decision 使用第一个未禁用选项。
+  Future<bool> seekToStop(
+    StoryStopPoint point, {
+    Map<int, String> choiceOverrides = const {},
+  }) => seekToCommand(point.commandIndex, choiceOverrides: choiceOverrides);
 
-  Future<bool> seekToCommand(int commandIndex) =>
-      _rebuildTo(commandIndex, requireStop: true);
+  /// 重建舞台并定位到 [commandIndex]；[choiceOverrides] 以 `decision` 的
+  /// 指令索引为键，指定重放经过该分支时应选中的选项值，使非默认分支也能精准跳转。
+  Future<bool> seekToCommand(
+    int commandIndex, {
+    Map<int, String> choiceOverrides = const {},
+  }) => _rebuildTo(
+    commandIndex,
+    requireStop: true,
+    choiceOverrides: choiceOverrides,
+  );
 
   static bool _canReplayFromPreview(StoryCommand command) =>
       switch (command.tag) {
@@ -1353,24 +1395,50 @@ class StoryEngine extends ChangeNotifier {
     continueStaticPreview: continueStaticPreview,
   );
 
+  void _resetStateForRebuild() {
+    _cancelAnimations();
+    _cancelShake();
+    _resetMotions();
+    clearOverlays();
+    unawaited(video.stop());
+    final metadata = state.metadata;
+    _overlayLogSource = null;
+    state = StageState()..metadata = metadata;
+    cursor = 0;
+    _playbackTrace.clear();
+    _resumeTracks.clear();
+    _skipNodeIndex = 0;
+    _currentSkipMode = 'skip';
+    _selectedValue = 0;
+    _predicates = null;
+    _decisionValues = const [];
+    _slotDeadlines.clear();
+    _itemSlotInUse = false;
+    _resetMultiline();
+    finished = false;
+    _waitingInput = false;
+    _autoClickAt = -1;
+  }
+
   Future<bool> _rebuildTo(
     int commandIndex, {
     required bool requireStop,
     bool resumeAudio = true,
     bool revealText = false,
     bool continueStaticPreview = false,
+    Map<int, String> choiceOverrides = const {},
   }) async {
     if (_disposed ||
         state.metadata.isVideoOnly ||
         commandIndex < (requireStop ? 0 : -1) ||
         commandIndex >= script.commands.length ||
         (requireStop &&
-            _stopPointFor(commandIndex, script.commands[commandIndex]) ==
-                null)) {
+            !_canSeekStopAt(commandIndex, script.commands[commandIndex]))) {
       return false;
     }
 
     final wasPaused = paused;
+    final prevCheckpoint = requireStop ? checkpoint : null;
     // 分支跳转和动态演出继续走完整重放，保留原有定位规则。
     final continuePreview =
         continueStaticPreview &&
@@ -1387,32 +1455,14 @@ class StoryEngine extends ChangeNotifier {
             .every(_canReplayFromPreview);
     _epoch++;
     if (!continuePreview) {
-      _cancelAnimations();
-      _cancelShake();
-      _resetMotions();
-      clearOverlays();
-      unawaited(video.stop());
-      final metadata = state.metadata;
-      state = StageState()..metadata = metadata;
-      cursor = 0;
-      _playbackTrace.clear();
-      _resumeTracks.clear();
-      _skipNodeIndex = 0;
-      _currentSkipMode = 'skip';
-      _selectedValue = 0;
-      _predicates = null;
-      _decisionValues = const [];
-      _itemSlotInUse = false;
-      _resetMultiline();
-      finished = false;
-      _waitingInput = false;
-      _autoClickAt = -1;
+      _resetStateForRebuild();
     }
     _rebuilding = true;
     running = true;
     await audio.stop();
 
     var reached = false;
+    var succeeded = false;
     // warp 回环保护：正常剧本重放步数远小于脚本长度的常数倍；
     // 回跳型 warp（可由自定义剧本构造）会让循环永不终止，超限即中止。
     final maxSteps = script.commands.length * 8;
@@ -1437,11 +1487,24 @@ class StoryEngine extends ChangeNotifier {
             reached = true;
             break;
           }
-          final choice = state.choices.firstWhere(
+          final preferred = choiceOverrides[index];
+          Choice? choice;
+          if (preferred != null && preferred.isNotEmpty) {
+            for (final candidate in state.choices) {
+              if (!candidate.disabled && candidate.value == preferred) {
+                choice = candidate;
+                break;
+              }
+            }
+          }
+          choice ??= state.choices.firstWhere(
             (candidate) => !candidate.disabled,
             orElse: () => const Choice('', '', disabled: true),
           );
-          if (choice.disabled || !_applyChoice(choice.value)) return false;
+          if (choice.disabled || !_applyChoice(choice.value)) {
+            reached = false;
+            break;
+          }
         }
         if (index == commandIndex) {
           reached = !requireStop || _waitingInput;
@@ -1463,6 +1526,7 @@ class StoryEngine extends ChangeNotifier {
         }
       }
       if (wasPaused) await audio.pause();
+      succeeded = true;
       return true;
     } finally {
       _resumeTracks.clear();
@@ -1470,6 +1534,20 @@ class StoryEngine extends ChangeNotifier {
       running = false;
       paused = wasPaused;
       _lastTick = _nowUs();
+      if (!succeeded && requireStop && !_disposed) {
+        // 避免跳转失败后停在无输入的半重置舞台：优先回滚到跳转前断点，否则回到干净初态。
+        _resetStateForRebuild();
+        if (prevCheckpoint != null && prevCheckpoint.cursor > 0) {
+          try {
+            await restore(prevCheckpoint);
+            paused = wasPaused;
+            if (wasPaused) await audio.pause();
+          } catch (_) {
+            _resetStateForRebuild();
+            paused = wasPaused;
+          }
+        }
+      }
       _changed();
     }
   }

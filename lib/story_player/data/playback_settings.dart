@@ -4,9 +4,18 @@ enum EditorPreviewRange { beat, fromBeat, full }
 /// 剧情编辑器拖动继承自前序分镜对象时的默认处理策略。
 enum EditorInheritedDragAction { ask, override, gotoSource }
 
+/// 剧情馆点击幕次时的默认打开模式：剧场演出或剧本纯文本阅读。
+enum StoryOpenMode { theater, script }
+
+/// 剧本阅读模式中选项分支的默认展开策略。
+enum ReaderBranchExpandMode { first, all, collapsed }
+
 class PlaybackSettings {
   static const defaultDoctorName = '博士';
   static const maxDoctorNameLength = 16;
+  static const double minReaderFontSize = 13;
+  static const double maxReaderFontSize = 24;
+  static const double defaultReaderFontSize = 16;
 
   /// 规范化博士自定义称呼：去首尾空白、剥离富文本标签并剔除换行与尖括号，按码点限长。
   static String sanitizeDoctorName(String raw) {
@@ -37,6 +46,11 @@ class PlaybackSettings {
     this.typingMs = 40,
     this.lightTheme = false,
     this.doctorName = '',
+    this.storyOpenMode = StoryOpenMode.theater,
+    this.readerFontSize = defaultReaderFontSize,
+    this.readerShowAvatars = true,
+    this.readerShowCg = true,
+    this.readerBranchExpandMode = ReaderBranchExpandMode.first,
     this.editorPreviewRange = EditorPreviewRange.fromBeat,
     this.editorInheritedDragAction = EditorInheritedDragAction.ask,
     this.editorStageSnap = true,
@@ -52,6 +66,21 @@ class PlaybackSettings {
 
   /// 自定义博士称呼；空串表示沿用默认「博士」。
   final String doctorName;
+
+  /// 剧情馆点击幕次时的默认打开模式。
+  final StoryOpenMode storyOpenMode;
+
+  /// 剧本阅读模式正文字号（逻辑像素，范围 13–24）。
+  final double readerFontSize;
+
+  /// 剧本阅读模式是否显示人物头像。
+  final bool readerShowAvatars;
+
+  /// 剧本阅读模式是否内联显示 CG / 物品特写缩略图。
+  final bool readerShowCg;
+
+  /// 剧本阅读模式选项分支默认展开策略。
+  final ReaderBranchExpandMode readerBranchExpandMode;
 
   /// 剧情演出与摘录展示实际生效的博士称呼。
   String get effectiveDoctorName =>
@@ -79,6 +108,11 @@ class PlaybackSettings {
     double? typingMs,
     bool? lightTheme,
     String? doctorName,
+    StoryOpenMode? storyOpenMode,
+    double? readerFontSize,
+    bool? readerShowAvatars,
+    bool? readerShowCg,
+    ReaderBranchExpandMode? readerBranchExpandMode,
     EditorPreviewRange? editorPreviewRange,
     EditorInheritedDragAction? editorInheritedDragAction,
     bool? editorStageSnap,
@@ -98,6 +132,14 @@ class PlaybackSettings {
     doctorName: doctorName != null
         ? sanitizeDoctorName(doctorName)
         : this.doctorName,
+    storyOpenMode: storyOpenMode ?? this.storyOpenMode,
+    readerFontSize: readerFontSize != null
+        ? readerFontSize.clamp(minReaderFontSize, maxReaderFontSize).toDouble()
+        : this.readerFontSize,
+    readerShowAvatars: readerShowAvatars ?? this.readerShowAvatars,
+    readerShowCg: readerShowCg ?? this.readerShowCg,
+    readerBranchExpandMode:
+        readerBranchExpandMode ?? this.readerBranchExpandMode,
     editorPreviewRange: editorPreviewRange ?? this.editorPreviewRange,
     editorInheritedDragAction:
         editorInheritedDragAction ?? this.editorInheritedDragAction,
@@ -121,6 +163,11 @@ class PlaybackSettings {
     'typingMs': typingMs,
     'lightTheme': lightTheme,
     'doctorName': doctorName,
+    'storyOpenMode': storyOpenMode.name,
+    'readerFontSize': readerFontSize,
+    'readerShowAvatars': readerShowAvatars,
+    'readerShowCg': readerShowCg,
+    'readerBranchExpandMode': readerBranchExpandMode.name,
     'editorPreviewRange': editorPreviewRange.name,
     'editorInheritedDragAction': editorInheritedDragAction.name,
     'editorStageSnap': editorStageSnap,
@@ -162,6 +209,28 @@ class PlaybackSettings {
       doctorName: json['doctorName'] is String
           ? sanitizeDoctorName(json['doctorName'] as String)
           : '',
+      storyOpenMode: enumValue(
+        'storyOpenMode',
+        StoryOpenMode.values,
+        StoryOpenMode.theater,
+      ),
+      readerFontSize: value(
+        'readerFontSize',
+        defaultReaderFontSize,
+        minReaderFontSize,
+        maxReaderFontSize,
+      ),
+      readerShowAvatars: json['readerShowAvatars'] is bool
+          ? json['readerShowAvatars'] as bool
+          : true,
+      readerShowCg: json['readerShowCg'] is bool
+          ? json['readerShowCg'] as bool
+          : true,
+      readerBranchExpandMode: enumValue(
+        'readerBranchExpandMode',
+        ReaderBranchExpandMode.values,
+        ReaderBranchExpandMode.first,
+      ),
       editorPreviewRange: enumValue(
         'editorPreviewRange',
         EditorPreviewRange.values,

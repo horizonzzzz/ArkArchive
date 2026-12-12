@@ -11,7 +11,8 @@
 | `lib/story_player/runtime/story_video.dart`、`lib/story_player/runtime/video_player_output.dart` | 视频输出接口、Noop 降级与 video_player 平台实现 |
 | `lib/story_player/stage_state.dart` | 舞台、对白、立绘和效果状态 |
 | `lib/story_player/ui/story_stage.dart`、`lib/story_player/ui/stage_painter.dart` | 舞台布局、文本和图层绘制 |
-| `lib/story_player/ui/story_player.dart` | 播放控制、快进、进度条、生命周期和断点保存 |
+| `lib/story_player/ui/story_player.dart` | 播放控制、快进、进度条、生命周期、断点保存与剧本阅读双向切换 |
+| `lib/story_player/reader/` | 剧本纯文本阅读模型（`script_reader_document.dart`）、静态构建器（`script_reader_builder.dart`）、人物档案头像解析（`script_avatar_resolver.dart`）、纵向阅读视图与独立页（`script_reader_view.dart`、`script_reader_page.dart`） |
 | `lib/story_player/runtime/story_audio.dart`、`lib/story_player/runtime/just_audio_output.dart` | 音频接口、BGM 与音效通道 |
 | `lib/story_player/runtime/playback_checkpoint.dart` | 可重建的执行路径 |
 | `lib/story_player/data/playback_progress.dart` | 脚本指纹和断点匹配 |
@@ -57,7 +58,8 @@
 `PlaybackCheckpoint` 保存 `cursor` 和 `trace`，通过重演执行路径恢复场景，不保存逐帧动画或音频播放时间。`trace` 中非负值表示指令索引，`-1` 表示跳节点，`-2 - optionIndex` 表示选项；路径长度上限为 100000。修改编码必须考虑已有本地断点。
 
 - 普通进入先从头展示，由用户点击继续观看后校验并恢复旧断点；恢复失败应明确反馈。
-- `seekToCommand` 停止旧动画和音频、清空场景并从头重建，恢复目标处的 BGM/环境音及原暂停状态。重建按首个可用选项走分支，最多执行 `commands.length * 8` 步防循环；不可达目标返回失败，不伪造定位成功。
+- `seekToCommand` 停止旧动画和音频、清空场景并从头重建，恢复目标处的 BGM/环境音及原暂停状态。支持传入可选 `choiceOverrides`（键为 `decision` 指令索引，值为选项值）以精准跳入非默认选项分支，未指定时按首个可用选项走分支；同时支持定位到满足静态坐标与阻塞条件的 `subtitle` / `sticker` 指令。最多执行 `commands.length * 8` 步防循环；不可达目标返回失败并回滚至跳转前断点（或干净初态），不伪造定位成功，也不留半重置舞台。
+- 剧本式纯文本阅读模式：播放器顶栏提供「剧本模式」原位切换（暂停演出、解除横屏锁定、舞台 `Offstage` 挂起并复用已解码 CG 纹理）；剧情馆幕次行右侧「更多」菜单提供「剧本阅读」直达入口（仅拉脚本与映射表，不预载整幕音视频），并可在「基础设置」切换默认打开模式。视图基于 `CharacterIndex` 展示说话人头像（不做舞台立绘绑定，未收录称呼显示首字徽章），支持选项分支折叠展开、内联 CG/物品特写缩略图（连续差分聚合，点击全屏缩放）、字号与排版调节、快速进度滑块与幕内关键词搜索（命中折叠分支自动展开；关键词跨越单个富文本标签边界时可命中定位但不跨 span 着色）。单击句子高亮并弹出紧凑操作条（从此播放 / 摘录 / 复制），双击直接切回剧场模式从该处播放；阅读模式不覆写或清除既有剧场断点。
 - 进度条不对应音频时间；拖动手柄可连续定位，松手后保留所选位置，剧情跳转到最近的合法停点，继续播放时手柄随实际进度更新。选项等待、纯视频、尚未开始或已结束时禁用。长按快进档位为 2/4/8/16 倍，下移每 64 逻辑像素换一档。
 - 断点写入跟随 `checkpointRevision`，避免逐帧重复写磁盘。应用失去前台时强制保存正常进度，并结束快进和拖动状态。
 - 人物档案回放期间，推进、跳转、生命周期变化、结束和退出均不能写入或清除原断点，也不提供原断点续播。只有确认「继续观看」替换本篇断点后，才恢复保存。修改任何保存路径都要保留此保护。

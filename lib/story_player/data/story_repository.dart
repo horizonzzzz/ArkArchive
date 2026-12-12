@@ -661,6 +661,24 @@ class StoryRepository {
     return (refreshed, refreshedAssets, refreshedWarnings);
   }
 
+  /// 剧本纯文本阅读模式的轻量准备：只读取共享资源映射表，不预载整幕音频、
+  /// 视频与立绘，图片由阅读视图按视口懒加载；映射表离线缺失时回退空表以保正文可读。
+  Future<PreparedStory> prepareForReader(StoryDocument document) async {
+    final warnings = <String>[];
+    MediaCatalog catalog;
+    try {
+      catalog = await _loadCacheCatalog();
+    } catch (_) {
+      catalog = MediaCatalog(
+        variables: const {},
+        characters: const {},
+        backgroundPpu: const {},
+      );
+      warnings.add('未能读取资源映射表，部分内联图片或变量可能无法解析。');
+    }
+    return PreparedStory(document, catalog, store, warnings);
+  }
+
   Future<PreparedStory> prepare(
     StoryDocument document, {
     void Function(int, int)? onProgress,

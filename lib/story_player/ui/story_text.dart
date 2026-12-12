@@ -35,7 +35,13 @@ TextStyle storyDialogueStyle(String fontFamily) => TextStyle(
 );
 
 /// 未显示的字仍参与排版，避免打字机输出时整行跳动。
-List<InlineSpan> storyTextSpans(String text, int revealed, TextStyle base) {
+/// [colorTransform] 用于剧本纯文本阅读等浅色背景场景校正高亮度内联字色。
+List<InlineSpan> storyTextSpans(
+  String text,
+  int revealed,
+  TextStyle base, {
+  Color Function(Color)? colorTransform,
+}) {
   final result = <InlineSpan>[];
   final styles = <TextStyle>[base];
   var left = revealed;
@@ -83,7 +89,10 @@ List<InlineSpan> storyTextSpans(String text, int revealed, TextStyle base) {
         if (hex.length == 6) hex = 'ff$hex';
         final value = int.tryParse(hex, radix: 16);
         if (value != null && hex.length == 8) {
-          style = style.copyWith(color: Color(value));
+          final raw = Color(value);
+          style = style.copyWith(
+            color: colorTransform != null ? colorTransform(raw) : raw,
+          );
         }
       }
       if (lower.startsWith('<size=')) {
