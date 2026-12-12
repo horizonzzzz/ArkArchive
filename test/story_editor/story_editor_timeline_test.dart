@@ -119,7 +119,7 @@ void main() {
     expect(timeline.events[_sound]!.single.$2.label, 'rumble');
     expect(timeline.spanAt(_effect, 2), isNull);
     expect(timeline.spanAt(_music, 3)!.initial.label, 'theme_a');
-    expect(clearTrack(_effect)!.args, {'layer': '2', 'name': ''});
+    expect(clearTrack(_effect)!.args, {'layer': '2'});
 
     final frozen = timeline.freeze(0);
     final updated = project.copyWith(
@@ -347,7 +347,6 @@ void main() {
     // clearTrack 与 trackMaterialCommand
     expect(clearTrack(cutin1)!.args, {
       'widgetid': '1',
-      'name': '',
       'fadetime': '0',
     });
     expect(trackMaterialCommand(cutin1, 'char_002_amiya')!.tag, 'charactercutin');

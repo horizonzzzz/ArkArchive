@@ -415,7 +415,7 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
     final beats = [
       ...scene.beats,
       StoryBeat('新对白', [
-        EditCommand('dialogue', {'name': speaker, 'text': ''}),
+        EditCommand('dialogue', {if (speaker.isNotEmpty) 'name': speaker}),
       ]),
     ];
     final scenes = [...project.scenes]
@@ -445,7 +445,10 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
       if (lineSpeaker.isNotEmpty) speaker = lineSpeaker;
       beats.add(
         StoryBeat('对白', [
-          EditCommand('dialogue', {'name': speaker, 'text': text}),
+          EditCommand('dialogue', {
+            if (speaker.isNotEmpty) 'name': speaker,
+            if (text.isNotEmpty) 'text': text,
+          }),
         ]),
       );
     }

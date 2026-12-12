@@ -138,6 +138,10 @@ void main() {
       expect(commands.last.tag, 'backgroundtween');
       expect(commands.last.value('xscaleto'), '1.15');
       expect(commands.last.value('duration'), '2');
+      // 预设清空的起点缩放键必须被省略，避免序列化输出 xscalefrom=""。
+      expect(commands.last.args.containsKey('xscalefrom'), isFalse);
+      expect(commands.last.args.containsKey('yscalefrom'), isFalse);
+      expect(commands.last.source, isNot(contains('=""')));
     });
 
     testWidgets('分支行编辑器、条件/标签快捷芯片、切入与滑动遮罩/立绘预设生效', (tester) async {
@@ -196,6 +200,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
       commands = storage.projects.values.single.scenes[0].beats[0].commands;
       expect(commands.last.value('references'), '');
+      expect(commands.last.args.containsKey('references'), isFalse);
+      expect(commands.last.source, '[predicate()]');
 
       // 3. 新增「跳转标签」命名后，新增「跳转至标签」并通过快捷芯片一键选择
       await tester.tap(find.byTooltip('添加演出指令'));
@@ -272,6 +278,16 @@ void main() {
       expect(commands.last.value('scale'), '1.2');
       expect(commands.last.value('poszoom'), '0.5,0.5');
 
+      // 点击「清除动作」后空值可选键应全部移除，不残留 scale=""。
+      await tester.tap(find.widgetWithText(AkChip, '清除动作'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.args.containsKey('action'), isFalse);
+      expect(commands.last.args.containsKey('scale'), isFalse);
+      expect(commands.last.args.containsKey('poszoom'), isFalse);
+      expect(commands.last.source, isNot(contains('=""')));
+
       // 6. 新增「遮罩」并点击「左滑黑幕」预设
       await tester.tap(find.byTooltip('添加演出指令'));
       await tester.pumpAndSettle();
@@ -297,6 +313,25 @@ void main() {
       expect(commands.last.value('inverse'), 'false');
       expect(commands.last.value('afrom'), '0');
       expect(commands.last.value('a'), '1');
+
+      // 7. 新增「方向幕布」并点「清除全部」，direction 键应省略且检查器回显为「清除全部」。
+      await tester.tap(find.byTooltip('添加演出指令'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('方向幕布'),
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(find.text('方向幕布'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(AkChip, '清除全部'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      commands = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(commands.last.tag, 'curtain');
+      expect(commands.last.args.containsKey('direction'), isFalse);
+      expect(commands.last.source, isNot(contains('=""')));
+      expect(find.text('清除全部'), findsWidgets);
     });
   });
 }

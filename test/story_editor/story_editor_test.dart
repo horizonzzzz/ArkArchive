@@ -632,4 +632,76 @@ void main() {
     expect(messages, contains(contains('立绘缩放动作需填写缩放倍数')));
     expect(messages, contains(contains('缩放轴心')));
   });
+
+  test('可选字段空值在 withArgs、source、compile 与导入往返中统一省略', () {
+    // 1. withArgs 清空字段会移除对应键，不再产生 afrom="" / scale="" 等空值序列化。
+    final charslot = const EditCommand('charslot', {
+      'slot': 'm',
+      'name': 'char_002_amiya',
+      'action': 'zoom',
+      'scale': '1.2',
+      'poszoom': '0.5,0.5',
+      'afrom': '0',
+      'ato': '1',
+    }).withArgs({
+      'action': '',
+      'scale': '',
+      'poszoom': '',
+      'afrom': '',
+      'ato': '',
+    });
+    expect(charslot.args, {'slot': 'm', 'name': 'char_002_amiya'});
+    expect(charslot.source, '[charslot(slot="m", name="char_002_amiya")]');
+
+    // 2. 直接构造或从旧脚本导入带空值的指令时，source / compile / 往返均自动洗净。
+    const dirtyBlocker = EditCommand('blocker', {
+      'r': '0',
+      'g': '0',
+      'b': '0',
+      'a': '1',
+      'afrom': '',
+      'style': '',
+      'inverse': '',
+    });
+    expect(dirtyBlocker.source, isNot(contains('=""')));
+    expect(dirtyBlocker.source, isNot(contains('afrom')));
+
+    final project = EditorProject.create('空值治理').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('测试镜', [
+            dirtyBlocker,
+            EditCommand('backgroundtween', {
+              'xscalefrom': '',
+              'yscalefrom': '',
+              'xscaleto': '1.15',
+              'yscaleto': '1.15',
+              'duration': '2',
+            }),
+            EditCommand('curtain', {'direction': '', 'fadetime': '0.4'}),
+          ]),
+        ]),
+      ],
+    );
+    final compiled = project.compile();
+    expect(compiled.source, isNot(contains('=""')));
+    expect(compiled.script.commands[0].args.containsKey('afrom'), isFalse);
+    expect(compiled.script.commands[1].args.containsKey('xscalefrom'), isFalse);
+    expect(compiled.script.commands[2].args.containsKey('direction'), isFalse);
+
+    // 旧版带空值脚本导入也应清洗空值键，并在导出解码往返后保持一致。
+    final imported = EditorProject.fromScript(
+      '旧脚本清洗',
+      StoryScript.parse(
+        '[blocker(r="0", g="0", b="0", a="1", afrom="")]\n'
+        '[charslot(slot="m", name="char_002_amiya", scale="", posfrom="")]',
+      ),
+    );
+    final importedCommands = imported.scenes.single.beats.single.commands;
+    expect(importedCommands[0].args.containsKey('afrom'), isFalse);
+    expect(importedCommands[1].args.containsKey('scale'), isFalse);
+    expect(importedCommands[1].args.containsKey('posfrom'), isFalse);
+    final restored = EditorProject.decode(imported.export());
+    expect(restored.compile().source, isNot(contains('=""')));
+  });
 }

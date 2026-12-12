@@ -274,6 +274,22 @@ class _EditorInspectorState extends State<EditorInspector> {
     return common;
   }
 
+  /// 读取字段在检查器中的有效回显值。
+  ///
+  /// 枚举显式提供空选项（如 `curtain.direction`、`charslot.focus/action`、
+  /// `background.screenadapt`）或特效 `layer`（留空代表清除全部图层）时，
+  /// 指令省略该键即表示留空语义，不再回落到新建默认值 `field.initial`。
+  String _effectiveFieldValue(EditCommand command, EditorField field) {
+    final explicit = command.args[field.key];
+    if (explicit != null) return explicit;
+    if ((field.type == FieldType.choice && field.options.containsKey('')) ||
+        ((command.tag == 'bgeffect' || command.tag == 'effect') &&
+            field.key == 'layer')) {
+      return '';
+    }
+    return field.initial;
+  }
+
   Widget _buildMultiField(
     BuildContext context,
     EditorField field,
@@ -281,7 +297,7 @@ class _EditorInspectorState extends State<EditorInspector> {
     List<EditCommand> selected,
   ) {
     final values = {
-      for (final c in selected) c.args[field.key] ?? field.initial,
+      for (final c in selected) _effectiveFieldValue(c, field),
     };
     final mixed = values.length > 1;
     final singleVal = mixed ? '' : values.first;
@@ -1247,7 +1263,7 @@ class _EditorInspectorState extends State<EditorInspector> {
 
   Widget _field(BuildContext context, EditorField field, EditCommand current) {
     final c = AkControlTheme.colorsOf(context);
-    final value = current.args[field.key] ?? field.initial;
+    final value = _effectiveFieldValue(current, field);
     final key = ValueKey((widget.formVersion, field.key));
 
     if (field.type == FieldType.toggle) {

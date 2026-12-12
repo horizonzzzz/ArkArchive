@@ -957,12 +957,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         .lastOrNull;
     final commands = [...beat.commands];
     final index = _command + 1;
+    final speaker = previousDialogue?.value('name') ?? '';
     commands.insert(
       index,
-      EditCommand('dialogue', {
-        'name': previousDialogue?.value('name') ?? '',
-        'text': '',
-      }),
+      EditCommand('dialogue', {if (speaker.isNotEmpty) 'name': speaker}),
     );
     _change(
       _withCommands(commands),

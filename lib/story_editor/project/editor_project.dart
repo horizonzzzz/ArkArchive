@@ -117,14 +117,37 @@ class EditCommand {
   }
 
   String value(String key) => args[key] ?? '';
-  EditCommand withArgs(Map<String, String> changes) =>
-      EditCommand(tag, {...args, ...changes}, raw);
+
+  /// 规范化参数表：移除值为空字符串的可选键，避免序列化输出 `afrom=""`、
+  /// `scale=""` 等空值参数触发播放器运行时 `args.containsKey(...)` 误判。
+  static Map<String, String> normalizeArgs(Map<String, String> args) {
+    if (args.isEmpty) return const {};
+    final cleaned = <String, String>{};
+    for (final entry in args.entries) {
+      if (entry.value.isNotEmpty) {
+        cleaned[entry.key] = entry.value;
+      }
+    }
+    return cleaned.isEmpty ? const {} : Map.unmodifiable(cleaned);
+  }
+
+  EditCommand withArgs(Map<String, String> changes) {
+    final merged = {...args};
+    for (final entry in changes.entries) {
+      if (entry.value.isEmpty) {
+        merged.remove(entry.key);
+      } else {
+        merged[entry.key] = entry.value;
+      }
+    }
+    return EditCommand(tag, normalizeArgs(merged), raw);
+  }
 
   static final _sources = Expando<String>();
   String get source =>
       raw ??
       (_sources[this] ??=
-          '[$tag(${args.entries.map((e) => '${e.key}=${_quote(e.value)}').join(', ')})]');
+          '[$tag(${args.entries.where((e) => e.value.isNotEmpty).map((e) => '${e.key}=${_quote(e.value)}').join(', ')})]');
 
   static final _identifier = RegExp(r'^[a-zA-Z_][a-zA-Z_0-9]*$');
 
@@ -134,7 +157,8 @@ class EditCommand {
         args.keys.every(_identifier.hasMatch) &&
         !source.contains('\uFEFF')) {
       final normalized = Map<String, String>.unmodifiable({
-        for (final entry in args.entries) entry.key.toLowerCase(): entry.value,
+        for (final entry in args.entries)
+          if (entry.value.isNotEmpty) entry.key.toLowerCase(): entry.value,
       });
       final name = tag.toLowerCase();
       return StoryCommand(
@@ -157,11 +181,16 @@ class EditCommand {
       '"${value.replaceAll(r'\', r'\\').replaceAll('"', r'\"').replaceAll('\r', r'\r').replaceAll('\n', r'\n').replaceAll('\t', r'\t')}"';
 
   factory EditCommand.fromScript(StoryCommand command) {
-    final args = {...command.args};
-    if (command.tag == 'dialogue') args['text'] = command.text;
+    final args = <String, String>{
+      for (final entry in command.args.entries)
+        if (entry.value.isNotEmpty) entry.key: entry.value,
+    };
+    if (command.tag == 'dialogue' && command.text.isNotEmpty) {
+      args['text'] = command.text;
+    }
     return editorFields.containsKey(command.tag) &&
             (command.tag == 'dialogue' || command.text.isEmpty)
-        ? EditCommand(command.tag, args)
+        ? EditCommand(command.tag, normalizeArgs(args))
         : EditCommand(command.tag, const {}, command.raw);
   }
 }

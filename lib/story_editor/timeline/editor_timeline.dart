@@ -968,7 +968,13 @@ class EditorTimeline {
         columns.add(TrackColumn(address, ++global));
         _commands.add(edit);
         final command = edit.raw == null
-            ? StoryCommand(edit.tag, edit.args, edit.value('text'), 0, '')
+            ? StoryCommand(
+                edit.tag,
+                EditCommand.normalizeArgs(edit.args),
+                edit.value('text'),
+                0,
+                '',
+              )
             : edit.parsedRaw;
         _commandTags.add(command?.tag);
         if (command == null) {
@@ -976,7 +982,10 @@ class EditorTimeline {
           continue;
         }
         final c = command;
-        final normalized = EditCommand(c.tag, c.args);
+        final normalized = EditCommand(
+          c.tag,
+          EditCommand.normalizeArgs(c.args),
+        );
         SpanEndInfo endInfo(SpanEndKind kind) => SpanEndInfo(
           kind,
           column: column,
@@ -1063,11 +1072,15 @@ class EditorTimeline {
                 previous.label,
                 updated: update(previous, {
                   for (final key in ['x', 'y', 'xscale', 'yscale'])
-                    if (c.args.containsKey('${key}to') ||
-                        c.args.containsKey('${key}from'))
+                    if (c.value('${key}to').isNotEmpty ||
+                        c.value('${key}from').isNotEmpty)
                       key: c.flag('loop')
-                          ? c.value('${key}from', previous.command.value(key))
-                          : c.value('${key}to', c.value('${key}from')),
+                          ? (c.value('${key}from').isNotEmpty
+                                ? c.value('${key}from')
+                                : previous.command.value(key))
+                          : (c.value('${key}to').isNotEmpty
+                                ? c.value('${key}to')
+                                : c.value('${key}from')),
                 }),
               );
             }
@@ -1090,15 +1103,18 @@ class EditorTimeline {
                 close(slot, endInfo(SpanEndKind.dedicatedClear));
               } else if (name.isNotEmpty || previous != null) {
                 final label = name.isEmpty ? previous!.label : name;
-                final state = EditCommand('charslot', {
-                  if (name.isEmpty) ...previous!.command.args,
-                  ...c.args,
-                  'slot': id,
-                  'name': label,
-                  if (c.args.containsKey('posfrom') &&
-                      !c.args.containsKey('posto'))
-                    'posto': '0,0',
-                });
+                final state = EditCommand(
+                  'charslot',
+                  EditCommand.normalizeArgs({
+                    if (name.isEmpty) ...previous!.command.args,
+                    ...c.args,
+                    'slot': id,
+                    'name': label,
+                    if (c.value('posfrom').isNotEmpty &&
+                        c.value('posto').isEmpty)
+                      'posto': '0,0',
+                  }),
+                );
                 final next = name.isEmpty
                     ? update(previous!, state.args)
                     : value(label, 'name', state);
@@ -1169,12 +1185,15 @@ class EditorTimeline {
               final previous = current(slot);
               final merged = previous == null
                   ? normalized
-                  : EditCommand('charactercutin', {
-                      ...previous.command.args,
-                      ...c.args,
-                      'widgetid': widgetId,
-                      'name': name,
-                    });
+                  : EditCommand(
+                      'charactercutin',
+                      EditCommand.normalizeArgs({
+                        ...previous.command.args,
+                        ...c.args,
+                        'widgetid': widgetId,
+                        'name': name,
+                      }),
+                    );
               final isEmptyWindow = name == 'char_empty';
               set(
                 TrackKind.cutin,
@@ -1408,30 +1427,29 @@ EditCommand settledTrackCommand(EditCommand command) {
       args['afrom'] = args['ato']!;
     }
   }
-  return EditCommand(command.tag, args);
+  return EditCommand(command.tag, EditCommand.normalizeArgs(args));
 }
 
 String characterTrackBase(String value) =>
     value.split(RegExp(r'[#@$]')).first.toLowerCase();
 
 EditCommand? clearTrack(TrackSlot slot) => switch (slot.kind) {
-  TrackKind.background => const EditCommand('background', {'image': ''}),
-  TrackKind.cg => const EditCommand('image', {'image': ''}),
+  TrackKind.background => const EditCommand('background'),
+  TrackKind.cg => const EditCommand('image'),
   TrackKind.character => EditCommand('charslot', {
     'slot': slot.id,
     'name': 'char_empty',
   }),
   TrackKind.cutin => EditCommand('charactercutin', {
     'widgetid': slot.id,
-    'name': '',
     'fadetime': '0',
   }),
-  TrackKind.subtitle => const EditCommand('subtitle', {'text': ''}),
+  TrackKind.subtitle => const EditCommand('subtitle'),
   TrackKind.music => const EditCommand('stopmusic'),
   TrackKind.sound when slot.id.isNotEmpty => EditCommand('stopsound', {
     'channel': slot.id,
   }),
-  TrackKind.effect => EditCommand('bgeffect', {'layer': slot.id, 'name': ''}),
+  TrackKind.effect => EditCommand('bgeffect', {'layer': slot.id}),
   TrackKind.camera => switch (slot.id) {
     'grayscale' => const EditCommand('cameraeffect', {
       'effect': 'Grayscale',
