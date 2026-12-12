@@ -6,7 +6,8 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `lib/app/home/settings_page.dart` | 播放偏好、缓存设置、关于、版本检查和更新操作 |
+| `lib/app/home/settings_page.dart` | 播放偏好、创作设置、缓存设置、数据备份、网络检测、关于与更新操作 |
+| `lib/app/backup/` | WebDAV / S3 远程备份配置、安全密钥存储、清单增量同步与备份界面 |
 | `lib/story_player/data/playback_settings.dart` | 偏好默认值、JSON 解析及范围校验 |
 | `lib/story_player/data/asset_store.dart` | 设置和观看进度持久化、串行写入 |
 | `lib/app/update/app_update.dart` | 项目链接、Release API 与订阅备用通道、版本比较、代理多源下载、sha256 校验与取消 |
@@ -26,7 +27,7 @@
 - `editorExpandAdvanced`（默认 `false`）：检查器「高级」字段分组是否默认展开。
 - `editorExportEmbedPrts`（默认 `false`）：导出 `.json` 作品时是否默认勾选打包引用的 PRTS 官方素材。
 
-设置入口按“基础设置”“创作设置”“缓存设置”“网络设置”“关于”排列。基础设置集中主题、音频和演出速度；创作设置集中编辑器偏好与本地草稿存储信息（桌面端提供打开草稿目录）；网络设置仍在进入时自动检测。
+设置入口按“基础设置”“创作设置”“缓存设置”“数据备份”“网络设置”“关于”排列。基础设置集中主题、音频和演出速度；创作设置集中编辑器偏好与本地草稿存储信息（桌面端提供打开草稿目录）；数据备份提供 WebDAV 与 S3 兼容存储的手动备份和恢复（支持阅读进度、创作作品与可选应用偏好，采用清单 + SHA-256 去重数据块增量传输；密钥通过 `flutter_secure_storage` 托管，macOS 关闭 `usesDataProtectionKeychain` 以兼容无签名构建，受限环境自动降级至私有存储并提示）；网络设置仍在进入时自动检测。
 
 本地记录借用 `FileCache` 的 URI 键存储，并非真正发往这些地址的接口：
 
@@ -35,7 +36,11 @@
 | `https://local.invalid/story-cache-settings` | 下载并发设置 |
 | `https://local.invalid/story-playback-settings-v1` | 播放偏好 |
 | `https://local.invalid/story-playback-progress-v1` | 各篇观看断点 |
+| `https://local.invalid/story-completed-v1` | 已读完剧情集合 |
 | `https://local.invalid/story-mobile-data-approved-v1` | 移动数据批准状态 |
+| `https://local.invalid/story-backup-config-v1` | 远程备份公开配置（不含明文密码/密钥） |
+| `https://local.invalid/story-backup-state-v1` | 最近一次备份或恢复的结果记录 |
+| `https://local.invalid/story-backup-secrets-fallback-v1` | 系统安全存储不可用时的密钥降级记录 |
 
 这些记录在清空媒体缓存时保留，目录迁移要等待已有写入。不能只改 URI 的版本后缀而不处理旧数据。原生目录配置另外保存在 `story_cache_directory.json`；Web 不提供目录操作。关于页中的项目、反馈和发布链接由 `AppUpdateLinks` 集中定义，仓库地址变更时一起检查 API 地址和外部链接。
 
@@ -78,7 +83,7 @@
 ## 修改后的验证
 
 ```sh
-flutter test test/app/settings_platform_test.dart test/app/app_update_page_test.dart test/app/app_update_test.dart
+flutter test test/app/settings_platform_test.dart test/app/app_update_page_test.dart test/app/app_update_test.dart test/app/backup_protocol_test.dart test/app/backup_service_test.dart test/app/backup_settings_test.dart
 ```
 
 偏好改动还需回归 `test/story_player/data/cache_control_test.dart`，检查重启读取、无效 JSON 和清空缓存后保留。更新改动覆盖相等/新旧版本、无可用产物、多个候选、ABI 探测失败、下载取消与错误恢复，以及备用通道、代理多源回退、sha256 校验与下载源提示。静态测试不能替代设备上的系统安装器、真实代理连通、打开文件和 Android 同签名升级验收。

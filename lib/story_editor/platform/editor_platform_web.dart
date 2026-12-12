@@ -41,6 +41,80 @@ class EditorStorage {
     return (await response.arrayBuffer().toDart).toDart.asUint8List();
   }
 
+  /// 按需读取单个作品的素材字节（用于备份上传）。
+  Future<Uint8List?> readAssetBytes(String id, String assetKey) =>
+      _loadAsset('$id/$assetKey');
+
+  /// 扫描本地所有草稿的轻量元数据，不加载素材字节。
+  Future<List<EditorRawDraft>> listRawDrafts() async {
+    final cache = await _drafts;
+    final result = <EditorRawDraft>[];
+    for (final request in (await cache.keys().toDart).toDart) {
+      if (request.url.endsWith('/position')) continue;
+      final response = await cache.match(request).toDart;
+      if (response == null) continue;
+      try {
+        final bytes = (await response.arrayBuffer().toDart).toDart
+            .asUint8List();
+        final id = request.url.split('/').last;
+        Uint8List? positionBytes;
+        if (RegExp(r'^[a-f0-9]{32}$').hasMatch(id)) {
+          final posResp = await cache.match(_positionKey(id).toJS).toDart;
+          if (posResp != null) {
+            positionBytes = (await posResp.arrayBuffer().toDart).toDart
+                .asUint8List();
+          }
+        }
+        result.add(parseEditorRawDraft(bytes, positionBytes: positionBytes));
+      } on FormatException {
+        // 跳过损坏草稿，不中断其余作品备份。
+      }
+    }
+    result.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return result;
+  }
+
+  /// 原子写入恢复的草稿结构、可选游标与随稿素材。
+  Future<void> writeRawDraft({
+    required String id,
+    required Uint8List metadataBytes,
+    Uint8List? positionBytes,
+    Map<String, Uint8List> assets = const {},
+  }) async {
+    if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(id)) {
+      throw const FormatException('作品标识无效');
+    }
+    if (assets.isNotEmpty) {
+      final assetCache = await _assets;
+      for (final entry in assets.entries) {
+        if (!RegExp(r'^(local|prts)_[a-f0-9]{64}$').hasMatch(entry.key)) {
+          throw FormatException('草稿素材标识无效：${entry.key}');
+        }
+        await assetCache
+            .put(
+              _assetKey(id, entry.key).toJS,
+              web.Response(entry.value.toJS),
+            )
+            .toDart;
+      }
+    }
+    final response = web.Response(metadataBytes.toJS);
+    response.headers.set(
+      'X-Edited-At',
+      '${DateTime.now().millisecondsSinceEpoch}',
+    );
+    await (await _drafts).put(_key(id).toJS, response).toDart;
+    if (positionBytes != null && positionBytes.isNotEmpty) {
+      await (await _drafts)
+          .put(_positionKey(id).toJS, web.Response(positionBytes.toJS))
+          .toDart;
+    } else {
+      await (await _drafts).delete(_positionKey(id).toJS).toDart;
+    }
+    _savedAssetKeys.removeWhere((key) => key.startsWith('$id/'));
+    _savedPrtsDigests.removeWhere((key, _) => key.startsWith('$id/'));
+  }
+
   Future<List<EditorProject>> list() async {
     final cache = await _drafts;
     final result = <(EditorProject, int)>[];

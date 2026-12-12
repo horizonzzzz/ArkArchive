@@ -12,6 +12,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:arknights_story_player/app/backup/backup_config.dart';
+import 'package:arknights_story_player/app/backup/backup_service.dart';
 import 'package:arknights_story_player/app/cache/cache_job.dart';
 import 'package:arknights_story_player/app/cache/cache_page.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
@@ -96,6 +98,16 @@ class _StoryLauncherState extends State<StoryLauncher> {
   bool _editorOpened = false;
   EditorProject? _editorIncoming;
   late final _editorStorage = widget.editorStorage ?? EditorStorage();
+  late final _backupConfigRepository = BackupConfigRepository(
+    store: _repository.store,
+  );
+  late final _backupService = BackupService(
+    store: _repository.store,
+    editorStorage: _editorStorage,
+    configRepository: _backupConfigRepository,
+    appVersion: _appVersion ?? '',
+  );
+  int _editorReloadRevision = 0;
   int _cacheReturnPage = 0;
   bool _busy = false;
   int _done = 0, _total = 0;
@@ -633,6 +645,26 @@ class _StoryLauncherState extends State<StoryLauncher> {
         );
       }
     }
+  }
+
+  void _handleBackupRestored(RestoreResult result) {
+    if (result.restoredSettings) {
+      widget.onThemeChanged?.call(
+        _repository.store.playbackSettings.lightTheme,
+      );
+    }
+    final creationsChanged =
+        result.addedProjects > 0 ||
+        result.updatedProjects > 0 ||
+        result.conflictCopies > 0 ||
+        result.deletedProjects > 0;
+    if (creationsChanged) {
+      _editorReloadRevision++;
+    }
+    if (mounted) {
+      setState(() {});
+    }
+    unawaited(_refreshEditorDraftInfo());
   }
 
   Future<void> _changePlaybackSettings(PlaybackSettings value) async {
@@ -1612,6 +1644,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     editorDraftLocation: _editorDraftLocation,
                                     onOpenEditorDraftDirectory:
                                         _openEditorDraftDirectory,
+                                    backupService: _backupService,
+                                    backupConfigRepository:
+                                        _backupConfigRepository,
+                                    onBackupRestored: _handleBackupRestored,
                                     directoryBusy:
                                         _movingDirectory ||
                                         _hasActiveJobs ||
@@ -1623,6 +1659,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     TickerMode(
                                       enabled: _page == 4,
                                       child: StoryEditorPage(
+                                        key: ValueKey(_editorReloadRevision),
                                         storage: _editorStorage,
                                         store: _repository.store,
                                         settings:

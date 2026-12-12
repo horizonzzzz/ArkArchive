@@ -43,6 +43,15 @@ class AssetStore {
   static final _exportDirectoryUri = Uri.parse(
     'https://local.invalid/story-export-directory-v1',
   );
+  static final backupConfigUri = Uri.parse(
+    'https://local.invalid/story-backup-config-v1',
+  );
+  static final backupStateUri = Uri.parse(
+    'https://local.invalid/story-backup-state-v1',
+  );
+  static final backupSecretFallbackUri = Uri.parse(
+    'https://local.invalid/story-backup-secrets-fallback-v1',
+  );
   final Set<String> completedStories = {};
 
   /// 用户已批准在移动数据网络下缓存；为 true 时不再弹确认框。
@@ -110,6 +119,9 @@ class AssetStore {
           _completedStoriesUri,
           _mobileDataApprovedUri,
           _exportDirectoryUri,
+          backupConfigUri,
+          backupStateUri,
+          backupSecretFallbackUri,
           ...keep,
         },
       );
@@ -342,11 +354,81 @@ class AssetStore {
   }
 
   Future<void> setPlaybackProgress(PlaybackProgress value) async {
-    await _changePlaybackProgress(value.path, value);
+    final stamped = value.updatedAt == null
+        ? value.withUpdatedAt(DateTime.now().toUtc())
+        : value;
+    await _changePlaybackProgress(stamped.path, stamped);
   }
 
   Future<void> removePlaybackProgress(String path) async {
     await _changePlaybackProgress(path, null);
+  }
+
+  /// 原子替换本地阅读断点与已读完剧情集合（用于远程恢复）。
+  Future<void> replacePlaybackData({
+    required Map<String, PlaybackProgress> progresses,
+    required Set<String> completed,
+  }) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    final write = _settingsWrite.catchError((_) {}).then((_) async {
+      final nextProgresses = Map<String, PlaybackProgress>.of(progresses);
+      final nextCompleted = Set<String>.of(completed);
+      if (nextProgresses.isEmpty) {
+        await _cache.delete(_playbackProgressUri);
+      } else {
+        final progressBytes = Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(
+              nextProgresses.values.map((progress) => progress.toJson()).toList(),
+            ),
+          ),
+        );
+        await _cache.write(_playbackProgressUri, progressBytes);
+      }
+      if (nextCompleted.isEmpty) {
+        await _cache.delete(_completedStoriesUri);
+      } else {
+        final completedBytes = Uint8List.fromList(
+          utf8.encode(jsonEncode(nextCompleted.toList()..sort())),
+        );
+        await _cache.write(_completedStoriesUri, completedBytes);
+      }
+      playbackProgresses
+        ..clear()
+        ..addAll(nextProgresses);
+      completedStories
+        ..clear()
+        ..addAll(nextCompleted);
+    });
+    _settingsWrite = write;
+    await write;
+  }
+
+  /// 读取本地持久化记录（遵循与偏好相同的串行写入队列）。
+  Future<Uint8List?> readLocalRecord(Uri uri) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    await _settingsWrite.catchError((_) {});
+    return _cache.read(uri);
+  }
+
+  /// 写入本地持久化记录（经串行队列落盘）。
+  Future<void> writeLocalRecord(Uri uri, Uint8List bytes) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    final write = _settingsWrite
+        .catchError((_) {})
+        .then((_) => _cache.write(uri, bytes));
+    _settingsWrite = write;
+    await write;
+  }
+
+  /// 删除本地持久化记录（经串行队列落盘）。
+  Future<void> deleteLocalRecord(Uri uri) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    final write = _settingsWrite
+        .catchError((_) {})
+        .then((_) => _cache.delete(uri));
+    _settingsWrite = write;
+    await write;
   }
 
   Future<void> _changePlaybackProgress(

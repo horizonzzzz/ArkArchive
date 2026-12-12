@@ -1283,6 +1283,7 @@ String exportScriptTxt(EditorProject project, {int? sceneIndex}) {
   return buf.toString();
 }
 
+/// 导出 UTF-8 CSV 表格台本（含 BOM 便于 Excel 直接打开）。
 String _csvCell(String value) {
   final needsQuote =
       value.contains(',') ||
@@ -1356,4 +1357,140 @@ String exportScriptSrt(EditorProject project, {int? sceneIndex}) {
     }
   }
   return buf.toString();
+}
+
+/// 作品草稿的轻量原始表示：不加载素材字节，便于备份扫描与增量传输。
+class EditorRawDraft {
+  const EditorRawDraft({
+    required this.id,
+    required this.title,
+    required this.updatedAt,
+    required this.metadataBytes,
+    this.positionBytes,
+    this.assetDigests = const {},
+    this.inlineBlobs = const {},
+  });
+
+  final String id;
+  final String title;
+  final DateTime updatedAt;
+  final Uint8List metadataBytes;
+  final Uint8List? positionBytes;
+
+  /// 本地素材存储键（`local_<sha256>` 或 `prts_<hash>`）到内容 SHA-256 的映射。
+  final Map<String, String> assetDigests;
+
+  /// 兼容旧版内嵌素材草稿时提取出的素材字节；标准草稿为空。
+  final Map<String, Uint8List> inlineBlobs;
+}
+
+final _rawDraftIdPattern = RegExp(r'^[a-f0-9]{32}$');
+final _rawLocalAssetKeyPattern = RegExp(r'^local_([a-f0-9]{64})$');
+final _rawSha256Pattern = RegExp(r'^[a-f0-9]{64}$');
+
+/// 解析草稿 JSON 的元数据与素材摘要；若为旧版内嵌草稿则转换为标准结构。
+EditorRawDraft parseEditorRawDraft(
+  Uint8List bytes, {
+  Uint8List? positionBytes,
+}) {
+  if (bytes.length > maxProjectBytes) {
+    throw const FormatException('作品文件超过 96 MB');
+  }
+  final decoded = jsonDecode(utf8.decode(bytes));
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('作品文件结构无效');
+  }
+  if (decoded['draftAssets'] != 1) {
+    final project = EditorProject.decode(bytes);
+    final metadataBytes = project.encodeDraft();
+    final digests = <String, String>{};
+    final inlineBlobs = <String, Uint8List>{};
+    for (final asset in project.assets.values) {
+      final hash = asset.key.substring('local_'.length);
+      digests[asset.key] = hash;
+      inlineBlobs[asset.key] = asset.bytes;
+    }
+    for (final asset in project.prtsAssets.values) {
+      final data = asset.bytes;
+      final digest = asset.sha256;
+      if (data == null || digest == null) continue;
+      digests[asset.storageKey] = digest;
+      inlineBlobs[asset.storageKey] = data;
+    }
+    return EditorRawDraft(
+      id: project.id,
+      title: project.title,
+      updatedAt: project.updatedAt.toUtc(),
+      metadataBytes: metadataBytes,
+      positionBytes: positionBytes,
+      assetDigests: Map.unmodifiable(digests),
+      inlineBlobs: Map.unmodifiable(inlineBlobs),
+    );
+  }
+  final id = decoded['id'];
+  final title = decoded['title'];
+  final rawUpdatedAt = decoded['updatedAt'];
+  if (id is! String ||
+      !_rawDraftIdPattern.hasMatch(id) ||
+      title is! String ||
+      rawUpdatedAt is! String) {
+    throw const FormatException('草稿元数据无效');
+  }
+  final updatedAt = DateTime.tryParse(rawUpdatedAt)?.toUtc();
+  if (updatedAt == null) throw const FormatException('草稿更新时间无效');
+  final digests = <String, String>{};
+  final assets = decoded['assets'];
+  if (assets is! List) throw const FormatException('草稿素材列表无效');
+  for (final item in assets) {
+    if (item is! Map<String, dynamic>) {
+      throw const FormatException('草稿素材结构无效');
+    }
+    final key = item['key'];
+    final match = key is String ? _rawLocalAssetKeyPattern.firstMatch(key) : null;
+    if (match == null) throw const FormatException('草稿素材标识无效');
+    digests[key as String] = match.group(1)!;
+  }
+  final prtsAssets = decoded['prtsAssets'];
+  if (prtsAssets is List) {
+    for (final item in prtsAssets) {
+      if (item is! Map<String, dynamic>) {
+        throw const FormatException('草稿 PRTS 素材结构无效');
+      }
+      final uri = PrtsAsset.parseUri(item['uri']);
+      final digest = item['sha256'];
+      if (digest is! String || !_rawSha256Pattern.hasMatch(digest)) {
+        throw const FormatException('草稿 PRTS 素材校验值无效');
+      }
+      digests[PrtsAsset.keyFor(uri)] = digest;
+    }
+  }
+  return EditorRawDraft(
+    id: id,
+    title: title,
+    updatedAt: updatedAt,
+    metadataBytes: bytes,
+    positionBytes: positionBytes,
+    assetDigests: Map.unmodifiable(digests),
+  );
+}
+
+/// 将草稿 JSON 克隆为新的副本 ID 与标题（用于冲突保留旧版）。
+Uint8List rewriteRawDraftAsCopy(
+  Uint8List metadataBytes, {
+  required String newId,
+  required String newTitle,
+  required DateTime updatedAt,
+}) {
+  if (!_rawDraftIdPattern.hasMatch(newId)) {
+    throw const FormatException('作品标识无效');
+  }
+  final decoded = jsonDecode(utf8.decode(metadataBytes));
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('作品文件结构无效');
+  }
+  final copy = Map<String, dynamic>.of(decoded)
+    ..['id'] = newId
+    ..['title'] = newTitle
+    ..['updatedAt'] = updatedAt.toUtc().toIso8601String();
+  return Uint8List.fromList(utf8.encode(jsonEncode(copy)));
 }

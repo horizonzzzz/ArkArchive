@@ -7,6 +7,9 @@ import 'package:arknights_story_player/story_player/data/story_repository.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/backup/backup_config.dart';
+import 'package:arknights_story_player/app/backup/backup_service.dart';
+import 'package:arknights_story_player/app/backup/backup_settings_panel.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/update/app_update.dart';
 
@@ -60,6 +63,9 @@ class SettingsPage extends StatefulWidget {
     this.editorDraftBytes,
     this.editorDraftLocation,
     this.onOpenEditorDraftDirectory,
+    this.backupService,
+    this.backupConfigRepository,
+    this.onBackupRestored,
   });
   final bool concurrencyBusy;
   final bool active;
@@ -103,6 +109,11 @@ class SettingsPage extends StatefulWidget {
 
   /// 打开本地创作草稿目录（桌面端）。
   final VoidCallback? onOpenEditorDraftDirectory;
+
+  /// 远程备份服务；与 [backupConfigRepository] 同时提供时展示「数据备份」分类。
+  final BackupService? backupService;
+  final BackupConfigRepository? backupConfigRepository;
+  final void Function(RestoreResult result)? onBackupRestored;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -130,8 +141,11 @@ class _SettingsPageState extends State<SettingsPage> {
     if (widget.androidAbi == null) unawaited(_detectAndroidAbi());
   }
 
+  bool get _hasBackup =>
+      widget.backupService != null && widget.backupConfigRepository != null;
+
   /// 网络设置分类在 categories 中的下标。
-  static const _networkCategory = 3;
+  int get _networkCategory => _hasBackup ? 4 : 3;
 
   /// 下钻设置分类；进入网络设置时自动检测一次，无需手动触发。
   void _openCategory(int index) {
@@ -188,10 +202,16 @@ class _SettingsPageState extends State<SettingsPage> {
     },
     child: LayoutBuilder(
       builder: (context, constraints) {
-        const categories = [
+        final categories = [
           (Icons.tune, '基础设置', '主题、音量与播放速度'),
           (Icons.edit_note, '创作设置', '试播范围、舞台辅助、导出偏好与草稿目录'),
           (Icons.storage_outlined, '缓存设置', '缓存占用、下载并发与本地文件'),
+          if (_hasBackup)
+            (
+              Icons.cloud_sync_outlined,
+              '数据备份',
+              'WebDAV / S3 远程备份阅读进度与创作',
+            ),
           (Icons.public, '网络设置', '检查剧情与素材连接'),
           (Icons.info_outline, '关于', '版本、更新与开源信息'),
         ];
@@ -201,8 +221,13 @@ class _SettingsPageState extends State<SettingsPage> {
           0 => _playback(),
           1 => _editor(),
           2 => _storage(wide),
-          3 => _network(),
-          4 => _about(),
+          3 when _hasBackup => BackupSettingsPanel(
+            service: widget.backupService!,
+            configRepository: widget.backupConfigRepository!,
+            onRestored: widget.onBackupRestored,
+          ),
+          final idx when idx == _networkCategory => _network(),
+          final idx when idx == _networkCategory + 1 => _about(),
           _ => AkPanel(
             padding: EdgeInsets.zero,
             child: Column(

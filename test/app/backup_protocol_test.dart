@@ -1,0 +1,329 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+import 'package:arknights_story_player/app/backup/backup_config.dart';
+import 'package:arknights_story_player/app/backup/backup_remote.dart';
+import 'package:arknights_story_player/app/backup/s3_client.dart';
+import 'package:arknights_story_player/app/backup/webdav_client.dart';
+import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/file_cache.dart';
+
+class _MemoryFileCache extends FileCache {
+  final Map<Uri, Uint8List> data = {};
+
+  @override
+  Future<void> clear({Set<Uri> keep = const {}}) async {
+    data.removeWhere((uri, _) => !keep.contains(uri));
+  }
+
+  @override
+  Future<void> delete(Uri uri, {String? story}) async {
+    data.remove(uri);
+  }
+
+  @override
+  Future<void> deleteStory(String story) async {}
+
+  @override
+  Future<String?> location() async => null;
+
+  @override
+  Future<void> openDirectory() async {}
+
+  @override
+  Future<Uint8List?> read(
+    Uri uri, {
+    String? story,
+    bool allowShared = true,
+  }) async => data[uri];
+
+  @override
+  Future<void> setDirectory(String parentPath) async {}
+
+  @override
+  Future<int> size() async =>
+      data.values.fold<int>(0, (sum, bytes) => sum + bytes.length);
+
+  @override
+  Future<void> write(Uri uri, Uint8List bytes, {String? story}) async {
+    data[uri] = Uint8List.fromList(bytes);
+  }
+}
+
+class _MemorySecretStore implements BackupSecretStore {
+  _MemorySecretStore({this.shouldThrow = false});
+
+  final Map<String, String> values = {};
+  bool shouldThrow;
+
+  @override
+  Future<void> delete(String key) async {
+    if (shouldThrow) throw StateError('secure storage unavailable');
+    values.remove(key);
+  }
+
+  @override
+  Future<String?> read(String key) async {
+    if (shouldThrow) throw StateError('secure storage unavailable');
+    return values[key];
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (shouldThrow) throw StateError('secure storage unavailable');
+    values[key] = value;
+  }
+}
+
+void main() {
+  group('S3SigV4Signer 与 S3Client', () {
+    test('与 AWS 官方 S3 SigV4 GET 测试向量完全一致', () {
+      // 参考 AWS S3 Signature Version 4 官方文档示例：GET Object
+      final headers = S3SigV4Signer.signRequest(
+        method: 'GET',
+        uri: Uri.parse('https://examplebucket.s3.amazonaws.com/test.txt'),
+        region: 'us-east-1',
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        headers: const {'Range': 'bytes=0-9'},
+        timestamp: DateTime.utc(2013, 5, 24, 0, 0, 0),
+      );
+      expect(headers['x-amz-date'], '20130524T000000Z');
+      expect(
+        headers['x-amz-content-sha256'],
+        'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      );
+      expect(
+        headers['Authorization'],
+        'AWS4-HMAC-SHA256 '
+        'Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, '
+        'SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, '
+        'Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41',
+      );
+    });
+
+    test('支持 Path-Style 与 Virtual-Host Style 路由并映射状态码', () async {
+      final seenUris = <Uri>[];
+      final mock = MockClient((request) async {
+        seenUris.add(request.url);
+        expect(request.headers['Authorization'], startsWith('AWS4-HMAC-SHA256 '));
+        if (request.method == 'HEAD' && request.url.path.endsWith('/missing')) {
+          return http.Response('', 404);
+        }
+        if (request.method == 'GET') {
+          return http.Response.bytes(utf8.encode('ok'), 200);
+        }
+        return http.Response('', 200);
+      });
+
+      final pathClient = S3Client(
+        config: const S3Config(
+          endpoint: 'https://r2.example.com',
+          region: 'auto',
+          bucket: 'ark-bucket',
+          accessKeyId: 'ak',
+          secretAccessKey: 'sk',
+          prefix: 'backup/',
+          pathStyle: true,
+        ),
+        client: mock,
+        clock: () => DateTime.utc(2026, 12, 12),
+      );
+      await pathClient.testConnection();
+      expect(await pathClient.head('missing'), isFalse);
+      final bytes = await pathClient.get('manifest.json');
+      expect(utf8.decode(bytes!), 'ok');
+      expect(seenUris[0].toString(), 'https://r2.example.com/ark-bucket');
+      expect(
+        seenUris[2].toString(),
+        'https://r2.example.com/ark-bucket/backup/manifest.json',
+      );
+
+      final vhostClient = S3Client(
+        config: const S3Config(
+          endpoint: 'https://s3.us-east-1.amazonaws.com',
+          region: 'us-east-1',
+          bucket: 'ark-bucket',
+          accessKeyId: 'ak',
+          secretAccessKey: 'sk',
+          prefix: 'v1',
+          pathStyle: false,
+        ),
+        client: mock,
+        clock: () => DateTime.utc(2026, 12, 12),
+      );
+      await vhostClient.put('manifest.json', Uint8List.fromList([1, 2, 3]));
+      expect(
+        seenUris.last.toString(),
+        'https://ark-bucket.s3.us-east-1.amazonaws.com/v1/manifest.json',
+      );
+    });
+  });
+
+  group('WebDavClient', () {
+    test('自动逐级 MKCOL、缓存已建目录并正确发送 Basic Auth', () async {
+      final requests = <(String, String)>[];
+      final mock = MockClient((request) async {
+        requests.add((request.method, request.url.path));
+        expect(
+          request.headers['Authorization'],
+          'Basic ${base64Encode(utf8.encode('doctor:secret'))}',
+        );
+        if (request.method == 'MKCOL') {
+          return http.Response('', request.url.path.endsWith('/ArkArchive/') ? 405 : 201);
+        }
+        if (request.method == 'PUT') return http.Response('', 201);
+        if (request.method == 'GET') return http.Response('hello', 200);
+        if (request.method == 'HEAD') return http.Response('', 200);
+        return http.Response('', 200);
+      });
+
+      final client = WebDavClient(
+        config: const WebDavConfig(
+          baseUrl: 'https://dav.example.com/dav/',
+          username: 'doctor',
+          password: 'secret',
+          remotePath: '/ArkArchive',
+        ),
+        client: mock,
+      );
+
+      await client.put(
+        'blobs/ab/ab12',
+        Uint8List.fromList(utf8.encode('hello')),
+      );
+      // 再次向同一目录写入时不应重复 MKCOL。
+      await client.put(
+        'blobs/ab/ab34',
+        Uint8List.fromList(utf8.encode('world')),
+      );
+      expect(
+        requests.where((r) => r.$1 == 'MKCOL').map((r) => r.$2).toList(),
+        [
+          '/dav/ArkArchive/',
+          '/dav/ArkArchive/blobs/',
+          '/dav/ArkArchive/blobs/ab/',
+        ],
+      );
+      expect(
+        requests.where((r) => r.$1 == 'PUT').map((r) => r.$2).toList(),
+        [
+          '/dav/ArkArchive/blobs/ab/ab12',
+          '/dav/ArkArchive/blobs/ab/ab34',
+        ],
+      );
+    });
+
+    test('401 返回明确认证失败异常，429 自动退避重试', () async {
+      var attempts = 0;
+      final retryMock = MockClient((request) async {
+        attempts++;
+        if (attempts == 1) return http.Response('', 429);
+        return http.Response('ok', 200);
+      });
+      final retryClient = WebDavClient(
+        config: const WebDavConfig(
+          baseUrl: 'https://dav.example.com/dav',
+          username: 'u',
+          password: 'p',
+        ),
+        client: retryMock,
+      );
+      final data = await retryClient.get('manifest.json');
+      expect(utf8.decode(data!), 'ok');
+      expect(attempts, 2);
+
+      final authFailMock = MockClient((_) async => http.Response('', 401));
+      final authFailClient = WebDavClient(
+        config: const WebDavConfig(
+          baseUrl: 'https://dav.example.com/dav',
+          username: 'u',
+          password: 'wrong',
+        ),
+        client: authFailMock,
+      );
+      await expectLater(
+        authFailClient.testConnection(),
+        throwsA(
+          isA<BackupException>()
+              .having((e) => e.statusCode, 'statusCode', 401)
+              .having((e) => e.message, 'message', contains('认证失败')),
+        ),
+      );
+    });
+  });
+
+  group('BackupConfigRepository 与安全存储降级', () {
+    test('密钥默认写入安全存储，清空缓存后仍保留配置与密钥', () async {
+      final cache = _MemoryFileCache();
+      final store = AssetStore(cache: cache);
+      addTearDown(store.close);
+      final secrets = _MemorySecretStore();
+      final repo = BackupConfigRepository(store: store, secretStore: secrets);
+
+      const config = BackupConfig(
+        activeProvider: BackupProviderType.s3,
+        webdav: WebDavConfig(
+          baseUrl: 'https://dav.example.com/dav/',
+          username: 'alice',
+          password: 'dav-password',
+        ),
+        s3: S3Config(
+          endpoint: 'https://r2.example.com',
+          region: 'auto',
+          bucket: 'ark',
+          accessKeyId: 'AK',
+          secretAccessKey: 'SK-SECRET',
+        ),
+        scope: BackupScope(
+          includeReadingProgress: true,
+          includeCreations: true,
+          includeSettings: true,
+        ),
+      );
+
+      await repo.saveConfig(config);
+      expect(repo.usingFallbackSecretStorage, isFalse);
+      // 公开配置 JSON 不应泄露明文密码。
+      final publicRaw = utf8.decode(cache.data[AssetStore.backupConfigUri]!);
+      expect(publicRaw, isNot(contains('dav-password')));
+      expect(publicRaw, isNot(contains('SK-SECRET')));
+
+      // 清空媒体缓存后备份配置仍应保留。
+      await store.clearCache();
+      final loaded = await repo.loadConfig();
+      expect(loaded, config);
+    });
+
+    test('安全存储不可用时自动降级并标记状态，清空缓存后仍保留', () async {
+      final cache = _MemoryFileCache();
+      final store = AssetStore(cache: cache);
+      addTearDown(store.close);
+      final brokenSecrets = _MemorySecretStore(shouldThrow: true);
+      final repo = BackupConfigRepository(
+        store: store,
+        secretStore: brokenSecrets,
+      );
+
+      const config = BackupConfig(
+        webdav: WebDavConfig(
+          baseUrl: 'https://dav.example.com/dav/',
+          username: 'alice',
+          password: 'fallback-password',
+        ),
+      );
+
+      await repo.saveConfig(config);
+      expect(repo.usingFallbackSecretStorage, isTrue);
+
+      await store.clearCache();
+      final loaded = await repo.loadConfig();
+      expect(loaded.webdav.password, 'fallback-password');
+      expect(repo.usingFallbackSecretStorage, isTrue);
+    });
+  });
+}

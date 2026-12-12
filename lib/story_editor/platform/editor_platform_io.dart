@@ -76,6 +76,79 @@ class EditorStorage {
     return await file.exists() ? file.readAsBytes() : null;
   }
 
+  /// 按需读取单个作品的素材字节（用于备份上传）。
+  Future<Uint8List?> readAssetBytes(String id, String assetKey) =>
+      _loadAsset('$id/$assetKey');
+
+  /// 扫描本地所有草稿的轻量元数据，不加载素材字节。
+  Future<List<EditorRawDraft>> listRawDrafts() async {
+    final root = await _root;
+    final files = await root
+        .list()
+        .where((f) => f is File && f.path.endsWith('.json'))
+        .cast<File>()
+        .toList();
+    final result = <EditorRawDraft>[];
+    for (final file in files) {
+      try {
+        if (await file.length() > maxProjectBytes) continue;
+        final bytes = await file.readAsBytes();
+        final idFromName = file.uri.pathSegments.last.replaceAll('.json', '');
+        Uint8List? positionBytes;
+        if (_validId.hasMatch(idFromName)) {
+          final posFile = File('${root.path}/$idFromName.position');
+          if (await posFile.exists() && await posFile.length() <= 1024) {
+            positionBytes = await posFile.readAsBytes();
+          }
+        }
+        result.add(parseEditorRawDraft(bytes, positionBytes: positionBytes));
+      } on FormatException {
+        // 跳过损坏草稿，不中断其余作品备份。
+      } on FileSystemException {
+        // 忽略并发删除的临时状态。
+      }
+    }
+    result.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return result;
+  }
+
+  /// 原子写入恢复的草稿结构、可选游标与随稿素材。
+  Future<void> writeRawDraft({
+    required String id,
+    required Uint8List metadataBytes,
+    Uint8List? positionBytes,
+    Map<String, Uint8List> assets = const {},
+  }) async {
+    if (!_validId.hasMatch(id)) throw const FormatException('作品标识无效');
+    final root = await _root;
+    if (assets.isNotEmpty) {
+      final assetsDir = await _assetsRoot(id);
+      for (final entry in assets.entries) {
+        if (!RegExp(r'^(local|prts)_[a-f0-9]{64}$').hasMatch(entry.key)) {
+          throw FormatException('草稿素材标识无效：${entry.key}');
+        }
+        final file = File('${assetsDir.path}/${entry.key}');
+        final temp = File('${file.path}.tmp');
+        await temp.writeAsBytes(entry.value, flush: true);
+        await temp.rename(file.path);
+      }
+    }
+    final file = File('${root.path}/$id.json');
+    final temp = File('${file.path}.tmp');
+    await temp.writeAsBytes(metadataBytes, flush: true);
+    await temp.rename(file.path);
+    final posFile = File('${root.path}/$id.position');
+    if (positionBytes != null && positionBytes.isNotEmpty) {
+      final posTemp = File('${posFile.path}.tmp');
+      await posTemp.writeAsBytes(positionBytes, flush: true);
+      await posTemp.rename(posFile.path);
+    } else if (await posFile.exists()) {
+      await posFile.delete();
+    }
+    _savedAssetKeys.removeWhere((key) => key.startsWith('$id/'));
+    _savedPrtsDigests.removeWhere((key, _) => key.startsWith('$id/'));
+  }
+
   Future<List<EditorProject>> list() async {
     final files = await (await _root)
         .list()
