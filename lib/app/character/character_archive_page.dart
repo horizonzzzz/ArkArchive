@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/collections/collections_store.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
@@ -10,6 +11,8 @@ class CharacterArchivePage extends StatefulWidget {
   const CharacterArchivePage({
     super.key,
     required this.store,
+    this.collections,
+    this.onOpenCollections,
     this.repository,
     this.active = true,
     this.onBrowse,
@@ -17,6 +20,8 @@ class CharacterArchivePage extends StatefulWidget {
     this.onSearchAllLines,
   });
   final AssetStore store;
+  final CollectionsStore? collections;
+  final VoidCallback? onOpenCollections;
   final CharacterRepository? repository;
   final bool active;
   final VoidCallback? onBrowse;
@@ -38,20 +43,30 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
   @override
   void initState() {
     super.initState();
+    widget.collections?.addListener(_onCollectionsChanged);
     if (widget.active) _future = _repository.loadIndex();
   }
 
   @override
   void didUpdateWidget(CharacterArchivePage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.collections != widget.collections) {
+      oldWidget.collections?.removeListener(_onCollectionsChanged);
+      widget.collections?.addListener(_onCollectionsChanged);
+    }
     if (widget.active && _future == null) _future = _repository.loadIndex();
   }
 
   @override
   void dispose() {
+    widget.collections?.removeListener(_onCollectionsChanged);
     _search.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _onCollectionsChanged() {
+    if (mounted) setState(() {});
   }
 
   void _change(VoidCallback change) {
@@ -310,6 +325,7 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
           index: index,
           repository: _repository,
           store: widget.store,
+          collections: widget.collections,
           onReplay: widget.onReplay,
           onSearchAllLines: widget.onSearchAllLines,
         ),
@@ -331,6 +347,14 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
       key: const Key('character-header'),
       title: '人物档案',
       subtitle: '收录 ${index.people.length} 位人物',
+      trailing: widget.onOpenCollections == null
+          ? null
+          : AkIconButton(
+              size: AkControlSize.sm,
+              tooltip: '个人收藏与摘录',
+              onPressed: widget.onOpenCollections,
+              icon: Icons.bookmarks_outlined,
+            ),
       maxWidth: 1440,
       bottom: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -401,6 +425,8 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
 
   Widget _card(CharacterIndex index, CharacterSummary person) {
     final c = AkControlTheme.colorsOf(context);
+    final favorited =
+        widget.collections?.isCharacterFavorited(person.id) ?? false;
     return AkCard(
       padding: EdgeInsets.zero,
       onTap: () => _open(index, person),
@@ -408,11 +434,26 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
-            child: CharacterPortrait(
-              store: widget.store,
-              url: person.thumbnailUrl,
-              name: person.name,
-              fit: BoxFit.cover,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                CharacterPortrait(
+                  store: widget.store,
+                  url: person.thumbnailUrl,
+                  name: person.name,
+                  fit: BoxFit.cover,
+                ),
+                if (favorited)
+                  Positioned(
+                    right: 6,
+                    top: 6,
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      color: c.bgOverlay,
+                      child: Icon(Icons.bookmark, size: 15, color: c.accent),
+                    ),
+                  ),
+              ],
             ),
           ),
           Padding(

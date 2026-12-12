@@ -374,6 +374,7 @@ class StoryEngine extends ChangeNotifier {
     this.typingInterval = const Duration(milliseconds: 40),
     this.autoWaitSeconds,
     this.firstRead = true,
+    this.doctorName = '博士',
     this.characterArtSize,
     this.imageNaturalWidth,
     this.effectAssets = const {},
@@ -406,6 +407,9 @@ class StoryEngine extends ChangeNotifier {
   final double? autoWaitSeconds;
   final Duration Function()? elapsed;
   final bool firstRead;
+
+  /// 替换剧本中 `{@nickname}` 占位符的博士称呼。
+  final String doctorName;
 
   /// 从 character.json 读取立绘标称尺寸，供 zoom 轴心位移计算。
   final Offset? Function(String name)? characterArtSize;
@@ -489,7 +493,7 @@ class StoryEngine extends ChangeNotifier {
 
   // multiline 续接状态。
   String? _overlayLogSource;
-  String _multilineName = '', _multilineText = '';
+  String _multilineName = '', _multilineText = '', _multilineRawText = '';
   bool _multilineEnd = false, _multilineLogged = false;
   int _multilineShownChars = 0,
       _multilineStopCommandIndex = -1,
@@ -563,10 +567,23 @@ class StoryEngine extends ChangeNotifier {
 
   double scaled(double seconds) => seconds * currentSpeed.animateRatio;
 
-  String translate(String text) => text.replaceAllMapped(
-    RegExp(r'\{@([^}]+)\}'),
-    (m) => m[1] == 'nickname' ? '博士' : variables[m[1]]?.toString() ?? m[0]!,
-  );
+  /// 将文本中的 `{@nickname}` 替换为当前生效的博士称呼。
+  static String replaceNickname(String text, String doctorName) {
+    final effective = doctorName.trim().isEmpty ? '博士' : doctorName.trim();
+    return text.replaceAll('{@nickname}', effective);
+  }
+
+  String translate(String text, {bool keepNickname = false}) {
+    final effectiveDoctor = doctorName.trim().isEmpty
+        ? '博士'
+        : doctorName.trim();
+    return text.replaceAllMapped(
+      RegExp(r'\{@([^}]+)\}'),
+      (m) => m[1] == 'nickname'
+          ? (keepNickname ? m[0]! : effectiveDoctor)
+          : variables[m[1]]?.toString() ?? m[0]!,
+    );
+  }
   static String plainText(String text) => text
       .replaceAll(
         RegExp(r'</?(?:color|b|i|size)(?:=[^>]*)?>', caseSensitive: false),
@@ -1728,10 +1745,15 @@ class StoryEngine extends ChangeNotifier {
     int startIndex = 0,
     int? stopCommandIndex,
     bool log = true,
+    String? rawTextOverride,
   }) {
     _overlayLogSource = null;
     state.speaker = translate(speaker);
     state.text = translate(text).replaceAll(r'\n', '\n');
+    state.rawSpeaker = translate(speaker, keepNickname: true);
+    state.rawText =
+        rawTextOverride ??
+        translate(text, keepNickname: true).replaceAll(r'\n', '\n');
     for (final frame in state.interludes.values) {
       frame.voiceActive =
           frame.visible &&
@@ -1751,6 +1773,8 @@ class StoryEngine extends ChangeNotifier {
           state.text,
           line,
           stopCommandIndex: stopCommandIndex ?? cursor - 1,
+          rawSpeaker: state.rawSpeaker,
+          rawText: state.rawText,
         ),
       );
     }
@@ -1764,12 +1788,17 @@ class StoryEngine extends ChangeNotifier {
       state.dialogueVisible = false;
       return;
     }
+    final rawText = translate(
+      c.text,
+      keepNickname: true,
+    ).replaceAll(r'\n', '\n');
     if (_multilineText.isEmpty) {
       _multilineName = c.value('name');
       _multilineStopCommandIndex = cursor - 1;
       _multilineLine = c.line;
     }
     _multilineText += text;
+    _multilineRawText += rawText;
     _multilineEnd = c.flag('end');
     final delayArg = double.tryParse(c.value('delay'));
     _typingScale = delayArg == null ? 1 : delayArg / (baseTypingMs / 1000);
@@ -1779,6 +1808,7 @@ class StoryEngine extends ChangeNotifier {
       line: c.line,
       startIndex: _multilineShownChars,
       log: false,
+      rawTextOverride: _multilineRawText,
     );
     _multilineShownChars = totalCharacters;
     if (_multilineEnd) {
@@ -1788,6 +1818,8 @@ class StoryEngine extends ChangeNotifier {
           _multilineText,
           c.line,
           stopCommandIndex: _multilineStopCommandIndex,
+          rawSpeaker: translate(_multilineName, keepNickname: true),
+          rawText: _multilineRawText,
         ),
       );
       _resetMultiline();
@@ -1803,6 +1835,8 @@ class StoryEngine extends ChangeNotifier {
         _multilineText,
         _multilineLine,
         stopCommandIndex: _multilineStopCommandIndex,
+        rawSpeaker: translate(_multilineName, keepNickname: true),
+        rawText: _multilineRawText,
       ),
     );
   }
@@ -1810,6 +1844,7 @@ class StoryEngine extends ChangeNotifier {
   void _resetMultiline() {
     _multilineName = '';
     _multilineText = '';
+    _multilineRawText = '';
     _multilineEnd = false;
     _multilineShownChars = 0;
     _multilineStopCommandIndex = -1;

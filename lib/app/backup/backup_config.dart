@@ -13,30 +13,38 @@ enum BackupProviderType { webdav, s3 }
 class BackupScope {
   const BackupScope({
     this.includeReadingProgress = true,
+    this.includeCollections = true,
     this.includeCreations = true,
     this.includeSettings = false,
   });
 
   final bool includeReadingProgress;
+  final bool includeCollections;
   final bool includeCreations;
   final bool includeSettings;
 
   bool get hasAny =>
-      includeReadingProgress || includeCreations || includeSettings;
+      includeReadingProgress ||
+      includeCollections ||
+      includeCreations ||
+      includeSettings;
 
   BackupScope copyWith({
     bool? includeReadingProgress,
+    bool? includeCollections,
     bool? includeCreations,
     bool? includeSettings,
   }) => BackupScope(
     includeReadingProgress:
         includeReadingProgress ?? this.includeReadingProgress,
+    includeCollections: includeCollections ?? this.includeCollections,
     includeCreations: includeCreations ?? this.includeCreations,
     includeSettings: includeSettings ?? this.includeSettings,
   );
 
   Map<String, Object> toJson() => {
     'includeReadingProgress': includeReadingProgress,
+    'includeCollections': includeCollections,
     'includeCreations': includeCreations,
     'includeSettings': includeSettings,
   };
@@ -46,6 +54,9 @@ class BackupScope {
     return BackupScope(
       includeReadingProgress: raw['includeReadingProgress'] is bool
           ? raw['includeReadingProgress'] as bool
+          : true,
+      includeCollections: raw['includeCollections'] is bool
+          ? raw['includeCollections'] as bool
           : true,
       includeCreations: raw['includeCreations'] is bool
           ? raw['includeCreations'] as bool
@@ -60,12 +71,17 @@ class BackupScope {
   bool operator ==(Object other) =>
       other is BackupScope &&
       other.includeReadingProgress == includeReadingProgress &&
+      other.includeCollections == includeCollections &&
       other.includeCreations == includeCreations &&
       other.includeSettings == includeSettings;
 
   @override
-  int get hashCode =>
-      Object.hash(includeReadingProgress, includeCreations, includeSettings);
+  int get hashCode => Object.hash(
+    includeReadingProgress,
+    includeCollections,
+    includeCreations,
+    includeSettings,
+  );
 }
 
 /// WebDAV 连接配置。

@@ -15,7 +15,7 @@
 | `.github/workflows/build.yml` | 构建矩阵、签名、产物与 tag 发布 |
 | `packaging/windows/installer.iss`、`packaging/linux/package.sh`、`packaging/macos/package.sh` | Windows 安装器、Linux 包装与 macOS DMG 包装 |
 
-播放设置默认值为总音量 0.8、BGM 0.75、音效 0.85、自动等待 2 秒、打字间隔 40ms。读取时校验有限数值，音量限制在 0–1，自动等待为 1–5 秒，打字间隔为 10–80ms；无效字段回退默认值。新增字段必须保持旧 JSON 可读，并同步默认值、界面和序列化。
+播放设置默认值为总音量 0.8、BGM 0.75、音效 0.85、自动等待 2 秒、打字间隔 40ms。读取时校验有限数值，音量限制在 0–1，自动等待为 1–5 秒，打字间隔为 10–80ms；无效字段回退默认值。自定义博士称呼保存在 `doctorName` 字段（默认空串，等价于「博士」，剥离富文本尖括号与换行并限制 16 字），清空媒体缓存时保留并随「应用偏好」参与远程备份。新增字段必须保持旧 JSON 可读，并同步默认值、界面和序列化。
 
 外观主题保存在同一份偏好 JSON 的 `lightTheme` 字段中；缺失、无效或为 `false` 时使用原有暗色，`true` 时使用明亮色。加载偏好及切换设置后更新应用主题，清空素材缓存时保留该字段。剧情演出画面保留独立配色。
 
@@ -27,7 +27,7 @@
 - `editorExpandAdvanced`（默认 `false`）：检查器「高级」字段分组是否默认展开。
 - `editorExportEmbedPrts`（默认 `false`）：导出 `.json` 作品时是否默认勾选打包引用的 PRTS 官方素材。
 
-设置入口按“基础设置”“创作设置”“缓存设置”“数据备份”“网络设置”“关于”排列。基础设置集中主题、音频和演出速度；创作设置集中编辑器偏好与本地草稿存储信息（桌面端提供打开草稿目录）；数据备份提供 WebDAV 与 S3 兼容存储的手动备份和恢复（支持阅读进度、创作作品与可选应用偏好，结构化对象与素材均采用 SHA-256 内容寻址去重、最后提交 `manifest.json` 原子切换，备份前比对远端差异并提示损坏草稿，恢复采用先全量校验再统一落盘的两阶段流程；密钥通过 `flutter_secure_storage` 托管，macOS 关闭 `usesDataProtectionKeychain` 以兼容无签名构建，Android 关闭 `allowBackup`，安全存储不可用时仅在当次运行期内存暂存而不落盘明文并提示）；网络设置仍在进入时自动检测。
+设置入口按“基础设置”“创作设置”“缓存设置”“数据备份”“网络设置”“关于”排列。基础设置集中主题、博士称呼、音频和演出速度；创作设置集中编辑器偏好与本地草稿存储信息（桌面端提供打开草稿目录）；数据备份提供 WebDAV 与 S3 兼容存储的手动备份和恢复（支持阅读进度、个人收藏与台词摘录、创作作品与可选应用偏好，结构化对象与素材均采用 SHA-256 内容寻址去重、最后提交 `manifest.json` 原子切换，收藏清单字段向后兼容 v1 协议，备份前基于清单元数据启发式比对远端数量差异并提示损坏草稿，恢复采用先全量校验再按内容签名合并落盘的两阶段流程；密钥通过 `flutter_secure_storage` 托管，macOS 关闭 `usesDataProtectionKeychain` 以兼容无签名构建，Android 关闭 `allowBackup`，安全存储不可用时仅在当次运行期内存暂存而不落盘明文并提示）；网络设置仍在进入时自动检测。
 
 本地记录借用 `FileCache` 的 URI 键存储，并非真正发往这些地址的接口：
 
@@ -41,6 +41,7 @@
 | `https://local.invalid/story-backup-config-v1` | 远程备份公开配置（不含明文密码/密钥） |
 | `https://local.invalid/story-backup-state-v1` | 最近一次备份或恢复的结果记录 |
 | `https://local.invalid/story-backup-secrets-fallback-v1` | 历史版本遗留的降级密钥键（现行实现不再写入明文，读写时主动清理） |
+| `https://local.invalid/story-collections-v1` | 个人收藏（章节、人物）与台词摘录本（含批注与标签） |
 
 这些记录在清空媒体缓存时保留，目录迁移要等待已有写入。不能只改 URI 的版本后缀而不处理旧数据。原生目录配置另外保存在 `story_cache_directory.json`；Web 不提供目录操作。关于页中的项目、反馈和发布链接由 `AppUpdateLinks` 集中定义，仓库地址变更时一起检查 API 地址和外部链接。
 

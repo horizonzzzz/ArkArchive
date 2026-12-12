@@ -20,6 +20,8 @@ class CachePage extends StatefulWidget {
     required this.jobs,
     required this.onToggleJob,
     required this.onRemoveJob,
+    this.onToggleAllJobs,
+    this.onCancelAllJobs,
     required this.onDeleteCached,
     required this.deleting,
     required this.caching,
@@ -43,6 +45,8 @@ class CachePage extends StatefulWidget {
   final Map<String, CacheJob> jobs;
   final ValueChanged<CacheJob> onToggleJob;
   final ValueChanged<CacheJob> onRemoveJob;
+  final VoidCallback? onToggleAllJobs;
+  final VoidCallback? onCancelAllJobs;
   final ValueChanged<List<StoryEntry>> onDeleteCached;
   final bool deleting;
   final bool caching;
@@ -268,9 +272,17 @@ class _CachePageState extends State<CachePage> {
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
                       sliver: SliverList.builder(
-                        itemCount: pending.length,
-                        itemBuilder: (context, index) =>
-                            _jobTile(pending[index]),
+                        itemCount:
+                            pending.length + (pending.length >= 2 ? 1 : 0),
+                        itemBuilder: (context, index) {
+                          if (pending.length >= 2 && index == 0) {
+                            return _batchQueueBar(pending);
+                          }
+                          final jobIndex = pending.length >= 2
+                              ? index - 1
+                              : index;
+                          return _jobTile(pending[jobIndex]);
+                        },
                       ),
                     ),
                   if (entries.isEmpty && (_activity != null || pending.isEmpty))
@@ -319,6 +331,56 @@ class _CachePageState extends State<CachePage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _batchQueueBar(List<CacheJob> pending) {
+    final c = AkControlTheme.colorsOf(context);
+    final activeJobs = pending
+        .where(
+          (job) =>
+              job.status == CacheJobStatus.waiting ||
+              job.status == CacheJobStatus.downloading ||
+              job.status == CacheJobStatus.paused,
+        )
+        .toList();
+    final allPaused =
+        activeJobs.isNotEmpty && activeJobs.every((job) => job.control.paused);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          Text(
+            '下载队列（${pending.length}）',
+            style: TextStyle(
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w600,
+              color: c.fgSecondary,
+            ),
+          ),
+          const Spacer(),
+          if (activeJobs.isNotEmpty && widget.onToggleAllJobs != null) ...[
+            AkButton(
+              key: const Key('cache-toggle-all'),
+              variant: AkButtonVariant.outline,
+              size: AkControlSize.xs,
+              icon: allPaused ? Icons.play_arrow : Icons.pause,
+              label: allPaused ? '全部恢复' : '全部暂停',
+              onPressed: widget.onToggleAllJobs,
+            ),
+            const SizedBox(width: 6),
+          ],
+          if (widget.onCancelAllJobs != null)
+            AkButton(
+              key: const Key('cache-cancel-all'),
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.xs,
+              icon: Icons.close,
+              label: activeJobs.isEmpty ? '清空失败项' : '取消全部',
+              onPressed: widget.onCancelAllJobs,
+            ),
+        ],
       ),
     );
   }

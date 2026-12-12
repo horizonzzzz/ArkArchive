@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/collections/collections_store.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
@@ -12,6 +15,7 @@ class CharacterDetailPage extends StatefulWidget {
     required this.index,
     required this.repository,
     required this.store,
+    this.collections,
     this.onReplay,
     this.onSearchAllLines,
   });
@@ -19,6 +23,7 @@ class CharacterDetailPage extends StatefulWidget {
   final CharacterIndex index;
   final CharacterRepository repository;
   final AssetStore store;
+  final CollectionsStore? collections;
   final CharacterReplay? onReplay;
   final ValueChanged<CharacterSummary>? onSearchAllLines;
   @override
@@ -449,9 +454,55 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AkAppBar(title: widget.person.name),
-    body: SafeArea(
+  Widget build(BuildContext context) {
+    final collections = widget.collections;
+    return Scaffold(
+      appBar: AkAppBar(
+        title: widget.person.name,
+        actions: [
+          if (collections != null)
+            AnimatedBuilder(
+              animation: collections,
+              builder: (context, _) {
+                final favorited = collections.isCharacterFavorited(
+                  widget.person.id,
+                );
+                return AkIconButton(
+                  key: const Key('character-favorite-btn'),
+                  size: AkControlSize.sm,
+                  tooltip: favorited ? '取消收藏人物' : '收藏人物',
+                  selected: favorited,
+                  icon: favorited ? Icons.bookmark : Icons.bookmark_border,
+                  onPressed: () async {
+                    try {
+                      final added = await collections.toggleCharacter(
+                        widget.person,
+                      );
+                      if (context.mounted) {
+                        AkToast.show(
+                          context,
+                          added
+                              ? '已收藏「${widget.person.name}」'
+                              : '已取消收藏「${widget.person.name}」',
+                          tone: AkToastTone.info,
+                        );
+                      }
+                    } catch (_) {
+                      if (context.mounted) {
+                        AkToast.show(
+                          context,
+                          '收藏保存失败，请检查存储权限或稍后重试',
+                          tone: AkToastTone.danger,
+                        );
+                      }
+                    }
+                  },
+                );
+              },
+            ),
+        ],
+      ),
+      body: SafeArea(
       top: false,
       child: Center(
         child: ConstrainedBox(
@@ -504,4 +555,5 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
       ),
     ),
   );
+  }
 }

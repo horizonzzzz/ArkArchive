@@ -58,12 +58,20 @@ class DialogueLine {
     this.text,
     this.line, {
     this.stopCommandIndex,
+    this.rawSpeaker,
+    this.rawText,
   });
   final String speaker, text;
   final int line;
 
   /// 与引擎停顿点对应的命令索引；旧版/非对白日志可为空。
   final int? stopCommandIndex;
+
+  /// 保留 `{@nickname}` 占位符的原始模板文本（其余运行期变量已展开），供台词摘录保持与全文检索语义一致。
+  final String? rawSpeaker, rawText;
+
+  String get templateSpeaker => rawSpeaker ?? speaker;
+  String get templateText => rawText ?? text;
 }
 
 class Choice {
@@ -86,6 +94,11 @@ class OverlayText {
   double x, y, width, size;
   String alignment;
   String text = '';
+
+  /// 保留 `{@nickname}` 占位符的模板文本，供无日志覆盖字幕摘录使用。
+  String rawText = '';
+
+  String get templateText => rawText.isEmpty ? text : rawText;
   double alpha = 0;
   int revealed = 0;
   double typingMs = 40;
@@ -266,6 +279,7 @@ class StageState {
   TimerSticker? timer;
   List<Choice> choices = [];
   String speaker = '', text = '';
+  String rawSpeaker = '', rawText = '';
   int revealed = 0;
   bool dialogueVisible = false;
   double dialogueAlpha = 1;

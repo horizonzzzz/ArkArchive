@@ -121,6 +121,10 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   int? _category;
   late PlaybackSettings _settings = widget.settings;
+  late final TextEditingController _doctorNameCtrl = TextEditingController(
+    text: widget.settings.doctorName,
+  );
+  final FocusNode _doctorNameFocus = FocusNode();
   bool _checking = false;
   String _indexStatus = '未检测', _assetStatus = '未检测';
   _UpdatePhase _updatePhase = _UpdatePhase.idle;
@@ -138,7 +142,27 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _doctorNameFocus.addListener(_onDoctorNameFocusChanged);
     if (widget.androidAbi == null) unawaited(_detectAndroidAbi());
+  }
+
+  void _normalizeDoctorNameInput() {
+    final sanitized = PlaybackSettings.sanitizeDoctorName(_doctorNameCtrl.text);
+    if (_doctorNameCtrl.text != sanitized) {
+      _doctorNameCtrl.value = TextEditingValue(
+        text: sanitized,
+        selection: TextSelection.collapsed(offset: sanitized.length),
+      );
+    }
+    if (sanitized != _settings.doctorName) {
+      _changeSettings(_settings.copyWith(doctorName: sanitized));
+    }
+  }
+
+  void _onDoctorNameFocusChanged() {
+    if (!_doctorNameFocus.hasFocus) {
+      _normalizeDoctorNameInput();
+    }
   }
 
   bool get _hasBackup =>
@@ -188,8 +212,28 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void didUpdateWidget(covariant SettingsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.settings != widget.settings) _settings = widget.settings;
+    if (oldWidget.settings != widget.settings) {
+      _settings = widget.settings;
+      // 编辑聚焦期间不覆写控制器，避免打断中文 IME 组合或把光标强制弹回末尾。
+      if (!_doctorNameFocus.hasFocus &&
+          _doctorNameCtrl.text != widget.settings.doctorName) {
+        _doctorNameCtrl.value = TextEditingValue(
+          text: widget.settings.doctorName,
+          selection: TextSelection.collapsed(
+            offset: widget.settings.doctorName.length,
+          ),
+        );
+      }
+    }
     if (oldWidget.active && !widget.active) _category = null;
+  }
+
+  @override
+  void dispose() {
+    _doctorNameFocus.removeListener(_onDoctorNameFocusChanged);
+    _doctorNameFocus.dispose();
+    _doctorNameCtrl.dispose();
+    super.dispose();
   }
 
   @override
@@ -203,14 +247,14 @@ class _SettingsPageState extends State<SettingsPage> {
     child: LayoutBuilder(
       builder: (context, constraints) {
         final categories = [
-          (Icons.tune, '基础设置', '主题、音量与播放速度'),
+          (Icons.tune, '基础设置', '主题、博士称呼、音量与播放速度'),
           (Icons.edit_note, '创作设置', '试播范围、舞台辅助、导出偏好与草稿目录'),
           (Icons.storage_outlined, '缓存设置', '缓存占用、下载并发与本地文件'),
           if (_hasBackup)
             (
               Icons.cloud_sync_outlined,
               '数据备份',
-              'WebDAV / S3 远程备份阅读进度与创作',
+              'WebDAV / S3 远程备份进度、收藏与创作',
             ),
           (Icons.public, '网络设置', '检查剧情与素材连接'),
           (Icons.info_outline, '关于', '版本、更新与开源信息'),
@@ -295,64 +339,123 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   );
 
-  Widget _playback() => _section([
-    AkListItem.switchTile(
-      key: const ValueKey('setting-light-theme'),
-      padding: EdgeInsets.zero,
-      title: '明亮色主题',
-      subtitle: '关闭时使用方舟风格暗色主题',
-      value: _settings.lightTheme,
-      onChanged: (value) =>
-          _changeSettings(_settings.copyWith(lightTheme: value)),
-    ),
-    const AkDivider(spacing: 10),
-    _slider(
-      '主音量',
-      _settings.master * 100,
-      0,
-      100,
-      '${(_settings.master * 100).round()}%',
-      (v) => _changeSettings(_settings.copyWith(master: v / 100)),
-      divisions: 100,
-    ),
-    _slider(
-      '背景音乐 BGM',
-      _settings.bgm * 100,
-      0,
-      100,
-      '${(_settings.bgm * 100).round()}%',
-      (v) => _changeSettings(_settings.copyWith(bgm: v / 100)),
-      divisions: 100,
-    ),
-    _slider(
-      '音效与环境 SFX',
-      _settings.sfx * 100,
-      0,
-      100,
-      '${(_settings.sfx * 100).round()}%',
-      (v) => _changeSettings(_settings.copyWith(sfx: v / 100)),
-      divisions: 100,
-    ),
-    const AkDivider(spacing: 10),
-    _slider(
-      '自动播放等待',
-      _settings.autoDelay,
-      1,
-      5,
-      '${_settings.autoDelay.round()} 秒',
-      (v) => _changeSettings(_settings.copyWith(autoDelay: v)),
-      divisions: 4,
-    ),
-    _slider(
-      '逐字出字间隔',
-      _settings.typingMs,
-      10,
-      80,
-      '${_settings.typingMs.round()} ms',
-      (v) => _changeSettings(_settings.copyWith(typingMs: v)),
-      divisions: 14,
-    ),
-  ]);
+  Widget _playback() {
+    final c = AkControlTheme.colorsOf(context);
+    final effectiveName = _settings.effectiveDoctorName;
+    final hasCustomName = _settings.doctorName.isNotEmpty;
+    return _section([
+      AkListItem.switchTile(
+        key: const ValueKey('setting-light-theme'),
+        padding: EdgeInsets.zero,
+        title: '明亮色主题',
+        subtitle: '关闭时使用方舟风格暗色主题',
+        value: _settings.lightTheme,
+        onChanged: (value) =>
+            _changeSettings(_settings.copyWith(lightTheme: value)),
+      ),
+      const AkDivider(spacing: 12),
+      Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '博士称呼',
+                  style: TextStyle(fontSize: AkTypography.md, color: c.fg),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '替换剧情对白中的博士代称（留空默认显示「博士」，最多 ${PlaybackSettings.maxDoctorNameLength} 字）',
+                  style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+                ),
+              ],
+            ),
+          ),
+          if (hasCustomName) ...[
+            const SizedBox(width: 8),
+            AkButton(
+              key: const ValueKey('setting-doctor-name-reset'),
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.xs,
+              onPressed: () {
+                _doctorNameCtrl.clear();
+                _changeSettings(_settings.copyWith(doctorName: ''));
+              },
+              label: '恢复默认',
+            ),
+          ],
+        ],
+      ),
+      const SizedBox(height: 8),
+      AkInput(
+        key: const ValueKey('setting-doctor-name'),
+        controller: _doctorNameCtrl,
+        focusNode: _doctorNameFocus,
+        hintText: PlaybackSettings.defaultDoctorName,
+        onChanged: (value) {
+          final sanitized = PlaybackSettings.sanitizeDoctorName(value);
+          if (sanitized != _settings.doctorName) {
+            _changeSettings(_settings.copyWith(doctorName: sanitized));
+          }
+        },
+        onSubmitted: (_) => _normalizeDoctorNameInput(),
+      ),
+      const SizedBox(height: 6),
+      Text(
+        '效果预览：欢迎回来，$effectiveName。',
+        key: const ValueKey('setting-doctor-name-preview'),
+        style: TextStyle(fontSize: AkTypography.sm, color: c.fgSecondary),
+      ),
+      const AkDivider(spacing: 12),
+      _slider(
+        '主音量',
+        _settings.master * 100,
+        0,
+        100,
+        '${(_settings.master * 100).round()}%',
+        (v) => _changeSettings(_settings.copyWith(master: v / 100)),
+        divisions: 100,
+      ),
+      _slider(
+        '背景音乐 BGM',
+        _settings.bgm * 100,
+        0,
+        100,
+        '${(_settings.bgm * 100).round()}%',
+        (v) => _changeSettings(_settings.copyWith(bgm: v / 100)),
+        divisions: 100,
+      ),
+      _slider(
+        '音效与环境 SFX',
+        _settings.sfx * 100,
+        0,
+        100,
+        '${(_settings.sfx * 100).round()}%',
+        (v) => _changeSettings(_settings.copyWith(sfx: v / 100)),
+        divisions: 100,
+      ),
+      const AkDivider(spacing: 10),
+      _slider(
+        '自动播放等待',
+        _settings.autoDelay,
+        1,
+        5,
+        '${_settings.autoDelay.round()} 秒',
+        (v) => _changeSettings(_settings.copyWith(autoDelay: v)),
+        divisions: 4,
+      ),
+      _slider(
+        '逐字出字间隔',
+        _settings.typingMs,
+        10,
+        80,
+        '${_settings.typingMs.round()} ms',
+        (v) => _changeSettings(_settings.copyWith(typingMs: v)),
+        divisions: 14,
+      ),
+    ]);
+  }
 
   Widget _editor() {
     final c = AkControlTheme.colorsOf(context);

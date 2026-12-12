@@ -52,6 +52,9 @@ class AssetStore {
   static final backupSecretFallbackUri = Uri.parse(
     'https://local.invalid/story-backup-secrets-fallback-v1',
   );
+  static final collectionsUri = Uri.parse(
+    'https://local.invalid/story-collections-v1',
+  );
   final Set<String> completedStories = {};
 
   /// 用户已批准在移动数据网络下缓存；为 true 时不再弹确认框。
@@ -122,6 +125,7 @@ class AssetStore {
           backupConfigUri,
           backupStateUri,
           backupSecretFallbackUri,
+          collectionsUri,
           ...keep,
         },
       );

@@ -40,14 +40,16 @@ class MainActivity : FlutterActivity() {
             "story_export/share",
         ).also {
             it.setMethodCallHandler { call, result ->
-                if (call.method == "shareZip") {
+                if (call.method == "shareZip" || call.method == "shareImage") {
                     val path = call.argument<String>("path")
                     val displayName = call.argument<String>("displayName")
+                    val mimeType = if (call.method == "shareImage") "image/png" else "application/zip"
+                    val fallbackName = if (call.method == "shareImage") "剧情分享图.png" else "素材.zip"
                     if (path.isNullOrEmpty()) {
                         result.error("invalid_arguments", "缺少导出文件路径", null)
                     } else {
                         try {
-                            shareZip(File(path), displayName ?: "素材.zip")
+                            shareFile(File(path), displayName ?: fallbackName, mimeType)
                             result.success(true)
                         } catch (error: Exception) {
                             result.error("share_failed", error.message, null)
@@ -80,15 +82,15 @@ class MainActivity : FlutterActivity() {
         startActivity(intent)
     }
 
-    // 素材导出的 zip 交给系统分享面板，由用户保存到文件、网盘或发给其他应用；
-    // zip 位于应用缓存目录，FileProvider 需暴露 cache-path。
-    private fun shareZip(file: File, displayName: String) {
+    // 素材导出的 zip 或分享图 PNG 交给系统分享面板，由用户保存到文件、相册或发给其他应用；
+    // 文件位于应用缓存目录，FileProvider 需暴露 cache-path。
+    private fun shareFile(file: File, displayName: String, mimeType: String) {
         if (!file.exists()) {
             throw IllegalArgumentException("导出文件不存在")
         }
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/zip"
+            type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

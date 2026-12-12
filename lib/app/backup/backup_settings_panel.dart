@@ -354,6 +354,11 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
         '本机断点 ${report.localCheckpointCount} 条 / 已读 ${report.localCompletedCount} 篇）。',
       );
     }
+    if (report.remoteHasMoreCollections) {
+      reasons.add(
+        '远端个人收藏与摘录多于本机（远端 ${report.remoteCollectionCount} 条；本机 ${report.localCollectionCount} 条）。',
+      );
+    }
     if (report.skippedCorruptedDrafts > 0) {
       reasons.add(
         '检测到本地有 ${report.skippedCorruptedDrafts} 篇草稿已损坏或无法解析，本次备份将跳过这些草稿。',
@@ -552,6 +557,16 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
                   const SizedBox(height: 6),
                   _infoLine(
                     c,
+                    '个人收藏',
+                    !scope.includeCollections
+                        ? '未勾选（跳过）'
+                        : manifest.collections == null
+                        ? '远端无记录'
+                        : '章节 ${manifest.collections!.chapterCount}、人物 ${manifest.collections!.characterCount}、摘录 ${manifest.collections!.quoteCount} 条',
+                  ),
+                  const SizedBox(height: 6),
+                  _infoLine(
+                    c,
                     '创作作品',
                     !scope.includeCreations
                         ? '未勾选（跳过）'
@@ -565,7 +580,7 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
                         ? '未勾选（跳过）'
                         : manifest.settings == null
                         ? '远端无记录'
-                        : '将恢复主题、音量与编辑器偏好',
+                        : '将恢复主题、博士称呼、音量与编辑器偏好',
                   ),
                   const AkDivider(spacing: 12),
                   Text(
@@ -595,8 +610,8 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
                   const SizedBox(height: 8),
                   Text(
                     mode == BackupRestoreMode.merge
-                        ? '已读剧情取并集，阅读断点保留较新记录；同 ID 创作冲突时，保留较新版本并将旧版另存为新副本。'
-                        : '注意：所选范围内的本地阅读进度或创作作品将被远端快照完全替换，本地独有作品会被删除。',
+                        ? '已读剧情、章节与人物收藏取并集，断点与摘录保留较新记录；同 ID 创作冲突时，保留较新版本并将旧版另存为新副本。'
+                        : '注意：所选范围内的本地进度、收藏或创作作品将被远端快照完全替换，本地独有数据会被删除。',
                     style: TextStyle(
                       fontSize: AkTypography.sm,
                       color: mode == BackupRestoreMode.overwrite
@@ -800,6 +815,26 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
               ),
               const AkDivider(spacing: 6),
               AkListItem.switchTile(
+                key: const ValueKey('backup-scope-collections'),
+                padding: EdgeInsets.zero,
+                title: '个人收藏与台词摘录',
+                subtitle: _localSummary == null
+                    ? '收藏章节、收藏人物、名台词书签与个人批注'
+                    : '当前本地：章节 ${_localSummary!.favoriteChapterCount}、人物 ${_localSummary!.favoriteCharacterCount}、摘录 ${_localSummary!.quoteCount} 条',
+                value: _config.scope.includeCollections,
+                onChanged: busy
+                    ? null
+                    : (value) => setState(() {
+                        _config = _config.copyWith(
+                          scope: _config.scope.copyWith(
+                            includeCollections: value,
+                          ),
+                        );
+                        _dirty = true;
+                      }),
+              ),
+              const AkDivider(spacing: 6),
+              AkListItem.switchTile(
                 key: const ValueKey('backup-scope-creations'),
                 padding: EdgeInsets.zero,
                 title: '创作作品',
@@ -824,7 +859,7 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
                 key: const ValueKey('backup-scope-settings'),
                 padding: EdgeInsets.zero,
                 title: '应用偏好（可选）',
-                subtitle: '主题、音量、播放速度与创作编辑器偏好设置',
+                subtitle: '主题、博士称呼、音量、播放速度与创作编辑器偏好设置',
                 value: _config.scope.includeSettings,
                 onChanged: busy
                     ? null

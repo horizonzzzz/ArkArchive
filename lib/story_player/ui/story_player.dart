@@ -7,6 +7,11 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'package:arknights_story_player/app/collections/collections_model.dart';
+import 'package:arknights_story_player/app/collections/collections_store.dart';
+import 'package:arknights_story_player/app/collections/quote_editor_dialog.dart';
+import 'package:arknights_story_player/app/collections/quote_share_dialog.dart';
+import 'package:arknights_story_player/app/collections/quote_share_renderer.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 
 import '../data/asset_store.dart';
@@ -40,6 +45,11 @@ class StoryPlayer extends StatefulWidget {
     this.archiveMode = false,
     this.initialCommandIndex,
     this.archiveNotice,
+    this.collections,
+    this.chapterName = '',
+    this.storyTitle = '',
+    this.storyPath,
+    this.scriptHash,
   });
   final PreparedStory story;
   final StoryAudio? audio;
@@ -59,6 +69,13 @@ class StoryPlayer extends StatefulWidget {
   final bool archiveMode;
   final int? initialCommandIndex;
   final String? archiveNotice;
+
+  /// 可选个人收藏仓库；存在时开放播放器内摘录台词功能。
+  final CollectionsStore? collections;
+  final String chapterName;
+  final String storyTitle;
+  final String? storyPath;
+  final String? scriptHash;
   @override
   State<StoryPlayer> createState() => _StoryPlayerState();
 }
@@ -132,6 +149,7 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
       effectAssets: effectAssets,
       typingInterval: Duration(milliseconds: widget.settings.typingMs.round()),
       autoWaitSeconds: widget.settings.autoDelay,
+      doctorName: widget.settings.effectiveDoctorName,
       video:
           widget.video ??
           _createVideoOutput(widget.story.catalog, widget.story.assets),
@@ -1219,7 +1237,181 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _showLog({bool diagnostics = false}) async {
+  String get _effectiveStoryTitle => widget.storyTitle.isNotEmpty
+      ? widget.storyTitle
+      : widget.story.document.title;
+
+  String get _effectiveStoryPath => widget.storyPath?.isNotEmpty == true
+      ? widget.storyPath!
+      : widget.story.document.title;
+
+  String get _shareSourceLabel => widget.chapterName.isEmpty
+      ? _effectiveStoryTitle
+      : '${widget.chapterName} · $_effectiveStoryTitle';
+
+  QuoteLine _quoteLineFromHistory(DialogueLine item) => QuoteLine(
+    commandIndex: item.stopCommandIndex,
+    line: item.line,
+    type: item.templateSpeaker.trim().isEmpty ? 'narration' : 'dialogue',
+    speaker: item.templateSpeaker,
+    text: item.templateText,
+  );
+
+  QuoteLine? _currentStageQuoteLine() {
+    if (engine.state.history.isNotEmpty) {
+      return _quoteLineFromHistory(engine.state.history.last);
+    }
+    if (engine.state.dialogueVisible && engine.state.text.trim().isNotEmpty) {
+      final speaker = engine.state.rawSpeaker.isNotEmpty
+          ? engine.state.rawSpeaker
+          : engine.state.speaker;
+      final text = engine.state.rawText.isNotEmpty
+          ? engine.state.rawText
+          : engine.state.text;
+      return QuoteLine(
+        type: speaker.trim().isEmpty ? 'narration' : 'dialogue',
+        speaker: speaker,
+        text: text,
+      );
+    }
+    final subtitle = engine.state.subtitle;
+    if (subtitle != null &&
+        subtitle.visible &&
+        subtitle.text.trim().isNotEmpty) {
+      return QuoteLine(type: 'subtitle', text: subtitle.templateText);
+    }
+    for (final sticker in engine.state.stickers.values) {
+      if (sticker.visible && sticker.text.trim().isNotEmpty) {
+        return QuoteLine(type: 'subtitle', text: sticker.templateText);
+      }
+    }
+    return null;
+  }
+
+  StageCaptureContext _captureStageContext() => StageCaptureContext(
+    state: engine.state,
+    catalog: widget.story.catalog,
+    textures: textures,
+    slideMask: slideMask,
+    slideMaskShader: slideMaskShader,
+    sprites: sprites,
+    fontFamily: fontFamily,
+  );
+
+  Future<void> _bookmarkLines(
+    List<QuoteLine> lines, {
+    List<QuoteLine>? candidateLines,
+    Set<int>? initialSelectedIndices,
+  }) async {
+    final collections = widget.collections;
+    if (collections == null || lines.isEmpty) return;
+    _fastForwardEnd();
+    final wasPaused = engine.paused;
+    if (!wasPaused) await engine.setPaused(true);
+    try {
+      if (!mounted) return;
+      final result = await showQuoteEditorDialog(
+        context: context,
+        sourceLabel: _shareSourceLabel,
+        selectedLines: lines,
+        candidateLines: candidateLines,
+        initialSelectedIndices: initialSelectedIndices,
+        suggestedTags: collections.allTags,
+        doctorName: widget.settings.effectiveDoctorName,
+        hudScope: true,
+      );
+      if (result == null || !mounted) return;
+      try {
+        await collections.saveQuote(
+          storyPath: _effectiveStoryPath,
+          chapterName: widget.chapterName,
+          storyTitle: _effectiveStoryTitle,
+          scriptHash: widget.scriptHash,
+          lines: result.lines,
+          note: result.note,
+          tags: result.tags,
+        );
+        if (mounted) {
+          AkToast.show(context, '已收藏到台词摘录本', tone: AkToastTone.success);
+        }
+      } catch (_) {
+        if (mounted) {
+          AkToast.show(
+            context,
+            '摘录保存失败，请检查存储权限或稍后重试',
+            tone: AkToastTone.danger,
+          );
+        }
+      }
+    } finally {
+      if (!wasPaused && mounted && engine.paused) {
+        await engine.setPaused(false);
+      }
+    }
+  }
+
+  Future<void> _bookmarkCurrentLine() async {
+    final current = _currentStageQuoteLine();
+    if (current == null) {
+      AkToast.show(context, '当前画面暂无可摘录的台词', tone: AkToastTone.info);
+      return;
+    }
+    final history = engine.state.history;
+    List<QuoteLine>? candidates;
+    Set<int>? initialIndices;
+    if (history.length > 1) {
+      final start = math.max(0, history.length - 12);
+      candidates = [
+        for (var i = start; i < history.length; i++)
+          _quoteLineFromHistory(history[i]),
+      ];
+      initialIndices = {candidates.length - 1};
+    }
+    await _bookmarkLines(
+      [current],
+      candidateLines: candidates,
+      initialSelectedIndices: initialIndices,
+    );
+  }
+
+  Future<void> _openStageShare({List<QuoteLine>? customLines}) async {
+    _fastForwardEnd();
+    final wasPaused = engine.paused;
+    if (!wasPaused) await engine.setPaused(true);
+    try {
+      if (!mounted) return;
+      final current = _currentStageQuoteLine();
+      final truncated =
+          customLines != null && customLines.length > kMaxStageCinemaLines;
+      final lines = customLines != null
+          ? customLines.take(kMaxStageCinemaLines).toList()
+          : <QuoteLine>[?current];
+      if (truncated) {
+        AkToast.show(
+          context,
+          '电影长图最多拼接 $kMaxStageCinemaLines 句，已自动取前 $kMaxStageCinemaLines 句',
+          tone: AkToastTone.info,
+        );
+      }
+      await showQuoteShareDialog(
+        context: context,
+        lines: lines,
+        sourceLabel: _shareSourceLabel,
+        doctorName: widget.settings.effectiveDoctorName,
+        stageCapture: _captureStageContext(),
+        hudScope: true,
+      );
+    } finally {
+      if (!wasPaused && mounted && engine.paused) {
+        await engine.setPaused(false);
+      }
+    }
+  }
+
+  Future<void> _showLog({
+    bool diagnostics = false,
+    bool startMultiSelect = false,
+  }) async {
     _fastForwardEnd();
     if (!mounted) return;
     if (diagnostics) {
@@ -1300,6 +1492,8 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
       );
     } else {
       setState(() => _showingHistory = true);
+      List<QuoteLine>? pendingBookmark;
+      List<QuoteLine>? pendingShare;
       await showGeneralDialog<void>(
         context: context,
         barrierColor: AkSemantic.hudOverlay.bgOverlay,
@@ -1308,6 +1502,8 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
           child: _DialogueHistory(
             history: engine.state.history,
             fontFamily: fontFamily,
+            canBookmark: widget.collections != null,
+            initialMultiSelect: startMultiSelect,
             onSelect: (line) async {
               Navigator.of(context).pop();
               final target = line.stopCommandIndex;
@@ -1315,10 +1511,30 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
               // Log 跳转与进度条走同一 seek 通道（§4）：黑闪 + 确定性重放。
               await _seekWithFlash(target);
             },
+            onBookmarkLines: widget.collections == null
+                ? null
+                : (selected) {
+                    pendingBookmark = [
+                      for (final line in selected) _quoteLineFromHistory(line),
+                    ];
+                    Navigator.of(context).pop();
+                  },
+            onShareLines: (selected) {
+              pendingShare = [
+                for (final line in selected) _quoteLineFromHistory(line),
+              ];
+              Navigator.of(context).pop();
+            },
           ),
         ),
       );
       if (mounted) setState(() => _showingHistory = false);
+      if (!mounted) return;
+      if (pendingBookmark != null && pendingBookmark!.isNotEmpty) {
+        await _bookmarkLines(pendingBookmark!);
+      } else if (pendingShare != null && pendingShare!.isNotEmpty) {
+        await _openStageShare(customLines: pendingShare);
+      }
     }
   }
 
@@ -1607,6 +1823,51 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   if (!engine.theaterMode) ...[
+                                    if (ready && !_resumeFailed) ...[
+                                      AkMenuButton<String>(
+                                        key: const Key('player-excerpt-share-btn'),
+                                        tooltip: '摘录与截图',
+                                        mobileSheetTitle: '摘录与截图',
+                                        icon: Icons.collections_bookmark_outlined,
+                                        size: AkControlSize.md,
+                                        onSelected: (action) => switch (action) {
+                                          'bookmark' => unawaited(
+                                            _bookmarkCurrentLine(),
+                                          ),
+                                          'screenshot' => unawaited(
+                                            _openStageShare(),
+                                          ),
+                                          'cinema' => unawaited(
+                                            _showLog(startMultiSelect: true),
+                                          ),
+                                          _ => null,
+                                        },
+                                        itemBuilder: (context) => [
+                                          if (widget.collections != null)
+                                            AkMenuEntry(
+                                              value: 'bookmark',
+                                              icon: Icons.bookmark_add_outlined,
+                                              label: '摘录当前台词…',
+                                              enabled:
+                                                  _currentStageQuoteLine() !=
+                                                  null,
+                                            ),
+                                          const AkMenuEntry(
+                                            value: 'screenshot',
+                                            icon: Icons.photo_camera_outlined,
+                                            label: '舞台截图 / 分享图…',
+                                          ),
+                                          AkMenuEntry(
+                                            value: 'cinema',
+                                            icon: Icons.view_day_outlined,
+                                            label: '多句电影长图…',
+                                            enabled:
+                                                engine.state.history.isNotEmpty,
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(width: AkSpacing.s1),
+                                    ],
                                     _overlayButton(
                                       tooltip: '对话记录',
                                       icon: Icons.history,
@@ -1792,11 +2053,19 @@ class _DialogueHistory extends StatefulWidget {
     required this.history,
     required this.fontFamily,
     required this.onSelect,
+    this.canBookmark = false,
+    this.initialMultiSelect = false,
+    this.onBookmarkLines,
+    this.onShareLines,
   });
 
   final List<DialogueLine> history;
   final String fontFamily;
   final Future<void> Function(DialogueLine line) onSelect;
+  final bool canBookmark;
+  final bool initialMultiSelect;
+  final ValueChanged<List<DialogueLine>>? onBookmarkLines;
+  final ValueChanged<List<DialogueLine>>? onShareLines;
 
   @override
   State<_DialogueHistory> createState() => _DialogueHistoryState();
@@ -1807,11 +2076,43 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
 
   /// hover 中的显示行索引（reverse 列表索引，0 为最新一行）。
   int? _hoveredIndex;
+  late bool _multiSelect = widget.initialMultiSelect && widget.history.isNotEmpty;
+
+  /// 多选模式下存储正向历史下标（0 为最早一句）。
+  final Set<int> _selectedHistoryIndices = {};
+
+  @override
+  void initState() {
+    super.initState();
+    if (_multiSelect && widget.history.isNotEmpty) {
+      // 默认选中最近 2 句（若有），方便用户直接微调生成多句电影长图。
+      final count = math.min(2, widget.history.length);
+      for (var i = widget.history.length - count; i < widget.history.length; i++) {
+        _selectedHistoryIndices.add(i);
+      }
+    }
+  }
 
   @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
+  }
+
+  List<DialogueLine> _orderedSelectedLines() {
+    final indices = _selectedHistoryIndices.toList()..sort();
+    return [for (final i in indices) widget.history[i]];
+  }
+
+  void _toggleSelection(int historyIndex) {
+    setState(() {
+      if (_selectedHistoryIndices.contains(historyIndex)) {
+        _selectedHistoryIndices.remove(historyIndex);
+      } else if (_selectedHistoryIndices.length <
+          QuoteBookmark.maxLinesPerQuote) {
+        _selectedHistoryIndices.add(historyIndex);
+      }
+    });
   }
 
   @override
@@ -1842,21 +2143,26 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
                       reverse: true,
                       padding: EdgeInsets.fromLTRB(
                         constraints.maxWidth * .08,
-                        60 * scale,
+                        72 * scale,
                         constraints.maxWidth * .08,
                         70 * scale,
                       ),
                       itemCount: widget.history.length,
                       itemBuilder: (context, index) {
-                        final line =
-                            widget.history[widget.history.length - 1 - index];
+                        final historyIndex = widget.history.length - 1 - index;
+                        final line = widget.history[historyIndex];
                         // reverse 列表第 0 项即最新一行：正在播放的当前句。
                         final isCurrent = index == 0;
                         final jumpable =
-                            line.stopCommandIndex != null && !isCurrent;
+                            !_multiSelect &&
+                            line.stopCommandIndex != null &&
+                            !isCurrent;
+                        final isSelected = _selectedHistoryIndices.contains(
+                          historyIndex,
+                        );
                         final isHovered = _hoveredIndex == index;
                         return MouseRegion(
-                          onEnter: jumpable
+                          onEnter: jumpable || _multiSelect
                               ? (_) => setState(() => _hoveredIndex = index)
                               : null,
                           onExit: isHovered
@@ -1864,22 +2170,41 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
                               : null,
                           child: DecoratedBox(
                             decoration: BoxDecoration(
-                              color: isCurrent
-                                  ? hud.accentSubtle
-                                  : (isHovered && jumpable
-                                        ? hud.bgHover
-                                        : null),
+                              color: _multiSelect
+                                  ? (isSelected
+                                        ? hud.accentSubtle
+                                        : (isHovered ? hud.bgHover : null))
+                                  : (isCurrent
+                                        ? hud.accentSubtle
+                                        : (isHovered && jumpable
+                                              ? hud.bgHover
+                                              : null)),
                             ),
                             child: GestureDetector(
                               behavior: HitTestBehavior.opaque,
-                              onTap: jumpable
-                                  ? () => widget.onSelect(line)
-                                  : null,
+                              onTap: _multiSelect
+                                  ? () => _toggleSelection(historyIndex)
+                                  : (jumpable
+                                        ? () => widget.onSelect(line)
+                                        : null),
                               child: Padding(
                                 padding: EdgeInsets.only(bottom: 22 * scale),
                                 child: Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
+                                    if (_multiSelect) ...[
+                                      Padding(
+                                        padding: EdgeInsets.only(
+                                          top: 4 * scale,
+                                          right: 12 * scale,
+                                        ),
+                                        child: AkCheckbox(
+                                          value: isSelected,
+                                          onChanged: (_) =>
+                                              _toggleSelection(historyIndex),
+                                        ),
+                                      ),
+                                    ],
                                     SizedBox(
                                       width: constraints.maxWidth * .14,
                                       child: Text(
@@ -1905,7 +2230,8 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
                                         textScaler: TextScaler.noScaling,
                                       ),
                                     ),
-                                    if (isCurrent || (isHovered && jumpable))
+                                    if (!_multiSelect &&
+                                        (isCurrent || (isHovered && jumpable)))
                                       Padding(
                                         padding: EdgeInsets.only(
                                           left: 12 * scale,
@@ -1920,6 +2246,22 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
                                           ),
                                         ),
                                       ),
+                                    if (!_multiSelect &&
+                                        widget.canBookmark &&
+                                        widget.onBookmarkLines != null)
+                                      Padding(
+                                        padding: EdgeInsets.only(
+                                          left: 8 * scale,
+                                        ),
+                                        child: AkIconButton(
+                                          tooltip: '摘录此句',
+                                          size: AkControlSize.sm,
+                                          icon: Icons.bookmark_add_outlined,
+                                          color: hud.fgMuted,
+                                          onPressed: () =>
+                                              widget.onBookmarkLines!([line]),
+                                        ),
+                                      ),
                                   ],
                                 ),
                               ),
@@ -1931,13 +2273,91 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
                   ),
                 Positioned(
                   top: AkSpacing.s1,
+                  left: AkSpacing.s2,
                   right: AkSpacing.s2,
-                  child: AkIconButton(
-                    tooltip: '关闭对话记录',
-                    size: AkControlSize.md,
-                    onPressed: () => Navigator.pop(context),
-                    color: hud.fg,
-                    icon: Icons.close,
+                  child: Row(
+                    children: [
+                      if (widget.history.isNotEmpty) ...[
+                        if (!_multiSelect)
+                          AkButton(
+                            key: const Key('history-multiselect-toggle'),
+                            variant: AkButtonVariant.outline,
+                            size: AkControlSize.sm,
+                            icon: Icons.checklist_outlined,
+                            label: '多选摘录 / 长图',
+                            onPressed: () => setState(() {
+                              _multiSelect = true;
+                              if (_selectedHistoryIndices.isEmpty) {
+                                _selectedHistoryIndices.add(
+                                  widget.history.length - 1,
+                                );
+                              }
+                            }),
+                          )
+                        else ...[
+                          Text(
+                            '已选 ${_selectedHistoryIndices.length} 句',
+                            style: TextStyle(
+                              fontSize: AkTypography.sm,
+                              color: hud.fg,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          if (widget.onBookmarkLines != null) ...[
+                            AkButton(
+                              key: const Key('history-bookmark-selected'),
+                              variant: AkButtonVariant.outline,
+                              size: AkControlSize.sm,
+                              icon: Icons.bookmark_add_outlined,
+                              label: '保存段落摘录',
+                              onPressed: _selectedHistoryIndices.isEmpty
+                                  ? null
+                                  : () => widget.onBookmarkLines!(
+                                      _orderedSelectedLines(),
+                                    ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          if (widget.onShareLines != null) ...[
+                            AkButton(
+                              key: const Key('history-share-selected'),
+                              variant: AkButtonVariant.primary,
+                              size: AkControlSize.sm,
+                              icon: Icons.view_day_outlined,
+                              label:
+                                  _selectedHistoryIndices.length >
+                                      kMaxStageCinemaLines
+                                  ? '生成电影长图 (前$kMaxStageCinemaLines句)'
+                                  : '生成电影长图',
+                              onPressed: _selectedHistoryIndices.isEmpty
+                                  ? null
+                                  : () => widget.onShareLines!(
+                                      _orderedSelectedLines(),
+                                    ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          AkButton(
+                            variant: AkButtonVariant.ghost,
+                            size: AkControlSize.sm,
+                            label: '取消多选',
+                            onPressed: () => setState(() {
+                              _multiSelect = false;
+                              _selectedHistoryIndices.clear();
+                            }),
+                          ),
+                        ],
+                      ],
+                      const Spacer(),
+                      AkIconButton(
+                        tooltip: '关闭对话记录',
+                        size: AkControlSize.md,
+                        onPressed: () => Navigator.pop(context),
+                        color: hud.fg,
+                        icon: Icons.close,
+                      ),
+                    ],
                   ),
                 ),
               ],

@@ -4,11 +4,16 @@ import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/collections/collections_model.dart';
+import 'package:arknights_story_player/app/collections/collections_store.dart';
+import 'package:arknights_story_player/app/collections/quote_editor_dialog.dart';
+import 'package:arknights_story_player/app/collections/quote_share_dialog.dart';
 import 'package:arknights_story_player/app/story_index/asset_bundle_reader.dart';
 import 'package:arknights_story_player/app/story_index/story_index_format.dart';
 import 'package:arknights_story_player/app/story_index/story_line_replay.dart';
 import 'package:arknights_story_player/app/story_index/story_search_engine.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
 
 /// 台词全文检索状态摘要，供统一搜索中枢渲染徽标、loading 与跨 scope CTA。
 class StoryFulltextStatus {
@@ -65,6 +70,8 @@ class StoryFulltextPanel extends StatefulWidget {
     this.engineLoader,
     this.onEngineReady,
     this.onStatusChanged,
+    this.collections,
+    this.doctorName = '博士',
   });
 
   final String query;
@@ -83,6 +90,8 @@ class StoryFulltextPanel extends StatefulWidget {
   final Future<StorySearchEngine> Function()? engineLoader;
   final ValueChanged<StorySearchEngine>? onEngineReady;
   final ValueChanged<StoryFulltextStatus>? onStatusChanged;
+  final CollectionsStore? collections;
+  final String doctorName;
 
   @override
   State<StoryFulltextPanel> createState() => _StoryFulltextPanelState();
@@ -420,6 +429,8 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
       hit: hit,
       highlightTerms: highlightTerms,
       onReplay: widget.onReplay,
+      collections: widget.collections,
+      doctorName: widget.doctorName,
     );
   }
 
@@ -1031,7 +1042,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
   }
 }
 
-/// 展示命中台词的前后上下文，并提供复制引用与从此处回放。
+/// 展示命中台词的前后上下文，并提供复制引用、收藏摘录、生成分享图与从此处回放。
 Future<void> showStoryContextSheet({
   required BuildContext context,
   required StorySearchEngine engine,
@@ -1039,6 +1050,8 @@ Future<void> showStoryContextSheet({
   required StoryLineHit hit,
   required List<String> highlightTerms,
   required Future<void> Function(StoryLineReplayTarget target) onReplay,
+  CollectionsStore? collections,
+  String doctorName = '博士',
 }) {
   return showAkBottomSheet<void>(
     context: context,
@@ -1048,6 +1061,8 @@ Future<void> showStoryContextSheet({
       hit: hit,
       highlightTerms: highlightTerms,
       onReplay: onReplay,
+      collections: collections,
+      doctorName: doctorName,
     ),
   );
 }
@@ -1059,6 +1074,8 @@ class _StoryContextSheet extends StatefulWidget {
     required this.hit,
     required this.highlightTerms,
     required this.onReplay,
+    this.collections,
+    this.doctorName = '博士',
   });
 
   final StorySearchEngine engine;
@@ -1066,6 +1083,8 @@ class _StoryContextSheet extends StatefulWidget {
   final StoryLineHit hit;
   final List<String> highlightTerms;
   final Future<void> Function(StoryLineReplayTarget target) onReplay;
+  final CollectionsStore? collections;
+  final String doctorName;
 
   @override
   State<_StoryContextSheet> createState() => _StoryContextSheetState();
@@ -1074,6 +1093,7 @@ class _StoryContextSheet extends StatefulWidget {
 class _StoryContextSheetState extends State<_StoryContextSheet> {
   IndexedStoryBlock? _block;
   bool _loading = true;
+  late final Set<int> _selectedLineIndices = {widget.hit.lineIndex};
 
   @override
   void initState() {
@@ -1090,18 +1110,115 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
     });
   }
 
+  String get _sourceLabel => widget.story.chapter.isEmpty
+      ? widget.story.displayTitle
+      : '${widget.story.chapter} · ${widget.story.displayTitle}';
+
+  QuoteLine _toQuoteLine(IndexedLine item) => QuoteLine(
+    commandIndex: item.commandIndex,
+    line: item.line,
+    type: item.type.name,
+    speaker: widget.engine.speakerNameOf(item.speakerId),
+    text: item.text,
+  );
+
+  List<QuoteLine> _selectedQuoteLines() {
+    final lines = _block?.lines;
+    if (lines == null || lines.isEmpty) {
+      return [_toQuoteLine(widget.hit.line)];
+    }
+    final indices = _selectedLineIndices.toList()..sort();
+    final picked = <QuoteLine>[
+      for (final idx in indices)
+        if (idx >= 0 && idx < lines.length) _toQuoteLine(lines[idx]),
+    ];
+    return picked.isEmpty ? [_toQuoteLine(widget.hit.line)] : picked;
+  }
+
+  void _toggleLineSelection(int idx) {
+    setState(() {
+      if (_selectedLineIndices.contains(idx)) {
+        if (_selectedLineIndices.length > 1) {
+          _selectedLineIndices.remove(idx);
+        }
+      } else if (_selectedLineIndices.length < QuoteBookmark.maxLinesPerQuote) {
+        _selectedLineIndices.add(idx);
+      }
+    });
+  }
+
   Future<void> _copyQuote() async {
-    final prefix = widget.story.chapter.isEmpty
-        ? widget.story.displayTitle
-        : '${widget.story.chapter} · ${widget.story.displayTitle}';
-    final speaker = widget.hit.rawSpeaker.isEmpty
-        ? ''
-        : '${widget.hit.rawSpeaker}：';
-    final quote = '【$prefix】\n$speaker${widget.hit.line.text}';
-    await Clipboard.setData(ClipboardData(text: quote));
+    final picked = _selectedQuoteLines();
+    final buffer = StringBuffer('【$_sourceLabel】\n');
+    for (final item in picked) {
+      final speaker = StoryEngine.replaceNickname(
+        item.speaker,
+        widget.doctorName,
+      ).trim();
+      final text = StoryEngine.replaceNickname(item.text, widget.doctorName);
+      buffer.writeln(speaker.isEmpty ? text : '$speaker：$text');
+    }
+    await Clipboard.setData(ClipboardData(text: buffer.toString().trimRight()));
     if (mounted) {
       AkToast.show(context, '已复制台词与出处', tone: AkToastTone.success);
     }
+  }
+
+  Future<void> _bookmarkSelected() async {
+    final collections = widget.collections;
+    if (collections == null) return;
+    final lines = _block?.lines ?? const <IndexedLine>[];
+    final center = widget.hit.lineIndex;
+    final start = (center - 6).clamp(0, lines.length);
+    final end = (center + 7).clamp(0, lines.length);
+    final candidates = [
+      for (var i = start; i < end; i++) _toQuoteLine(lines[i]),
+    ];
+    final initialSelected = {
+      for (final idx in _selectedLineIndices)
+        if (idx >= start && idx < end) idx - start,
+    };
+    final result = await showQuoteEditorDialog(
+      context: context,
+      sourceLabel: _sourceLabel,
+      selectedLines: _selectedQuoteLines(),
+      candidateLines: candidates.isEmpty ? null : candidates,
+      initialSelectedIndices: initialSelected.isEmpty ? null : initialSelected,
+      suggestedTags: collections.allTags,
+      doctorName: widget.doctorName,
+    );
+    if (result == null || !mounted) return;
+    try {
+      await collections.saveQuote(
+        storyPath: widget.story.path,
+        chapterName: widget.story.chapter,
+        storyTitle: widget.story.displayTitle,
+        scriptHash: widget.story.scriptHash,
+        lines: result.lines,
+        note: result.note,
+        tags: result.tags,
+      );
+      if (mounted) {
+        AkToast.show(context, '已收藏到台词摘录本', tone: AkToastTone.success);
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(
+          context,
+          '摘录保存失败，请检查存储权限或稍后重试',
+          tone: AkToastTone.danger,
+        );
+      }
+    }
+  }
+
+  Future<void> _shareSelected() async {
+    await showQuoteShareDialog(
+      context: context,
+      lines: _selectedQuoteLines(),
+      sourceLabel: _sourceLabel,
+      doctorName: widget.doctorName,
+    );
   }
 
   void _triggerReplay() {
@@ -1128,9 +1245,7 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
     final end = (center + 7).clamp(0, lines.length);
 
     return AkBottomSheet(
-      title: widget.story.chapter.isEmpty
-          ? widget.story.displayTitle
-          : '${widget.story.chapter} · ${widget.story.displayTitle}',
+      title: _sourceLabel,
       trailing: AkIconButton(
         size: AkControlSize.xs,
         tooltip: '关闭',
@@ -1142,6 +1257,14 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (!_loading && lines.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+              child: Text(
+                '轻点上下文可多选段落（已选 ${_selectedLineIndices.length} 句，用于收藏、复制或分享图）',
+                style: TextStyle(fontSize: AkTypography.xs, color: c.fgMuted),
+              ),
+            ),
           Flexible(
             child: _loading
                 ? const Padding(
@@ -1156,66 +1279,80 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
                       final idx = start + offset;
                       final item = lines[idx];
                       final isTarget = idx == center;
-                      final speaker = widget.engine.speakerNameOf(
-                        item.speakerId,
+                      final isSelected = _selectedLineIndices.contains(idx);
+                      final speaker = StoryEngine.replaceNickname(
+                        widget.engine.speakerNameOf(item.speakerId),
+                        widget.doctorName,
                       );
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 6),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isTarget ? c.accentSubtle : c.bgSurface2,
-                          border: Border(
-                            left: BorderSide(
-                              color: isTarget ? c.accent : c.border,
-                              width: isTarget ? 3 : 2,
+                      final displayText = StoryEngine.replaceNickname(
+                        item.text,
+                        widget.doctorName,
+                      );
+                      return GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => _toggleLineSelection(idx),
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected ? c.accentSubtle : c.bgSurface2,
+                            border: Border(
+                              left: BorderSide(
+                                color: isSelected ? c.accent : c.border,
+                                width: isSelected ? 3 : 2,
+                              ),
                             ),
                           ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (speaker.isNotEmpty ||
-                                item.type != StoryLineType.dialogue)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 3),
-                                child: Text(
-                                  speaker.isNotEmpty
-                                      ? speaker
-                                      : '[${item.type.label}]',
-                                  style: TextStyle(
-                                    fontFamily: AkTypography.sans,
-                                    fontSize: AkTypography.xs,
-                                    fontWeight: FontWeight.w700,
-                                    color: isTarget ? c.accent : c.fgSecondary,
-                                  ),
-                                ),
-                              ),
-                            isTarget
-                                ? _HighlightedText(
-                                    text: item.text,
-                                    terms: widget.highlightTerms,
-                                    baseStyle: TextStyle(
-                                      fontFamily: AkTypography.sans,
-                                      fontSize: AkTypography.sm,
-                                      color: c.fg,
-                                      height: 1.5,
-                                    ),
-                                    highlightBg: c.accentMuted,
-                                    highlightFg: c.fg,
-                                  )
-                                : Text(
-                                    item.text,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (speaker.isNotEmpty ||
+                                  item.type != StoryLineType.dialogue)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 3),
+                                  child: Text(
+                                    speaker.isNotEmpty
+                                        ? speaker
+                                        : '[${item.type.label}]',
                                     style: TextStyle(
                                       fontFamily: AkTypography.sans,
-                                      fontSize: AkTypography.sm,
-                                      color: c.fgSecondary,
-                                      height: 1.5,
+                                      fontSize: AkTypography.xs,
+                                      fontWeight: FontWeight.w700,
+                                      color: isSelected
+                                          ? c.accent
+                                          : c.fgSecondary,
                                     ),
                                   ),
-                          ],
+                                ),
+                              isTarget
+                                  ? _HighlightedText(
+                                      text: displayText,
+                                      terms: widget.highlightTerms,
+                                      baseStyle: TextStyle(
+                                        fontFamily: AkTypography.sans,
+                                        fontSize: AkTypography.sm,
+                                        color: c.fg,
+                                        height: 1.5,
+                                      ),
+                                      highlightBg: c.accentMuted,
+                                      highlightFg: c.fg,
+                                    )
+                                  : Text(
+                                      displayText,
+                                      style: TextStyle(
+                                        fontFamily: AkTypography.sans,
+                                        fontSize: AkTypography.sm,
+                                        color: isSelected
+                                            ? c.fg
+                                            : c.fgSecondary,
+                                        height: 1.5,
+                                      ),
+                                    ),
+                            ],
+                          ),
                         ),
                       );
                     },
@@ -1227,26 +1364,43 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
               color: c.bgSurface2,
               border: Border(top: BorderSide(color: c.borderSubtle)),
             ),
-            child: Row(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                if (widget.collections != null)
+                  AkButton(
+                    key: const Key('context-bookmark-quote'),
+                    variant: AkButtonVariant.outline,
+                    size: AkControlSize.sm,
+                    icon: Icons.bookmark_add_outlined,
+                    label: '收藏摘录',
+                    onPressed: _bookmarkSelected,
+                  ),
+                AkButton(
+                  key: const Key('context-share-quote'),
+                  variant: AkButtonVariant.outline,
+                  size: AkControlSize.sm,
+                  icon: Icons.image_outlined,
+                  label: '分享图',
+                  onPressed: _shareSelected,
+                ),
                 AkButton(
                   key: const Key('context-copy-quote'),
                   variant: AkButtonVariant.outline,
                   size: AkControlSize.sm,
                   icon: Icons.copy_outlined,
-                  label: '复制台词',
+                  label: '复制',
                   onPressed: _copyQuote,
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: AkButton(
-                    key: const Key('context-replay-here'),
-                    variant: AkButtonVariant.primary,
-                    size: AkControlSize.sm,
-                    icon: Icons.play_arrow,
-                    label: '从此处回放',
-                    onPressed: _triggerReplay,
-                  ),
+                AkButton(
+                  key: const Key('context-replay-here'),
+                  variant: AkButtonVariant.primary,
+                  size: AkControlSize.sm,
+                  icon: Icons.play_arrow,
+                  label: '从此处回放',
+                  onPressed: _triggerReplay,
                 ),
               ],
             ),

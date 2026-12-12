@@ -575,6 +575,7 @@ class EditorPreviewResources extends ChangeNotifier {
       effectAssets: effects,
       typingInterval: Duration(milliseconds: settings.typingMs.round()),
       autoWaitSeconds: settings.autoDelay,
+      doctorName: settings.effectiveDoctorName,
       characterArtSize: (key) {
         final art = catalog.character(key);
         return art == null ? null : ui.Offset(art.size.width, art.size.height);

@@ -6,6 +6,8 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 
+import 'package:arknights_story_player/app/collections/collections_model.dart';
+import 'package:arknights_story_player/app/collections/collections_store.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
@@ -22,6 +24,9 @@ class LocalBackupSummary {
   const LocalBackupSummary({
     required this.checkpointCount,
     required this.completedCount,
+    this.favoriteChapterCount = 0,
+    this.favoriteCharacterCount = 0,
+    this.quoteCount = 0,
     required this.projectCount,
     required this.projectBytes,
     this.skippedCorruptedDrafts = 0,
@@ -29,9 +34,15 @@ class LocalBackupSummary {
 
   final int checkpointCount;
   final int completedCount;
+  final int favoriteChapterCount;
+  final int favoriteCharacterCount;
+  final int quoteCount;
   final int projectCount;
   final int? projectBytes;
   final int skippedCorruptedDrafts;
+
+  int get collectionTotalCount =>
+      favoriteChapterCount + favoriteCharacterCount + quoteCount;
 }
 
 /// 备份前与远端清单比对得到的风险预检报告。
@@ -43,6 +54,8 @@ class BackupPreflightReport {
     required this.remoteCheckpointCount,
     required this.localCompletedCount,
     required this.remoteCompletedCount,
+    this.localCollectionCount = 0,
+    this.remoteCollectionCount = 0,
     required this.skippedCorruptedDrafts,
   });
 
@@ -54,15 +67,21 @@ class BackupPreflightReport {
   final int remoteCheckpointCount;
   final int localCompletedCount;
   final int remoteCompletedCount;
+  final int localCollectionCount;
+  final int remoteCollectionCount;
   final int skippedCorruptedDrafts;
 
   bool get remoteHasMoreProgress =>
       remoteCheckpointCount > localCheckpointCount ||
       remoteCompletedCount > localCompletedCount;
 
+  bool get remoteHasMoreCollections =>
+      remoteCollectionCount > localCollectionCount;
+
   bool get hasWarnings =>
       remoteOnlyProjects.isNotEmpty ||
       remoteHasMoreProgress ||
+      remoteHasMoreCollections ||
       skippedCorruptedDrafts > 0;
 }
 
@@ -92,6 +111,8 @@ class BackupResult {
     required this.uploadedBytes,
     required this.checkpointCount,
     required this.completedCount,
+    this.includedCollections = false,
+    this.collectionTotalCount = 0,
     required this.includedSettings,
     this.skippedCorruptedDrafts = 0,
   });
@@ -104,6 +125,8 @@ class BackupResult {
   final int uploadedBytes;
   final int checkpointCount;
   final int completedCount;
+  final bool includedCollections;
+  final int collectionTotalCount;
   final bool includedSettings;
   final int skippedCorruptedDrafts;
 
@@ -111,6 +134,9 @@ class BackupResult {
     final parts = <String>[];
     if (checkpointCount > 0 || completedCount > 0) {
       parts.add('进度 $checkpointCount 条 / 已读 $completedCount 篇');
+    }
+    if (includedCollections && collectionTotalCount > 0) {
+      parts.add('收藏与摘录 $collectionTotalCount 条');
     }
     if (uploadedProjects > 0 || skippedProjects > 0) {
       parts.add(
@@ -134,6 +160,8 @@ class RestoreResult {
     required this.restoredProgress,
     required this.checkpointCount,
     required this.completedCount,
+    this.restoredCollections = false,
+    this.collectionTotalCount = 0,
     required this.restoredSettings,
     required this.addedProjects,
     required this.updatedProjects,
@@ -146,6 +174,8 @@ class RestoreResult {
   final bool restoredProgress;
   final int checkpointCount;
   final int completedCount;
+  final bool restoredCollections;
+  final int collectionTotalCount;
   final bool restoredSettings;
   final int addedProjects;
   final int updatedProjects;
@@ -157,6 +187,9 @@ class RestoreResult {
     final parts = <String>[];
     if (restoredProgress) {
       parts.add('进度 $checkpointCount 条 / 已读 $completedCount 篇');
+    }
+    if (restoredCollections) {
+      parts.add('收藏与摘录 $collectionTotalCount 条');
     }
     if (addedProjects > 0 ||
         updatedProjects > 0 ||
@@ -185,6 +218,7 @@ class BackupService {
     required this.store,
     required this.editorStorage,
     required this.configRepository,
+    this.collectionsStore,
     BackupRemoteClient Function(BackupConfig config)? remoteFactory,
     this.appVersion = '',
     this.appVersionProvider,
@@ -199,6 +233,7 @@ class BackupService {
   final AssetStore store;
   final EditorStorage editorStorage;
   final BackupConfigRepository configRepository;
+  final CollectionsStore? collectionsStore;
   final BackupRemoteClient Function(BackupConfig config) _remoteFactory;
   final String appVersion;
   final String Function()? appVersionProvider;
@@ -234,9 +269,13 @@ class BackupService {
     } catch (_) {
       bytes = null;
     }
+    final collections = collectionsStore?.snapshot ?? UserCollections.empty;
     return LocalBackupSummary(
       checkpointCount: store.playbackProgresses.length,
       completedCount: store.completedStories.length,
+      favoriteChapterCount: collections.chapters.length,
+      favoriteCharacterCount: collections.characters.length,
+      quoteCount: collections.quotes.length,
       projectCount: scan.drafts.length,
       projectBytes: bytes,
       skippedCorruptedDrafts: scan.skippedCorruptedCount,
@@ -281,6 +320,12 @@ class BackupService {
         config.scope.includeReadingProgress
         ? (remoteManifest?.progress?.completedCount ?? 0)
         : 0;
+    final localCollectionCount =
+        collectionsStore?.snapshot.totalCount ?? 0;
+    final remoteCollectionCount =
+        config.scope.includeCollections && collectionsStore != null
+        ? (remoteManifest?.collections?.totalCount ?? 0)
+        : 0;
     return BackupPreflightReport(
       remoteManifest: remoteManifest,
       remoteOnlyProjects: List.unmodifiable(remoteOnlyProjects),
@@ -288,6 +333,8 @@ class BackupService {
       remoteCheckpointCount: remoteCheckpoints,
       localCompletedCount: localCompleted,
       remoteCompletedCount: remoteCompleted,
+      localCollectionCount: localCollectionCount,
+      remoteCollectionCount: remoteCollectionCount,
       skippedCorruptedDrafts: skippedCorrupted,
     );
   }
@@ -398,6 +445,39 @@ class BackupService {
           sha256: digest,
           checkpointCount: checkpointCount,
           completedCount: completedCount,
+        );
+      }
+
+      // 1.5 个人收藏与台词摘录（内容寻址写入）
+      var nextCollections = previous?.collections;
+      var includedCollections = false;
+      var collectionTotalCount = 0;
+      if (config.scope.includeCollections && collectionsStore != null) {
+        cancelToken?.throwIfCancelled();
+        onProgress?.call(const BackupTaskProgress(stage: '正在同步个人收藏与台词摘录…'));
+        final snapshot = collectionsStore!.snapshot;
+        includedCollections = true;
+        collectionTotalCount = snapshot.totalCount;
+        final bytes = snapshot.encodeBytes();
+        final digest = sha256.convert(bytes).toString();
+        final needsUpload =
+            previous == null ||
+            !previous.contentAddressedObjects ||
+            previous.collections?.sha256 != digest;
+        if (needsUpload) {
+          uploadedBytes += await _putContentAddressedObject(
+            remote,
+            digest,
+            bytes,
+            contentType: 'application/json',
+            cancelToken: cancelToken,
+          );
+        }
+        nextCollections = BackupCollectionsSummary(
+          sha256: digest,
+          chapterCount: snapshot.chapters.length,
+          characterCount: snapshot.characters.length,
+          quoteCount: snapshot.quotes.length,
         );
       }
 
@@ -594,6 +674,7 @@ class BackupService {
         deviceName: _deviceName,
         contentAddressedObjects: true,
         progress: nextProgress,
+        collections: nextCollections,
         settings: nextSettings,
         projects: nextProjects,
         blobs: nextBlobs,
@@ -616,6 +697,8 @@ class BackupService {
         uploadedBytes: uploadedBytes,
         checkpointCount: checkpointCount,
         completedCount: completedCount,
+        includedCollections: includedCollections,
+        collectionTotalCount: collectionTotalCount,
         includedSettings: config.scope.includeSettings,
         skippedCorruptedDrafts: skippedCorruptedDrafts,
       );
@@ -706,6 +789,31 @@ class BackupService {
           local: localSnapshot,
           remote: remoteSnapshot,
           mode: mode,
+        );
+      }
+
+      UserCollections? plannedCollections;
+      if (config.scope.includeCollections &&
+          collectionsStore != null &&
+          manifest.collections != null) {
+        cancelToken?.throwIfCancelled();
+        onProgress?.call(const BackupTaskProgress(stage: '正在下载并校验个人收藏与摘录…'));
+        final bytes = await remote.get(
+          manifest.collectionsPath(),
+          cancelToken: cancelToken,
+        );
+        if (bytes == null) {
+          throw const BackupException('远端缺少个人收藏文件，请重新备份后再试');
+        }
+        final actualSha = sha256.convert(bytes).toString();
+        if (actualSha != manifest.collections!.sha256) {
+          throw const BackupException('远端个人收藏校验失败，文件可能已损坏');
+        }
+        final remoteCollections = UserCollections.decodeBytes(bytes);
+        plannedCollections = mergeUserCollections(
+          local: collectionsStore!.snapshot,
+          remote: remoteCollections,
+          overwrite: mode == BackupRestoreMode.overwrite,
         );
       }
 
@@ -958,6 +1066,8 @@ class BackupService {
       var restoredProgress = false;
       var checkpointCount = store.playbackProgresses.length;
       var completedCount = store.completedStories.length;
+      var restoredCollections = false;
+      var collectionTotalCount = collectionsStore?.snapshot.totalCount ?? 0;
       var restoredSettings = false;
       try {
         if (plannedProgress != null) {
@@ -969,6 +1079,12 @@ class BackupService {
           restoredProgress = true;
           checkpointCount = plannedProgress.progresses.length;
           completedCount = plannedProgress.completed.length;
+        }
+        if (plannedCollections != null && collectionsStore != null) {
+          await collectionsStore!.replaceAll(plannedCollections);
+          appliedAny = true;
+          restoredCollections = true;
+          collectionTotalCount = plannedCollections.totalCount;
         }
         if (plannedSettings != null) {
           await store.setPlaybackSettings(plannedSettings);
@@ -1001,6 +1117,8 @@ class BackupService {
         restoredProgress: restoredProgress,
         checkpointCount: checkpointCount,
         completedCount: completedCount,
+        restoredCollections: restoredCollections,
+        collectionTotalCount: collectionTotalCount,
         restoredSettings: restoredSettings,
         addedProjects: addedProjects,
         updatedProjects: updatedProjects,

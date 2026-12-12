@@ -19,6 +19,8 @@ import 'package:arknights_story_player/app/cache/cache_page.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/app/character/character_archive_page.dart';
 import 'package:arknights_story_player/app/character/character_replay.dart';
+import 'package:arknights_story_player/app/collections/collections_page.dart';
+import 'package:arknights_story_player/app/collections/collections_store.dart';
 import 'package:arknights_story_player/app/export/export_job.dart';
 import 'package:arknights_story_player/app/export/story_export_page.dart';
 import 'package:arknights_story_player/app/story_index/asset_bundle_reader.dart';
@@ -98,6 +100,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
   bool _editorOpened = false;
   EditorProject? _editorIncoming;
   late final _editorStorage = widget.editorStorage ?? EditorStorage();
+  late final CollectionsStore _collections = CollectionsStore(
+    _repository.store,
+  );
   late final _backupConfigRepository = BackupConfigRepository(
     store: _repository.store,
   );
@@ -105,10 +110,12 @@ class _StoryLauncherState extends State<StoryLauncher> {
     store: _repository.store,
     editorStorage: _editorStorage,
     configRepository: _backupConfigRepository,
+    collectionsStore: _collections,
     appVersionProvider: () => _appVersion ?? '',
   );
   int _editorReloadRevision = 0;
   int _cacheReturnPage = 0;
+  int _collectionsReturnPage = 0;
   bool _busy = false;
   int _done = 0, _total = 0;
   Set<String> _cached = {};
@@ -185,9 +192,14 @@ class _StoryLauncherState extends State<StoryLauncher> {
   @override
   void initState() {
     super.initState();
+    _collections.addListener(_onCollectionsChanged);
     _searchFocus.addListener(_onSearchFocusChanged);
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     _initialize();
+  }
+
+  void _onCollectionsChanged() {
+    if (mounted) setState(() {});
   }
 
   bool _handleHardwareKey(KeyEvent event) {
@@ -380,6 +392,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
   Future<void> _initialize() async {
     unawaited(_loadAppVersion());
     await _repository.store.loadSettings();
+    await _collections.load();
     _exportDirectory = await _repository.store.exportDirectory();
     if (mounted) {
       widget.onThemeChanged?.call(
@@ -793,6 +806,118 @@ class _StoryLauncherState extends State<StoryLauncher> {
 
   void _retryCacheJob(CacheJob job) => _cacheEntry(job.entry);
 
+  Future<void> _cacheGroup(StoryGroup group) async {
+    if (_busy || _deletingCache || _movingDirectory) return;
+    final entries = group.entries;
+    if (entries.isEmpty) return;
+
+    bool isExporting(StoryEntry entry) {
+      final exportJob = _exportJobs[entry.path];
+      return exportJob != null && exportJob.status == ExportJobStatus.running;
+    }
+
+    final alreadyCached = <StoryEntry>[];
+    final activeInQueue = <StoryEntry>[];
+    final exportingNow = <StoryEntry>[];
+    final toQueue = <StoryEntry>[];
+    for (final entry in entries) {
+      if (_cached.contains(entry.path)) {
+        alreadyCached.add(entry);
+      } else if (_cacheJobs[entry.path] case final existing?
+          when _isJobActive(existing)) {
+        activeInQueue.add(entry);
+      } else if (isExporting(entry)) {
+        exportingNow.add(entry);
+      } else {
+        toQueue.add(entry);
+      }
+    }
+
+    if (toQueue.isEmpty) {
+      if (!mounted) return;
+      final message = activeInQueue.isNotEmpty
+          ? '「${group.name}」的剩余剧情已在缓存队列中。'
+          : exportingNow.isNotEmpty
+          ? '「${group.name}」部分剧情正在导出素材，请等待完成后再缓存。'
+          : '「${group.name}」已全部缓存。';
+      AkToast.show(context, message, tone: AkToastTone.info);
+      return;
+    }
+
+    if (toQueue.length >= 5) {
+      final skippedParts = <String>[
+        if (alreadyCached.isNotEmpty) '跳过已缓存 ${alreadyCached.length} 幕',
+        if (activeInQueue.isNotEmpty) '队列中 ${activeInQueue.length} 幕',
+        if (exportingNow.isNotEmpty) '跳过导出中 ${exportingNow.length} 幕',
+      ];
+      final detail = skippedParts.isEmpty
+          ? '将把「${group.name}」的 ${toQueue.length} 幕剧情依次加入离线缓存队列。'
+          : '将把「${group.name}」的 ${toQueue.length} 幕剧情依次加入离线缓存队列（${skippedParts.join('，')}）。';
+      final confirmed = await showAkDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AkDialog(
+          size: AkDialogSize.sm,
+          title: '缓存整章剧情？',
+          content: Text('$detail\n可在「离线与缓存」页随时暂停或取消。'),
+          actions: [
+            AkButton(
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.sm,
+              onPressed: () => Navigator.pop(dialogContext, false),
+              label: '取消',
+            ),
+            AkButton(
+              variant: AkButtonVariant.primary,
+              size: AkControlSize.sm,
+              onPressed: () => Navigator.pop(dialogContext, true),
+              label: '开始缓存（${toQueue.length} 幕）',
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
+    if (!_hasActiveJobs) {
+      _mobileApproved = false;
+      _networkStopped = false;
+    }
+    final allowed = await _checkCacheNetwork();
+    if (!allowed) {
+      if (mounted && _networkStopped) {
+        setState(() => _cacheMessage = '已停止缓存，未继续使用移动数据。');
+      }
+      return;
+    }
+    if (!mounted) return;
+
+    final jobs = <CacheJob>[];
+    for (final entry in toQueue) {
+      if (_cached.contains(entry.path)) continue;
+      final existing = _cacheJobs[entry.path];
+      if (existing != null && _isJobActive(existing)) continue;
+      if (isExporting(entry)) continue;
+      final job = CacheJob(entry);
+      _cacheJobs[entry.path] = job;
+      jobs.add(job);
+    }
+    if (jobs.isEmpty) return;
+
+    setState(() {
+      _cacheMessage = null;
+      _syncCacheJobs();
+    });
+    _ensureCacheNetworkSubscription();
+    for (final job in jobs) {
+      unawaited(_runJob(job));
+    }
+    AkToast.show(
+      context,
+      '已将「${group.name}」${jobs.length} 幕加入缓存队列',
+      tone: AkToastTone.success,
+    );
+  }
+
   /// 把一段剧情加入下载队列并立即开始执行；已有任务在下载时同样可以继续添加。
   /// 完成与否由每个任务自行上报，全部结束后在 [_checkCacheSettled] 收尾。
   Future<void> _cacheEntry(StoryEntry entry) async {
@@ -947,6 +1072,70 @@ class _StoryLauncherState extends State<StoryLauncher> {
       _cacheJobs.remove(job.entry.path);
       _syncCacheJobs();
     });
+    _checkCacheSettled();
+  }
+
+  void _toggleAllCacheJobs() {
+    final active = _cacheJobs.values.where(_isJobActive).toList();
+    if (active.isEmpty) return;
+    final allPaused = active.every((job) => job.control.paused);
+    setState(() {
+      for (final job in active) {
+        if (allPaused) {
+          job.control.resume();
+        } else {
+          job.control.pause();
+        }
+      }
+      _syncCacheJobs();
+    });
+  }
+
+  Future<void> _cancelAllCacheJobs() async {
+    final pending = _cacheJobs.values
+        .where(
+          (job) =>
+              job.status != CacheJobStatus.completed &&
+              job.status != CacheJobStatus.cancelled &&
+              !_cached.contains(job.entry.path),
+        )
+        .toList();
+    if (pending.isEmpty) return;
+    final activeCount = pending.where(_isJobActive).length;
+    if (activeCount >= 2) {
+      final confirmed = await showAkDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AkDialog(
+          size: AkDialogSize.sm,
+          title: '取消全部缓存任务？',
+          content: Text('将停止并移除当前 $activeCount 项正在进行或等待中的缓存任务。已完整缓存的剧情不受影响。'),
+          actions: [
+            AkButton(
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.sm,
+              onPressed: () => Navigator.pop(dialogContext, false),
+              label: '继续缓存',
+            ),
+            AkButton(
+              variant: AkButtonVariant.danger,
+              size: AkControlSize.sm,
+              onPressed: () => Navigator.pop(dialogContext, true),
+              label: '取消全部',
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    setState(() {
+      for (final job in pending) {
+        job.control.cancel();
+        job.status = CacheJobStatus.cancelled;
+        _cacheJobs.remove(job.entry.path);
+      }
+      _syncCacheJobs();
+    });
+    _checkCacheSettled();
   }
 
   // ---------- 素材导出 ----------
@@ -1421,6 +1610,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
         _done = 0;
         _total = 0;
       });
+      final matchedGroup = _lookupGroup(entry.path);
       Future<void> progressWrite = Future.value();
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -1431,6 +1621,11 @@ class _StoryLauncherState extends State<StoryLauncher> {
             archiveMode: archive,
             initialCommandIndex: location?.commandIndex,
             archiveNotice: location?.notice,
+            collections: _collections,
+            chapterName: matchedGroup?.name ?? '',
+            storyTitle: entry.title,
+            storyPath: entry.path,
+            scriptHash: document.sourceHash,
             onProgress: (position) {
               progressWrite = progressWrite.catchError((_) {}).then((_) async {
                 if (position == null) {
@@ -1510,7 +1705,11 @@ class _StoryLauncherState extends State<StoryLauncher> {
     builder: (context, constraints) {
       final c = AkControlTheme.colorsOf(context);
       final desktop = constraints.maxWidth >= AkSizing.desktopBreakpoint;
-      final navigationPage = _page == 2 ? _cacheReturnPage : _page;
+      final navigationPage = _page == 2
+          ? _cacheReturnPage
+          : _page == 5
+          ? _collectionsReturnPage
+          : _page;
       final selectedNavIndex = navigationPage == 4
           ? 2
           : navigationPage == 3
@@ -1572,6 +1771,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                   _library(),
                                   CharacterArchivePage(
                                     store: _repository.store,
+                                    collections: _collections,
+                                    onOpenCollections: _openCollections,
                                     active: _page == 1,
                                     onReplay: _openCharacterReplay,
                                     onSearchAllLines: _openPersonFulltextSearch,
@@ -1607,6 +1808,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     jobs: _cacheJobs,
                                     onToggleJob: _toggleCacheJob,
                                     onRemoveJob: _removeCacheJob,
+                                    onToggleAllJobs: _toggleAllCacheJobs,
+                                    onCancelAllJobs: _cancelAllCacheJobs,
                                     onDeleteCached: _deleteCached,
                                     deleting: _deletingCache,
                                     exporting: _hasActiveExports,
@@ -1671,6 +1874,27 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     )
                                   else
                                     const SizedBox.shrink(),
+                                  CollectionsPage(
+                                    collections: _collections,
+                                    store: _repository.store,
+                                    groups: _groups ?? const <StoryGroup>[],
+                                    cachedPaths: _cached,
+                                    doctorName: _repository
+                                        .store
+                                        .playbackSettings
+                                        .effectiveDoctorName,
+                                    active: _page == 5,
+                                    onBack: () => setState(
+                                      () => _page = _collectionsReturnPage,
+                                    ),
+                                    onOpenChapter: (group) => setState(() {
+                                      _activeGroup = group;
+                                      _page = 0;
+                                    }),
+                                    onReplayQuote: _openLineReplay,
+                                    onCharacterReplay: _openCharacterReplay,
+                                    onSearchAllLines: _openPersonFulltextSearch,
+                                  ),
                                 ],
                               ),
                             ),
@@ -1819,9 +2043,32 @@ class _StoryLauncherState extends State<StoryLauncher> {
     if (_page == 4) _editorOpened = true;
   });
   void _openCache() => setState(() {
-    _cacheReturnPage = _page;
+    if (_page != 2 && _page != 5) _cacheReturnPage = _page;
     _page = 2;
   });
+
+  void _openCollections() => setState(() {
+    if (_page != 2 && _page != 5) _collectionsReturnPage = _page;
+    _page = 5;
+  });
+
+  Widget _collectionsShortcut() => AkIconButton(
+    key: const Key('collections-shortcut-btn'),
+    size: AkControlSize.sm,
+    tooltip: '个人收藏与摘录',
+    onPressed: _openCollections,
+    icon: Icons.bookmarks_outlined,
+  );
+
+  Widget _headerShortcuts({List<Widget> extra = const []}) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (final item in extra) ...[item, const SizedBox(width: 2)],
+      _collectionsShortcut(),
+      const SizedBox(width: 2),
+      _cacheShortcut(),
+    ],
+  );
 
   Widget _cacheShortcut() {
     final c = AkControlTheme.colorsOf(context);
@@ -1866,7 +2113,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
         AkPageHeader(
           key: const Key('catalog-header'),
           title: '剧情馆',
-          trailing: _cacheShortcut(),
+          trailing: _headerShortcuts(),
           bottom: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -2017,6 +2264,11 @@ class _StoryLauncherState extends State<StoryLauncher> {
                         },
                         onQuerySuggestionTap: _selectSearchQuery,
                         onReplay: _openLineReplay,
+                        collections: _collections,
+                        doctorName: _repository
+                            .store
+                            .playbackSettings
+                            .effectiveDoctorName,
                       ),
                     )
                   else
@@ -2271,8 +2523,45 @@ class _StoryLauncherState extends State<StoryLauncher> {
     );
   }
 
+  ({int cached, int active, int total}) _groupCacheStats(StoryGroup group) {
+    var cached = 0;
+    var active = 0;
+    for (final entry in group.entries) {
+      if (_cached.contains(entry.path)) {
+        cached++;
+      } else if (_cacheJobs[entry.path] case final job?
+          when _isJobActive(job)) {
+        active++;
+      }
+    }
+    return (cached: cached, active: active, total: group.entries.length);
+  }
+
+  Future<void> _toggleFavoriteChapter(StoryGroup group) async {
+    try {
+      final added = await _collections.toggleChapter(group);
+      if (!mounted) return;
+      AkToast.show(
+        context,
+        added ? '已收藏章节「${group.name}」' : '已取消收藏「${group.name}」',
+        tone: AkToastTone.info,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      AkToast.show(
+        context,
+        '收藏保存失败，请检查存储权限或稍后重试',
+        tone: AkToastTone.danger,
+      );
+    }
+  }
+
   Widget _activityCard(StoryGroup group) {
     final c = AkControlTheme.colorsOf(context);
+    final stats = _groupCacheStats(group);
+    final allCached = stats.total > 0 && stats.cached == stats.total;
+    final remaining = stats.total - stats.cached - stats.active;
+    final favorited = _collections.isChapterFavorited(group);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: AkPanel(
@@ -2319,19 +2608,75 @@ class _StoryLauncherState extends State<StoryLauncher> {
               ),
             AkListItem(
               key: ValueKey('chapter-${group.name}'),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              title: Text(
-                group.name,
-                style: TextStyle(
-                  fontSize: AkTypography.lg,
-                  fontWeight: FontWeight.w600,
-                  color: c.fg,
-                ),
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+              title: Row(
+                children: [
+                  if (favorited) ...[
+                    Icon(Icons.bookmark, size: 15, color: c.accent),
+                    const SizedBox(width: 4),
+                  ],
+                  Expanded(
+                    child: Text(
+                      group.name,
+                      style: TextStyle(
+                        fontSize: AkTypography.lg,
+                        fontWeight: FontWeight.w600,
+                        color: c.fg,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
               ),
               subtitle: Text(
-                '${_categories[_categoryOf(group)]} · ${_entries(group).length} 幕',
+                '${_categories[_categoryOf(group)]} · ${_entries(group).length} 幕${allCached ? ' · 已全部缓存' : stats.active > 0 ? ' · 缓存中' : ''}',
               ),
-              trailing: Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AkMenuButton<String>(
+                    size: AkControlSize.sm,
+                    tooltip: '${group.name}的更多操作',
+                    mobileSheetTitle: group.name,
+                    onSelected: (value) {
+                      if (value == 'cache_all') {
+                        unawaited(_cacheGroup(group));
+                      } else if (value == 'favorite') {
+                        unawaited(_toggleFavoriteChapter(group));
+                      }
+                    },
+                    itemBuilder: (context) => [
+                      AkMenuEntry(
+                        value: 'favorite',
+                        icon: favorited
+                            ? Icons.bookmark_remove_outlined
+                            : Icons.bookmark_add_outlined,
+                        label: favorited ? '取消收藏章节' : '收藏章节',
+                      ),
+                      AkMenuEntry(
+                        value: 'cache_all',
+                        icon: allCached
+                            ? Icons.offline_pin_outlined
+                            : Icons.download_for_offline_outlined,
+                        enabled:
+                            remaining > 0 &&
+                            !_busy &&
+                            !_deletingCache &&
+                            !_movingDirectory,
+                        label: allCached
+                            ? '整章已缓存'
+                            : remaining == 0
+                            ? '本章缓存中'
+                            : stats.cached > 0
+                            ? '缓存剩余 $remaining 幕'
+                            : '缓存整章（${stats.total} 幕）',
+                      ),
+                    ],
+                  ),
+                  Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
+                ],
+              ),
               onTap: () => setState(() => _activeGroup = group),
             ),
           ],
@@ -2343,12 +2688,27 @@ class _StoryLauncherState extends State<StoryLauncher> {
   Widget _chapterDetail(StoryGroup group) {
     final c = AkControlTheme.colorsOf(context);
     final entries = _entries(group);
+    final stats = _groupCacheStats(group);
+    final allCached = stats.total > 0 && stats.cached == stats.total;
+    final remaining = stats.total - stats.cached - stats.active;
+    final favorited = _collections.isChapterFavorited(group);
     return Column(
       children: [
         AkPageHeader(
           key: const Key('chapter-header'),
           title: group.name,
-          trailing: _cacheShortcut(),
+          trailing: _headerShortcuts(
+            extra: [
+              AkIconButton(
+                key: const Key('chapter-favorite-btn'),
+                size: AkControlSize.sm,
+                tooltip: favorited ? '取消收藏章节' : '收藏章节',
+                selected: favorited,
+                icon: favorited ? Icons.bookmark : Icons.bookmark_border,
+                onPressed: () => unawaited(_toggleFavoriteChapter(group)),
+              ),
+            ],
+          ),
           leading: AkIconButton(
             size: AkControlSize.sm,
             tooltip: '返回剧情馆',
@@ -2363,12 +2723,45 @@ class _StoryLauncherState extends State<StoryLauncher> {
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-                  child: Text(
-                    '${_categories[_categoryOf(group)]} · ${entries.length} 幕',
-                    style: TextStyle(
-                      fontSize: AkTypography.sm,
-                      color: c.fgMuted,
-                    ),
+                  child: Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '${_categories[_categoryOf(group)]} · ${entries.length} 幕${stats.cached > 0 ? ' · 已缓存 ${stats.cached}/${stats.total}' : ''}',
+                        style: TextStyle(
+                          fontSize: AkTypography.sm,
+                          color: c.fgMuted,
+                        ),
+                      ),
+                      if (allCached)
+                        const AkTag('整章已缓存', tone: AkTagTone.successSoft)
+                      else if (remaining == 0 && stats.active > 0)
+                        AkButton(
+                          key: const Key('chapter-cache-queue-btn'),
+                          variant: AkButtonVariant.outline,
+                          size: AkControlSize.xs,
+                          icon: Icons.downloading,
+                          label: '缓存中（${stats.cached}/${stats.total}）',
+                          onPressed: _openCache,
+                        )
+                      else
+                        AkButton(
+                          key: const Key('chapter-cache-all-btn'),
+                          variant: AkButtonVariant.outline,
+                          size: AkControlSize.xs,
+                          icon: Icons.download_for_offline_outlined,
+                          label: stats.cached > 0
+                              ? '缓存剩余 $remaining 幕'
+                              : '缓存整章（${stats.total} 幕）',
+                          onPressed:
+                              _busy || _deletingCache || _movingDirectory
+                              ? null
+                              : () => unawaited(_cacheGroup(group)),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -2564,6 +2957,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
     unawaited(_cacheNetworkSubscription?.cancel());
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _categoryPageController.dispose();
+    _collections.removeListener(_onCollectionsChanged);
+    _collections.dispose();
     _searchFocus.removeListener(_onSearchFocusChanged);
     _searchFocus.dispose();
     _search.dispose();

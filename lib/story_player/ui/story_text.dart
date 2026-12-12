@@ -1,5 +1,31 @@
 import 'package:material_ui/material_ui.dart';
 
+/// 1280×720 原版剧情舞台与底部对白区的共享排版规格，供播放器与离屏分享图同源复用。
+abstract final class StoryStageLayout {
+  static const double width = 1280.0;
+  static const double height = 720.0;
+
+  static const double dialogueMaskHeight = 182.0;
+  static const double dialogueMaskAlpha = 0.85;
+  static const double dialogueMaskStop = 0.6;
+
+  static const double speakerLeft = 20.75;
+  static const double speakerWidth = 312.3;
+  static const double speakerTop = 622.9;
+  static const double speakerMaxFontSize = 30.0;
+  static const double speakerMinFontSize = 25.0;
+  static const Color speakerColor = Color(0xff929292);
+
+  static const double messageLeft = 382.28;
+  static const double messageWidth = 735.0;
+  static const double messageBaseTop = 626.5;
+  static const double messageBaseHeight = 89.0;
+
+  /// 根据对白正文排版高度计算顶边坐标，超出基准高度时向上抬升。
+  static double messageTopForHeight(double height) =>
+      messageBaseTop - (height - messageBaseHeight).clamp(0.0, double.infinity);
+}
+
 TextStyle storyDialogueStyle(String fontFamily) => TextStyle(
   fontFamily: fontFamily,
   fontSize: 24,

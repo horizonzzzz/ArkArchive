@@ -116,6 +116,54 @@ class BackupSettingsSummary {
   }
 }
 
+/// 远端个人收藏与台词摘录摘要。
+class BackupCollectionsSummary {
+  const BackupCollectionsSummary({
+    required this.sha256,
+    required this.chapterCount,
+    required this.characterCount,
+    required this.quoteCount,
+  });
+
+  final String sha256;
+  final int chapterCount;
+  final int characterCount;
+  final int quoteCount;
+
+  int get totalCount => chapterCount + characterCount + quoteCount;
+
+  Map<String, Object> toJson() => {
+    'sha256': sha256,
+    'chapterCount': chapterCount,
+    'characterCount': characterCount,
+    'quoteCount': quoteCount,
+  };
+
+  static BackupCollectionsSummary? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final hash = raw['sha256'];
+    final chapters = raw['chapterCount'];
+    final characters = raw['characterCount'];
+    final quotes = raw['quoteCount'];
+    if (hash is! String ||
+        !isValidBackupSha256(hash) ||
+        chapters is! int ||
+        chapters < 0 ||
+        characters is! int ||
+        characters < 0 ||
+        quotes is! int ||
+        quotes < 0) {
+      throw const FormatException('远端个人收藏摘要格式无效');
+    }
+    return BackupCollectionsSummary(
+      sha256: hash,
+      chapterCount: chapters,
+      characterCount: characters,
+      quoteCount: quotes,
+    );
+  }
+}
+
 /// 远端单个创作作品索引。
 class BackupProjectEntry {
   const BackupProjectEntry({
@@ -211,6 +259,7 @@ class BackupManifest {
     required this.deviceName,
     this.contentAddressedObjects = true,
     this.progress,
+    this.collections,
     this.settings,
     this.projects = const [],
     this.blobs = const {},
@@ -221,10 +270,11 @@ class BackupManifest {
   final DateTime updatedAt;
   final String deviceName;
 
-  /// 结构化对象（阅读进度、偏好、作品元数据与游标）是否存储在内容寻址 `objects/` 路径。
+  /// 结构化对象（阅读进度、收藏与摘录、偏好、作品元数据与游标）是否存储在内容寻址 `objects/` 路径。
   /// 旧版备份清单缺少该字段时按 `false` 处理，回退读取旧固定路径以保持向后兼容。
   final bool contentAddressedObjects;
   final BackupProgressSummary? progress;
+  final BackupCollectionsSummary? collections;
   final BackupSettingsSummary? settings;
   final List<BackupProjectEntry> projects;
 
@@ -237,6 +287,8 @@ class BackupManifest {
   String readingProgressPath() => contentAddressedObjects && progress != null
       ? BackupRemotePaths.object(progress!.sha256)
       : BackupRemotePaths.legacyReadingProgress;
+
+  String collectionsPath() => BackupRemotePaths.object(collections!.sha256);
 
   String playbackSettingsPath() => contentAddressedObjects && settings != null
       ? BackupRemotePaths.object(settings!.sha256)
@@ -258,6 +310,7 @@ class BackupManifest {
     'deviceName': deviceName,
     'contentAddressedObjects': contentAddressedObjects,
     if (progress != null) 'progress': progress!.toJson(),
+    if (collections != null) 'collections': collections!.toJson(),
     if (settings != null) 'settings': settings!.toJson(),
     'projects': [for (final project in projects) project.toJson()],
     'blobs': blobs,
@@ -318,6 +371,7 @@ class BackupManifest {
           decoded['deviceName'] is String ? decoded['deviceName'] as String : '',
       contentAddressedObjects: decoded['contentAddressedObjects'] == true,
       progress: BackupProgressSummary.fromJson(decoded['progress']),
+      collections: BackupCollectionsSummary.fromJson(decoded['collections']),
       settings: BackupSettingsSummary.fromJson(decoded['settings']),
       projects: List.unmodifiable(projects),
       blobs: Map.unmodifiable(blobs),

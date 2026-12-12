@@ -325,8 +325,10 @@ extension _StoryEngineOverlayCommands on StoryEngine {
   }
 
   void _logOverlay(StoryCommand c) {
-    final text = translate(c.value('text'));
+    final raw = c.value('text');
+    final text = translate(raw);
     if (c.flag('hidelog') || text.isEmpty) return;
+    final rawText = translate(raw, keepNickname: true);
     _flushMultiline();
     _resetMultiline();
     if (c.flag('multi') &&
@@ -337,20 +339,26 @@ extension _StoryEngineOverlayCommands on StoryEngine {
         '',
         previous.text + text,
         c.line,
+        rawSpeaker: '',
+        rawText: previous.templateText + rawText,
       );
     } else {
-      state.history.add(DialogueLine('', text, c.line));
+      state.history.add(
+        DialogueLine('', text, c.line, rawSpeaker: '', rawText: rawText),
+      );
     }
     _overlayLogSource = c.flag('multi') ? c.tag : null;
   }
 
   Future<void> _subtitle(StoryCommand c) async {
-    final text = translate(c.value('text'));
+    final raw = c.value('text');
+    final text = translate(raw);
     if (text.isEmpty) {
       state.subtitle = null;
       _changed();
       return;
     }
+    final rawText = translate(raw, keepNickname: true);
     final x = c.number('x'), y = c.number('y');
     if (x < 0 || x > 1280 || y < 0 || y > 720) return;
     final width = math.min(c.number('width', 1280), 1280 - x);
@@ -364,6 +372,7 @@ extension _StoryEngineOverlayCommands on StoryEngine {
             alignment: _alignment(c.value('alignment')),
           )
           ..text = text
+          ..rawText = rawText
           ..alpha = 1
           ..visible = true
           ..typingMs = currentSpeed.typingMs
@@ -405,10 +414,13 @@ extension _StoryEngineOverlayCommands on StoryEngine {
       if (block) _waitingInput = true;
       return;
     }
-    final text = translate(c.value('text'));
+    final raw = c.value('text');
+    final text = translate(raw);
+    final rawText = translate(raw, keepNickname: true);
     final x = c.number('x'), y = c.number('y');
     if (existing != null && multi) {
       existing.text += text;
+      existing.rawText = existing.templateText + rawText;
       existing.typingTime = existing.revealed * existing.typingMs;
       _changed();
       if (block) _waitingInput = true;
@@ -429,6 +441,7 @@ extension _StoryEngineOverlayCommands on StoryEngine {
             alignment: _alignment(c.value('alignment')),
           )
           ..text = text
+          ..rawText = rawText
           ..alpha = 0
           ..visible = true
           ..typingMs =

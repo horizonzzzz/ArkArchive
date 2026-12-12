@@ -48,12 +48,13 @@ class StoryStage extends StatelessWidget {
       final messageLayout = TextPainter(
         text: TextSpan(children: spans),
         textDirection: TextDirection.ltr,
-      )..layout(maxWidth: 735);
-      final messageTop =
-          626.5 - (messageLayout.height - 89).clamp(0.0, double.infinity);
+      )..layout(maxWidth: StoryStageLayout.messageWidth);
+      final messageTop = StoryStageLayout.messageTopForHeight(
+        messageLayout.height,
+      );
       messageLayout.dispose();
-      var nameSize = 30.0;
-      while (nameSize > 25) {
+      var nameSize = StoryStageLayout.speakerMaxFontSize;
+      while (nameSize > StoryStageLayout.speakerMinFontSize) {
         final layout = TextPainter(
           text: TextSpan(
             text: s.speaker,
@@ -61,7 +62,7 @@ class StoryStage extends StatelessWidget {
           ),
           textDirection: TextDirection.ltr,
         )..layout();
-        final fits = layout.width <= 312.3;
+        final fits = layout.width <= StoryStageLayout.speakerWidth;
         layout.dispose();
         if (fits) break;
         nameSize--;
@@ -69,8 +70,8 @@ class StoryStage extends StatelessWidget {
       return FittedBox(
         fit: BoxFit.contain,
         child: SizedBox(
-          width: 1280,
-          height: 720,
+          width: StoryStageLayout.width,
+          height: StoryStageLayout.height,
           child: GestureDetector(
             key: const Key('story-stage'),
             behavior: HitTestBehavior.opaque,
@@ -114,7 +115,7 @@ class StoryStage extends StatelessWidget {
                             left: 0,
                             right: 0,
                             bottom: 0,
-                            height: 182,
+                            height: StoryStageLayout.dialogueMaskHeight,
                             child: DecoratedBox(
                               decoration: BoxDecoration(
                                 gradient: LinearGradient(
@@ -122,30 +123,35 @@ class StoryStage extends StatelessWidget {
                                   end: Alignment.bottomCenter,
                                   colors: [
                                     Colors.transparent,
-                                    Colors.black.withValues(alpha: .85),
+                                    Colors.black.withValues(
+                                      alpha: StoryStageLayout.dialogueMaskAlpha,
+                                    ),
                                   ],
-                                  stops: const [0, .6],
+                                  stops: const [
+                                    0,
+                                    StoryStageLayout.dialogueMaskStop,
+                                  ],
                                 ),
                               ),
                             ),
                           ),
                           Positioned(
-                            left: 20.75,
-                            width: 312.3,
-                            top: 622.9,
+                            left: StoryStageLayout.speakerLeft,
+                            width: StoryStageLayout.speakerWidth,
+                            top: StoryStageLayout.speakerTop,
                             child: Text(
                               s.speaker,
                               textAlign: TextAlign.right,
                               textScaler: TextScaler.noScaling,
                               style: base.copyWith(
                                 fontSize: nameSize,
-                                color: const Color(0xff929292),
+                                color: StoryStageLayout.speakerColor,
                               ),
                             ),
                           ),
                           Positioned(
-                            left: 382.28,
-                            width: 735,
+                            left: StoryStageLayout.messageLeft,
+                            width: StoryStageLayout.messageWidth,
                             top: messageTop,
                             child: Semantics(
                               label: s.speaker.isEmpty

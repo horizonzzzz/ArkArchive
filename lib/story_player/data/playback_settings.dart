@@ -5,6 +5,30 @@ enum EditorPreviewRange { beat, fromBeat, full }
 enum EditorInheritedDragAction { ask, override, gotoSource }
 
 class PlaybackSettings {
+  static const defaultDoctorName = '博士';
+  static const maxDoctorNameLength = 16;
+
+  /// 规范化博士自定义称呼：去首尾空白、剥离富文本标签并剔除换行与尖括号，按码点限长。
+  static String sanitizeDoctorName(String raw) {
+    final cleaned = raw
+        .replaceAll(
+          RegExp(r'</?(?:color|b|i|size)(?:=[^>]*)?>', caseSensitive: false),
+          '',
+        )
+        .replaceAll(RegExp(r'[\r\n\t<>]'), '')
+        .trim();
+    if (cleaned.isEmpty) return '';
+    final buffer = StringBuffer();
+    var count = 0;
+    for (final rune in cleaned.runes) {
+      if (count >= maxDoctorNameLength) break;
+      buffer.writeCharCode(rune);
+      count++;
+    }
+    final result = buffer.toString().trim();
+    return result == defaultDoctorName ? '' : result;
+  }
+
   const PlaybackSettings({
     this.master = .8,
     this.bgm = .75,
@@ -12,6 +36,7 @@ class PlaybackSettings {
     this.autoDelay = 2,
     this.typingMs = 40,
     this.lightTheme = false,
+    this.doctorName = '',
     this.editorPreviewRange = EditorPreviewRange.fromBeat,
     this.editorInheritedDragAction = EditorInheritedDragAction.ask,
     this.editorStageSnap = true,
@@ -24,6 +49,13 @@ class PlaybackSettings {
 
   final double master, bgm, sfx, autoDelay, typingMs;
   final bool lightTheme;
+
+  /// 自定义博士称呼；空串表示沿用默认「博士」。
+  final String doctorName;
+
+  /// 剧情演出与摘录展示实际生效的博士称呼。
+  String get effectiveDoctorName =>
+      doctorName.trim().isEmpty ? defaultDoctorName : doctorName.trim();
   final EditorPreviewRange editorPreviewRange;
   final EditorInheritedDragAction editorInheritedDragAction;
   final bool editorStageSnap;
@@ -46,6 +78,7 @@ class PlaybackSettings {
     double? autoDelay,
     double? typingMs,
     bool? lightTheme,
+    String? doctorName,
     EditorPreviewRange? editorPreviewRange,
     EditorInheritedDragAction? editorInheritedDragAction,
     bool? editorStageSnap,
@@ -62,6 +95,9 @@ class PlaybackSettings {
     autoDelay: autoDelay ?? this.autoDelay,
     typingMs: typingMs ?? this.typingMs,
     lightTheme: lightTheme ?? this.lightTheme,
+    doctorName: doctorName != null
+        ? sanitizeDoctorName(doctorName)
+        : this.doctorName,
     editorPreviewRange: editorPreviewRange ?? this.editorPreviewRange,
     editorInheritedDragAction:
         editorInheritedDragAction ?? this.editorInheritedDragAction,
@@ -84,6 +120,7 @@ class PlaybackSettings {
     'autoDelay': autoDelay,
     'typingMs': typingMs,
     'lightTheme': lightTheme,
+    'doctorName': doctorName,
     'editorPreviewRange': editorPreviewRange.name,
     'editorInheritedDragAction': editorInheritedDragAction.name,
     'editorStageSnap': editorStageSnap,
@@ -122,6 +159,9 @@ class PlaybackSettings {
       autoDelay: value('autoDelay', 2, 1, 5),
       typingMs: value('typingMs', 40, 10, 80),
       lightTheme: json['lightTheme'] == true,
+      doctorName: json['doctorName'] is String
+          ? sanitizeDoctorName(json['doctorName'] as String)
+          : '',
       editorPreviewRange: enumValue(
         'editorPreviewRange',
         EditorPreviewRange.values,
