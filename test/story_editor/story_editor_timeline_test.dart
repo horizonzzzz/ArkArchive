@@ -386,4 +386,230 @@ void main() {
     expect(settledBlocker.value('inverse'), 'true');
     expect(settledBlocker.value('afrom'), isEmpty);
   });
+
+  test('右柄可缩短、后移专属退场指令并保留参数，拉至幕尾或下一段前自动移除', () {
+    final project = EditorProject.create('右柄拉长').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('第一镜', [
+            EditCommand('playmusic', {'key': 'theme_a'}),
+            EditCommand('dialogue', {'name': '甲', 'text': '句 1'}),
+            EditCommand('stopmusic', {'fadetime': '2'}),
+            EditCommand('dialogue', {'name': '甲', 'text': '句 2'}),
+            EditCommand('dialogue', {'name': '甲', 'text': '句 3'}),
+          ]),
+        ]),
+      ],
+    );
+    final timeline = EditorTimeline.of(project, 0);
+    final span = timeline.tracks[_music]!.single;
+    expect(span.start, 0);
+    expect(span.end, 2);
+    expect(span.endInfo.kind, SpanEndKind.dedicatedClear);
+
+    // clearCol=2，跳过列 3（原地未动），合法边界为 1（左缩）、4（覆句 2）、5（移除退场至幕尾）
+    final bounds = timeline.resizeBounds(span, TimelineResizeEdge.end);
+    expect(bounds.validBoundaries, [1, 4, 5]);
+    expect(bounds.canMoveLeft, isTrue);
+    expect(bounds.canMoveRight, isTrue);
+
+    // 左缩复用原 stopmusic（保留 fadetime=2）
+    final shrinkPlan = timeline.planResize(span, TimelineResizeEdge.end, 1)!;
+    expect(shrinkPlan.actionKind, TimelineResizeActionKind.moveClear);
+    expect(shrinkPlan.removeAddress, (scene: 0, beat: 0, command: 2));
+    expect(shrinkPlan.insertAddress, (scene: 0, beat: 0, command: 1));
+    expect(shrinkPlan.insertCommand!.value('fadetime'), '2');
+    expect(shrinkPlan.nextSelectedSource, (scene: 0, beat: 0, command: 0));
+
+    // 右拉至列 4（覆盖句 2，后移退场指令）
+    final extendPlan = timeline.planResize(span, TimelineResizeEdge.end, 4)!;
+    expect(extendPlan.actionKind, TimelineResizeActionKind.moveClear);
+    expect(extendPlan.removeAddress, (scene: 0, beat: 0, command: 2));
+    expect(extendPlan.insertAddress, (scene: 0, beat: 0, command: 4));
+    expect(extendPlan.insertCommand!.value('fadetime'), '2');
+    expect(extendPlan.removesTimedClear, isFalse);
+
+    // 拉至幕尾移除退场指令并标记 removesTimedClear
+    final removePlan = timeline.planResize(span, TimelineResizeEdge.end, 5)!;
+    expect(removePlan.actionKind, TimelineResizeActionKind.removeClear);
+    expect(removePlan.removeAddress, (scene: 0, beat: 0, command: 2));
+    expect(removePlan.insertAddress, isNull);
+    expect(removePlan.removesTimedClear, isTrue);
+
+    // 1 列短片段后紧跟退场指令且紧贴同轨下一段：右柄可用且右拖 1 格即移除退场无缝衔接
+    final shortProject = EditorProject.create('短段拉长').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('第一镜', [
+            EditCommand('background', {'image': 'bg_a'}),
+            EditCommand('background', {'image': ''}),
+            EditCommand('background', {'image': 'bg_b'}),
+          ]),
+        ]),
+      ],
+    );
+    final shortTimeline = EditorTimeline.of(shortProject, 0);
+    final shortSpan = shortTimeline.tracks[_background]!.first;
+    final shortBounds = shortTimeline.resizeBounds(
+      shortSpan,
+      TimelineResizeEdge.end,
+    );
+    expect(shortBounds.canResize, isTrue);
+    expect(shortBounds.validBoundaries, [2]);
+    expect(shortBounds.blockedReasonFor(2.6), contains('同轨下一段'));
+    final joinPlan = shortTimeline.planResize(
+      shortSpan,
+      TimelineResizeEdge.end,
+      2,
+    )!;
+    expect(joinPlan.actionKind, TimelineResizeActionKind.removeClear);
+    expect(joinPlan.removeAddress, (scene: 0, beat: 0, command: 1));
+  });
+
+  test('右柄遇多轨全清、同轨下一段、瞬时事件时阻挡延长并提示原因', () {
+    final project = EditorProject.create('右柄阻挡').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('第一镜', [
+            EditCommand('charslot', {'slot': 'l', 'name': 'actor_a'}),
+            EditCommand('playsound', {
+              'key': 'wind',
+              'channel': 'weather',
+              'loop': 'true',
+            }),
+            EditCommand('background', {'image': 'bg_a'}),
+            EditCommand('charslot'),
+            EditCommand('playsound', {'key': 'hit', 'channel': 'weather'}),
+            EditCommand('background', {'image': 'bg_b'}),
+            EditCommand('dialogue', {'name': '甲', 'text': '后续'}),
+          ]),
+        ]),
+      ],
+    );
+    final timeline = EditorTimeline.of(project, 0);
+
+    // 立绘被无参 charslot 全清截断：不可向右越过，但可向左缩短
+    final charSpan = timeline.tracks[_left]!.single;
+    expect(charSpan.endInfo.kind, SpanEndKind.sharedClear);
+    final charBounds = timeline.resizeBounds(charSpan, TimelineResizeEdge.end);
+    expect(charBounds.canMoveRight, isFalse);
+    expect(charBounds.canMoveLeft, isTrue);
+    expect(charBounds.blockedReasonFor(charSpan.end + 1.0), contains('全轨清除'));
+
+    // 循环音效被同通道单次音效冲掉：不可向右越过
+    final soundSpan = timeline.tracks[_sound]!.single;
+    expect(soundSpan.endInfo.kind, SpanEndKind.trackEvent);
+    final soundBounds = timeline.resizeBounds(
+      soundSpan,
+      TimelineResizeEdge.end,
+    );
+    expect(soundBounds.canMoveRight, isFalse);
+    expect(soundBounds.blockedReasonFor(soundSpan.end + 1.0), contains('瞬时事件'));
+
+    // 背景紧贴下一段背景：不可向右覆盖
+    final bgSpan = timeline.tracks[_background]!.first;
+    expect(bgSpan.endInfo.kind, SpanEndKind.nextSpan);
+    final bgBounds = timeline.resizeBounds(bgSpan, TimelineResizeEdge.end);
+    expect(bgBounds.canMoveRight, isFalse);
+    expect(bgBounds.blockedReasonFor(bgSpan.end + 1.0), contains('下一段'));
+  });
+
+  test('左柄可提前/延后单轨起点、紧贴前段滚动编辑，并正确拦截非法依赖与跨幕继承', () {
+    final project = EditorProject.create('左柄调整').copyWith(
+      scenes: const [
+        EditorScene('前幕', [
+          StoryBeat('建立状态', [
+            EditCommand('playmusic', {'key': 'theme_prev'}),
+          ]),
+        ]),
+        EditorScene('当前幕', [
+          StoryBeat('第一镜', [
+            EditCommand('dialogue', {'name': '甲', 'text': '前导'}),
+            EditCommand('background', {'image': 'bg_a'}),
+            EditCommand('dialogue', {'name': '甲', 'text': '中段'}),
+            EditCommand('background', {'image': 'bg_b'}),
+            EditCommand('backgroundtween', {'xto': '20'}),
+            EditCommand('dialogue', {'name': '甲', 'text': '尾声'}),
+          ]),
+          StoryBeat('第二镜', [
+            EditCommand('charslot', {'slot': 'l', 'name': 'actor#1'}),
+            EditCommand('dialogue', {'name': '甲', 'text': '立绘前'}),
+            EditCommand('charslot', {'slot': 'l', 'name': 'actor#2'}),
+            EditCommand('character', {'name': 'legacy_a', 'name2': 'legacy_b'}),
+          ]),
+        ]),
+      ],
+    );
+    final timeline = EditorTimeline.of(project, 1);
+
+    // 跨幕继承 BGM 禁用左柄
+    final inheritedMusic = timeline.tracks[_music]!.single;
+    expect(
+      timeline.resizeBounds(inheritedMusic, TimelineResizeEdge.start).canResize,
+      isFalse,
+    );
+
+    // bg_a（列 1..3）：可前移到列 0，也可右移到列 3（跳过列 2）
+    final bgA = timeline.tracks[_background]![0];
+    final bgABounds = timeline.resizeBounds(bgA, TimelineResizeEdge.start);
+    expect(bgABounds.validBoundaries, [0, 3]);
+    final moveEarly = timeline.planResize(bgA, TimelineResizeEdge.start, 0)!;
+    expect(moveEarly.actionKind, TimelineResizeActionKind.moveSource);
+    expect(moveEarly.nextSelectedSource, (scene: 1, beat: 0, command: 0));
+
+    // bg_b（列 3..4，紧贴 bg_a）：向左可滚动吃进 bg_a 到列 2（不可越过 bg_a 起点列 1）
+    final bgB = timeline.tracks[_background]![1];
+    final bgBBounds = timeline.resizeBounds(bgB, TimelineResizeEdge.start);
+    expect(bgBBounds.validBoundaries, [2]);
+    final rollLeft = timeline.planResize(bgB, TimelineResizeEdge.start, 2)!;
+    expect(rollLeft.adjacentPreviewStart, 1);
+    expect(rollLeft.adjacentPreviewEnd, 2);
+
+    // backgroundtween（列 4..10）：依赖 bg_b（列 3），不可早于列 4；可向右延后至 6..10
+    final bgTween = timeline.tracks[_background]![2];
+    final tweenBounds = timeline.resizeBounds(
+      bgTween,
+      TimelineResizeEdge.start,
+    );
+    expect(tweenBounds.canMoveLeft, isFalse);
+    expect(tweenBounds.canMoveRight, isTrue);
+    expect(tweenBounds.validBoundaries.first, 6);
+
+    // 带立绘差分 marker 的 charslot（列 6..9，marker 在列 8）：左柄右移上限为列 8（不晚于 marker）
+    final charSpan = timeline.tracks[_left]![0];
+    expect(charSpan.start, 6);
+    expect(charSpan.markers.single.$1, 8);
+    final charStartBounds = timeline.resizeBounds(
+      charSpan,
+      TimelineResizeEdge.start,
+    );
+    expect(charStartBounds.validBoundaries.contains(8), isTrue);
+    expect(charStartBounds.validBoundaries.contains(9), isFalse);
+
+    // 旧版双人 character 指令（列 9）：禁用左柄
+    final legacySpan = timeline.tracks[_left]![1];
+    expect(
+      timeline.resizeBounds(legacySpan, TimelineResizeEdge.start).canResize,
+      isFalse,
+    );
+  });
+
+  test('跨越分支与跳转节点时标记 crossesBranch 警告', () {
+    final project = EditorProject.create('分支警告').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('第一镜', [
+            EditCommand('background', {'image': 'bg_a'}),
+            EditCommand('background', {'image': ''}),
+            EditCommand('decision', {'options': 'A;B', 'values': '1;2'}),
+            EditCommand('dialogue', {'name': '甲', 'text': '分支内'}),
+          ]),
+        ]),
+      ],
+    );
+    final timeline = EditorTimeline.of(project, 0);
+    final span = timeline.tracks[_background]!.single;
+    final plan = timeline.planResize(span, TimelineResizeEdge.end, 3)!;
+    expect(plan.crossesBranch, isTrue);
+  });
 }

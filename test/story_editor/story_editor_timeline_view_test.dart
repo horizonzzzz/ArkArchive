@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -233,7 +234,7 @@ void main() {
               onOpen: (_) {},
               onInsert: (_, _, [asset]) {},
               onSplit: (_, _) {},
-              onTrim: (_, _, _) {},
+              onResize: (_) {},
               onReplace: (_, _, _) {},
               onFreeze: () {},
             ),
@@ -446,6 +447,118 @@ void main() {
     expect(
       find.byKey(const ValueKey('timeline-inspector-panel')),
       findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('轨道双柄自由拖长/缩短、1 列恢复拉长、调起点、Esc 取消与保持选中态', (
+    tester,
+  ) async {
+    final project = EditorProject.create('双柄轨道交互').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('第一镜', [
+            EditCommand('dialogue', {'name': '甲', 'text': '前导'}),
+            EditCommand('subtitle', {'text': '标题', 'x': '200', 'y': '400'}),
+            EditCommand('subtitle', {'text': ''}),
+            EditCommand('dialogue', {'name': '甲', 'text': '中段'}),
+            EditCommand('dialogue', {'name': '甲', 'text': '尾声'}),
+          ]),
+        ]),
+      ],
+    );
+    await pumpStoryEditor(tester, project, size: const Size(1440, 900));
+    await tester.tap(find.text('编排台'));
+    await tester.pumpAndSettle();
+
+    const subtitle = (kind: TrackKind.subtitle, id: '');
+    final timelineFinder = find.byType(EditorTimelineView);
+
+    // 初始 subtitle 仅 1 列（列 1..2），紧跟清除指令（列 2）：右柄依然可见且可向右拉长
+    final rightHandle = find.byKey(const ValueKey(('timeline-trim', subtitle, 1)));
+    await tester.ensureVisible(rightHandle);
+    await tester.pump();
+    expect(rightHandle.hitTestable(), findsOneWidget);
+
+    // 拖动右柄到列 4（覆盖中段），期间显示幽灵预览和气泡提示
+    final dragExtend = await tester.startGesture(tester.getCenter(rightHandle));
+    await dragExtend.moveBy(const Offset(38 * 2, 0));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('timeline-resize-preview')), findsOneWidget);
+    expect(find.byKey(const ValueKey('timeline-resize-badge')), findsOneWidget);
+    await dragExtend.up();
+    await tester.pumpAndSettle();
+
+    final afterExtend = tester.widget<EditorTimelineView>(timelineFinder);
+    expect(
+      afterExtend.project.scenes.single.beats.single.commands.map(
+        (c) => '${c.tag}:${c.value('text')}',
+      ),
+      [
+        'dialogue:前导',
+        'subtitle:标题',
+        'dialogue:中段',
+        'subtitle:',
+        'dialogue:尾声',
+      ],
+    );
+    // 4-A：右柄调整后保持选中当前片段来源（索引 1）
+    expect(afterExtend.source, (scene: 0, beat: 0, command: 1));
+
+    // 继续向右拖到幕尾（列 5）：自动移除退场指令
+    final rightHandle2 = find.byKey(const ValueKey(('timeline-trim', subtitle, 1)));
+    final dragToEnd = await tester.startGesture(tester.getCenter(rightHandle2));
+    await dragToEnd.moveBy(const Offset(38 * 2, 0));
+    await tester.pump();
+    await dragToEnd.up();
+    await tester.pumpAndSettle();
+
+    final afterRemove = tester.widget<EditorTimelineView>(timelineFinder);
+    expect(
+      afterRemove.project.scenes.single.beats.single.commands.map(
+        (c) => '${c.tag}:${c.value('text')}',
+      ),
+      ['dialogue:前导', 'subtitle:标题', 'dialogue:中段', 'dialogue:尾声'],
+    );
+    expect(afterRemove.source, (scene: 0, beat: 0, command: 1));
+
+    // 向左拖动左柄将 subtitle 提前到列 0（前导之前）
+    final leftHandle = find.byKey(
+      const ValueKey(('timeline-trim-start', subtitle, 1)),
+    );
+    expect(leftHandle.hitTestable(), findsOneWidget);
+    final dragStart = await tester.startGesture(tester.getCenter(leftHandle));
+    await dragStart.moveBy(const Offset(-38, 0));
+    await tester.pump();
+    await dragStart.up();
+    await tester.pumpAndSettle();
+
+    final afterStartMove = tester.widget<EditorTimelineView>(timelineFinder);
+    expect(
+      afterStartMove.project.scenes.single.beats.single.commands.map(
+        (c) => '${c.tag}:${c.value('text')}',
+      ),
+      ['subtitle:标题', 'dialogue:前导', 'dialogue:中段', 'dialogue:尾声'],
+    );
+    // 来源跟随移动至新起点（索引 0）
+    expect(afterStartMove.source, (scene: 0, beat: 0, command: 0));
+
+    // 拖动右柄途中按 Esc 取消，项目保持不变
+    final rightHandle3 = find.byKey(const ValueKey(('timeline-trim', subtitle, 0)));
+    final beforeEsc = afterStartMove.project;
+    final dragCancel = await tester.startGesture(tester.getCenter(rightHandle3));
+    await dragCancel.moveBy(const Offset(-38 * 2, 0));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('timeline-resize-preview')), findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('timeline-resize-preview')), findsNothing);
+    await dragCancel.up();
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<EditorTimelineView>(timelineFinder).project,
+      same(beforeEsc),
     );
     expect(tester.takeException(), isNull);
   });

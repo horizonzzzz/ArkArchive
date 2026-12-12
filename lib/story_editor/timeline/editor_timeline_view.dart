@@ -1,11 +1,34 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline_materials.dart';
+
+class _ResizeSession {
+  const _ResizeSession({
+    required this.span,
+    required this.edge,
+    required this.bounds,
+    required this.targetBoundary,
+    required this.globalPosition,
+    this.plan,
+    this.blockedReason,
+  });
+
+  final TrackSpan span;
+  final TimelineResizeEdge edge;
+  final TimelineResizeBounds bounds;
+  final int targetBoundary;
+  final Offset globalPosition;
+  final TimelineResizePlan? plan;
+  final String? blockedReason;
+}
 
 class EditorTimelineView extends StatefulWidget {
   const EditorTimelineView({
@@ -24,7 +47,7 @@ class EditorTimelineView extends StatefulWidget {
     required this.onOpen,
     required this.onInsert,
     required this.onSplit,
-    required this.onTrim,
+    required this.onResize,
     required this.onReplace,
     required this.onFreeze,
     this.externalInspector = false,
@@ -56,12 +79,7 @@ class EditorTimelineView extends StatefulWidget {
   ])
   onInsert;
   final void Function(TrackAddress address, EditCommand command) onSplit;
-  final void Function(
-    TrackAddress address,
-    EditCommand clear,
-    List<TrackAddress> reentries,
-  )
-  onTrim;
+  final ValueChanged<TimelineResizePlan> onResize;
   final void Function(
     TrackAddress address,
     String field,
@@ -78,11 +96,15 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   static const double _unit = 38, _row = 32;
   final _horizontal = ScrollController();
   final _boardKey = GlobalKey();
+  final _viewportKey = GlobalKey();
   TrackKind? _filter;
   String? _role;
   TrackSlot? _slot;
   bool _showInspector = false;
-  (TrackSpan, int)? _trim;
+  _ResizeSession? _resize;
+  Timer? _autoScrollTimer;
+  bool _keyboardListening = false;
+  bool _cancelledByKey = false;
 
   EditorTimeline get _timeline => widget.timeline;
 
@@ -96,7 +118,8 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   void didUpdateWidget(EditorTimelineView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.timeline.scene != _timeline.scene) {
-      _trim = null;
+      _stopResizeCleanup();
+      _resize = null;
       _slot = null;
       _role = null;
       _clipColumn = null;
@@ -122,6 +145,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
 
   @override
   void dispose() {
+    _stopResizeCleanup();
     _horizontal.dispose();
     super.dispose();
   }
@@ -215,18 +239,181 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     widget.onSplit(address, command);
   }
 
-  int _trimBoundary(TrackSpan span, Offset global) {
+  void _trimAtPlayhead(TrackSpan span) {
+    final plan = _timeline.planResize(
+      span,
+      TimelineResizeEdge.end,
+      widget.playhead + 1,
+    );
+    if (plan != null) widget.onResize(plan);
+  }
+
+  double _rawBoundaryAt(Offset global) {
     final box = _boardKey.currentContext!.findRenderObject()! as RenderBox;
-    return (box.globalToLocal(global).dx / _unit).round().clamp(
-      span.start + 1,
-      span.end,
+    return box.globalToLocal(global).dx / _unit;
+  }
+
+  void _startResize(
+    TrackSpan span,
+    TimelineResizeEdge edge,
+    TimelineResizeBounds bounds,
+    Offset global,
+  ) {
+    _cancelledByKey = false;
+    _attachResizeKeyHandler();
+    _updateResize(span, edge, bounds, global);
+  }
+
+  void _updateResize(
+    TrackSpan span,
+    TimelineResizeEdge edge,
+    TimelineResizeBounds bounds,
+    Offset global,
+  ) {
+    if (_cancelledByKey) return;
+    final raw = _rawBoundaryAt(global);
+    final target = bounds.snap(raw);
+    final plan = target == bounds.originBoundary
+        ? null
+        : _timeline.planResize(span, edge, target);
+    final blocked = bounds.blockedReasonFor(raw);
+    setState(() {
+      _resize = _ResizeSession(
+        span: span,
+        edge: edge,
+        bounds: bounds,
+        targetBoundary: target,
+        globalPosition: global,
+        plan: plan,
+        blockedReason: blocked,
+      );
+    });
+    _syncAutoScroll(global);
+  }
+
+  void _finishResize(
+    TrackSpan span,
+    TimelineResizeEdge edge,
+    TimelineResizeBounds bounds,
+    Offset global,
+  ) {
+    if (_cancelledByKey) {
+      _cancelledByKey = false;
+      _stopResizeCleanup();
+      return;
+    }
+    final raw = _rawBoundaryAt(global);
+    final target = bounds.snap(raw);
+    final plan = target == bounds.originBoundary
+        ? null
+        : _timeline.planResize(span, edge, target);
+    _stopResizeCleanup();
+    setState(() => _resize = null);
+    if (plan != null) {
+      widget.onResize(plan);
+    }
+  }
+
+  void _cancelResize() {
+    _stopResizeCleanup();
+    _cancelledByKey = false;
+    if (_resize != null) {
+      setState(() => _resize = null);
+    }
+  }
+
+  void _attachResizeKeyHandler() {
+    if (_keyboardListening) return;
+    HardwareKeyboard.instance.addHandler(_handleResizeKey);
+    _keyboardListening = true;
+  }
+
+  void _stopResizeCleanup() {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+    if (_keyboardListening) {
+      HardwareKeyboard.instance.removeHandler(_handleResizeKey);
+      _keyboardListening = false;
+    }
+  }
+
+  bool _handleResizeKey(KeyEvent event) {
+    if (_resize == null) return false;
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      _cancelledByKey = true;
+      _stopResizeCleanup();
+      if (mounted) {
+        setState(() => _resize = null);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  double _autoScrollDelta(Offset global) {
+    if (!_horizontal.hasClients) return 0;
+    final ctx = _viewportKey.currentContext;
+    if (ctx == null) return 0;
+    final box = ctx.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return 0;
+    const edgeZone = 48.0;
+    final localX = box.globalToLocal(global).dx;
+    final width = box.size.width;
+    if (localX < edgeZone && _horizontal.offset > 0) {
+      final ratio = ((edgeZone - localX) / edgeZone).clamp(0.2, 1.0);
+      return -12.0 * ratio;
+    }
+    final maxExtent = _horizontal.position.maxScrollExtent;
+    if (localX > width - edgeZone && _horizontal.offset < maxExtent) {
+      final ratio = ((localX - (width - edgeZone)) / edgeZone).clamp(0.2, 1.0);
+      return 12.0 * ratio;
+    }
+    return 0;
+  }
+
+  void _syncAutoScroll(Offset global) {
+    final delta = _autoScrollDelta(global);
+    if (delta == 0) {
+      _autoScrollTimer?.cancel();
+      _autoScrollTimer = null;
+      return;
+    }
+    _autoScrollTimer ??= Timer.periodic(
+      const Duration(milliseconds: 16),
+      (_) => _tickAutoScroll(),
     );
   }
 
-  void _finishTrim(TrackSpan span, int boundary) {
-    final operation = _timeline.trimOperation(span, boundary);
-    if (operation == null) return;
-    widget.onTrim(operation.$1, operation.$2, operation.$3);
+  void _tickAutoScroll() {
+    final session = _resize;
+    if (!mounted || session == null || !_horizontal.hasClients) {
+      _autoScrollTimer?.cancel();
+      _autoScrollTimer = null;
+      return;
+    }
+    final delta = _autoScrollDelta(session.globalPosition);
+    if (delta == 0) {
+      _autoScrollTimer?.cancel();
+      _autoScrollTimer = null;
+      return;
+    }
+    final nextOffset = (_horizontal.offset + delta).clamp(
+      0.0,
+      _horizontal.position.maxScrollExtent,
+    );
+    if ((nextOffset - _horizontal.offset).abs() < 0.1) {
+      _autoScrollTimer?.cancel();
+      _autoScrollTimer = null;
+      return;
+    }
+    _horizontal.jumpTo(nextOffset);
+    _updateResize(
+      session.span,
+      session.edge,
+      session.bounds,
+      session.globalPosition,
+    );
   }
 
   @override
@@ -447,7 +634,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                   span != null &&
                       widget.playhead + 1 < span.end &&
                       clearTrack(span.slot) != null
-                  ? () => _finishTrim(span, widget.playhead + 1)
+                  ? () => _trimAtPlayhead(span)
                   : null,
               icon: Icons.content_cut,
             ),
@@ -502,6 +689,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                   controller: _horizontal,
                   thumbVisibility: true,
                   child: SingleChildScrollView(
+                    key: _viewportKey,
                     controller: _horizontal,
                     scrollDirection: Axis.horizontal,
                     child: SizedBox(
@@ -550,18 +738,8 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                               ),
                             ),
                           ),
-                          if (_trim case (_, final target))
-                            Positioned(
-                              left: target * _unit,
-                              top: _row,
-                              bottom: 0,
-                              child: IgnorePointer(
-                                child: ColoredBox(
-                                  color: c.danger,
-                                  child: const SizedBox(width: 2),
-                                ),
-                              ),
-                            ),
+                          if (_resize case final session?)
+                            ..._resizeOverlay(session, rows, width, height),
                         ],
                       ),
                     ),
@@ -804,6 +982,165 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     );
   }
 
+  List<Widget> _resizeOverlay(
+    _ResizeSession session,
+    List<TrackSlot> rows,
+    double boardWidth,
+    double boardHeight,
+  ) {
+    final c = AkControlTheme.colorsOf(context);
+    final plan = session.plan;
+    final rowIndex = rows.indexOf(session.span.slot);
+    final isWarning =
+        plan != null && (plan.crossesBranch || plan.removesTimedClear);
+    final lineColor = session.blockedReason != null
+        ? c.danger
+        : isWarning
+        ? c.warning
+        : plan?.actionKind == TimelineResizeActionKind.insertClear
+        ? c.danger
+        : c.accent;
+
+    final overlays = <Widget>[];
+    if (rowIndex >= 0) {
+      final rowTop = (rowIndex + 1) * _row + 3;
+      const boxHeight = _row - 6;
+
+      if (plan != null &&
+          plan.adjacentPreviewStart != null &&
+          plan.adjacentPreviewEnd != null &&
+          plan.adjacentPreviewEnd! > plan.adjacentPreviewStart!) {
+        final adjLeft = plan.adjacentPreviewStart! * _unit;
+        final adjWidth =
+            (plan.adjacentPreviewEnd! - plan.adjacentPreviewStart!) * _unit;
+        overlays.add(
+          Positioned(
+            left: adjLeft,
+            top: rowTop,
+            width: adjWidth,
+            height: boxHeight,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: c.accent.withValues(alpha: 0.14),
+                  border: Border.all(
+                    color: c.accent.withValues(alpha: 0.65),
+                    width: 1.5,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      final previewStart = plan?.previewStart ?? session.span.start;
+      final previewEnd = plan?.previewEnd ?? session.span.end;
+      final collapsedAtEnd = previewStart >= previewEnd;
+      final previewLeft = collapsedAtEnd
+          ? math.max(0.0, previewEnd * _unit - 8.0)
+          : previewStart * _unit;
+      final previewWidth = collapsedAtEnd
+          ? 8.0
+          : math.max(8.0, (previewEnd - previewStart) * _unit);
+      overlays.add(
+        Positioned(
+          left: previewLeft,
+          top: rowTop,
+          width: previewWidth,
+          height: boxHeight,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              key: const ValueKey('timeline-resize-preview'),
+              decoration: BoxDecoration(
+                color: lineColor.withValues(alpha: 0.22),
+                border: Border.all(color: lineColor, width: 2),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final lineX = (session.targetBoundary * _unit - 1)
+        .clamp(0.0, math.max(0.0, boardWidth - 2))
+        .toDouble();
+    overlays.add(
+      Positioned(
+        left: lineX,
+        top: _row,
+        bottom: 0,
+        child: IgnorePointer(
+          child: ColoredBox(
+            key: const ValueKey('timeline-resize-line'),
+            color: lineColor,
+            child: const SizedBox(width: 2),
+          ),
+        ),
+      ),
+    );
+
+    final badgeText = switch ((session.blockedReason, plan)) {
+      (final reason?, _) => reason,
+      (_, final activePlan?) =>
+        activePlan.crossesBranch
+            ? '${activePlan.summary} · ⚠ 跨越分支/跳转'
+            : activePlan.summary,
+      _ => null,
+    };
+    if (badgeText != null) {
+      const badgeMaxWidth = 260.0;
+      const badgeHeight = 24.0;
+      final preferredLeft = session.targetBoundary * _unit + 6;
+      final badgeLeft = preferredLeft + badgeMaxWidth > boardWidth
+          ? math.max(4.0, session.targetBoundary * _unit - badgeMaxWidth - 6)
+          : preferredLeft;
+      final preferredTop = rowIndex >= 1
+          ? rowIndex * _row + 4
+          : math.min(
+              boardHeight - badgeHeight - 4,
+              (rowIndex + 2) * _row + 4,
+            );
+      overlays.add(
+        Positioned(
+          left: badgeLeft,
+          top: math.max(_row + 2, preferredTop),
+          child: IgnorePointer(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: badgeMaxWidth),
+              child: DecoratedBox(
+                key: const ValueKey('timeline-resize-badge'),
+                decoration: BoxDecoration(
+                  color: c.bgOverlay,
+                  border: Border.all(color: lineColor),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    badgeText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: c.fg,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return overlays;
+  }
+
   Widget _clip(TrackSpan span) {
     final c = AkControlTheme.colorsOf(context);
     final palette = AkTrackPalette.of(c);
@@ -832,6 +1169,13 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
       TrackKind.blocker || TrackKind.curtain => c.fg,
       _ => palette.clipFg,
     };
+    final startBounds = _timeline.resizeBounds(span, TimelineResizeEdge.start);
+    final endBounds = _timeline.resizeBounds(span, TimelineResizeEdge.end);
+    final canResizeStart = startBounds.canResize;
+    final canResizeEnd = endBounds.canResize;
+    final handleWidth = width <= _unit ? 8.0 : 10.0;
+    final resizingThis =
+        _resize != null && identical(_resize!.span, span);
     final content = Material(
       color: color,
       child: CustomPaint(
@@ -872,7 +1216,12 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
               widget.onOpen(_timeline.columns[column].address);
             },
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(5, 0, 9, 0),
+              padding: EdgeInsets.fromLTRB(
+                canResizeStart ? handleWidth : 5,
+                0,
+                canResizeEnd ? handleWidth : 5,
+                0,
+              ),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
@@ -896,118 +1245,159 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
       top: 3,
       bottom: 3,
       width: width,
-      child: DecoratedBox(
-        position: DecorationPosition.foreground,
-        decoration: BoxDecoration(
-          border: selected ? Border.all(color: c.accent, width: 2) : null,
-        ),
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: Tooltip(
-                message: _tooltip(
-                  initial,
-                  span.slot.kind,
-                  inherited: inherited,
-                ),
-                child: type != null && canReplace
-                    ? DragTarget<TimelineMaterial>(
-                        onWillAcceptWithDetails: (details) =>
-                            details.data.type == type,
-                        onAcceptWithDetails: (details) =>
-                            widget.onReplace(media.$1, media.$2, details.data),
-                        builder: (context, candidates, rejected) =>
-                            candidates.isEmpty
-                            ? content
-                            : ColoredBox(
-                                color: c.accent,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(2),
-                                  child: content,
-                                ),
-                              ),
-                      )
-                    : content,
-              ),
-            ),
-            for (final (column, marker) in span.markers)
-              Positioned(
-                left: (column - span.start) * _unit,
-                width: 13,
-                top: 0,
-                bottom: 0,
+      child: Opacity(
+        opacity: resizingThis ? 0.45 : 1.0,
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            border: selected ? Border.all(color: c.accent, width: 2) : null,
+          ),
+          child: Stack(
+            children: [
+              Positioned.fill(
                 child: Tooltip(
-                  message: '立绘状态更新 · ${_tooltip(marker, span.slot.kind)}',
-                  child: InkWell(
-                    onTap: () {
-                      widget.onSelectSource(
-                        _timeline.columns[column].address,
-                        marker.source,
-                      );
-                      setState(() {
-                        _slot = span.slot;
-                        _showInspector = true;
-                      });
-                    },
-                    child: Center(
-                      child: ColoredBox(
-                        color:
-                            widget.source != null &&
-                                    marker.dependsOn(widget.source!) ||
-                                widget.missing(marker, span.slot.kind)
-                            ? c.danger
-                            : fg,
-                        child: const SizedBox(width: 3, height: 16),
-                      ),
-                    ),
+                  message: _tooltip(
+                    initial,
+                    span.slot.kind,
+                    inherited: inherited,
                   ),
+                  child: type != null && canReplace
+                      ? DragTarget<TimelineMaterial>(
+                          onWillAcceptWithDetails: (details) =>
+                              _resize == null && details.data.type == type,
+                          onAcceptWithDetails: (details) => widget.onReplace(
+                            media.$1,
+                            media.$2,
+                            details.data,
+                          ),
+                          builder: (context, candidates, rejected) =>
+                              candidates.isEmpty
+                              ? content
+                              : ColoredBox(
+                                  color: c.accent,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(2),
+                                    child: content,
+                                  ),
+                                ),
+                        )
+                      : content,
                 ),
               ),
-            if (span.end - span.start > 1 && clearTrack(span.slot) != null)
-              Positioned(
-                right: 0,
-                top: 0,
-                bottom: 0,
-                width: 12,
-                child: Tooltip(
-                  message: '向左拖动裁尾',
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.resizeColumn,
-                    child: GestureDetector(
-                      key: ValueKey(('timeline-trim', span.slot, span.start)),
-                      behavior: HitTestBehavior.opaque,
-                      onHorizontalDragStart: (event) => setState(
-                        () => _trim = (
-                          span,
-                          _trimBoundary(span, event.globalPosition),
-                        ),
-                      ),
-                      onHorizontalDragUpdate: (event) => setState(
-                        () => _trim = (
-                          span,
-                          _trimBoundary(span, event.globalPosition),
-                        ),
-                      ),
-                      onHorizontalDragEnd: (event) {
-                        setState(() => _trim = null);
-                        _finishTrim(
-                          span,
-                          _trimBoundary(span, event.globalPosition),
+              for (final (column, marker) in span.markers)
+                Positioned(
+                  left: (column - span.start) * _unit,
+                  width: 13,
+                  top: 0,
+                  bottom: 0,
+                  child: Tooltip(
+                    message: '立绘状态更新 · ${_tooltip(marker, span.slot.kind)}',
+                    child: InkWell(
+                      onTap: () {
+                        widget.onSelectSource(
+                          _timeline.columns[column].address,
+                          marker.source,
                         );
+                        setState(() {
+                          _slot = span.slot;
+                          _showInspector = true;
+                        });
                       },
-                      onHorizontalDragCancel: () =>
-                          setState(() => _trim = null),
                       child: Center(
                         child: ColoredBox(
-                          color: fg.withValues(alpha: .6),
-                          child: const SizedBox(width: 2, height: 12),
+                          color:
+                              widget.source != null &&
+                                      marker.dependsOn(widget.source!) ||
+                                  widget.missing(marker, span.slot.kind)
+                              ? c.danger
+                              : fg,
+                          child: const SizedBox(width: 3, height: 16),
                         ),
                       ),
                     ),
                   ),
                 ),
+              if (canResizeStart)
+                _resizeHandle(
+                  span: span,
+                  edge: TimelineResizeEdge.start,
+                  bounds: startBounds,
+                  width: handleWidth,
+                  fg: fg,
+                  active:
+                      resizingThis &&
+                      _resize!.edge == TimelineResizeEdge.start,
+                ),
+              if (canResizeEnd)
+                _resizeHandle(
+                  span: span,
+                  edge: TimelineResizeEdge.end,
+                  bounds: endBounds,
+                  width: handleWidth,
+                  fg: fg,
+                  active:
+                      resizingThis && _resize!.edge == TimelineResizeEdge.end,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _resizeHandle({
+    required TrackSpan span,
+    required TimelineResizeEdge edge,
+    required TimelineResizeBounds bounds,
+    required double width,
+    required Color fg,
+    required bool active,
+  }) {
+    final c = AkControlTheme.colorsOf(context);
+    final isStart = edge == TimelineResizeEdge.start;
+    final tooltip = isStart
+        ? (bounds.canMoveLeft && bounds.canMoveRight
+              ? '拖动调整起点（提前或延后）'
+              : bounds.canMoveLeft
+              ? '向左拖动提前起点'
+              : '向右拖动延后起点')
+        : (bounds.canMoveLeft && bounds.canMoveRight
+              ? '拖动调整终点（缩短或延长）'
+              : bounds.canMoveRight
+              ? '向右拖动延长区间'
+              : '向左拖动裁尾');
+    return Positioned(
+      left: isStart ? 0 : null,
+      right: isStart ? null : 0,
+      top: 0,
+      bottom: 0,
+      width: width,
+      child: Tooltip(
+        message: tooltip,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.resizeColumn,
+          child: GestureDetector(
+            key: ValueKey((
+              isStart ? 'timeline-trim-start' : 'timeline-trim',
+              span.slot,
+              span.start,
+            )),
+            dragStartBehavior: DragStartBehavior.down,
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragStart: (event) =>
+                _startResize(span, edge, bounds, event.globalPosition),
+            onHorizontalDragUpdate: (event) =>
+                _updateResize(span, edge, bounds, event.globalPosition),
+            onHorizontalDragEnd: (event) =>
+                _finishResize(span, edge, bounds, event.globalPosition),
+            onHorizontalDragCancel: _cancelResize,
+            child: Center(
+              child: ColoredBox(
+                color: active ? c.accent : fg.withValues(alpha: .55),
+                child: SizedBox(width: active ? 3 : 2, height: 12),
               ),
-          ],
+            ),
+          ),
         ),
       ),
     );

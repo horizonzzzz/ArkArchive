@@ -1748,7 +1748,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             _insertTimelineCommands(address, [command]);
             setState(() => _timelineSource = address);
           },
-          onTrim: _trimTimeline,
+          onResize: _applyTimelineResize,
           onReplace: _replaceTimelineMedia,
           onFreeze: () => _insertTimelineCommands(
             timeline.insertAfter(playhead),
@@ -1844,12 +1844,13 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                             setState(() => _timelineSource = address);
                           },
                           onTrim: (span) {
-                            final op = timeline.trimOperation(
+                            final plan = timeline.planResize(
                               span,
+                              TimelineResizeEdge.end,
                               playhead + 1,
                             );
-                            if (op != null) {
-                              _trimTimeline(op.$1, op.$2, op.$3);
+                            if (plan != null) {
+                              _applyTimelineResize(plan);
                             }
                           },
                           onFreeze: () => _insertTimelineCommands(

@@ -178,25 +178,56 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
     );
   }
 
-  void _trimTimeline(
-    TrackAddress address,
-    EditCommand clear,
-    List<TrackAddress> reentries,
-  ) {
-    final scene = project.scenes[address.scene];
+  void _applyTimelineResize(TimelineResizePlan plan) {
+    final targetSceneIndex = plan.span.initial.source.scene == _scene
+        ? _scene
+        : (plan.insertAddress?.scene ?? plan.removeAddress?.scene ?? _scene);
+    final scene = project.scenes[targetSceneIndex];
     final changed = <int, List<EditCommand>>{};
     List<EditCommand> at(int beat) =>
         changed.putIfAbsent(beat, () => [...scene.beats[beat].commands]);
-    // 同段内带素材的差分指令会重新上场。去掉素材，保留其余字段及全局聚焦。
-    for (final reentry in reentries) {
+
+    // 先按原坐标剥离同段内带素材的差分再入场，保留其余字段及全局聚焦。
+    for (final reentry in plan.stripNameReentries) {
+      if (reentry.scene != targetSceneIndex) continue;
       final commands = at(reentry.beat);
-      commands[reentry.command] = commands[reentry.command].withArgs({
-        'name': '',
-      });
+      if (reentry.command >= 0 && reentry.command < commands.length) {
+        commands[reentry.command] = commands[reentry.command].withArgs({
+          'name': '',
+        });
+      }
     }
-    at(address.beat).insert(address.command, clear);
+
+    final remove = plan.removeAddress;
+    final insert = plan.insertAddress;
+    final insertCmd = plan.insertCommand;
+
+    if (remove != null && remove.scene == targetSceneIndex) {
+      final commands = at(remove.beat);
+      if (remove.command >= 0 && remove.command < commands.length) {
+        commands.removeAt(remove.command);
+      }
+    }
+
+    int? actualInsertIndex;
+    if (insert != null &&
+        insertCmd != null &&
+        insert.scene == targetSceneIndex) {
+      final commands = at(insert.beat);
+      var index = insert.command;
+      if (remove != null &&
+          remove.scene == targetSceneIndex &&
+          insert.beat == remove.beat &&
+          insert.command > remove.command) {
+        index -= 1;
+      }
+      index = index.clamp(0, commands.length);
+      commands.insert(index, insertCmd);
+      actualInsertIndex = index;
+    }
+
     final scenes = [...project.scenes];
-    scenes[address.scene] = scene.copyWith(
+    scenes[targetSceneIndex] = scene.copyWith(
       beats: [
         for (final (index, beat) in scene.beats.indexed)
           changed[index] == null
@@ -204,13 +235,41 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
               : beat.copyWith(commands: changed[index]),
       ],
     );
+
+    final nextScene = scenes[targetSceneIndex];
+    var nextBeat = _beat.clamp(0, nextScene.beats.length - 1);
+    var nextCommand = _command;
+    if (plan.edge == TimelineResizeEdge.start &&
+        plan.nextSelectedSource.scene == targetSceneIndex) {
+      nextBeat = plan.nextSelectedSource.beat;
+      nextCommand = plan.nextSelectedSource.command;
+    } else if (nextCommand >= 0) {
+      if (remove != null &&
+          remove.scene == targetSceneIndex &&
+          remove.beat == nextBeat &&
+          remove.command < nextCommand) {
+        nextCommand -= 1;
+      }
+      if (insert != null &&
+          actualInsertIndex != null &&
+          insert.scene == targetSceneIndex &&
+          insert.beat == nextBeat &&
+          actualInsertIndex <= nextCommand) {
+        nextCommand += 1;
+      }
+      final beatCommands = nextScene.beats[nextBeat].commands;
+      nextCommand = beatCommands.isEmpty
+          ? -1
+          : nextCommand.clamp(0, beatCommands.length - 1);
+    }
+
     _change(
       project.copyWith(scenes: scenes),
-      sceneIndex: address.scene,
-      beatIndex: address.beat,
-      selected: address.command,
+      sceneIndex: targetSceneIndex,
+      beatIndex: nextBeat,
+      selected: nextCommand,
+      timelineSource: plan.nextSelectedSource,
     );
-    setState(() => _timelineSource = address);
   }
 
   void _editTimelineSource(
