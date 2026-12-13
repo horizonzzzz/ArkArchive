@@ -340,9 +340,13 @@ extension _StoryEngineCharacterCommands on StoryEngine {
           stop: c.flag('stop'),
         );
         if (block && !c.flag('stop')) {
-          await Future<void>.delayed(
-            Duration(milliseconds: (seconds * 1000).toInt()),
-          );
+          if (manualClock) {
+            await animate('characterShakeWait:$slot', seconds, (_) {});
+          } else {
+            await Future<void>.delayed(
+              Duration(milliseconds: (seconds * 1000).toInt()),
+            );
+          }
         }
       case 'zoom':
         final pivotX = c.number('xpos', .5), pivotY = c.number('ypos', .5);

@@ -245,50 +245,72 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
         title: '导出',
         size: AkDialogSize.sm,
         contentPadding: const EdgeInsets.symmetric(vertical: AkSpacing.s2),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AkListItem(
-              showBottomBorder: true,
-              leading: const Icon(Icons.folder_zip_outlined),
-              title: const Text('导出作品（含上传素材）'),
-              subtitle: const Text('完整工程 .json，可跨设备继续编辑或分享'),
-              onTap: () => Navigator.pop(dialog, 'project'),
-            ),
-            AkListItem(
-              showBottomBorder: true,
-              leading: const Icon(Icons.code),
-              title: const Text('导出纯脚本'),
-              subtitle: const Text('原版剧情指令文本 .txt'),
-              onTap: () => Navigator.pop(dialog, 'script'),
-            ),
-            AkListItem(
-              showBottomBorder: true,
-              leading: const Icon(Icons.description_outlined),
-              title: const Text('导出台本 TXT'),
-              subtitle: const Text('适合阅读和校对的对白文稿'),
-              onTap: () => Navigator.pop(dialog, 'txt'),
-            ),
-            AkListItem(
-              showBottomBorder: true,
-              leading: const Icon(Icons.table_chart_outlined),
-              title: const Text('导出台本 CSV'),
-              subtitle: const Text('表格格式，便于配音表与分工核对'),
-              onTap: () => Navigator.pop(dialog, 'csv'),
-            ),
-            AkListItem(
-              leading: const Icon(Icons.subtitles_outlined),
-              title: const Text('导出字幕 SRT'),
-              subtitle: const Text('带估算时间轴的视频字幕文件'),
-              onTap: () => Navigator.pop(dialog, 'srt'),
-            ),
-          ],
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AkListItem(
+                showBottomBorder: true,
+                leading: const Icon(Icons.movie_creation_outlined),
+                title: Text(
+                  isAndroidVideoExportSupported
+                      ? '导出视频（MP4）'
+                      : '导出视频（MP4 / WebM）',
+                ),
+                subtitle: Text(
+                  isVideoExportSupported
+                      ? '离屏渲染与多轨混音，适配 B 站、小红书直接发布'
+                      : '当前平台暂不支持，可先导出 .json 工程到桌面或 Android 端渲染',
+                ),
+                enabled: isVideoExportSupported,
+                onTap: isVideoExportSupported
+                    ? () => Navigator.pop(dialog, 'video')
+                    : null,
+              ),
+              AkListItem(
+                showBottomBorder: true,
+                leading: const Icon(Icons.folder_zip_outlined),
+                title: const Text('导出作品（含上传素材）'),
+                subtitle: const Text('完整工程 .json，可跨设备继续编辑或分享'),
+                onTap: () => Navigator.pop(dialog, 'project'),
+              ),
+              AkListItem(
+                showBottomBorder: true,
+                leading: const Icon(Icons.code),
+                title: const Text('导出纯脚本'),
+                subtitle: const Text('原版剧情指令文本 .txt'),
+                onTap: () => Navigator.pop(dialog, 'script'),
+              ),
+              AkListItem(
+                showBottomBorder: true,
+                leading: const Icon(Icons.description_outlined),
+                title: const Text('导出台本 TXT'),
+                subtitle: const Text('适合阅读和校对的对白文稿'),
+                onTap: () => Navigator.pop(dialog, 'txt'),
+              ),
+              AkListItem(
+                showBottomBorder: true,
+                leading: const Icon(Icons.table_chart_outlined),
+                title: const Text('导出台本 CSV'),
+                subtitle: const Text('表格格式，便于配音表与分工核对'),
+                onTap: () => Navigator.pop(dialog, 'csv'),
+              ),
+              AkListItem(
+                leading: const Icon(Icons.subtitles_outlined),
+                title: const Text('导出字幕 SRT'),
+                subtitle: const Text('带估算时间轴的视频字幕文件'),
+                onTap: () => Navigator.pop(dialog, 'srt'),
+              ),
+            ],
+          ),
         ),
       ),
     );
     if (!mounted || choice == null) return;
     switch (choice) {
+      case 'video':
+        await _exportVideo();
       case 'project':
         await _export(scriptOnly: false);
       case 'script':
@@ -296,6 +318,44 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       case 'txt' || 'csv' || 'srt':
         await _exportScriptFormat(choice);
     }
+  }
+
+  Future<void> _exportVideo() async {
+    if (!isVideoExportSupported) {
+      _message('当前平台暂不支持视频导出');
+      return;
+    }
+    _scriptKey.currentState?.commitPendingEdits();
+    final current = project;
+    final issues = _validateNow(current);
+    if (issues.isNotEmpty) {
+      final outcome = await _issues(issues, title: '导出前检查', allowExport: true);
+      if (!mounted || !outcome.proceed) return;
+      if (outcome.goto != null) {
+        _gotoIssue(outcome.goto!);
+        return;
+      }
+    }
+    try {
+      current.compile();
+    } on FormatException catch (e) {
+      _message(e.message.toString());
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _playing = false);
+    await showAkDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => VideoExportDialog(
+        project: current,
+        resources: _resources,
+        store: widget.store,
+        settings: widget.store.playbackSettings,
+        sceneIndex: _scene,
+        beatIndex: _beat,
+      ),
+    );
   }
 
   Future<void> _export({required bool scriptOnly}) async {

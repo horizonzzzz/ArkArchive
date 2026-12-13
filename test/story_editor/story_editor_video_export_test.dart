@@ -1,0 +1,714 @@
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:arknights_story_player/story_editor/export_video/audio_timeline_recorder.dart';
+import 'package:arknights_story_player/story_editor/export_video/offline_audio_mixer.dart';
+import 'package:arknights_story_player/story_editor/export_video/video_export_args.dart';
+import 'package:arknights_story_player/story_editor/export_video/video_export_backend.dart';
+import 'package:arknights_story_player/story_editor/export_video/video_export_config.dart';
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
+import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
+import 'package:arknights_story_player/story_player/script.dart';
+import 'package:arknights_story_player/story_player/stage_state.dart';
+import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart';
+
+void main() {
+  group('StoryEngine 确定性手动步进', () {
+    test('manualClock 下按虚拟时间逐帧推进并在静止期保持 visualRevision 稳定', () async {
+      final script = StoryScript.parse('''
+[HEADER(is_autoable=false)]
+[name="阿米娅"]第一句台词。
+[delay(time=0.5)]
+[theater(mode=true)]
+[theater(mode=false)]
+[name="博士"]第二句台词。
+''');
+      final engine = StoryEngine(
+        script,
+        manualClock: true,
+        randomSeed: 42,
+        typingInterval: const Duration(milliseconds: 40),
+        autoWaitSeconds: 1.0,
+      );
+      addTearDown(engine.dispose);
+
+      expect(engine.hasActiveTicker, isFalse);
+      engine.setAutoMode('button_auto');
+      expect(engine.autoMode, 'button_auto');
+
+      await engine.start();
+      expect(engine.state.speaker, '阿米娅');
+      expect(engine.state.dialogueVisible, isTrue);
+
+      // 推进至打字完毕后的阅读停顿期，验证静止帧期间 visualRevision 不再递增。
+      var elapsedMs = 0;
+      var staticFrames = 0;
+      var lastRev = engine.visualRevision;
+      for (var i = 0; i < 300 && !engine.finished; i++) {
+        elapsedMs += 33;
+        await engine.stepFrame(Duration(milliseconds: elapsedMs));
+        if (engine.visualRevision == lastRev) {
+          staticFrames++;
+        } else {
+          lastRev = engine.visualRevision;
+        }
+      }
+
+      // 即使脚本含 is_autoable=false 与 theater(mode=false)，离线步进也能顺利走完。
+      expect(engine.finished, isTrue);
+      expect(staticFrames, greaterThan(10));
+      expect(engine.state.history.length, 2);
+      expect(engine.state.history.last.text, '第二句台词。');
+    });
+
+    test('ExportFrameDriver 按分支选择停留高亮并进入目标分支', () async {
+      final script = StoryScript.parse('''
+[Decision(options="走路线A;走路线B", values="1;2")]
+[Predicate(references="1")]
+[name="甲"]分支A内容
+[Predicate(references="2")]
+[name="乙"]分支B内容
+[Predicate(references="1;2")]
+[name="丙"]汇合台词
+''');
+      final decisions = collectStoryDecisions(script);
+      expect(decisions.length, 1);
+      expect(decisions.first.choices.length, 2);
+
+      final engine = StoryEngine(
+        script,
+        manualClock: true,
+        randomSeed: 7,
+        typingInterval: const Duration(milliseconds: 20),
+        autoWaitSeconds: 0.4,
+      );
+      addTearDown(engine.dispose);
+
+      final config = VideoExportConfig(
+        fps: 10,
+        showChoicesUi: true,
+        choiceHoldSeconds: 0.6,
+        tailHoldSeconds: 0.3,
+        choiceSelections: {decisions.first.commandIndex: '2'},
+      );
+      final driver = ExportFrameDriver(
+        engine: engine,
+        config: config,
+        startCommandIndex: 0,
+      );
+
+      await driver.initialize();
+      var sawChoiceHighlight = false;
+      var sawTailFade = false;
+      while (await driver.stepNextFrame()) {
+        if (driver.highlightedChoiceValue == '2') {
+          sawChoiceHighlight = true;
+        }
+        if (driver.fadeOutAlpha > 0) {
+          sawTailFade = true;
+        }
+      }
+
+      expect(sawChoiceHighlight, isTrue);
+      expect(sawTailFade, isTrue);
+      expect(engine.finished, isTrue);
+      expect(engine.state.history.map((e) => e.text), ['分支B内容', '汇合台词']);
+    });
+
+    test('开场含阻塞 Delay/Blocker 及分支后阻塞指令时绝不死锁且无真实挂钟等待', () async {
+      final script = StoryScript.parse('''
+[HEADER(key="title_test", is_skippable=true, fit_mode="BLACK_MASK")]
+[Blocker(a=1, r=0, g=0, b=0, fadetime=0, block=true)]
+[Delay(time=1)]
+[Blocker(a=0, r=0, g=0, b=0, fadetime=1.5, block=true)]
+[name="???"]今天天气真好呀，要是能去露营就好了。
+[Decision(options="去露营;不去", values="1;2")]
+[Predicate(references="1")]
+[Delay(time=0.8)]
+[curtain(direction=0, fillfrom=0, fillto=0.5, fadetime=0.3, delay=0.2, block=true)]
+[charslot(slot="m", name="char_002_amiya_1")]
+[characteraction(name="middle", type="shake", power=10, times=3, duration=0.4, block=true)]
+[name="???"]那就出发吧！
+[Predicate(references="1;2")]
+[Delay(time=0.5)]
+''');
+      final engine = StoryEngine(
+        script,
+        manualClock: true,
+        randomSeed: 99,
+        typingInterval: const Duration(milliseconds: 40),
+        autoWaitSeconds: 1.0,
+      );
+      addTearDown(engine.dispose);
+
+      final driver = ExportFrameDriver(
+        engine: engine,
+        config: const VideoExportConfig(
+          fps: 30,
+          showChoicesUi: true,
+          choiceHoldSeconds: 0.5,
+          tailHoldSeconds: 0.3,
+        ),
+        startCommandIndex: 0,
+      );
+
+      final wallClock = Stopwatch()..start();
+      await driver.initialize();
+      while (await driver.stepNextFrame()) {}
+      wallClock.stop();
+
+      expect(engine.finished, isTrue);
+      expect(driver.truncatedByLimit, isFalse);
+      expect(driver.frameIndex, greaterThan(150));
+      // 脚本虚拟时长 > 6 秒；确定性步进完全不依赖真实挂钟，应在 2 秒内跑完。
+      expect(wallClock.elapsedMilliseconds, lessThan(2000));
+      expect(engine.state.history.map((e) => e.text), [
+        '今天天气真好呀，要是能去露营就好了。',
+        '那就出发吧！',
+      ]);
+    });
+
+    test('startCommandIndex > 0（当前分镜导出）可正确重建前置状态并处理阻塞指令', () async {
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '分镜导出测试',
+        scenes: const [
+          EditorScene('第一幕', [
+            StoryBeat('前置分镜', [
+              EditCommand('background', {'image': 'bg_room'}),
+              EditCommand('dialogue', {'name': '博士', 'text': '前置对白，不应重复录制。'}),
+            ]),
+            StoryBeat('目标分镜', [
+              EditCommand('delay', {'time': '0.4'}),
+              EditCommand('blocker', {
+                'a': '0',
+                'r': '0',
+                'g': '0',
+                'b': '0',
+                'fadetime': '0.3',
+                'block': 'true',
+              }),
+              EditCommand('dialogue', {'name': '阿米娅', 'text': '仅导出当前分镜的对白。'}),
+            ]),
+            StoryBeat('后续分镜', [
+              EditCommand('dialogue', {'name': '凯尔希', 'text': '后续对白，应被截断。'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+      final compiled = project.compile();
+      final range = resolveExportRange(
+        project,
+        compiled,
+        VideoExportScope.currentBeat,
+        sceneIndex: 0,
+        beatIndex: 1,
+      );
+      expect(range.start, greaterThan(0));
+      expect(range.end, lessThan(compiled.script.commands.length));
+
+      final clippedScript = StoryScript(
+        compiled.script.commands.sublist(0, range.end),
+      );
+      final engine = StoryEngine(
+        clippedScript,
+        manualClock: true,
+        randomSeed: 11,
+        typingInterval: const Duration(milliseconds: 20),
+        autoWaitSeconds: 0.4,
+      );
+      addTearDown(engine.dispose);
+
+      final driver = ExportFrameDriver(
+        engine: engine,
+        config: const VideoExportConfig(
+          scope: VideoExportScope.currentBeat,
+          fps: 20,
+          tailHoldSeconds: 0.2,
+        ),
+        startCommandIndex: range.start,
+      );
+
+      await driver.initialize();
+      expect(engine.state.backgrounds.map((b) => b.key), contains('bg_room'));
+      while (await driver.stepNextFrame()) {}
+
+      expect(engine.finished, isTrue);
+      expect(driver.truncatedByLimit, isFalse);
+      expect(engine.state.history.map((e) => e.text), contains('仅导出当前分镜的对白。'));
+      expect(
+        engine.state.history.map((e) => e.text),
+        isNot(contains('后续对白，应被截断。')),
+      );
+    });
+
+    test('Android 预设列表仅保留适配移动端的 MP4 档位', () {
+      final androidPresets = VideoExportPresetSpec.availableFor(
+        isAndroid: true,
+      );
+      expect(androidPresets, isNotEmpty);
+      expect(
+        androidPresets.every((p) => p.format == VideoExportFormat.mp4),
+        isTrue,
+      );
+      expect(
+        androidPresets.any((p) => p.preset == VideoExportPreset.bilibili2k),
+        isFalse,
+      );
+    });
+  });
+
+  group('AudioTimelineRecorder 与 OfflineAudioMixer', () {
+    test('AudioTimelineRecorder.execute 正确解析全部 6 类音频指令与通道回退规则', () async {
+      final catalog = MediaCatalog(
+        variables: const {
+          'bgm_intro': 'sound_beta_2/music/bgm_intro',
+          'bgm_loop': 'sound_beta_2/music/bgm_loop',
+          'sfx_hit': 'sound_beta_2/general/sfx_hit',
+        },
+        characters: const {},
+        backgroundPpu: const {},
+      );
+      var clock = 0.0;
+      final warnings = <String>[];
+      final recorder = AudioTimelineRecorder(
+        catalog: catalog,
+        nowSeconds: () => clock,
+        onWarning: warnings.add,
+      );
+
+      final commands = StoryScript.parse(r'''
+[playmusic(intro="$bgm_intro", key="$bgm_loop", crossfade=0.8, delay=0.2, volume=0.7)]
+[musicvolume(volume=0.35, fadetime=1.2)]
+[playsound(key="$sfx_hit", channel="fx1", loop=true, delay=0.1, volume=0.9)]
+[playsound(key="$sfx_hit", volume=0.6)]
+[soundvolume(channel="fx1", volume=0.4, fadetime=0.5)]
+[stopsound(channel="fx1", fadetime=0.3)]
+[stopmusic(fadetime=1.5)]
+[playsound(key="$missing_sfx")]
+''').commands;
+
+      for (final cmd in commands) {
+        await recorder.execute(cmd);
+        clock += 0.5;
+      }
+
+      expect(warnings.length, 1);
+      expect(warnings.first, contains(r'$missing_sfx'));
+      expect(recorder.events.length, 7);
+
+      // 1. playmusic：强制 music 通道与循环，解析 intro/key/crossfade/delay/volume。
+      final playMusic = recorder.events[0];
+      expect(playMusic.action, RecordedAudioAction.play);
+      expect(playMusic.isMusic, isTrue);
+      expect(playMusic.channel, 'music');
+      expect(playMusic.loop, isTrue);
+      expect(playMusic.introUri, isNotNull);
+      expect(playMusic.keyUri, isNotNull);
+      expect(playMusic.fadeSeconds, closeTo(0.8, 1e-6));
+      expect(playMusic.delaySeconds, closeTo(0.2, 1e-6));
+      expect(playMusic.volume, closeTo(0.7, 1e-6));
+
+      // 2. musicvolume
+      final musicVol = recorder.events[1];
+      expect(musicVol.action, RecordedAudioAction.volume);
+      expect(musicVol.channel, 'music');
+      expect(musicVol.volume, closeTo(0.35, 1e-6));
+      expect(musicVol.fadeSeconds, closeTo(1.2, 1e-6));
+
+      // 3. playsound（显式 channel + loop）
+      final sfxCh = recorder.events[2];
+      expect(sfxCh.action, RecordedAudioAction.play);
+      expect(sfxCh.isMusic, isFalse);
+      expect(sfxCh.channel, 'fx1');
+      expect(sfxCh.loop, isTrue);
+      expect(sfxCh.delaySeconds, closeTo(0.1, 1e-6));
+
+      // 4. playsound（未传 channel 时回退为 key）
+      final sfxFallback = recorder.events[3];
+      expect(sfxFallback.channel, r'$sfx_hit');
+      expect(sfxFallback.loop, isFalse);
+      expect(sfxFallback.volume, closeTo(0.6, 1e-6));
+
+      // 5. soundvolume & 6. stopsound & 7. stopmusic
+      expect(recorder.events[4].action, RecordedAudioAction.volume);
+      expect(recorder.events[4].channel, 'fx1');
+      expect(recorder.events[5].action, RecordedAudioAction.stop);
+      expect(recorder.events[5].channel, 'fx1');
+      expect(recorder.events[5].fadeSeconds, closeTo(0.3, 1e-6));
+      expect(recorder.events[6].action, RecordedAudioAction.stop);
+      expect(recorder.events[6].channel, 'music');
+      expect(recorder.events[6].fadeSeconds, closeTo(1.5, 1e-6));
+
+      expect(recorder.referencedUris.length, 3);
+
+      // rebuildBefore 前调用 stop() 应清空记录。
+      await recorder.stop();
+      expect(recorder.events, isEmpty);
+    });
+
+    test('精确衔接 intro -> loop 并按音量包络混音输出合法 WAV', () async {
+      const sr = 1000;
+      final introUri = Uri.parse('https://example.invalid/intro.mp3');
+      final loopUri = Uri.parse('https://example.invalid/loop.mp3');
+
+      // intro 持续 0.2s（全为 +0.4），loop 持续 0.2s（全为 -0.4）。
+      final introPcm = Float32List(400)..fillRange(0, 400, 0.4);
+      final loopPcm = Float32List(400)..fillRange(0, 400, -0.4);
+
+      final events = [
+        RecordedAudioEvent(
+          timeSeconds: 0.0,
+          action: RecordedAudioAction.play,
+          channel: 'music',
+          isMusic: true,
+          introUri: introUri,
+          keyUri: loopUri,
+          loop: true,
+          fadeSeconds: 0.0,
+          volume: 1.0,
+        ),
+        const RecordedAudioEvent(
+          timeSeconds: 0.5,
+          action: RecordedAudioAction.volume,
+          channel: 'music',
+          isMusic: true,
+          fadeSeconds: 0.2,
+          volume: 0.5,
+        ),
+      ];
+
+      final pcm16 = OfflineAudioMixer.mixToInt16Pcm(
+        events: events,
+        decodedStereoPcm: {introUri: introPcm, loopUri: loopPcm},
+        totalDurationSeconds: 1.0,
+        sampleRate: sr,
+        masterVolume: 1.0,
+        bgmVolume: 1.0,
+        sfxVolume: 1.0,
+        tailFadeOutSeconds: 0.0,
+      );
+
+      // 0.1s 处于 intro 段（正值约 0.4 * 32767）。
+      expect(pcm16[100 * 2], closeTo((0.4 * 32767).round(), 10));
+      // 0.25s 处于 loop 段（负值约 -0.4 * 32767）。
+      expect(pcm16[250 * 2], closeTo((-0.4 * 32767).round(), 10));
+      // 0.6s 处于 0.5..0.7 线性降音量中点（增益 0.75 → -0.3 * 32767）。
+      expect(pcm16[600 * 2], closeTo((-0.3 * 32767).round(), 25));
+      // 0.8s 降音完成（增益 0.5 → -0.2 * 32767）。
+      expect(pcm16[800 * 2], closeTo((-0.2 * 32767).round(), 15));
+
+      final wav = OfflineAudioMixer.encodeWav16(pcm16, sampleRate: sr);
+      expect(String.fromCharCodes(wav.sublist(0, 4)), 'RIFF');
+      expect(String.fromCharCodes(wav.sublist(8, 12)), 'WAVE');
+      expect(String.fromCharCodes(wav.sublist(36, 40)), 'data');
+      expect(wav.length, 44 + pcm16.length * 2);
+    });
+
+    test('延迟期间被同通道 stopsound 取消的音效不会发声，且过载会被软限幅保护', () {
+      const sr = 1000;
+      final sfxA = Uri.parse('https://example.invalid/a.wav');
+      final sfxB = Uri.parse('https://example.invalid/b.wav');
+      final pcmA = Float32List(600)..fillRange(0, 600, 0.9);
+      final pcmB = Float32List(600)..fillRange(0, 600, 0.9);
+
+      final events = [
+        // 延迟 0.3s 播放，但在 0.1s 即被停止，不应有声音。
+        RecordedAudioEvent(
+          timeSeconds: 0.0,
+          action: RecordedAudioAction.play,
+          channel: 'cancelled',
+          isMusic: false,
+          keyUri: sfxA,
+          delaySeconds: 0.3,
+          volume: 1.0,
+        ),
+        const RecordedAudioEvent(
+          timeSeconds: 0.1,
+          action: RecordedAudioAction.stop,
+          channel: 'cancelled',
+          isMusic: false,
+          fadeSeconds: 0.0,
+        ),
+        // 双通道叠加 0.9 + 0.9 = 1.8，验证软限幅后不溢出 32767。
+        RecordedAudioEvent(
+          timeSeconds: 0.0,
+          action: RecordedAudioAction.play,
+          channel: 'ch1',
+          isMusic: false,
+          keyUri: sfxA,
+          volume: 1.0,
+        ),
+        RecordedAudioEvent(
+          timeSeconds: 0.0,
+          action: RecordedAudioAction.play,
+          channel: 'ch2',
+          isMusic: false,
+          keyUri: sfxB,
+          volume: 1.0,
+        ),
+      ];
+
+      final pcm16 = OfflineAudioMixer.mixToInt16Pcm(
+        events: events,
+        decodedStereoPcm: {sfxA: pcmA, sfxB: pcmB},
+        totalDurationSeconds: 0.5,
+        sampleRate: sr,
+        masterVolume: 1.0,
+        bgmVolume: 1.0,
+        sfxVolume: 1.0,
+        tailFadeOutSeconds: 0.0,
+      );
+
+      // 在 0.05s 处两路叠加，经软限幅应位于 (0.92..1.0) * 32767 之间且无溢出。
+      expect(pcm16[50 * 2], greaterThan((0.95 * 32767).round()));
+      expect(pcm16[50 * 2], lessThanOrEqualTo(32767));
+      // 在 0.35s 处 ch1/ch2（0.3s 长）已结束，被取消的通道未起播，应为静音。
+      expect(pcm16[350 * 2], 0);
+    });
+  });
+
+  group('导出配置、参数构造与设置持久化', () {
+    test('MP4 与 WebM 的 FFmpeg 参数满足平台兼容规范', () {
+      final mp4Config = VideoExportConfig.fromPreset(
+        VideoExportPreset.bilibili2k,
+      );
+      final mp4Args = buildFfmpegEncodeArgs(
+        config: mp4Config,
+        videoEncoder: 'libx264',
+        outputPath: 'out.mp4',
+        audioWavPath: 'mix.wav',
+      );
+      expect(mp4Args, containsAllInOrder(['-video_size', '2560x1440']));
+      expect(mp4Args, containsAllInOrder(['-pix_fmt', 'yuv420p']));
+      expect(mp4Args, containsAllInOrder(['-colorspace', 'bt709']));
+      expect(mp4Args, containsAllInOrder(['-movflags', '+faststart']));
+      expect(mp4Args, containsAllInOrder(['-c:a', 'aac', '-b:a', '192k']));
+      expect(mp4Args, contains('-af'));
+
+      final webmConfig = VideoExportConfig.fromPreset(
+        VideoExportPreset.webm720p,
+      ).copyWith(normalizeLoudness: false);
+      final webmArgs = buildFfmpegEncodeArgs(
+        config: webmConfig,
+        videoEncoder: 'libvpx-vp9',
+        outputPath: 'out.webm',
+        audioWavPath: 'mix.wav',
+      );
+      expect(webmArgs, containsAllInOrder(['-c:v', 'libvpx-vp9']));
+      expect(webmArgs, containsAllInOrder(['-c:a', 'libopus']));
+      expect(webmArgs, isNot(contains('-af')));
+    });
+
+    test('PlaybackSettings 持久化 editorFfmpegPath 且兼容旧 JSON', () {
+      final legacy = PlaybackSettings.fromJson(const {'master': 0.7});
+      expect(legacy.editorFfmpegPath, '');
+
+      final updated = legacy.copyWith(
+        editorFfmpegPath: ' C:/tools/ffmpeg.exe ',
+      );
+      final decoded = PlaybackSettings.fromJson(updated.toJson());
+      expect(decoded.editorFfmpegPath, 'C:/tools/ffmpeg.exe');
+    });
+
+    test('resolveExportRange 正确切分整部作品、当前幕与当前分镜', () {
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '测试作品',
+        scenes: const [
+          EditorScene('第一幕', [
+            StoryBeat('分镜1', [
+              EditCommand('dialogue', {'name': '甲', 'text': '一'}),
+            ]),
+            StoryBeat('分镜2', [
+              EditCommand('dialogue', {'name': '乙', 'text': '二'}),
+            ]),
+          ]),
+          EditorScene('第二幕', [
+            StoryBeat('分镜3', [
+              EditCommand('dialogue', {'name': '丙', 'text': '三'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+      final compiled = project.compile();
+
+      final full = resolveExportRange(
+        project,
+        compiled,
+        VideoExportScope.full,
+        sceneIndex: 0,
+        beatIndex: 0,
+      );
+      expect((full.start, full.end), (0, 3));
+
+      final scene1 = resolveExportRange(
+        project,
+        compiled,
+        VideoExportScope.currentScene,
+        sceneIndex: 1,
+        beatIndex: 0,
+      );
+      expect((scene1.start, scene1.end), (2, 3));
+      expect(scene1.subtitle, '第二幕');
+
+      final beat1 = resolveExportRange(
+        project,
+        compiled,
+        VideoExportScope.currentBeat,
+        sceneIndex: 0,
+        beatIndex: 1,
+      );
+      expect((beat1.start, beat1.end), (1, 2));
+    });
+  });
+
+  group('StageFramePainter 离屏帧渲染与真实 FFmpeg 封装', () {
+    testWidgets('可离屏渲染横屏与竖屏 RGBA 帧，并在本机有 FFmpeg 时编码合法 MP4 与 WebM', (
+      tester,
+    ) async {
+      final catalog = MediaCatalog(
+        variables: const {},
+        characters: const {},
+        backgroundPpu: const {},
+      );
+      final state = StageState()
+        ..speaker = '阿米娅'
+        ..text = '博士，欢迎回到罗德岛。'
+        ..revealed = 10
+        ..dialogueVisible = true;
+      final painter = StageFramePainter(
+        catalog: catalog,
+        textures: const {},
+        fontFamily: 'ArchiveSans',
+      );
+
+      late Uint8List landscapeRgba;
+      late Uint8List portraitRgba;
+      await tester.runAsync(() async {
+        landscapeRgba = await painter.renderFrameRgba(
+          state: state,
+          width: 320,
+          height: 180,
+          layout: VideoCanvasLayout.landscape16x9,
+          showFanmadeNotice: true,
+        );
+        portraitRgba = await painter.renderFrameRgba(
+          state: state,
+          width: 180,
+          height: 320,
+          layout: VideoCanvasLayout.portrait9x16,
+          headerTitle: '测试作品',
+          headerSubtitle: '第一幕',
+          showFanmadeNotice: true,
+        );
+      });
+
+      expect(landscapeRgba.length, 320 * 180 * 4);
+      expect(portraitRgba.length, 180 * 320 * 4);
+
+      // 若当前测试机安装了 FFmpeg，执行真实 MP4 + WebM 端到端管道编码烟测。
+      final ffmpeg = await tester.runAsync(() => FfmpegLocator.detect());
+      if (ffmpeg == null) return;
+
+      await tester.runAsync(() async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'arkarchive-video-test-',
+        );
+        try {
+          // 生成 0.5 秒 440Hz 正弦波 WAV 作为混音测试输入。
+          const sr = 48000;
+          const frames = 24000;
+          final sine = Int16List(frames * 2);
+          for (var i = 0; i < frames; i++) {
+            final v = (math.sin(2 * math.pi * 440 * i / sr) * 8000).round();
+            sine[i * 2] = v;
+            sine[i * 2 + 1] = v;
+          }
+          final wavFile = File('${tempDir.path}/tone.wav');
+          await wavFile.writeAsBytes(
+            OfflineAudioMixer.encodeWav16(sine, sampleRate: sr),
+          );
+
+          Future<void> runEncode(VideoExportConfig cfg, String fileName) async {
+            final encoder = ffmpeg.selectVideoEncoder(cfg);
+            if (encoder == null) return;
+            final outPath = '${tempDir.path}/$fileName';
+            final args = buildFfmpegEncodeArgs(
+              config: cfg,
+              videoEncoder: encoder,
+              outputPath: outPath,
+              audioWavPath: wavFile.path,
+            );
+            final proc = await Process.start(
+              ffmpeg.executablePath,
+              args,
+              runInShell: false,
+            );
+            final errBuf = StringBuffer();
+            final errFuture = proc.stderr
+                .transform(const SystemEncoding().decoder)
+                .listen(errBuf.write)
+                .asFuture<void>();
+            final outFuture = proc.stdout.drain<void>();
+            proc.stdin.done.catchError((Object _) {});
+            for (var f = 0; f < 15; f++) {
+              proc.stdin.add(landscapeRgba);
+            }
+            try {
+              await proc.stdin.flush();
+              await proc.stdin.close();
+            } catch (_) {}
+            final code = await proc.exitCode;
+            await Future.wait([errFuture, outFuture]);
+            expect(
+              code,
+              0,
+              reason:
+                  'FFmpeg(${ffmpeg.executablePath}) failed with args=$args\nstderr: $errBuf',
+            );
+            final outFile = File(outPath);
+            expect(await outFile.exists(), isTrue);
+            expect(await outFile.length(), greaterThan(1024));
+          }
+
+          if (ffmpeg.supportsMp4) {
+            await runEncode(
+              const VideoExportConfig(
+                format: VideoExportFormat.mp4,
+                width: 320,
+                height: 180,
+                fps: 30,
+                crf: 23,
+                normalizeLoudness: false,
+              ),
+              'sample.mp4',
+            );
+          }
+          if (ffmpeg.supportsWebm) {
+            await runEncode(
+              const VideoExportConfig(
+                format: VideoExportFormat.webm,
+                width: 320,
+                height: 180,
+                fps: 30,
+                crf: 32,
+                normalizeLoudness: false,
+              ),
+              'sample.webm',
+            );
+          }
+        } finally {
+          await tempDir.delete(recursive: true);
+        }
+      });
+    });
+  });
+}

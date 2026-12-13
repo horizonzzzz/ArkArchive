@@ -10,6 +10,7 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private var installChannel: MethodChannel? = null
     private var shareChannel: MethodChannel? = null
+    private var videoExportChannel: VideoExportChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -60,6 +61,10 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        videoExportChannel = VideoExportChannel(
+            this,
+            flutterEngine.dartExecutor.binaryMessenger,
+        )
     }
 
     override fun onDestroy() {
@@ -67,6 +72,8 @@ class MainActivity : FlutterActivity() {
         installChannel = null
         shareChannel?.setMethodCallHandler(null)
         shareChannel = null
+        videoExportChannel?.dispose()
+        videoExportChannel = null
         super.onDestroy()
     }
 

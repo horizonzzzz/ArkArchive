@@ -1,0 +1,367 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
+import 'package:arknights_story_player/story_player/stage_state.dart';
+
+import 'video_export_config.dart';
+
+/// 根据导出范围计算编译后指令流的 `[start, end)` 区间，以及竖屏顶部展示的副标题。
+({int start, int end, String subtitle}) resolveExportRange(
+  EditorProject project,
+  CompiledProject compiled,
+  VideoExportScope scope, {
+  required int sceneIndex,
+  required int beatIndex,
+}) {
+  final total = compiled.script.commands.length;
+  if (total == 0 || project.scenes.isEmpty) {
+    return (start: 0, end: 0, subtitle: '');
+  }
+  final safeScene = sceneIndex.clamp(0, project.scenes.length - 1);
+  final scene = project.scenes[safeScene];
+  switch (scope) {
+    case VideoExportScope.full:
+      return (start: 0, end: total, subtitle: '');
+    case VideoExportScope.currentScene:
+      if (scene.beats.isEmpty) {
+        return (start: 0, end: 0, subtitle: scene.title);
+      }
+      final first = compiled.ranges[(safeScene, 0)] ?? (0, 0);
+      final last =
+          compiled.ranges[(safeScene, scene.beats.length - 1)] ?? first;
+      return (start: first.$1, end: last.$2, subtitle: scene.title);
+    case VideoExportScope.currentBeat:
+      if (scene.beats.isEmpty) {
+        return (start: 0, end: 0, subtitle: scene.title);
+      }
+      final safeBeat = beatIndex.clamp(0, scene.beats.length - 1);
+      final range = compiled.ranges[(safeScene, safeBeat)] ?? (0, 0);
+      final beat = scene.beats[safeBeat];
+      final label = beat.title.trim().isEmpty
+          ? scene.title
+          : '${scene.title} · ${beat.title}';
+      return (start: range.$1, end: range.$2, subtitle: label);
+  }
+}
+
+/// 构造 FFmpeg 编码与封装参数（视频原始 RGBA 管道 + 可选混音 WAV 输入）。
+///
+/// 强制输出 `yuv420p` 与 `bt709` 色彩元数据，确保 B 站、小红书、iOS/Android 相册
+/// 与 Windows/macOS 原生播放器不出现黑屏或暗部发灰。
+List<String> buildFfmpegEncodeArgs({
+  required VideoExportConfig config,
+  required String videoEncoder,
+  required String outputPath,
+  String? audioWavPath,
+}) {
+  final args = <String>[
+    '-y',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-f',
+    'rawvideo',
+    '-pix_fmt',
+    'rgba',
+    '-video_size',
+    '${config.width}x${config.height}',
+    '-framerate',
+    '${config.fps}',
+    '-i',
+    'pipe:0',
+  ];
+
+  final hasAudio = audioWavPath != null && audioWavPath.isNotEmpty;
+  if (hasAudio) {
+    args.addAll(['-i', audioWavPath]);
+  }
+
+  args.addAll(['-map', '0:v:0']);
+  if (hasAudio) {
+    args.addAll(['-map', '1:a:0']);
+  }
+
+  if (config.format == VideoExportFormat.webm) {
+    args.addAll(['-c:v', videoEncoder]);
+    if (videoEncoder == 'libvpx-vp9') {
+      args.addAll([
+        '-crf',
+        '${config.crf}',
+        '-b:v',
+        '0',
+        '-deadline',
+        'good',
+        '-cpu-used',
+        '2',
+        '-row-mt',
+        '1',
+      ]);
+    } else {
+      args.addAll(['-crf', '${config.crf}', '-b:v', '4M']);
+    }
+    args.addAll(['-pix_fmt', 'yuv420p']);
+  } else {
+    args.addAll(['-c:v', videoEncoder]);
+    switch (videoEncoder) {
+      case 'h264_nvenc':
+        args.addAll([
+          '-preset',
+          'p5',
+          '-rc',
+          'vbr',
+          '-cq',
+          '${config.crf}',
+          '-b:v',
+          '0',
+        ]);
+      case 'h264_videotoolbox':
+        // VideoToolbox 的 q:v 为 1-100（越大质量越高），将 CRF 16..30 映射到约 72..48。
+        final qv = (96 - config.crf * 1.4).round().clamp(40, 85);
+        args.addAll(['-q:v', '$qv']);
+      case 'h264_qsv':
+        args.addAll(['-global_quality', '${config.crf}']);
+      case 'h264_amf':
+        args.addAll([
+          '-rc',
+          'cqp',
+          '-qp_i',
+          '${config.crf}',
+          '-qp_p',
+          '${config.crf}',
+        ]);
+      case 'h264_vaapi':
+        args.addAll(['-qp', '${config.crf}']);
+      default:
+        args.addAll([
+          '-preset',
+          'medium',
+          '-crf',
+          '${config.crf}',
+          '-profile:v',
+          'high',
+        ]);
+    }
+    args.addAll([
+      '-pix_fmt',
+      'yuv420p',
+      '-colorspace',
+      'bt709',
+      '-color_primaries',
+      'bt709',
+      '-color_trc',
+      'bt709',
+      '-movflags',
+      '+faststart',
+    ]);
+  }
+
+  if (hasAudio) {
+    if (config.normalizeLoudness) {
+      args.addAll(['-af', 'loudnorm=I=-14:TP=-1.5:LRA=11']);
+    }
+    if (config.format == VideoExportFormat.webm) {
+      args.addAll([
+        '-c:a',
+        'libopus',
+        '-b:a',
+        '160k',
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+      ]);
+    } else {
+      args.addAll(['-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2']);
+    }
+  }
+
+  args.add(outputPath);
+  return args;
+}
+
+/// 驱动 [StoryEngine] 按固定帧率确定性步进的共享控制器。
+///
+/// 预演阶段（收集音轨与总帧数）与渲染阶段（逐帧输出 RGBA）共用本控制器，
+/// 保证分支停留、选项高亮与结束时机两遍完全一致。
+class ExportFrameDriver {
+  ExportFrameDriver({
+    required this.engine,
+    required this.config,
+    required this.startCommandIndex,
+  }) : _tailFrames = math.max(0, (config.tailHoldSeconds * config.fps).round());
+
+  final StoryEngine engine;
+  final VideoExportConfig config;
+  final int startCommandIndex;
+  final int _tailFrames;
+
+  int _frameIndex = 0;
+  int _finishedAtFrame = -1;
+  int _choiceAppearedAtFrame = -1;
+  String? _pendingChoiceValue;
+  bool _truncated = false;
+
+  int get frameIndex => _frameIndex;
+  bool get truncatedByLimit => _truncated;
+
+  /// 当前帧需要高亮的选项值；无分支或尚未进入后半段确认期时为 null。
+  String? get highlightedChoiceValue {
+    if (_choiceAppearedAtFrame < 0 ||
+        _pendingChoiceValue == null ||
+        engine.state.choices.isEmpty) {
+      return null;
+    }
+    final holdFrames = math.max(
+      1,
+      (config.choiceHoldSeconds * config.fps).round(),
+    );
+    final elapsedFrames = _frameIndex - _choiceAppearedAtFrame;
+    // 停留后半段高亮即将选中的选项，模拟玩家点击反馈。
+    return elapsedFrames >= (holdFrames * 0.55).floor()
+        ? _pendingChoiceValue
+        : null;
+  }
+
+  /// 当前帧尾部黑幕淡出透明度（0 表示正文演出，>0 表示收尾淡出）。
+  double get fadeOutAlpha {
+    if (_finishedAtFrame < 0 || _tailFrames <= 0) return 0;
+    final tailElapsed = _frameIndex - _finishedAtFrame;
+    if (tailElapsed <= 0) return 0;
+    return (tailElapsed / _tailFrames).clamp(0.0, 1.0);
+  }
+
+  /// 初始化起点：从头启动或重建到指定命令索引后进入自动演出。
+  ///
+  /// 注意：在 `manualClock` 模式下绝不可 `await engine.start()` 或 `await engine.advance()`，
+  /// 否则脚本开场若含 `[Delay]`、`[Blocker(block=true)]` 等阻塞动画会因无人推进虚拟时钟而永久死锁。
+  Future<void> initialize() async {
+    engine.setAutoMode('button_auto');
+    if (startCommandIndex > 0) {
+      final ok = await engine.rebuildBefore(
+        startCommandIndex,
+        resumeAudio: true,
+        revealText: true,
+      );
+      if (!ok) {
+        throw const FormatException('无法定位到所选导出起点，请检查当前分镜是否位于不可达分支');
+      }
+      engine.setAutoMode('button_auto');
+      unawaited(engine.advance());
+    } else {
+      unawaited(engine.start());
+    }
+    await engine.drainMicrotasks();
+    await _resolveImmediateChoiceIfNeeded();
+  }
+
+  /// 推进到第 [_frameIndex] 帧对应的虚拟时刻；返回是否仍需输出当前帧。
+  Future<bool> stepNextFrame() async {
+    final maxFrames = math.max(
+      1,
+      (config.maxDurationSeconds * config.fps).round(),
+    );
+    if (_frameIndex >= maxFrames) {
+      _truncated = true;
+      return false;
+    }
+
+    if (_finishedAtFrame >= 0) {
+      if (_frameIndex - _finishedAtFrame >= _tailFrames) {
+        return false;
+      }
+      final targetUs = (_frameIndex * 1000000 / config.fps).round();
+      await engine.stepFrame(Duration(microseconds: targetUs));
+      _frameIndex++;
+      return true;
+    }
+
+    final targetUs = (_frameIndex * 1000000 / config.fps).round();
+    await engine.stepFrame(Duration(microseconds: targetUs));
+    await _handleChoicesAtCurrentFrame();
+
+    // 若脚本末句对白后接 Delay/Blocker 等无清对白指令，执行完后 cursor 已到末尾但
+    // dialogueVisible 仍为 true 且 _waitingInput 为 false，自动模式不会再点最后一下；
+    // 这里主动补一次收尾 advance() 触发标准结束清理，防止一直空转到时长上限。
+    if (!engine.finished &&
+        !engine.running &&
+        !engine.waitingInput &&
+        engine.state.choices.isEmpty &&
+        engine.cursor >= engine.script.commands.length) {
+      unawaited(engine.advance());
+      await engine.drainMicrotasks();
+    }
+
+    if (engine.finished && _finishedAtFrame < 0) {
+      _finishedAtFrame = _frameIndex;
+    }
+
+    _frameIndex++;
+    return true;
+  }
+
+  Future<void> _resolveImmediateChoiceIfNeeded() async {
+    if (config.showChoicesUi) {
+      _detectChoiceArrival();
+      return;
+    }
+    var guard = 0;
+    while (engine.state.choices.isNotEmpty && guard++ < 64) {
+      final value = _selectChoiceValue(engine.state.choices);
+      unawaited(engine.choose(value));
+      await engine.drainMicrotasks();
+    }
+  }
+
+  Future<void> _handleChoicesAtCurrentFrame() async {
+    if (engine.state.choices.isEmpty) {
+      _choiceAppearedAtFrame = -1;
+      _pendingChoiceValue = null;
+      return;
+    }
+    if (!config.showChoicesUi) {
+      await _resolveImmediateChoiceIfNeeded();
+      return;
+    }
+    _detectChoiceArrival();
+    final holdFrames = math.max(
+      1,
+      (config.choiceHoldSeconds * config.fps).round(),
+    );
+    if (_frameIndex - _choiceAppearedAtFrame >= holdFrames) {
+      final value =
+          _pendingChoiceValue ?? _selectChoiceValue(engine.state.choices);
+      _choiceAppearedAtFrame = -1;
+      _pendingChoiceValue = null;
+      unawaited(engine.choose(value));
+      await engine.drainMicrotasks();
+      // 选完后可能立即遇到下一个连续分支。
+      _detectChoiceArrival();
+    }
+  }
+
+  void _detectChoiceArrival() {
+    if (engine.state.choices.isEmpty) return;
+    if (_choiceAppearedAtFrame < 0) {
+      _choiceAppearedAtFrame = _frameIndex;
+      _pendingChoiceValue = _selectChoiceValue(engine.state.choices);
+    }
+  }
+
+  String _selectChoiceValue(List<Choice> choices) {
+    final decisionIndex = engine.cursor - 1;
+    final configured = config.choiceSelections[decisionIndex];
+    if (configured != null && configured.isNotEmpty) {
+      for (final choice in choices) {
+        if (!choice.disabled && choice.value == configured) {
+          return choice.value;
+        }
+      }
+    }
+    for (final choice in choices) {
+      if (!choice.disabled) return choice.value;
+    }
+    return choices.first.value;
+  }
+}

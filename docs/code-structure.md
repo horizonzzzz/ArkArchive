@@ -17,6 +17,7 @@
 - `lib/story_editor/story_editor_page.dart`：编辑器页面编排入口。
 - `lib/story_editor/project/`：作品模型、PRTS 包与素材索引。
 - 编辑器页面按 `part` 分为 `story_editor_page_widgets.dart`（界面构建）、`story_editor_project_flows.dart`（作品列表与导入/导出流程）、`story_editor_page_navigation.dart`（导航与时间线）、`story_editor_page_command_selection.dart`（指令选择与批量操作）和 `story_editor_page_project_editing.dart`（幕/分镜/剧本编辑）；页面状态与生命周期仍由入口文件管理。
+- `lib/story_editor/export_video/`：桌面端（FFmpeg）与 Android（原生 `MediaCodec` + `MediaMuxer`，配合 `android/.../VideoExportChannel.kt`）视频导出配置、离线音轨记录与浮点混音、导出流水线及界面。
 - `lib/story_editor/platform/`：文件选择、存储及平台条件实现。
 - `lib/story_editor/preview/`：编辑器预览资源与目录适配。
 - `lib/story_editor/timeline/`：时间线模型、视图与素材操作。

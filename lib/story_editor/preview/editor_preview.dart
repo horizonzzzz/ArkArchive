@@ -441,6 +441,7 @@ class EditorPreviewResources extends ChangeNotifier {
     required bool audible,
     required bool Function() active,
     PlaybackSettings settings = const PlaybackSettings(),
+    void Function(int completed, int total)? onProgress,
   }) async {
     final script = StoryScript(
       compiled.script.commands.take(end).toList(growable: false),
@@ -497,6 +498,16 @@ class EditorPreviewResources extends ChangeNotifier {
       },
     );
     final entries = imageRefs.entries.toList();
+    final effectCommands = script.commands
+        .where(
+          (c) =>
+              (c.tag == 'bgeffect' || c.tag == 'effect') &&
+              c.value('name').isNotEmpty,
+        )
+        .toList();
+    final totalSteps = entries.length + effectCommands.length;
+    var completedSteps = 0;
+    onProgress?.call(0, totalSteps);
     for (var i = 0; i < entries.length && active() && !_closed; i += 6) {
       await Future.wait(
         entries.skip(i).take(6).map((entry) async {
@@ -513,22 +524,24 @@ class EditorPreviewResources extends ChangeNotifier {
             warnings.add(
               '${entry.value.join('、')}：无法加载图片 ${entry.key.pathSegments.last}',
             );
+          } finally {
+            completedSteps++;
+            onProgress?.call(completedSteps, totalSteps);
           }
         }),
       );
     }
     final effects = <String, FxAsset>{};
-    final effectCommands = script.commands.where(
-      (c) =>
-          (c.tag == 'bgeffect' || c.tag == 'effect') &&
-          c.value('name').isNotEmpty,
-    );
     for (final c in effectCommands) {
       if (!active() || _closed) break;
       final key = c.value('name');
       try {
         final name = resolveFxName(key, catalog.variables);
-        if (effects.containsKey(name)) continue;
+        if (effects.containsKey(name)) {
+          completedSteps++;
+          onProgress?.call(completedSteps, totalSteps);
+          continue;
+        }
         final loader = FxLoader(storyFxRoot, store, transient: true);
         final asset = await _assets.putIfAbsent(name, () => loader.load(name));
         for (final file in asset.textures) {
@@ -541,6 +554,9 @@ class EditorPreviewResources extends ChangeNotifier {
           notifyListeners();
         }
         warnings.add('${locations[c.line]}：无法加载特效 $key');
+      } finally {
+        completedSteps++;
+        onProgress?.call(completedSteps, totalSteps);
       }
     }
     if (!active() || _closed) throw StateError('预览已关闭');

@@ -378,9 +378,12 @@ class StoryEngine extends ChangeNotifier {
     this.characterArtSize,
     this.imageNaturalWidth,
     this.effectAssets = const {},
+    this.manualClock = false,
+    int? randomSeed,
   }) : _script = script,
        audio = audio ?? SilentStoryAudio(),
-       video = video ?? NoopStoryVideo() {
+       video = video ?? NoopStoryVideo(),
+       _random = randomSeed == null ? math.Random() : math.Random(randomSeed) {
     // 默认注入的 Noop 输出把警告回传引擎诊断，与旧版跳过行为一致。
     if (video == null) {
       (this.video as NoopStoryVideo).onWarning = warn;
@@ -394,7 +397,9 @@ class StoryEngine extends ChangeNotifier {
     _parseHeader();
     _collectSkipNodes();
     _registerBuiltins();
-    _clock.start();
+    if (!manualClock) {
+      _clock.start();
+    }
     _syncTicker();
   }
 
@@ -407,6 +412,17 @@ class StoryEngine extends ChangeNotifier {
   final double? autoWaitSeconds;
   final Duration Function()? elapsed;
   final bool firstRead;
+
+  /// 手动步进模式：禁用内部 16ms 定时器并由外部逐帧推进虚拟时钟，用于离屏视频导出。
+  final bool manualClock;
+  Duration _manualElapsed = Duration.zero;
+  int _visualRevision = 0;
+
+  /// 舞台视觉状态修订号；仅在状态或动画实际发生变化时递增，供离屏渲染复用静止帧缓存。
+  int get visualRevision => _visualRevision;
+
+  /// 当前逻辑演出时钟（微秒），供离线音轨记录器对齐精确事件时刻。
+  double get playbackMicros => _nowUs();
 
   /// 替换剧本中 `{@nickname}` 占位符的博士称呼。
   final String doctorName;
@@ -423,7 +439,7 @@ class StoryEngine extends ChangeNotifier {
   final Stopwatch _clock = Stopwatch();
   Timer? _ticker;
   late final PlaySpeed defaultSpeed;
-  final math.Random _random = math.Random();
+  final math.Random _random;
   final Map<String, _Motion> _motions = {};
   final Map<String, List<_StickerStep>> _stickerTweens = {};
   final Map<String, double> _slotDeadlines = {};
@@ -557,12 +573,48 @@ class StoryEngine extends ChangeNotifier {
 
   double _nowUs() {
     final clockUs =
-        (elapsed?.call().inMicroseconds ?? _clock.elapsedMicroseconds) + .0;
+        (elapsed?.call().inMicroseconds ??
+            (manualClock
+                ? _manualElapsed.inMicroseconds
+                : _clock.elapsedMicroseconds)) +
+        .0;
     // 所有演出共用逻辑时钟，使运行中的动画和等待也能即时切换倍率。
     _playbackUs +=
         (clockUs - _lastClockUs) * (_fastForwarding > 0 ? _fastForwarding : 1);
     _lastClockUs = clockUs;
     return _playbackUs;
+  }
+
+  /// 离屏导出步进：将虚拟时钟推进到 [targetElapsed] 并排空当帧就绪的指令微任务。
+  Future<void> stepFrame(Duration targetElapsed) async {
+    assert(manualClock, 'stepFrame 仅应在 manualClock 模式下调用');
+    if (_disposed || paused) return;
+    if (targetElapsed > _manualElapsed) {
+      _manualElapsed = targetElapsed;
+    }
+    final beforeCursor = cursor;
+    _tick();
+    await drainMicrotasks();
+    if (cursor != beforeCursor) {
+      _visualRevision++;
+    }
+  }
+
+  /// 排空当前帧由动画完成或 `start()`/`advance()`/`choose()` 调度的同步微任务，
+  /// 避免在 `manualClock` 下因 `await` 阻塞动画（如开场 `delay`/`blocker`）而死锁。
+  Future<void> drainMicrotasks() async {
+    for (var i = 0; i < 64; i++) {
+      final prevRev = _visualRevision;
+      final prevCursor = cursor;
+      final prevRunning = running;
+      await Future<void>.microtask(() {});
+      if (_disposed) return;
+      if (_visualRevision == prevRev &&
+          cursor == prevCursor &&
+          running == prevRunning) {
+        break;
+      }
+    }
   }
 
   double scaled(double seconds) => seconds * currentSpeed.animateRatio;
@@ -584,6 +636,7 @@ class StoryEngine extends ChangeNotifier {
           : variables[m[1]]?.toString() ?? m[0]!,
     );
   }
+
   static String plainText(String text) => text
       .replaceAll(
         RegExp(r'</?(?:color|b|i|size)(?:=[^>]*)?>', caseSensitive: false),
@@ -638,6 +691,11 @@ class StoryEngine extends ChangeNotifier {
   }
 
   void _syncTicker() {
+    if (manualClock) {
+      _ticker?.cancel();
+      _ticker = null;
+      return;
+    }
     if (_needsTicker) {
       if (_ticker != null) return;
       _lastTick = _nowUs();
@@ -653,8 +711,9 @@ class StoryEngine extends ChangeNotifier {
   }
 
   void _changed() {
+    _visualRevision++;
     _syncTicker();
-    if (!_disposed) notifyListeners();
+    if (!_disposed && !manualClock) notifyListeners();
   }
 
   String _slot(String value) => switch (value.trim().toLowerCase()) {
@@ -2064,7 +2123,12 @@ class StoryEngine extends ChangeNotifier {
 
   /// 自动播放模式：default（手动）/ button_auto（自动）/ quick_play（快速）。
   void setAutoMode(String mode) {
-    if (mode != 'default' && !state.metadata.isAutoable && !theaterMode) return;
+    if (mode != 'default' &&
+        !state.metadata.isAutoable &&
+        !theaterMode &&
+        !manualClock) {
+      return;
+    }
     autoMode = mode;
     _autoClickAt = -1;
     _changed();
@@ -2146,7 +2210,11 @@ class StoryEngine extends ChangeNotifier {
       } else {
         theaterMode = false;
         speedLevel = _theaterRestoreLevel;
-        setAutoMode(_theaterRestore);
+        setAutoMode(
+          manualClock && _theaterRestore == 'default'
+              ? 'button_auto'
+              : _theaterRestore,
+        );
       }
       _changed();
     });

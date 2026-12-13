@@ -221,6 +221,16 @@ extension _StoryEngineSceneCommands on StoryEngine {
     }
 
     if (delayMs > 0) {
+      if (manualClock) {
+        final fut = animate(
+          'curtain:$direction',
+          seconds,
+          update,
+          delay: delayMs / 1000,
+        );
+        if (c.flag('block')) await fut;
+        return;
+      }
       unawaited(
         Future<void>.delayed(Duration(milliseconds: delayMs.toInt())).then((_) {
           if (epoch == _epoch) {
@@ -307,6 +317,8 @@ extension _StoryEngineSceneCommands on StoryEngine {
       if (infinite) {
         _shakeWaiter = Completer<void>();
         await _shakeWaiter!.future;
+      } else if (manualClock) {
+        await animate('cameraShakeWait', durationMs / 1000, (_) {});
       } else {
         await Future<void>.delayed(Duration(milliseconds: durationMs.toInt()));
       }

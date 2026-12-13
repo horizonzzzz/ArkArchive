@@ -10,6 +10,8 @@ import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
+import 'package:arknights_story_player/story_editor/export_video/video_export_backend.dart';
+import 'package:arknights_story_player/story_editor/export_video/video_export_dialog.dart';
 import 'package:arknights_story_player/story_editor/workspaces/editor_board.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_import.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_inspector.dart';
@@ -1660,11 +1662,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
               index >= 0 &&
               index < beat.commands.length) {
             setState(() {
-              _timelineSource = (
-                scene: _scene,
-                beat: _beat,
-                command: index,
-              );
+              _timelineSource = (scene: _scene, beat: _beat, command: index);
               if (_timelinePanelCollapsed) {
                 _timelinePanelCollapsed = false;
                 unawaited(_saveLayoutSettings());
@@ -1927,8 +1925,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                               _seekTimeline(cursor, source: nextSource),
                           onOpenSource: _openTimelineAddress,
                           onSplit: (span) {
-                            final (address, command) =
-                                timeline.splitOperation(span, playhead);
+                            final (address, command) = timeline.splitOperation(
+                              span,
+                              playhead,
+                            );
                             _insertTimelineCommands(address, [command]);
                             setState(() => _timelineSource = address);
                           },
@@ -2035,9 +2035,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                             EditorTimelineCollapsedStrip(
                               hasSource: source != null,
                               onExpand: () {
-                                setState(
-                                  () => _timelinePanelCollapsed = false,
-                                );
+                                setState(() => _timelinePanelCollapsed = false);
                                 unawaited(_saveLayoutSettings());
                               },
                             ),

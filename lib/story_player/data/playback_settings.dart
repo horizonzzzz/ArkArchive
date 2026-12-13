@@ -59,6 +59,7 @@ class PlaybackSettings {
     this.editorBoardTimelineRatio = 0.60,
     this.editorTimelinePanelWidth,
     this.editorTimelinePanelCollapsed = false,
+    this.editorFfmpegPath = '',
   });
 
   final double master, bgm, sfx, autoDelay, typingMs;
@@ -100,6 +101,9 @@ class PlaybackSettings {
   /// 编排台右侧检视面板是否处于折叠状态。
   final bool editorTimelinePanelCollapsed;
 
+  /// 桌面端视频导出自定义 FFmpeg 可执行文件路径（空串表示自动探测系统 PATH）。
+  final String editorFfmpegPath;
+
   PlaybackSettings copyWith({
     double? master,
     double? bgm,
@@ -122,6 +126,7 @@ class PlaybackSettings {
     double? editorTimelinePanelWidth,
     bool clearEditorTimelinePanelWidth = false,
     bool? editorTimelinePanelCollapsed,
+    String? editorFfmpegPath,
   }) => PlaybackSettings(
     master: master ?? this.master,
     bgm: bgm ?? this.bgm,
@@ -153,6 +158,9 @@ class PlaybackSettings {
         : (editorTimelinePanelWidth ?? this.editorTimelinePanelWidth),
     editorTimelinePanelCollapsed:
         editorTimelinePanelCollapsed ?? this.editorTimelinePanelCollapsed,
+    editorFfmpegPath: editorFfmpegPath != null
+        ? editorFfmpegPath.trim()
+        : this.editorFfmpegPath,
   );
 
   Map<String, Object> toJson() => {
@@ -176,6 +184,7 @@ class PlaybackSettings {
     'editorBoardTimelineRatio': editorBoardTimelineRatio,
     'editorTimelinePanelWidth': ?editorTimelinePanelWidth,
     'editorTimelinePanelCollapsed': editorTimelinePanelCollapsed,
+    'editorFfmpegPath': editorFfmpegPath,
   };
 
   factory PlaybackSettings.fromJson(Map<String, dynamic> json) {
@@ -246,11 +255,22 @@ class PlaybackSettings {
           : true,
       editorExpandAdvanced: json['editorExpandAdvanced'] == true,
       editorExportEmbedPrts: json['editorExportEmbedPrts'] == true,
-      editorBoardTimelineRatio: value('editorBoardTimelineRatio', 0.60, 0.18, 0.82),
-      editorTimelinePanelWidth:
-          optionalValue('editorTimelinePanelWidth', 280, 680),
+      editorBoardTimelineRatio: value(
+        'editorBoardTimelineRatio',
+        0.60,
+        0.18,
+        0.82,
+      ),
+      editorTimelinePanelWidth: optionalValue(
+        'editorTimelinePanelWidth',
+        280,
+        680,
+      ),
       editorTimelinePanelCollapsed:
           json['editorTimelinePanelCollapsed'] == true,
+      editorFfmpegPath: json['editorFfmpegPath'] is String
+          ? (json['editorFfmpegPath'] as String).trim()
+          : '',
     );
   }
 }
