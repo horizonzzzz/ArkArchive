@@ -50,7 +50,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('甲幕'), findsOneWidget);
     expect(find.text('乙幕'), findsNothing);
-    await tester.tap(find.byTooltip('播放 甲幕'));
+    await tester.tap(find.byKey(ValueKey('offline-entry-${first.path}')));
     expect(opened, first);
     await tester.tap(find.text('批量管理'));
     await tester.pumpAndSettle();
@@ -213,13 +213,11 @@ void main() {
     // 下钻后：已缓存条目在下载中仍可播放。
     await tester.tap(find.byKey(const ValueKey('offline-其他离线剧情')));
     await tester.pumpAndSettle();
-    final play = tester.widget<AkIconButton>(
-      find.byWidgetPredicate(
-        (w) => w is AkIconButton && w.icon == Icons.play_arrow,
-      ),
+    final row = tester.widget<AkListItem>(
+      find.byKey(ValueKey('offline-entry-${cached.path}')),
     );
-    expect(play.onPressed, isNotNull);
-    await tester.tap(find.byTooltip('播放 ${cached.title}'));
+    expect(row.onTap, isNotNull);
+    await tester.tap(find.byKey(ValueKey('offline-entry-${cached.path}')));
     await tester.pump();
     expect(opened, cached);
     expect(tester.takeException(), isNull);

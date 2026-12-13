@@ -5,7 +5,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart'
-    show HardwareKeyboard, KeyDownEvent, KeyEvent, LogicalKeyboardKey;
+    show
+        Clipboard,
+        ClipboardData,
+        HardwareKeyboard,
+        KeyDownEvent,
+        KeyEvent,
+        LogicalKeyboardKey;
 import 'package:file_selector/file_selector.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -613,11 +619,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
       await _repository.store.moveCacheDirectory(path);
       await _refreshCacheInfo();
       if (mounted) {
-        AkToast.show(
-          context,
-          '缓存目录已切换，原目录文件仍然保留。',
-          tone: AkToastTone.success,
-        );
+        AkToast.show(context, '缓存目录已切换，原目录文件仍然保留。', tone: AkToastTone.success);
       }
     } catch (error) {
       if (mounted) {
@@ -1430,7 +1432,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
         final character = characters.people
             .where((person) => person.id.endsWith('_$code'))
             .firstOrNull;
-        if (character != null) _activityCovers[group.id] = character.portraitUrl;
+        if (character != null) {
+          _activityCovers[group.id] = character.portraitUrl;
+        }
       }
       if (mounted) setState(() {});
     } catch (_) {}
@@ -1448,7 +1452,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
       unawaited(_loadGroupCovers(groups));
       unawaited(_repository.restoreCachedMetadata(groups).catchError((_) {}));
       unawaited(_refreshCacheInfo());
-    unawaited(_refreshEditorDraftInfo());
+      unawaited(_refreshEditorDraftInfo());
     } catch (e) {
       if (mounted) setState(() => _indexError = '剧情目录加载失败：$e');
     }
@@ -1489,6 +1493,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
       _page = 0;
     });
   }
+
   Future<void> _deriveEntry(StoryEntry entry) async {
     if (_busy || _deletingCache || _movingDirectory) return;
     final activeJob = _cacheJobs[entry.path];
@@ -1710,8 +1715,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
             archiveMode: archive,
             initialCommandIndex:
                 location?.commandIndex ?? initialJump?.commandIndex,
-            initialChoiceOverrides:
-                initialJump?.choiceOverrides ?? const {},
+            initialChoiceOverrides: initialJump?.choiceOverrides ?? const {},
             archiveNotice: location?.notice,
             collections: _collections,
             chapterName: matchedGroup?.name ?? '',
@@ -1825,9 +1829,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
       );
       final canPopLibrary =
           _page != 0 ||
-          (_activeGroup == null &&
-              !_showSuggestions &&
-              !_isSearchResultActive);
+          (_activeGroup == null && !_showSuggestions && !_isSearchResultActive);
       return PopScope(
         canPop: !_busy && canPopLibrary,
         onPopInvokedWithResult: (didPop, result) {
@@ -1849,8 +1851,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (desktop)
-                      _sidebar(navDestinations, selectedNavIndex),
+                    if (desktop) _sidebar(navDestinations, selectedNavIndex),
                     Expanded(
                       child: Column(
                         children: [
@@ -1897,6 +1898,14 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     message: _cacheMessage,
                                     onRetry: _retryCacheJob,
                                     onOpen: _open,
+                                    onOpenWithMode: (entry, mode) =>
+                                        unawaited(_open(entry, mode: mode)),
+                                    onDerive: (entry) =>
+                                        unawaited(_deriveEntry(entry)),
+                                    onExport: (entry) =>
+                                        unawaited(_openExportDialog(entry)),
+                                    supportsExport:
+                                        _repository.store.supportsExport,
                                     jobs: _cacheJobs,
                                     onToggleJob: _toggleCacheJob,
                                     onRemoveJob: _removeCacheJob,
@@ -1997,10 +2006,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                   ],
                 ),
                 if (_busy) ...[
-                  ModalBarrier(
-                    dismissible: false,
-                    color: c.bgOverlay,
-                  ),
+                  ModalBarrier(dismissible: false, color: c.bgOverlay),
                   Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
@@ -2493,9 +2499,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
                         decoration: BoxDecoration(
                           color: AkControlTheme.colorsOf(context).bgSurface2,
                           border: Border.all(
-                            color: AkControlTheme.colorsOf(
-                              context,
-                            ).borderStrong,
+                            color: AkControlTheme.colorsOf(context)
+                                .borderStrong,
                           ),
                         ),
                         child: Row(
@@ -2505,9 +2510,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
                               '${page + 1} / $pageCount',
                               style: AkTypography.tacticalCode.copyWith(
                                 fontSize: AkTypography.sm,
-                                color: AkControlTheme.colorsOf(
-                                  context,
-                                ).fgSecondary,
+                                color: AkControlTheme.colorsOf(context)
+                                    .fgSecondary,
                               ),
                             ),
                             const SizedBox(width: 2),
@@ -2640,11 +2644,220 @@ class _StoryLauncherState extends State<StoryLauncher> {
       );
     } catch (_) {
       if (!mounted) return;
-      AkToast.show(
-        context,
-        '收藏保存失败，请检查存储权限或稍后重试',
-        tone: AkToastTone.danger,
-      );
+      AkToast.show(context, '收藏保存失败，请检查存储权限或稍后重试', tone: AkToastTone.danger);
+    }
+  }
+
+  Future<void> _copyText(String text, String message) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) {
+        AkToast.show(context, message, tone: AkToastTone.success);
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '复制失败，请重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
+  Future<void> _clearStoryProgress(StoryEntry entry) async {
+    try {
+      await _repository.store.removePlaybackProgress(entry.path);
+      if (mounted) {
+        setState(() {});
+        AkToast.show(context, '已清除观看进度', tone: AkToastTone.info);
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '清除进度失败，请稍后重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
+  List<AkMenuEntry<String>> _groupMenuEntries(
+    StoryGroup group, {
+    required bool includeOpen,
+  }) {
+    final stats = _groupCacheStats(group);
+    final allCached = stats.total > 0 && stats.cached == stats.total;
+    final remaining = stats.total - stats.cached - stats.active;
+    final favorited = _collections.isChapterFavorited(group);
+    return [
+      if (includeOpen) ...[
+        AkMenuEntry.header(group.name),
+        const AkMenuEntry(
+          value: 'open',
+          icon: Icons.folder_open_outlined,
+          label: '进入章节',
+        ),
+      ],
+      AkMenuEntry(
+        value: 'favorite',
+        icon: favorited
+            ? Icons.bookmark_remove_outlined
+            : Icons.bookmark_add_outlined,
+        label: favorited ? '取消收藏章节' : '收藏章节',
+      ),
+      AkMenuEntry(
+        value: 'cache_all',
+        icon: allCached
+            ? Icons.offline_pin_outlined
+            : Icons.download_for_offline_outlined,
+        enabled:
+            remaining > 0 && !_busy && !_deletingCache && !_movingDirectory,
+        label: allCached
+            ? '整章已缓存'
+            : remaining == 0
+            ? '本章缓存中'
+            : stats.cached > 0
+            ? '缓存剩余 $remaining 幕'
+            : '缓存整章（${stats.total} 幕）',
+      ),
+      if (stats.cached > 0)
+        AkMenuEntry(
+          value: 'delete_cached',
+          icon: Icons.delete_outline,
+          danger: true,
+          enabled:
+              !_busy &&
+              !_deletingCache &&
+              !_movingDirectory &&
+              !_hasActiveExports,
+          label: '删除本章缓存（${stats.cached} 幕）',
+        ),
+      const AkMenuEntry.divider(),
+      const AkMenuEntry(
+        value: 'copy_name',
+        icon: Icons.copy_outlined,
+        label: '复制章节名称',
+      ),
+    ];
+  }
+
+  void _handleGroupMenuAction(StoryGroup group, String action) {
+    switch (action) {
+      case 'open':
+        setState(() => _activeGroup = group);
+      case 'cache_all':
+        unawaited(_cacheGroup(group));
+      case 'favorite':
+        unawaited(_toggleFavoriteChapter(group));
+      case 'delete_cached':
+        final cachedEntries = group.entries
+            .where((entry) => _cached.contains(entry.path))
+            .toList();
+        if (cachedEntries.isNotEmpty) {
+          unawaited(_deleteCached(cachedEntries));
+        }
+      case 'copy_name':
+        unawaited(_copyText(group.name, '已复制章节名称'));
+    }
+  }
+
+  List<AkMenuEntry<String>> _stageMenuEntries(
+    StoryEntry entry, {
+    required bool includeHeader,
+  }) {
+    final hasProgress =
+        _repository.store.getPlaybackProgress(entry.path) != null;
+    final job = _cacheJobs[entry.path];
+    final activeJob = job != null && _isJobActive(job);
+    final isCached = _cached.contains(entry.path);
+    final preferScript =
+        _repository.store.playbackSettings.storyOpenMode ==
+        StoryOpenMode.script;
+    final canOpen = !_busy && !_deletingCache && !_movingDirectory;
+    final theaterEntry = AkMenuEntry(
+      value: 'play_theater',
+      label: '剧场播放',
+      icon: Icons.play_arrow,
+      enabled: canOpen,
+    );
+    final scriptEntry = AkMenuEntry(
+      value: 'read_script',
+      label: '剧本阅读',
+      icon: Icons.menu_book_outlined,
+      enabled: canOpen,
+    );
+    return [
+      if (includeHeader)
+        AkMenuEntry.header(entry.name.isEmpty ? entry.title : entry.name),
+      if (preferScript) ...[
+        scriptEntry,
+        theaterEntry,
+      ] else ...[
+        theaterEntry,
+        scriptEntry,
+      ],
+      const AkMenuEntry.divider(),
+      AkMenuEntry(
+        value: 'derive',
+        label: '派生到创作',
+        icon: Icons.edit_note,
+        enabled: !activeJob && !_busy && !_deletingCache && !_movingDirectory,
+      ),
+      if (isCached)
+        AkMenuEntry(
+          value: 'delete_cache',
+          icon: Icons.delete_outline,
+          danger: true,
+          enabled:
+              !activeJob &&
+              !_busy &&
+              !_deletingCache &&
+              !_movingDirectory &&
+              !_hasActiveExports,
+          label: '删除此幕缓存',
+        )
+      else
+        AkMenuEntry(
+          value: 'cache',
+          icon: Icons.download_outlined,
+          enabled: !activeJob && !_busy && !_deletingCache && !_movingDirectory,
+          label: activeJob ? '缓存中' : '缓存',
+        ),
+      if (_repository.store.supportsExport)
+        AkMenuEntry(
+          value: 'export',
+          icon: Icons.collections_outlined,
+          enabled: !activeJob && !_deletingCache && !_movingDirectory,
+          label: _exportMenuLabelText(entry),
+        ),
+      const AkMenuEntry.divider(),
+      if (hasProgress)
+        AkMenuEntry(
+          value: 'clear_progress',
+          icon: Icons.history_toggle_off,
+          enabled: !_busy,
+          label: '清除观看进度',
+        ),
+      const AkMenuEntry(
+        value: 'copy_title',
+        icon: Icons.copy_outlined,
+        label: '复制幕次标题',
+      ),
+    ];
+  }
+
+  void _handleStageMenuAction(StoryEntry entry, String action) {
+    switch (action) {
+      case 'read_script':
+        unawaited(_open(entry, mode: StoryOpenMode.script));
+      case 'play_theater':
+        unawaited(_open(entry, mode: StoryOpenMode.theater));
+      case 'cache':
+        unawaited(_cacheEntry(entry));
+      case 'delete_cache':
+        unawaited(_deleteCached([entry]));
+      case 'derive':
+        unawaited(_deriveEntry(entry));
+      case 'export':
+        unawaited(_openExportDialog(entry));
+      case 'clear_progress':
+        unawaited(_clearStoryProgress(entry));
+      case 'copy_title':
+        unawaited(_copyText(entry.title, '已复制幕次标题'));
     }
   }
 
@@ -2652,44 +2865,51 @@ class _StoryLauncherState extends State<StoryLauncher> {
     final c = AkControlTheme.colorsOf(context);
     final stats = _groupCacheStats(group);
     final allCached = stats.total > 0 && stats.cached == stats.total;
-    final remaining = stats.total - stats.cached - stats.active;
     final favorited = _collections.isChapterFavorited(group);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: AkPanel(
-        padding: EdgeInsets.zero,
-        child: Stack(
-          children: [
-            if (_activityCovers[group.id] case final imageUrl?
-                when imageUrl.isNotEmpty)
-              Positioned.fill(
-                child: ClipRect(
-                  child: LayoutBuilder(
-                    builder: (context, constraints) => Align(
-                      alignment: group.id.startsWith('story_')
-                          ? Alignment.topRight
-                          : Alignment.centerRight,
-                      child: IgnorePointer(
-                        child: Transform.scale(
-                          scale: group.id.startsWith('story_') ? 2 : 1,
-                          alignment: Alignment.topRight,
-                          child: ShaderMask(
-                            blendMode: BlendMode.dstIn,
-                            shaderCallback: (bounds) => const LinearGradient(
-                              colors: [
-                                Colors.transparent,
-                                Color(0x33000000),
-                                Color(0xB3000000),
-                              ],
-                              stops: [0.1, 0.55, 1.0],
-                            ).createShader(bounds),
-                            child: Image.network(
-                              imageUrl,
-                              height: constraints.maxHeight,
-                              fit: BoxFit.fitHeight,
-                              alignment: Alignment.centerRight,
-                              errorBuilder: (_, _, _) =>
-                                  const SizedBox.shrink(),
+      child: AkContextMenuRegion<String>(
+        key: ValueKey('chapter-context-${group.name}'),
+        enableLongPress: true,
+        mobileSheetTitle: group.name,
+        itemBuilder: (context, _) =>
+            _groupMenuEntries(group, includeOpen: true),
+        onSelected: (action) => _handleGroupMenuAction(group, action),
+        child: AkPanel(
+          padding: EdgeInsets.zero,
+          child: Stack(
+            children: [
+              if (_activityCovers[group.id] case final imageUrl?
+                  when imageUrl.isNotEmpty)
+                Positioned.fill(
+                  child: ClipRect(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) => Align(
+                        alignment: group.id.startsWith('story_')
+                            ? Alignment.topRight
+                            : Alignment.centerRight,
+                        child: IgnorePointer(
+                          child: Transform.scale(
+                            scale: group.id.startsWith('story_') ? 2 : 1,
+                            alignment: Alignment.topRight,
+                            child: ShaderMask(
+                              blendMode: BlendMode.dstIn,
+                              shaderCallback: (bounds) => const LinearGradient(
+                                colors: [
+                                  Colors.transparent,
+                                  Color(0x33000000),
+                                  Color(0xB3000000),
+                                ],
+                                stops: [0.1, 0.55, 1.0],
+                              ).createShader(bounds),
+                              child: Image.network(
+                                imageUrl,
+                                height: constraints.maxHeight,
+                                fit: BoxFit.fitHeight,
+                                alignment: Alignment.centerRight,
+                                errorBuilder: (_, _, _) =>
+                                    const SizedBox.shrink(),
+                              ),
                             ),
                           ),
                         ),
@@ -2697,81 +2917,55 @@ class _StoryLauncherState extends State<StoryLauncher> {
                     ),
                   ),
                 ),
-              ),
-            AkListItem(
-              key: ValueKey('chapter-${group.name}'),
-              padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
-              title: Row(
-                children: [
-                  if (favorited) ...[
-                    Icon(Icons.bookmark, size: 15, color: c.accent),
-                    const SizedBox(width: 4),
-                  ],
-                  Expanded(
-                    child: Text(
-                      group.name,
-                      style: TextStyle(
-                        fontSize: AkTypography.lg,
-                        fontWeight: FontWeight.w600,
-                        color: c.fg,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-              subtitle: Text(
-                '${_categories[_categoryOf(group)]} · ${_entries(group).length} 幕${allCached ? ' · 已全部缓存' : stats.active > 0 ? ' · 缓存中' : ''}',
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AkMenuButton<String>(
-                    size: AkControlSize.sm,
-                    tooltip: '${group.name}的更多操作',
-                    mobileSheetTitle: group.name,
-                    onSelected: (value) {
-                      if (value == 'cache_all') {
-                        unawaited(_cacheGroup(group));
-                      } else if (value == 'favorite') {
-                        unawaited(_toggleFavoriteChapter(group));
-                      }
-                    },
-                    itemBuilder: (context) => [
-                      AkMenuEntry(
-                        value: 'favorite',
-                        icon: favorited
-                            ? Icons.bookmark_remove_outlined
-                            : Icons.bookmark_add_outlined,
-                        label: favorited ? '取消收藏章节' : '收藏章节',
-                      ),
-                      AkMenuEntry(
-                        value: 'cache_all',
-                        icon: allCached
-                            ? Icons.offline_pin_outlined
-                            : Icons.download_for_offline_outlined,
-                        enabled:
-                            remaining > 0 &&
-                            !_busy &&
-                            !_deletingCache &&
-                            !_movingDirectory,
-                        label: allCached
-                            ? '整章已缓存'
-                            : remaining == 0
-                            ? '本章缓存中'
-                            : stats.cached > 0
-                            ? '缓存剩余 $remaining 幕'
-                            : '缓存整章（${stats.total} 幕）',
-                      ),
+              AkListItem(
+                key: ValueKey('chapter-${group.name}'),
+                padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+                title: Row(
+                  children: [
+                    if (favorited) ...[
+                      Icon(Icons.bookmark, size: 15, color: c.accent),
+                      const SizedBox(width: 4),
                     ],
-                  ),
-                  Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
-                ],
+                    Expanded(
+                      child: Text(
+                        group.name,
+                        style: TextStyle(
+                          fontSize: AkTypography.lg,
+                          fontWeight: FontWeight.w600,
+                          color: c.fg,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                subtitle: Text(
+                  '${_categories[_categoryOf(group)]} · ${_entries(group).length} 幕${allCached
+                      ? ' · 已全部缓存'
+                      : stats.active > 0
+                      ? ' · 缓存中'
+                      : ''}',
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AkMenuButton<String>(
+                      size: AkControlSize.sm,
+                      tooltip: '${group.name}的更多操作',
+                      mobileSheetTitle: group.name,
+                      onSelected: (value) =>
+                          _handleGroupMenuAction(group, value),
+                      itemBuilder: (context) =>
+                          _groupMenuEntries(group, includeOpen: false),
+                    ),
+                    Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
+                  ],
+                ),
+                onTap: () => setState(() => _activeGroup = group),
               ),
-              onTap: () => setState(() => _activeGroup = group),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -2848,8 +3042,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                           label: stats.cached > 0
                               ? '缓存剩余 $remaining 幕'
                               : '缓存整章（${stats.total} 幕）',
-                          onPressed:
-                              _busy || _deletingCache || _movingDirectory
+                          onPressed: _busy || _deletingCache || _movingDirectory
                               ? null
                               : () => unawaited(_cacheGroup(group)),
                         ),
@@ -2912,153 +3105,91 @@ class _StoryLauncherState extends State<StoryLauncher> {
         entry.code.isNotEmpty ||
         entry.tag.isNotEmpty ||
         _cached.contains(entry.path);
-    return AkListItem(
-      key: ValueKey(entry.path),
-      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
-      onTap: () => _open(entry),
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (hasMeta) ...[
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                if (hasProgress)
-                  AkTag(
-                    '继续观看',
-                    key: ValueKey('continue-${entry.path}'),
-                    tone: AkTagTone.warningSoft,
-                  ),
-                if (!hasProgress && completed)
-                  AkTag(
-                    '已看完',
-                    key: ValueKey('completed-${entry.path}'),
-                    tone: AkTagTone.successSoft,
-                  ),
-                if (entry.code.isNotEmpty)
-                  Text(
-                    entry.code,
-                    style: AkTypography.tacticalCode.copyWith(
-                      color: c.fgMuted,
-                      fontSize: AkTypography.md,
+    return AkContextMenuRegion<String>(
+      key: ValueKey('stage-context-${entry.path}'),
+      enableLongPress: true,
+      mobileSheetTitle: entry.title,
+      itemBuilder: (context, _) =>
+          _stageMenuEntries(entry, includeHeader: true),
+      onSelected: (action) => _handleStageMenuAction(entry, action),
+      child: AkListItem(
+        key: ValueKey(entry.path),
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+        onTap: () => _open(entry),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (hasMeta) ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (hasProgress)
+                    AkTag(
+                      '继续观看',
+                      key: ValueKey('continue-${entry.path}'),
+                      tone: AkTagTone.warningSoft,
                     ),
-                  ),
-                if (entry.tag.isNotEmpty)
-                  AkTag(entry.tag, tone: AkTagTone.subtle),
-                if (activeJob)
-                  Tooltip(
-                    message: '缓存中',
-                    child: Icon(Icons.downloading, size: 15, color: c.success),
-                  )
-                else if (_cached.contains(entry.path))
-                  Tooltip(
-                    message: '已缓存',
-                    child: Icon(
-                      Icons.offline_pin_outlined,
-                      size: 15,
-                      color: c.accent,
+                  if (!hasProgress && completed)
+                    AkTag(
+                      '已看完',
+                      key: ValueKey('completed-${entry.path}'),
+                      tone: AkTagTone.successSoft,
                     ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 6),
-          ],
-          Text(
-            entry.name.isEmpty ? entry.title : entry.name,
-            style: TextStyle(
-              fontSize: AkTypography.body,
-              fontWeight: FontWeight.w500,
-              color: c.fg,
-              height: 1.45,
-            ),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AkIconButton(
-            size: AkControlSize.sm,
-            tooltip:
-                _repository.store.playbackSettings.storyOpenMode ==
-                    StoryOpenMode.script
-                ? '阅读 ${entry.title}'
-                : '播放 ${entry.title}',
-            onPressed: () => _open(entry),
-            icon:
-                _repository.store.playbackSettings.storyOpenMode ==
-                    StoryOpenMode.script
-                ? Icons.menu_book_outlined
-                : Icons.play_arrow,
-          ),
-          const SizedBox(width: 2),
-          AkMenuButton<String>(
-            size: AkControlSize.sm,
-            tooltip: '${entry.title}的更多操作',
-            mobileSheetTitle: entry.title,
-            onSelected: (value) => switch (value) {
-              'read_script' => _open(entry, mode: StoryOpenMode.script),
-              'play_theater' => _open(entry, mode: StoryOpenMode.theater),
-              'cache' => _cacheEntry(entry),
-              'derive' => _deriveEntry(entry),
-              'export' => _openExportDialog(entry),
-              _ => null,
-            },
-            itemBuilder: (context) => [
-              if (_repository.store.playbackSettings.storyOpenMode ==
-                  StoryOpenMode.script)
-                AkMenuEntry(
-                  value: 'play_theater',
-                  label: '剧场播放',
-                  icon: Icons.play_arrow,
-                  enabled: !_busy && !_deletingCache && !_movingDirectory,
-                )
-              else
-                AkMenuEntry(
-                  value: 'read_script',
-                  label: '剧本阅读',
-                  icon: Icons.menu_book_outlined,
-                  enabled: !_busy && !_deletingCache && !_movingDirectory,
-                ),
-              AkMenuEntry(
-                value: 'derive',
-                label: '派生到创作',
-                icon: Icons.edit_note,
-                enabled:
-                    !activeJob &&
-                    !_busy &&
-                    !_deletingCache &&
-                    !_movingDirectory,
+                  if (entry.code.isNotEmpty)
+                    Text(
+                      entry.code,
+                      style: AkTypography.tacticalCode.copyWith(
+                        color: c.fgMuted,
+                        fontSize: AkTypography.md,
+                      ),
+                    ),
+                  if (entry.tag.isNotEmpty)
+                    AkTag(entry.tag, tone: AkTagTone.subtle),
+                  if (activeJob)
+                    Tooltip(
+                      message: '缓存中',
+                      child: Icon(
+                        Icons.downloading,
+                        size: 15,
+                        color: c.success,
+                      ),
+                    )
+                  else if (_cached.contains(entry.path))
+                    Tooltip(
+                      message: '已缓存',
+                      child: Icon(
+                        Icons.offline_pin_outlined,
+                        size: 15,
+                        color: c.accent,
+                      ),
+                    ),
+                ],
               ),
-              AkMenuEntry(
-                value: 'cache',
-                icon: Icons.download_outlined,
-                enabled:
-                    !_cached.contains(entry.path) &&
-                    !activeJob &&
-                    !_busy &&
-                    !_deletingCache &&
-                    !_movingDirectory,
-                label: _cached.contains(entry.path)
-                    ? '已缓存'
-                    : activeJob
-                    ? '缓存中'
-                    : '缓存',
-              ),
-              if (_repository.store.supportsExport)
-                AkMenuEntry(
-                  value: 'export',
-                  icon: Icons.collections_outlined,
-                  enabled: !activeJob && !_deletingCache && !_movingDirectory,
-                  label: _exportMenuLabelText(entry),
-                ),
+              const SizedBox(height: 6),
             ],
-          ),
-        ],
+            Text(
+              entry.name.isEmpty ? entry.title : entry.name,
+              style: TextStyle(
+                fontSize: AkTypography.body,
+                fontWeight: FontWeight.w500,
+                color: c.fg,
+                height: 1.45,
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+        trailing: AkMenuButton<String>(
+          size: AkControlSize.sm,
+          tooltip: '${entry.title}的更多操作',
+          mobileSheetTitle: entry.title,
+          onSelected: (value) => _handleStageMenuAction(entry, value),
+          itemBuilder: (context) =>
+              _stageMenuEntries(entry, includeHeader: false),
+        ),
       ),
     );
   }

@@ -113,12 +113,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
     (StoryLineType.subtitle, '字幕'),
   ];
 
-  static const _sampleQueries = <String>[
-    '巴别塔',
-    '维什戴尔',
-    '凯尔希 源石',
-    'PRTS',
-  ];
+  static const _sampleQueries = <String>['巴别塔', '维什戴尔', '凯尔希 源石', 'PRTS'];
 
   static const _pageSize = 30;
   static const _maxHitsPerStory = 20;
@@ -398,21 +393,107 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
         );
       }
     });
-    if (_result == null && (widget.query.trim().isNotEmpty || _hasActiveFilters)) {
+    if (_result == null &&
+        (widget.query.trim().isNotEmpty || _hasActiveFilters)) {
       _runSearch();
     }
   }
 
+  String _storySourceLabel(IndexedStoryMeta story) => story.chapter.isEmpty
+      ? story.displayTitle
+      : '${story.chapter} · ${story.displayTitle}';
+
+  QuoteLine _quoteLineFromHit(StoryLineHit hit) => QuoteLine(
+    commandIndex: hit.line.commandIndex,
+    line: hit.line.line,
+    type: hit.line.type.name,
+    speaker: hit.rawSpeaker,
+    text: hit.line.text,
+  );
+
   Future<void> _copyHitQuote(IndexedStoryMeta story, StoryLineHit hit) async {
-    final prefix = story.chapter.isEmpty
-        ? story.displayTitle
-        : '${story.chapter} · ${story.displayTitle}';
+    final prefix = _storySourceLabel(story);
     final speaker = hit.rawSpeaker.isEmpty ? '' : '${hit.rawSpeaker}：';
     final quote = '【$prefix】\n$speaker${hit.line.text}';
     await Clipboard.setData(ClipboardData(text: quote));
     if (mounted) {
       AkToast.show(context, '已复制台词与出处', tone: AkToastTone.success);
     }
+  }
+
+  Future<void> _copyStorySource(IndexedStoryMeta story) async {
+    await Clipboard.setData(ClipboardData(text: _storySourceLabel(story)));
+    if (mounted) {
+      AkToast.show(context, '已复制幕次出处', tone: AkToastTone.success);
+    }
+  }
+
+  Future<void> _replayHit(IndexedStoryMeta story, StoryLineHit hit) =>
+      widget.onReplay(
+        StoryLineReplayTarget(
+          storyPath: story.path,
+          storyTitle: story.displayTitle,
+          scriptHash: story.scriptHash,
+          commandIndex: hit.line.commandIndex,
+          line: hit.line.line,
+          type: hit.line.type,
+          rawSpeaker: hit.rawSpeaker,
+          text: hit.line.text,
+        ),
+      );
+
+  Future<void> _bookmarkHit(IndexedStoryMeta story, StoryLineHit hit) async {
+    final collections = widget.collections;
+    if (collections == null) return;
+    final result = await showQuoteEditorDialog(
+      context: context,
+      sourceLabel: _storySourceLabel(story),
+      selectedLines: [_quoteLineFromHit(hit)],
+      suggestedTags: collections.allTags,
+      doctorName: widget.doctorName,
+    );
+    if (result == null || !mounted) return;
+    try {
+      await collections.saveQuote(
+        storyPath: story.path,
+        chapterName: story.chapter,
+        storyTitle: story.displayTitle,
+        scriptHash: story.scriptHash,
+        lines: result.lines,
+        note: result.note,
+        tags: result.tags,
+      );
+      if (mounted) {
+        AkToast.show(context, '已收藏到台词摘录本', tone: AkToastTone.success);
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '摘录保存失败，请检查存储权限或稍后重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
+  Future<void> _shareHit(IndexedStoryMeta story, StoryLineHit hit) =>
+      showQuoteShareDialog(
+        context: context,
+        lines: [_quoteLineFromHit(hit)],
+        sourceLabel: _storySourceLabel(story),
+        doctorName: widget.doctorName,
+      );
+
+  void _filterBySpeaker(String speaker) {
+    final trimmed = speaker.trim();
+    if (trimmed.isEmpty) return;
+    _speakerController.value = TextEditingValue(
+      text: trimmed,
+      selection: TextSelection.collapsed(offset: trimmed.length),
+    );
+    setState(() {
+      _speakerFilter = trimmed;
+      _visibleStories = _pageSize;
+      _expandedStories.clear();
+    });
+    _runSearch();
   }
 
   void _openContextSheet(
@@ -495,7 +576,9 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
               children: [
                 for (final (code, label) in _groupOptions)
                   AkButton(
-                    key: ValueKey('fulltext-group-${code.isEmpty ? 'all' : code}'),
+                    key: ValueKey(
+                      'fulltext-group-${code.isEmpty ? 'all' : code}',
+                    ),
                     variant: _selectedGroup == code
                         ? AkButtonVariant.primary
                         : AkButtonVariant.outline,
@@ -667,9 +750,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
     final c = AkControlTheme.colorsOf(context);
     final story = group.story;
     final expanded = _expandedStories.contains(story.storyId);
-    final visibleHits = expanded
-        ? group.hits
-        : group.hits.take(3).toList();
+    final visibleHits = expanded ? group.hits : group.hits.take(3).toList();
     final hasHidden = !expanded && group.hits.length > 3;
 
     return Container(
@@ -682,52 +763,93 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: c.bgSurface2,
-              border: Border(
-                left: BorderSide(color: c.accent, width: AkSpacing.barW),
-                bottom: BorderSide(color: c.borderSubtle),
+          AkContextMenuRegion<String>(
+            key: ValueKey('fulltext-group-context-${story.storyId}'),
+            enableLongPress: true,
+            itemBuilder: (context, _) => [
+              AkMenuEntry.header(story.displayTitle),
+              if (group.hits.length > 3)
+                AkMenuEntry(
+                  value: 'toggle_expand',
+                  icon: expanded ? Icons.unfold_less : Icons.unfold_more,
+                  label: expanded
+                      ? '收起其余命中'
+                      : '展开其余 ${group.hits.length - 3} 条命中',
+                ),
+              if (group.hits.isNotEmpty)
+                const AkMenuEntry(
+                  value: 'replay_first',
+                  icon: Icons.play_arrow,
+                  label: '从本幕首条命中回放',
+                ),
+              const AkMenuEntry.divider(),
+              const AkMenuEntry(
+                value: 'copy_source',
+                icon: Icons.copy_outlined,
+                label: '复制幕次出处',
               ),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (story.chapter.isNotEmpty)
+            ],
+            onSelected: (action) => switch (action) {
+              'toggle_expand' => setState(() {
+                if (!expanded) {
+                  _expandedStories.add(story.storyId);
+                } else {
+                  _expandedStories.remove(story.storyId);
+                }
+              }),
+              'replay_first' when group.hits.isNotEmpty => unawaited(
+                _replayHit(story, group.hits.first),
+              ),
+              'copy_source' => unawaited(_copyStorySource(story)),
+              _ => null,
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: c.bgSurface2,
+                border: Border(
+                  left: BorderSide(color: c.accent, width: AkSpacing.barW),
+                  bottom: BorderSide(color: c.borderSubtle),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (story.chapter.isNotEmpty)
+                          Text(
+                            story.chapter,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: AkTypography.sans,
+                              fontSize: AkTypography.xs,
+                              color: c.fgMuted,
+                            ),
+                          ),
                         Text(
-                          story.chapter,
+                          story.displayTitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontFamily: AkTypography.sans,
-                            fontSize: AkTypography.xs,
-                            color: c.fgMuted,
+                            fontSize: AkTypography.base,
+                            fontWeight: FontWeight.w700,
+                            color: c.fg,
                           ),
                         ),
-                      Text(
-                        story.displayTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: AkTypography.sans,
-                          fontSize: AkTypography.base,
-                          fontWeight: FontWeight.w700,
-                          color: c.fg,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                AkTag(
-                  '命中 ${group.totalHitsInStory} 句',
-                  tone: AkTagTone.accentSoft,
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  AkTag(
+                    '命中 ${group.totalHitsInStory} 句',
+                    tone: AkTagTone.accentSoft,
+                  ),
+                ],
+              ),
             ),
           ),
           for (var i = 0; i < visibleHits.length; i++)
@@ -795,92 +917,141 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
       color: c.fgMuted,
       height: 1.4,
     );
-    return InkWell(
-      onTap: () => _openContextSheet(story, hit, highlightTerms),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          border: showDivider
-              ? Border(top: BorderSide(color: c.borderSubtle))
-              : null,
+    return AkContextMenuRegion<String>(
+      key: ValueKey('fulltext-hit-context-${story.storyId}-${hit.lineIndex}'),
+      enableLongPress: true,
+      itemBuilder: (context, _) => [
+        AkMenuEntry.header(hit.rawSpeaker.isEmpty ? '命中台词' : hit.rawSpeaker),
+        const AkMenuEntry(
+          value: 'context',
+          icon: Icons.subject_outlined,
+          label: '查看前后上下文',
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      if (hit.rawSpeaker.isNotEmpty) ...[
-                        AkTag(hit.rawSpeaker, tone: AkTagTone.subtle),
-                        const SizedBox(width: 6),
-                      ],
-                      if (hit.line.type != StoryLineType.dialogue)
-                        AkTag(hit.line.type.label, tone: AkTagTone.outline),
-                      const Spacer(),
-                      Text(
-                        '第 ${hit.line.line} 行',
-                        style: TextStyle(
-                          fontFamily: AkTypography.bender,
-                          fontSize: AkTypography.xs,
-                          color: c.fgMuted,
+        const AkMenuEntry(
+          value: 'replay',
+          icon: Icons.play_arrow,
+          label: '从此处回放',
+        ),
+        if (widget.collections != null)
+          const AkMenuEntry(
+            value: 'bookmark',
+            icon: Icons.bookmark_add_outlined,
+            label: '收藏到摘录本…',
+          ),
+        const AkMenuEntry(
+          value: 'share',
+          icon: Icons.image_outlined,
+          label: '生成分享图…',
+        ),
+        const AkMenuEntry.divider(),
+        const AkMenuEntry(
+          value: 'copy',
+          icon: Icons.copy_outlined,
+          label: '复制台词与出处',
+        ),
+        if (hit.rawSpeaker.isNotEmpty)
+          AkMenuEntry(
+            value: 'filter_speaker',
+            icon: Icons.person_search_outlined,
+            label: '按说话人「${hit.rawSpeaker}」筛选',
+          ),
+      ],
+      onSelected: (action) => switch (action) {
+        'context' => _openContextSheet(story, hit, highlightTerms),
+        'replay' => unawaited(_replayHit(story, hit)),
+        'bookmark' => unawaited(_bookmarkHit(story, hit)),
+        'share' => unawaited(_shareHit(story, hit)),
+        'copy' => unawaited(_copyHitQuote(story, hit)),
+        'filter_speaker' => _filterBySpeaker(hit.rawSpeaker),
+        _ => null,
+      },
+      child: InkWell(
+        onTap: () => _openContextSheet(story, hit, highlightTerms),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            border: showDivider
+                ? Border(top: BorderSide(color: c.borderSubtle))
+                : null,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        if (hit.rawSpeaker.isNotEmpty) ...[
+                          AkTag(hit.rawSpeaker, tone: AkTagTone.subtle),
+                          const SizedBox(width: 6),
+                        ],
+                        if (hit.line.type != StoryLineType.dialogue)
+                          AkTag(hit.line.type.label, tone: AkTagTone.outline),
+                        const Spacer(),
+                        Text(
+                          '第 ${hit.line.line} 行',
+                          style: TextStyle(
+                            fontFamily: AkTypography.bender,
+                            fontSize: AkTypography.xs,
+                            color: c.fgMuted,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  if (hit.contextBefore.isNotEmpty) ...[
-                    const SizedBox(height: 5),
-                    for (final ctx in hit.contextBefore)
-                      Text(
-                        _formatContextLine(ctx),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: contextStyle,
-                      ),
-                  ],
-                  const SizedBox(height: 4),
-                  _HighlightedText(
-                    text: hit.line.text,
-                    terms: highlightTerms,
-                    baseStyle: TextStyle(
-                      fontFamily: AkTypography.sans,
-                      fontSize: AkTypography.sm,
-                      color: c.fg,
-                      height: 1.5,
+                      ],
                     ),
-                    highlightBg: c.accentSubtle,
-                    highlightFg: c.accent,
-                  ),
-                  if (hit.contextAfter.isNotEmpty) ...[
+                    if (hit.contextBefore.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      for (final ctx in hit.contextBefore)
+                        Text(
+                          _formatContextLine(ctx),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: contextStyle,
+                        ),
+                    ],
                     const SizedBox(height: 4),
-                    for (final ctx in hit.contextAfter)
-                      Text(
-                        _formatContextLine(ctx),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: contextStyle,
+                    _HighlightedText(
+                      text: hit.line.text,
+                      terms: highlightTerms,
+                      baseStyle: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.sm,
+                        color: c.fg,
+                        height: 1.5,
                       ),
+                      highlightBg: c.accentSubtle,
+                      highlightFg: c.accent,
+                    ),
+                    if (hit.contextAfter.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      for (final ctx in hit.contextAfter)
+                        Text(
+                          _formatContextLine(ctx),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: contextStyle,
+                        ),
+                    ],
                   ],
+                ),
+              ),
+              const SizedBox(width: 4),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AkIconButton(
+                    size: AkControlSize.xs,
+                    tooltip: '复制台词',
+                    icon: Icons.copy_outlined,
+                    onPressed: () => _copyHitQuote(story, hit),
+                  ),
+                  const SizedBox(height: 2),
+                  Icon(Icons.chevron_right, size: 16, color: c.fgMuted),
                 ],
               ),
-            ),
-            const SizedBox(width: 4),
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AkIconButton(
-                  size: AkControlSize.xs,
-                  tooltip: '复制台词',
-                  icon: Icons.copy_outlined,
-                  onPressed: () => _copyHitQuote(story, hit),
-                ),
-                const SizedBox(height: 2),
-                Icon(Icons.chevron_right, size: 16, color: c.fgMuted),
-              ],
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -937,8 +1108,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
                   tone: AkNoticeTone.warning,
                 ),
               ),
-            if ((result != null && result.diagnostics.notice == null) ||
-                narrow)
+            if ((result != null && result.diagnostics.notice == null) || narrow)
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -1019,9 +1189,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
                                 label:
                                     '加载更多幕次（已显示 $shownCount / ${allGroups.length}）',
                                 onPressed: () {
-                                  setState(
-                                    () => _visibleStories += _pageSize,
-                                  );
+                                  setState(() => _visibleStories += _pageSize);
                                 },
                               ),
                             ),
@@ -1147,8 +1315,8 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
     });
   }
 
-  Future<void> _copyQuote() async {
-    final picked = _selectedQuoteLines();
+  Future<void> _copyQuote([List<QuoteLine>? overrideLines]) async {
+    final picked = overrideLines ?? _selectedQuoteLines();
     final buffer = StringBuffer('【$_sourceLabel】\n');
     for (final item in picked) {
       final speaker = StoryEngine.replaceNickname(
@@ -1164,7 +1332,10 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
     }
   }
 
-  Future<void> _bookmarkSelected() async {
+  Future<void> _bookmarkSelected({
+    List<QuoteLine>? overrideLines,
+    Set<int>? overrideIndices,
+  }) async {
     final collections = widget.collections;
     if (collections == null) return;
     final lines = _block?.lines ?? const <IndexedLine>[];
@@ -1174,14 +1345,15 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
     final candidates = [
       for (var i = start; i < end; i++) _toQuoteLine(lines[i]),
     ];
+    final targetIndices = overrideIndices ?? _selectedLineIndices;
     final initialSelected = {
-      for (final idx in _selectedLineIndices)
+      for (final idx in targetIndices)
         if (idx >= start && idx < end) idx - start,
     };
     final result = await showQuoteEditorDialog(
       context: context,
       sourceLabel: _sourceLabel,
-      selectedLines: _selectedQuoteLines(),
+      selectedLines: overrideLines ?? _selectedQuoteLines(),
       candidateLines: candidates.isEmpty ? null : candidates,
       initialSelectedIndices: initialSelected.isEmpty ? null : initialSelected,
       suggestedTags: collections.allTags,
@@ -1203,11 +1375,7 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
       }
     } catch (_) {
       if (mounted) {
-        AkToast.show(
-          context,
-          '摘录保存失败，请检查存储权限或稍后重试',
-          tone: AkToastTone.danger,
-        );
+        AkToast.show(context, '摘录保存失败，请检查存储权限或稍后重试', tone: AkToastTone.danger);
       }
     }
   }
@@ -1221,16 +1389,20 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
     );
   }
 
-  void _triggerReplay() {
+  void _triggerReplay([IndexedLine? lineOverride]) {
+    final targetLine = lineOverride ?? widget.hit.line;
+    final rawSpeaker = lineOverride == null
+        ? widget.hit.rawSpeaker
+        : widget.engine.speakerNameOf(lineOverride.speakerId);
     final target = StoryLineReplayTarget(
       storyPath: widget.story.path,
       storyTitle: widget.story.displayTitle,
       scriptHash: widget.story.scriptHash,
-      commandIndex: widget.hit.line.commandIndex,
-      line: widget.hit.line.line,
-      type: widget.hit.line.type,
-      rawSpeaker: widget.hit.rawSpeaker,
-      text: widget.hit.line.text,
+      commandIndex: targetLine.commandIndex,
+      line: targetLine.line,
+      type: targetLine.type,
+      rawSpeaker: rawSpeaker,
+      text: targetLine.text,
     );
     Navigator.of(context).pop();
     widget.onReplay(target);
@@ -1288,70 +1460,144 @@ class _StoryContextSheetState extends State<_StoryContextSheet> {
                         item.text,
                         widget.doctorName,
                       );
-                      return GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => _toggleLineSelection(idx),
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 6),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 8,
+                      final multiActive =
+                          isSelected && _selectedLineIndices.length > 1;
+                      return AkContextMenuRegion<String>(
+                        key: ValueKey('context-line-menu-$idx'),
+                        enableLongPress: true,
+                        itemBuilder: (context, _) => [
+                          AkMenuEntry.header(
+                            speaker.isNotEmpty
+                                ? speaker
+                                : '[${item.type.label}]',
                           ),
-                          decoration: BoxDecoration(
-                            color: isSelected ? c.accentSubtle : c.bgSurface2,
-                            border: Border(
-                              left: BorderSide(
-                                color: isSelected ? c.accent : c.border,
-                                width: isSelected ? 3 : 2,
+                          const AkMenuEntry(
+                            value: 'replay_line',
+                            icon: Icons.play_arrow,
+                            label: '从这一句回放',
+                          ),
+                          AkMenuEntry(
+                            value: 'toggle_select',
+                            icon: isSelected
+                                ? Icons.check_box_outline_blank
+                                : Icons.check_box_outlined,
+                            label: isSelected ? '取消选中此句' : '加入多选',
+                            enabled: isSelected
+                                ? _selectedLineIndices.length > 1
+                                : _selectedLineIndices.length <
+                                      QuoteBookmark.maxLinesPerQuote,
+                          ),
+                          if (!isSelected || _selectedLineIndices.length > 1)
+                            const AkMenuEntry(
+                              value: 'select_only',
+                              icon: Icons.radio_button_checked,
+                              label: '仅选中此句',
+                            ),
+                          const AkMenuEntry.divider(),
+                          AkMenuEntry(
+                            value: 'copy',
+                            icon: Icons.copy_outlined,
+                            label: multiActive
+                                ? '复制已选 ${_selectedLineIndices.length} 句'
+                                : '复制此句与出处',
+                          ),
+                          if (widget.collections != null)
+                            AkMenuEntry(
+                              value: 'bookmark',
+                              icon: Icons.bookmark_add_outlined,
+                              label: multiActive
+                                  ? '收藏已选 ${_selectedLineIndices.length} 句…'
+                                  : '收藏此句…',
+                            ),
+                        ],
+                        onSelected: (action) => switch (action) {
+                          'replay_line' => _triggerReplay(item),
+                          'toggle_select' => _toggleLineSelection(idx),
+                          'select_only' => setState(() {
+                            _selectedLineIndices
+                              ..clear()
+                              ..add(idx);
+                          }),
+                          'copy' => unawaited(
+                            multiActive
+                                ? _copyQuote()
+                                : _copyQuote([_toQuoteLine(item)]),
+                          ),
+                          'bookmark' => unawaited(
+                            multiActive
+                                ? _bookmarkSelected()
+                                : _bookmarkSelected(
+                                    overrideLines: [_toQuoteLine(item)],
+                                    overrideIndices: {idx},
+                                  ),
+                          ),
+                          _ => null,
+                        },
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => _toggleLineSelection(idx),
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isSelected ? c.accentSubtle : c.bgSurface2,
+                              border: Border(
+                                left: BorderSide(
+                                  color: isSelected ? c.accent : c.border,
+                                  width: isSelected ? 3 : 2,
+                                ),
                               ),
                             ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (speaker.isNotEmpty ||
-                                  item.type != StoryLineType.dialogue)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 3),
-                                  child: Text(
-                                    speaker.isNotEmpty
-                                        ? speaker
-                                        : '[${item.type.label}]',
-                                    style: TextStyle(
-                                      fontFamily: AkTypography.sans,
-                                      fontSize: AkTypography.xs,
-                                      fontWeight: FontWeight.w700,
-                                      color: isSelected
-                                          ? c.accent
-                                          : c.fgSecondary,
-                                    ),
-                                  ),
-                                ),
-                              isTarget
-                                  ? _HighlightedText(
-                                      text: displayText,
-                                      terms: widget.highlightTerms,
-                                      baseStyle: TextStyle(
-                                        fontFamily: AkTypography.sans,
-                                        fontSize: AkTypography.sm,
-                                        color: c.fg,
-                                        height: 1.5,
-                                      ),
-                                      highlightBg: c.accentMuted,
-                                      highlightFg: c.fg,
-                                    )
-                                  : Text(
-                                      displayText,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (speaker.isNotEmpty ||
+                                    item.type != StoryLineType.dialogue)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 3),
+                                    child: Text(
+                                      speaker.isNotEmpty
+                                          ? speaker
+                                          : '[${item.type.label}]',
                                       style: TextStyle(
                                         fontFamily: AkTypography.sans,
-                                        fontSize: AkTypography.sm,
+                                        fontSize: AkTypography.xs,
+                                        fontWeight: FontWeight.w700,
                                         color: isSelected
-                                            ? c.fg
+                                            ? c.accent
                                             : c.fgSecondary,
-                                        height: 1.5,
                                       ),
                                     ),
-                            ],
+                                  ),
+                                isTarget
+                                    ? _HighlightedText(
+                                        text: displayText,
+                                        terms: widget.highlightTerms,
+                                        baseStyle: TextStyle(
+                                          fontFamily: AkTypography.sans,
+                                          fontSize: AkTypography.sm,
+                                          color: c.fg,
+                                          height: 1.5,
+                                        ),
+                                        highlightBg: c.accentMuted,
+                                        highlightFg: c.fg,
+                                      )
+                                    : Text(
+                                        displayText,
+                                        style: TextStyle(
+                                          fontFamily: AkTypography.sans,
+                                          fontSize: AkTypography.sm,
+                                          color: isSelected
+                                              ? c.fg
+                                              : c.fgSecondary,
+                                          height: 1.5,
+                                        ),
+                                      ),
+                              ],
+                            ),
                           ),
                         ),
                       );
@@ -1440,7 +1686,11 @@ class _HighlightedText extends StatelessWidget {
         while (pos < normalized.length) {
           final found = normalized.indexOf(term, pos);
           if (found < 0) break;
-          for (var i = found; i < found + term.length && i < marks.length; i++) {
+          for (
+            var i = found;
+            i < found + term.length && i < marks.length;
+            i++
+          ) {
             marks[i] = true;
           }
           pos = found + term.length;

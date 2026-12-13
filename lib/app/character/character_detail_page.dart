@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/collections/collections_model.dart';
 import 'package:arknights_story_player/app/collections/collections_store.dart';
+import 'package:arknights_story_player/app/collections/quote_editor_dialog.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
@@ -48,11 +51,7 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
       await widget.onReplay!(story, snippet);
     } on Object {
       if (mounted) {
-        AkToast.show(
-          context,
-          '无法打开这段剧情，请检查网络后重试。',
-          tone: AkToastTone.danger,
-        );
+        AkToast.show(context, '无法打开这段剧情，请检查网络后重试。', tone: AkToastTone.danger);
       }
     } finally {
       if (mounted) setState(() => _opening = false);
@@ -136,14 +135,102 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
     ),
   );
 
+  String _storySourceLabel(CharacterStory story) {
+    final title = story.title.isEmpty ? story.path : story.title;
+    return story.chapter.isEmpty ? title : '${story.chapter} · $title';
+  }
+
+  Future<void> _copySnippet(
+    CharacterStory story,
+    CharacterSnippet snippet,
+  ) async {
+    final source = _storySourceLabel(story);
+    final speaker = snippet.speaker.trim();
+    final text = characterPlainText(snippet.text);
+    final payload = '【$source】\n${speaker.isEmpty ? text : '$speaker：$text'}';
+    try {
+      await Clipboard.setData(ClipboardData(text: payload));
+      if (mounted) {
+        AkToast.show(context, '已复制台词与出处', tone: AkToastTone.success);
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '复制失败，请重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
+  Future<void> _bookmarkSnippet(
+    CharacterStory story,
+    CharacterSnippet snippet,
+  ) async {
+    final collections = widget.collections;
+    if (collections == null) return;
+    final source = _storySourceLabel(story);
+    final line = QuoteLine(
+      commandIndex: snippet.commandIndex,
+      line: snippet.line,
+      type: snippet.speaker.trim().isEmpty ? 'narration' : 'dialogue',
+      speaker: snippet.speaker,
+      text: snippet.text,
+    );
+    final result = await showQuoteEditorDialog(
+      context: context,
+      sourceLabel: source,
+      selectedLines: [line],
+      suggestedTags: collections.allTags,
+      doctorName: widget.store.playbackSettings.effectiveDoctorName,
+    );
+    if (result == null || !mounted) return;
+    try {
+      await collections.saveQuote(
+        storyPath: story.path,
+        chapterName: story.chapter,
+        storyTitle: story.title.isEmpty ? story.path : story.title,
+        scriptHash: story.scriptHash,
+        lines: result.lines,
+        note: result.note,
+        tags: result.tags,
+      );
+      if (mounted) {
+        AkToast.show(context, '已收藏到台词摘录本', tone: AkToastTone.success);
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '摘录保存失败，请检查存储权限或稍后重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
   Widget _profile(CharacterDetail detail) {
     final c = AkControlTheme.colorsOf(context);
     final profile = detail.profile.where((p) => p.appliesTo(_form)).toList();
     final arts = _arts(detail);
+    final heroUrl = arts.firstOrNull?.url ?? widget.person.portraitUrl;
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
       children: [
-        _portrait(arts.firstOrNull?.url ?? widget.person.portraitUrl),
+        AkContextMenuRegion<String>(
+          key: const Key('character-profile-portrait-context'),
+          enabled: heroUrl.isNotEmpty,
+          enableLongPress: true,
+          mobileSheetTitle: widget.person.name,
+          itemBuilder: (context, _) => [
+            AkMenuEntry.header(widget.person.name),
+            const AkMenuEntry(
+              value: 'zoom',
+              icon: Icons.zoom_in,
+              label: '全屏放大查看',
+            ),
+          ],
+          onSelected: (action) {
+            if (action == 'zoom') unawaited(_zoom(heroUrl));
+          },
+          child: GestureDetector(
+            onTap: heroUrl.isEmpty ? null : () => unawaited(_zoom(heroUrl)),
+            child: _portrait(heroUrl),
+          ),
+        ),
         if (widget.person.appellation.isNotEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
@@ -164,10 +251,7 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
         if (profile.isEmpty)
           Padding(
             padding: const EdgeInsets.all(24),
-            child: Text(
-              '此形态暂无可展示的档案资料。',
-              style: TextStyle(color: c.fgMuted),
-            ),
+            child: Text('此形态暂无可展示的档案资料。', style: TextStyle(color: c.fgMuted)),
           ),
         for (final section in profile)
           Padding(
@@ -241,7 +325,8 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
         ),
       );
     }
-    final selected = arts[_artIndex.clamp(0, arts.length - 1)];
+    final currentIndex = _artIndex.clamp(0, arts.length - 1);
+    final selected = arts[currentIndex];
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 32),
       children: [
@@ -259,7 +344,48 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
           ],
         ),
         const SizedBox(height: 14),
-        _portrait(selected.url, height: 440),
+        AkContextMenuRegion<String>(
+          key: const Key('character-gallery-portrait-context'),
+          enableLongPress: true,
+          mobileSheetTitle: selected.label,
+          itemBuilder: (context, _) => [
+            AkMenuEntry.header(selected.label),
+            const AkMenuEntry(
+              value: 'zoom',
+              icon: Icons.zoom_in,
+              label: '全屏放大查看',
+            ),
+            if (arts.length > 1) ...[
+              const AkMenuEntry.divider(),
+              AkMenuEntry(
+                value: 'prev',
+                icon: Icons.chevron_left,
+                enabled: currentIndex > 0,
+                label: '上一张立绘',
+              ),
+              AkMenuEntry(
+                value: 'next',
+                icon: Icons.chevron_right,
+                enabled: currentIndex < arts.length - 1,
+                label: '下一张立绘',
+              ),
+            ],
+          ],
+          onSelected: (action) => switch (action) {
+            'zoom' => unawaited(_zoom(selected.url)),
+            'prev' when currentIndex > 0 => setState(
+              () => _artIndex = currentIndex - 1,
+            ),
+            'next' when currentIndex < arts.length - 1 => setState(
+              () => _artIndex = currentIndex + 1,
+            ),
+            _ => null,
+          },
+          child: GestureDetector(
+            onTap: () => unawaited(_zoom(selected.url)),
+            child: _portrait(selected.url, height: 440),
+          ),
+        ),
         const SizedBox(height: 12),
         Center(
           child: AkButton(
@@ -278,6 +404,58 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
         ),
       ],
     );
+  }
+
+  List<AkMenuEntry<String>> _snippetMenuEntries(CharacterSnippet snippet) => [
+    AkMenuEntry.header(
+      snippet.speaker.isEmpty ? widget.person.name : snippet.speaker,
+    ),
+    if (widget.onReplay != null)
+      AkMenuEntry(
+        value: 'replay',
+        icon: Icons.play_circle_outline,
+        enabled: !_opening,
+        label: '回放此处',
+      ),
+    if (widget.collections != null)
+      const AkMenuEntry(
+        value: 'bookmark',
+        icon: Icons.bookmark_add_outlined,
+        label: '收藏到摘录本…',
+      ),
+    const AkMenuEntry(
+      value: 'copy',
+      icon: Icons.copy_outlined,
+      label: '复制台词与出处',
+    ),
+    if (widget.onSearchAllLines != null) ...[
+      const AkMenuEntry.divider(),
+      const AkMenuEntry(
+        value: 'search_all',
+        icon: Icons.manage_search,
+        label: '搜索该人物全部台词',
+      ),
+    ],
+  ];
+
+  void _handleSnippetMenuAction(
+    CharacterStory story,
+    CharacterSnippet snippet,
+    String action,
+  ) {
+    switch (action) {
+      case 'replay':
+        unawaited(_replay(story, snippet));
+      case 'bookmark':
+        unawaited(_bookmarkSnippet(story, snippet));
+      case 'copy':
+        unawaited(_copySnippet(story, snippet));
+      case 'search_all':
+        if (widget.onSearchAllLines != null) {
+          Navigator.of(context).pop();
+          widget.onSearchAllLines!(widget.person);
+        }
+    }
   }
 
   Widget _appearance(CharacterAppearance appearance, CharacterStory story) {
@@ -305,42 +483,59 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
             for (final snippet in appearance.snippets)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      snippet.speaker,
-                      style: TextStyle(
-                        color: c.fgMuted,
-                        fontSize: AkTypography.sm,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    SelectableText(
-                      characterPlainText(snippet.text),
-                      style: TextStyle(
-                        height: 1.6,
-                        color: c.fg,
-                        fontSize: AkTypography.md,
-                      ),
-                    ),
-                    if (widget.onReplay != null)
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: AkButton(
-                            variant: AkButtonVariant.ghost,
-                            size: AkControlSize.xs,
-                            onPressed: _opening
-                                ? null
-                                : () => _replay(story, snippet),
-                            icon: Icons.play_circle_outline,
-                            label: '回放此处',
+                // 正文使用 SelectableText 支持划词，片段整区仅响应桌面右键；说话人标题支持长按。
+                child: AkContextMenuRegion<String>(
+                  key: ValueKey(
+                    'character-snippet-context-${story.path}-${snippet.commandIndex}',
+                  ),
+                  enableLongPress: false,
+                  itemBuilder: (context, _) => _snippetMenuEntries(snippet),
+                  onSelected: (action) =>
+                      _handleSnippetMenuAction(story, snippet, action),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      AkContextMenuRegion<String>(
+                        enableLongPress: true,
+                        itemBuilder: (context, _) =>
+                            _snippetMenuEntries(snippet),
+                        onSelected: (action) =>
+                            _handleSnippetMenuAction(story, snippet, action),
+                        child: Text(
+                          snippet.speaker,
+                          style: TextStyle(
+                            color: c.fgMuted,
+                            fontSize: AkTypography.sm,
                           ),
                         ),
                       ),
-                  ],
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        characterPlainText(snippet.text),
+                        style: TextStyle(
+                          height: 1.6,
+                          color: c.fg,
+                          fontSize: AkTypography.md,
+                        ),
+                      ),
+                      if (widget.onReplay != null)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: AkButton(
+                              variant: AkButtonVariant.ghost,
+                              size: AkControlSize.xs,
+                              onPressed: _opening
+                                  ? null
+                                  : () => _replay(story, snippet),
+                              icon: Icons.play_circle_outline,
+                              label: '回放此处',
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
           ],
@@ -408,10 +603,7 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
                 if (detail.appearances.isNotEmpty && groups.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 28),
-                    child: Text(
-                      '没有匹配的篇章。',
-                      style: TextStyle(color: c.fgMuted),
-                    ),
+                    child: Text('没有匹配的篇章。', style: TextStyle(color: c.fgMuted)),
                   ),
               ],
             ),
@@ -503,57 +695,57 @@ class _CharacterDetailPageState extends State<CharacterDetailPage> {
         ],
       ),
       body: SafeArea(
-      top: false,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1080),
-          child: FutureBuilder<CharacterDetail>(
-            future: _future,
-            builder: (context, snapshot) {
-              if (snapshot.hasError) {
-                return CharacterLoadError(
-                  onRetry: () => setState(() {
-                    _future = widget.repository.loadDetail(
-                      widget.person,
-                      reload: true,
-                    );
-                  }),
-                );
-              }
-              final detail = snapshot.data;
-              if (detail == null) {
-                return const Center(child: AkSpinner(size: 28));
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _identity(),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    child: AkTabs(
-                      selectedIndex: _tabIndex,
-                      onSelected: (i) => setState(() => _tabIndex = i),
-                      items: const [
-                        AkTabItem(label: '档案'),
-                        AkTabItem(label: '立绘'),
-                        AkTabItem(label: '出场'),
-                      ],
+        top: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1080),
+            child: FutureBuilder<CharacterDetail>(
+              future: _future,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return CharacterLoadError(
+                    onRetry: () => setState(() {
+                      _future = widget.repository.loadDetail(
+                        widget.person,
+                        reload: true,
+                      );
+                    }),
+                  );
+                }
+                final detail = snapshot.data;
+                if (detail == null) {
+                  return const Center(child: AkSpinner(size: 28));
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _identity(),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      child: AkTabs(
+                        selectedIndex: _tabIndex,
+                        onSelected: (i) => setState(() => _tabIndex = i),
+                        items: const [
+                          AkTabItem(label: '档案'),
+                          AkTabItem(label: '立绘'),
+                          AkTabItem(label: '出场'),
+                        ],
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    child: switch (_tabIndex) {
-                      0 => _profile(detail),
-                      1 => _gallery(detail),
-                      _ => _appearances(detail),
-                    },
-                  ),
-                ],
-              );
-            },
+                    Expanded(
+                      child: switch (_tabIndex) {
+                        0 => _profile(detail),
+                        1 => _gallery(detail),
+                        _ => _appearances(detail),
+                      },
+                    ),
+                  ],
+                );
+              },
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
   }
 }

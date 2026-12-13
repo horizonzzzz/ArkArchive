@@ -169,9 +169,14 @@ void main() {
     test('PlaybackSettings 规范化、限长与旧版 JSON 兼容', () {
       expect(PlaybackSettings.sanitizeDoctorName('  '), '');
       expect(PlaybackSettings.sanitizeDoctorName('博士'), '');
-      expect(PlaybackSettings.sanitizeDoctorName('  <b>阿米娅\n的导师</b>  '), '阿米娅的导师');
       expect(
-        PlaybackSettings.sanitizeDoctorName('一二三四五六七八九十一二三四五六七八九十').runes.length,
+        PlaybackSettings.sanitizeDoctorName('  <b>阿米娅\n的导师</b>  '),
+        '阿米娅的导师',
+      );
+      expect(
+        PlaybackSettings.sanitizeDoctorName('一二三四五六七八九十一二三四五六七八九十')
+            .runes
+            .length,
         PlaybackSettings.maxDoctorNameLength,
       );
 
@@ -494,10 +499,10 @@ void main() {
       expect(restoreResult.restoredSettings, isTrue);
       expect(storeB.playbackSettings.doctorName, '巴别塔恶灵');
       expect(collectionsB.chapters.map((c) => c.groupId), ['act33side']);
-      expect(
-        collectionsB.quotes.map((q) => q.id).toSet(),
-        {'quote_shared', 'quote_local_b'},
-      );
+      expect(collectionsB.quotes.map((q) => q.id).toSet(), {
+        'quote_shared',
+        'quote_local_b',
+      });
     });
   });
 
@@ -636,9 +641,7 @@ void main() {
       expect(find.text('孤星'), findsOneWidget);
     });
 
-    testWidgets('StoryPlayer 顶栏合并为单个摘录与截图图标并弹出三项操作菜单', (
-      tester,
-    ) async {
+    testWidgets('StoryPlayer 顶栏合并为单个摘录与截图图标并弹出三项操作菜单', (tester) async {
       final store = AssetStore(cache: _MemoryFileCache());
       final collections = CollectionsStore(store);
       final prepared = PreparedStory(
@@ -720,7 +723,9 @@ void main() {
       await tester.pumpAndSettle();
 
       cache.failWrites = true;
-      await tester.tap(find.byTooltip('取消收藏'));
+      await tester.tap(find.byTooltip('孤星的更多操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消收藏'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
@@ -729,9 +734,7 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
-    testWidgets('StoryPlayer 对话记录多选超过 8 句时明确标注电影长图截取前 8 句', (
-      tester,
-    ) async {
+    testWidgets('StoryPlayer 对话记录多选超过 8 句时明确标注电影长图截取前 8 句', (tester) async {
       final store = AssetStore(cache: _MemoryFileCache());
       final collections = CollectionsStore(store);
       final scriptText = [
@@ -797,10 +800,7 @@ void main() {
         await tester.tap(item);
         await tester.pump();
       }
-      expect(
-        find.text('生成电影长图 (前$kMaxStageCinemaLines句)'),
-        findsOneWidget,
-      );
+      expect(find.text('生成电影长图 (前$kMaxStageCinemaLines句)'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
@@ -877,7 +877,11 @@ void main() {
       expect(find.text('缓存整章剧情？'), findsOneWidget);
       await tester.tap(find.text('开始缓存（5 幕）'));
       await tester.runAsync(() async {
-        for (var i = 0; i < 60 && (await repo.cachedStories()).length < 5; i++) {
+        for (
+          var i = 0;
+          i < 60 && (await repo.cachedStories()).length < 5;
+          i++
+        ) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
           await tester.pump();
         }

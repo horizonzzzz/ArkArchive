@@ -233,7 +233,9 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await tester.tap(find.text('其他离线剧情'));
     await tester.pump(const Duration(seconds: 1));
-    await tester.tap(find.byTooltip('播放 剧情 0'));
+    await tester.tap(
+      find.byKey(ValueKey('offline-entry-${repository.entries.first.path}')),
+    );
     await tester.pump(const Duration(seconds: 1));
     expect(repository.loaded, [repository.entries.first.path]);
     repository.pendingIndex.complete([]);
@@ -426,10 +428,8 @@ void main() {
     expect(find.byTooltip('已缓存'), findsOneWidget);
     await tester.tap(find.byTooltip('${repository.entries.first.title}的更多操作'));
     await tester.pumpAndSettle();
-    expect(find.text('已缓存'), findsOneWidget);
-    await tester.tap(find.text('已缓存'));
-    await tester.pump();
-    expect(find.text('已缓存'), findsOneWidget);
+    expect(find.text('缓存'), findsNothing);
+    expect(find.text('删除此幕缓存'), findsOneWidget);
   });
 
   testWidgets('移动网络开始缓存先确认，拒绝不创建失败任务', (tester) async {
@@ -537,13 +537,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('offline-测试章节')));
     await tester.pumpAndSettle();
-    final play = tester.widget<AkIconButton>(
-      find.byWidgetPredicate(
-        (w) => w is AkIconButton && w.icon == Icons.play_arrow,
-      ),
+    final row = tester.widget<AkListItem>(
+      find.byKey(ValueKey('offline-entry-${repository.entries[5].path}')),
     );
-    expect(play.onPressed, isNotNull);
-    await tester.tap(find.byTooltip('播放 ${repository.entries[5].title}'));
+    expect(row.onTap, isNotNull);
+    await tester.tap(
+      find.byKey(ValueKey('offline-entry-${repository.entries[5].path}')),
+    );
     await tester.pump();
     // 播放器开始画面有持续动画，用轮询等待而不是 pumpAndSettle。
     await tester.runAsync(() async {

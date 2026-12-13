@@ -138,11 +138,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
       }
     } catch (_) {
       if (mounted) {
-        AkToast.show(
-          context,
-          '摘录保存失败，请检查存储权限或稍后重试',
-          tone: AkToastTone.danger,
-        );
+        AkToast.show(context, '摘录保存失败，请检查存储权限或稍后重试', tone: AkToastTone.danger);
       }
     }
   }
@@ -178,11 +174,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
       }
     } catch (_) {
       if (mounted) {
-        AkToast.show(
-          context,
-          '删除失败，请检查存储权限或稍后重试',
-          tone: AkToastTone.danger,
-        );
+        AkToast.show(context, '删除失败，请检查存储权限或稍后重试', tone: AkToastTone.danger);
       }
     }
   }
@@ -192,11 +184,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
       await widget.collections.removeChapter(groupId);
     } catch (_) {
       if (mounted) {
-        AkToast.show(
-          context,
-          '取消收藏失败，请检查存储权限或稍后重试',
-          tone: AkToastTone.danger,
-        );
+        AkToast.show(context, '取消收藏失败，请检查存储权限或稍后重试', tone: AkToastTone.danger);
       }
     }
   }
@@ -206,11 +194,7 @@ class _CollectionsPageState extends State<CollectionsPage> {
       await widget.collections.removeCharacter(characterId);
     } catch (_) {
       if (mounted) {
-        AkToast.show(
-          context,
-          '取消收藏失败，请检查存储权限或稍后重试',
-          tone: AkToastTone.danger,
-        );
+        AkToast.show(context, '取消收藏失败，请检查存储权限或稍后重试', tone: AkToastTone.danger);
       }
     }
   }
@@ -490,168 +474,367 @@ class _CollectionsPageState extends State<CollectionsPage> {
     );
   }
 
+  Future<void> _copyText(String text, String toast) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) {
+        AkToast.show(context, toast, tone: AkToastTone.success);
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '复制失败，请重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
+  Future<void> _shareQuote(QuoteBookmark quote) => showQuoteShareDialog(
+    context: context,
+    lines: quote.lines,
+    sourceLabel: quote.sourceLabel,
+    initialNote: quote.note,
+    tags: quote.tags,
+    doctorName: widget.doctorName,
+  );
+
+  List<AkMenuEntry<String>> _quoteMenuEntries(
+    QuoteBookmark quote, {
+    required bool includeHeader,
+  }) => [
+    if (includeHeader) AkMenuEntry.header(quote.sourceLabel),
+    if (widget.onReplayQuote != null)
+      const AkMenuEntry(
+        value: 'replay',
+        icon: Icons.play_arrow,
+        label: '从此处回放',
+      ),
+    const AkMenuEntry(
+      value: 'share',
+      icon: Icons.image_outlined,
+      label: '生成分享图…',
+    ),
+    const AkMenuEntry(
+      value: 'edit',
+      icon: Icons.edit_outlined,
+      label: '编辑批注与标签…',
+    ),
+    const AkMenuEntry(
+      value: 'copy',
+      icon: Icons.copy_outlined,
+      label: '复制台词与出处',
+    ),
+    const AkMenuEntry.divider(),
+    const AkMenuEntry(
+      value: 'delete',
+      icon: Icons.delete_outline,
+      danger: true,
+      label: '删除摘录',
+    ),
+  ];
+
+  void _handleQuoteMenuAction(QuoteBookmark quote, String action) {
+    switch (action) {
+      case 'replay':
+        unawaited(_replayQuote(quote));
+      case 'share':
+        unawaited(_shareQuote(quote));
+      case 'edit':
+        unawaited(_editQuote(quote));
+      case 'copy':
+        unawaited(_copyQuote(quote));
+      case 'delete':
+        unawaited(_deleteQuote(quote));
+    }
+  }
+
+  List<AkMenuEntry<String>> _chapterMenuEntries(
+    FavoriteChapter fav,
+    StoryGroup? matched, {
+    required bool includeHeader,
+  }) => [
+    if (includeHeader) AkMenuEntry.header(matched?.name ?? fav.groupName),
+    if (matched != null && widget.onOpenChapter != null)
+      const AkMenuEntry(
+        value: 'open',
+        icon: Icons.folder_open_outlined,
+        label: '打开章节',
+      ),
+    const AkMenuEntry(
+      value: 'copy_name',
+      icon: Icons.copy_outlined,
+      label: '复制章节名称',
+    ),
+    const AkMenuEntry.divider(),
+    const AkMenuEntry(
+      value: 'remove',
+      icon: Icons.bookmark_remove_outlined,
+      danger: true,
+      label: '取消收藏',
+    ),
+  ];
+
+  void _handleChapterMenuAction(
+    FavoriteChapter fav,
+    StoryGroup? matched,
+    String action,
+  ) {
+    switch (action) {
+      case 'open':
+        if (matched != null && widget.onOpenChapter != null) {
+          widget.onOpenChapter!(matched);
+        }
+      case 'copy_name':
+        unawaited(_copyText(matched?.name ?? fav.groupName, '已复制章节名称'));
+      case 'remove':
+        unawaited(_removeChapter(fav.groupId));
+    }
+  }
+
+  List<AkMenuEntry<String>> _characterMenuEntries(
+    FavoriteCharacter fav,
+    CharacterIndex? index,
+    CharacterSummary? person, {
+    required bool includeHeader,
+  }) => [
+    if (includeHeader) AkMenuEntry.header(person?.name ?? fav.name),
+    if (person != null && index != null)
+      const AkMenuEntry(
+        value: 'open',
+        icon: Icons.person_outline,
+        label: '查看人物档案',
+      ),
+    if (person != null && widget.onSearchAllLines != null)
+      const AkMenuEntry(
+        value: 'search_lines',
+        icon: Icons.manage_search,
+        label: '检索全部台词',
+      ),
+    const AkMenuEntry(
+      value: 'copy_name',
+      icon: Icons.copy_outlined,
+      label: '复制人物名',
+    ),
+    const AkMenuEntry.divider(),
+    const AkMenuEntry(
+      value: 'remove',
+      icon: Icons.bookmark_remove_outlined,
+      danger: true,
+      label: '取消收藏',
+    ),
+  ];
+
+  void _handleCharacterMenuAction(
+    FavoriteCharacter fav,
+    CharacterIndex? index,
+    CharacterSummary? person,
+    String action,
+  ) {
+    switch (action) {
+      case 'open':
+        if (person != null && index != null) {
+          unawaited(_openCharacterDetail(index, person));
+        }
+      case 'search_lines':
+        if (person != null && widget.onSearchAllLines != null) {
+          widget.onSearchAllLines!(person);
+        }
+      case 'copy_name':
+        unawaited(_copyText(person?.name ?? fav.name, '已复制人物名'));
+      case 'remove':
+        unawaited(_removeCharacter(fav.characterId));
+    }
+  }
+
   Widget _quoteCard(AkSemantic c, QuoteBookmark quote) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: AkPanel(
-        key: ValueKey('quote-${quote.id}'),
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
+      // 正文使用 SelectableText 支持划词，整卡仅响应桌面右键；顶部出处栏额外支持触屏长按。
+      child: AkContextMenuRegion<String>(
+        key: ValueKey('quote-context-${quote.id}'),
+        enableLongPress: false,
+        mobileSheetTitle: quote.sourceLabel,
+        itemBuilder: (context, _) =>
+            _quoteMenuEntries(quote, includeHeader: true),
+        onSelected: (action) => _handleQuoteMenuAction(quote, action),
+        child: AkPanel(
+          key: ValueKey('quote-${quote.id}'),
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AkContextMenuRegion<String>(
+                key: ValueKey('quote-header-context-${quote.id}'),
+                enableLongPress: true,
+                mobileSheetTitle: quote.sourceLabel,
+                itemBuilder: (context, _) =>
+                    _quoteMenuEntries(quote, includeHeader: true),
+                onSelected: (action) => _handleQuoteMenuAction(quote, action),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        quote.sourceLabel,
+                        style: TextStyle(
+                          fontSize: AkTypography.sm,
+                          fontWeight: FontWeight.w600,
+                          color: c.fgSecondary,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _formatDate(quote.updatedAt),
+                      style: TextStyle(
+                        fontSize: AkTypography.xs,
+                        color: c.fgMuted,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    AkMenuButton<String>(
+                      key: ValueKey('quote-more-${quote.id}'),
+                      size: AkControlSize.xs,
+                      tooltip: '更多操作',
+                      mobileSheetTitle: quote.sourceLabel,
+                      itemBuilder: (context) =>
+                          _quoteMenuEntries(quote, includeHeader: false),
+                      onSelected: (action) =>
+                          _handleQuoteMenuAction(quote, action),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                decoration: BoxDecoration(
+                  color: c.bgSurface2,
+                  border: Border(left: BorderSide(color: c.accent, width: 3)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < quote.lines.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 8),
+                      if (quote.lines[i].speaker.trim().isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 2),
+                          child: Text(
+                            StoryEngine.replaceNickname(
+                              quote.lines[i].speaker,
+                              widget.doctorName,
+                            ),
+                            style: TextStyle(
+                              fontSize: AkTypography.xs,
+                              fontWeight: FontWeight.w700,
+                              color: c.accent,
+                            ),
+                          ),
+                        ),
+                      SelectableText(
+                        StoryEngine.plainText(
+                          StoryEngine.replaceNickname(
+                            quote.lines[i].text,
+                            widget.doctorName,
+                          ),
+                        ),
+                        style: TextStyle(
+                          fontSize: AkTypography.md,
+                          color: c.fg,
+                          height: 1.55,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (quote.note.trim().isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.bgInset,
+                    border: Border.all(color: c.borderSubtle),
+                  ),
                   child: Text(
-                    quote.sourceLabel,
+                    quote.note.trim(),
                     style: TextStyle(
                       fontSize: AkTypography.sm,
-                      fontWeight: FontWeight.w600,
                       color: c.fgSecondary,
+                      height: 1.5,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  _formatDate(quote.updatedAt),
-                  style: TextStyle(
-                    fontSize: AkTypography.xs,
-                    color: c.fgMuted,
                   ),
                 ),
               ],
-            ),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              decoration: BoxDecoration(
-                color: c.bgSurface2,
-                border: Border(left: BorderSide(color: c.accent, width: 3)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var i = 0; i < quote.lines.length; i++) ...[
-                    if (i > 0) const SizedBox(height: 8),
-                    if (quote.lines[i].speaker.trim().isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 2),
-                        child: Text(
-                          StoryEngine.replaceNickname(
-                            quote.lines[i].speaker,
-                            widget.doctorName,
+              if (quote.tags.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final tag in quote.tags)
+                      AkContextMenuRegion<String>(
+                        enableLongPress: true,
+                        itemBuilder: (context, _) => [
+                          AkMenuEntry.header('# $tag'),
+                          AkMenuEntry(
+                            value: 'filter_tag',
+                            icon: Icons.filter_alt_outlined,
+                            label: _selectedTag == tag
+                                ? '取消按「# $tag」筛选'
+                                : '按「# $tag」筛选',
                           ),
-                          style: TextStyle(
-                            fontSize: AkTypography.xs,
-                            fontWeight: FontWeight.w700,
-                            color: c.accent,
+                        ],
+                        onSelected: (action) {
+                          if (action == 'filter_tag') {
+                            setState(
+                              () =>
+                                  _selectedTag = _selectedTag == tag ? '' : tag,
+                            );
+                          }
+                        },
+                        child: GestureDetector(
+                          onTap: () => setState(
+                            () => _selectedTag = _selectedTag == tag ? '' : tag,
+                          ),
+                          child: AkTag(
+                            '# $tag',
+                            tone: _selectedTag == tag
+                                ? AkTagTone.accent
+                                : AkTagTone.accentSoft,
                           ),
                         ),
                       ),
-                    SelectableText(
-                      StoryEngine.plainText(
-                        StoryEngine.replaceNickname(
-                          quote.lines[i].text,
-                          widget.doctorName,
-                        ),
-                      ),
-                      style: TextStyle(
-                        fontSize: AkTypography.md,
-                        color: c.fg,
-                        height: 1.55,
-                      ),
-                    ),
                   ],
-                ],
-              ),
-            ),
-            if (quote.note.trim().isNotEmpty) ...[
+                ),
+              ],
               const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: c.bgInset,
-                  border: Border.all(color: c.borderSubtle),
-                ),
-                child: Text(
-                  quote.note.trim(),
-                  style: TextStyle(
-                    fontSize: AkTypography.sm,
-                    color: c.fgSecondary,
-                    height: 1.5,
-                  ),
-                ),
-              ),
-            ],
-            if (quote.tags.isNotEmpty) ...[
-              const SizedBox(height: 8),
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  for (final tag in quote.tags)
-                    AkTag('# $tag', tone: AkTagTone.accentSoft),
-                ],
-              ),
-            ],
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                if (widget.onReplayQuote != null)
+                  if (widget.onReplayQuote != null)
+                    AkButton(
+                      variant: AkButtonVariant.outline,
+                      size: AkControlSize.xs,
+                      icon: Icons.play_arrow,
+                      label: '回放',
+                      onPressed: () => unawaited(_replayQuote(quote)),
+                    ),
                   AkButton(
                     variant: AkButtonVariant.outline,
                     size: AkControlSize.xs,
-                    icon: Icons.play_arrow,
-                    label: '回放',
-                    onPressed: () => unawaited(_replayQuote(quote)),
+                    icon: Icons.image_outlined,
+                    label: '分享图',
+                    onPressed: () => unawaited(_shareQuote(quote)),
                   ),
-                AkButton(
-                  variant: AkButtonVariant.outline,
-                  size: AkControlSize.xs,
-                  icon: Icons.image_outlined,
-                  label: '分享图',
-                  onPressed: () => unawaited(
-                    showQuoteShareDialog(
-                      context: context,
-                      lines: quote.lines,
-                      sourceLabel: quote.sourceLabel,
-                      initialNote: quote.note,
-                      tags: quote.tags,
-                      doctorName: widget.doctorName,
-                    ),
-                  ),
-                ),
-                AkButton(
-                  variant: AkButtonVariant.ghost,
-                  size: AkControlSize.xs,
-                  icon: Icons.edit_outlined,
-                  label: '编辑',
-                  onPressed: () => unawaited(_editQuote(quote)),
-                ),
-                AkButton(
-                  variant: AkButtonVariant.ghost,
-                  size: AkControlSize.xs,
-                  icon: Icons.copy_outlined,
-                  label: '复制',
-                  onPressed: () => unawaited(_copyQuote(quote)),
-                ),
-                AkButton(
-                  variant: AkButtonVariant.ghost,
-                  size: AkControlSize.xs,
-                  icon: Icons.delete_outline,
-                  label: '删除',
-                  onPressed: () => unawaited(_deleteQuote(quote)),
-                ),
-              ],
-            ),
-          ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -682,39 +865,54 @@ class _CollectionsPageState extends State<CollectionsPage> {
                   .length;
         return Padding(
           padding: const EdgeInsets.only(bottom: 8),
-          child: AkPanel(
-            padding: EdgeInsets.zero,
-            child: AkListItem(
-              key: ValueKey('fav-chapter-${fav.groupId}'),
-              title: Text(
-                matched?.name ?? fav.groupName,
-                style: TextStyle(
-                  fontSize: AkTypography.body,
-                  fontWeight: FontWeight.w600,
-                  color: c.fg,
-                ),
-              ),
-              subtitle: Text(
-                matched == null
-                    ? '目录尚未加载，联网刷新后可直达'
-                    : '${matched.entries.length} 幕${cachedCount > 0 ? ' · 已缓存 $cachedCount 幕' : ''}',
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AkIconButton(
-                    size: AkControlSize.sm,
-                    tooltip: '取消收藏',
-                    icon: Icons.bookmark_remove_outlined,
-                    onPressed: () => unawaited(_removeChapter(fav.groupId)),
+          child: AkContextMenuRegion<String>(
+            key: ValueKey('fav-chapter-context-${fav.groupId}'),
+            enableLongPress: true,
+            mobileSheetTitle: matched?.name ?? fav.groupName,
+            itemBuilder: (context, _) =>
+                _chapterMenuEntries(fav, matched, includeHeader: true),
+            onSelected: (action) =>
+                _handleChapterMenuAction(fav, matched, action),
+            child: AkPanel(
+              padding: EdgeInsets.zero,
+              child: AkListItem(
+                key: ValueKey('fav-chapter-${fav.groupId}'),
+                title: Text(
+                  matched?.name ?? fav.groupName,
+                  style: TextStyle(
+                    fontSize: AkTypography.body,
+                    fontWeight: FontWeight.w600,
+                    color: c.fg,
                   ),
-                  if (matched != null)
-                    Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
-                ],
+                ),
+                subtitle: Text(
+                  matched == null
+                      ? '目录尚未加载，联网刷新后可直达'
+                      : '${matched.entries.length} 幕${cachedCount > 0 ? ' · 已缓存 $cachedCount 幕' : ''}',
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AkMenuButton<String>(
+                      size: AkControlSize.sm,
+                      tooltip: '${matched?.name ?? fav.groupName}的更多操作',
+                      mobileSheetTitle: matched?.name ?? fav.groupName,
+                      itemBuilder: (context) => _chapterMenuEntries(
+                        fav,
+                        matched,
+                        includeHeader: false,
+                      ),
+                      onSelected: (action) =>
+                          _handleChapterMenuAction(fav, matched, action),
+                    ),
+                    if (matched != null)
+                      Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
+                  ],
+                ),
+                onTap: matched == null || widget.onOpenChapter == null
+                    ? null
+                    : () => widget.onOpenChapter!(matched),
               ),
-              onTap: matched == null || widget.onOpenChapter == null
-                  ? null
-                  : () => widget.onOpenChapter!(matched),
             ),
           ),
         );
@@ -750,58 +948,83 @@ class _CollectionsPageState extends State<CollectionsPage> {
             final person = index == null ? null : _matchCharacter(index, fav);
             return Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: AkPanel(
-                padding: EdgeInsets.zero,
-                child: AkListItem(
-                  key: ValueKey('fav-character-${fav.characterId}'),
-                  leading: person != null
-                      ? SizedBox(
-                          width: 44,
-                          height: 44,
-                          child: CharacterPortrait(
-                            store: widget.store,
-                            url: person.thumbnailUrl.isNotEmpty
-                                ? person.thumbnailUrl
-                                : person.portraitUrl,
-                            name: person.name,
+              child: AkContextMenuRegion<String>(
+                key: ValueKey('fav-character-context-${fav.characterId}'),
+                enableLongPress: true,
+                mobileSheetTitle: person?.name ?? fav.name,
+                itemBuilder: (context, _) => _characterMenuEntries(
+                  fav,
+                  index,
+                  person,
+                  includeHeader: true,
+                ),
+                onSelected: (action) =>
+                    _handleCharacterMenuAction(fav, index, person, action),
+                child: AkPanel(
+                  padding: EdgeInsets.zero,
+                  child: AkListItem(
+                    key: ValueKey('fav-character-${fav.characterId}'),
+                    leading: person != null
+                        ? SizedBox(
+                            width: 44,
+                            height: 44,
+                            child: CharacterPortrait(
+                              store: widget.store,
+                              url: person.thumbnailUrl.isNotEmpty
+                                  ? person.thumbnailUrl
+                                  : person.portraitUrl,
+                              name: person.name,
+                            ),
+                          )
+                        : Icon(
+                            Icons.person_outline,
+                            size: 22,
+                            color: c.fgMuted,
                           ),
-                        )
-                      : Icon(Icons.person_outline, size: 22, color: c.fgMuted),
-                  title: Text(
-                    person?.name ?? fav.name,
-                    style: TextStyle(
-                      fontSize: AkTypography.body,
-                      fontWeight: FontWeight.w600,
-                      color: c.fg,
-                    ),
-                  ),
-                  subtitle: Text(
-                    person != null
-                        ? [
-                            if (person.faction.isNotEmpty) person.faction,
-                            '已识别 ${person.storyCount} 幕',
-                          ].join(' · ')
-                        : (index == null
-                              ? '档案加载失败'
-                              : '人物档案已变动，未能自动匹配'),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      AkIconButton(
-                        size: AkControlSize.sm,
-                        tooltip: '取消收藏',
-                        icon: Icons.bookmark_remove_outlined,
-                        onPressed: () =>
-                            unawaited(_removeCharacter(fav.characterId)),
+                    title: Text(
+                      person?.name ?? fav.name,
+                      style: TextStyle(
+                        fontSize: AkTypography.body,
+                        fontWeight: FontWeight.w600,
+                        color: c.fg,
                       ),
-                      if (person != null)
-                        Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
-                    ],
+                    ),
+                    subtitle: Text(
+                      person != null
+                          ? [
+                              if (person.faction.isNotEmpty) person.faction,
+                              '已识别 ${person.storyCount} 幕',
+                            ].join(' · ')
+                          : (index == null ? '档案加载失败' : '人物档案已变动，未能自动匹配'),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        AkMenuButton<String>(
+                          size: AkControlSize.sm,
+                          tooltip: '${person?.name ?? fav.name}的更多操作',
+                          mobileSheetTitle: person?.name ?? fav.name,
+                          itemBuilder: (context) => _characterMenuEntries(
+                            fav,
+                            index,
+                            person,
+                            includeHeader: false,
+                          ),
+                          onSelected: (action) => _handleCharacterMenuAction(
+                            fav,
+                            index,
+                            person,
+                            action,
+                          ),
+                        ),
+                        if (person != null)
+                          Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
+                      ],
+                    ),
+                    onTap: person == null || index == null
+                        ? null
+                        : () => unawaited(_openCharacterDetail(index, person)),
                   ),
-                  onTap: person == null || index == null
-                      ? null
-                      : () => unawaited(_openCharacterDetail(index, person)),
                 ),
               ),
             );

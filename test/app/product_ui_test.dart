@@ -376,8 +376,8 @@ void main() {
       expect(find.byKey(ValueKey('continue-${_side.path}')), findsNothing);
       expect(find.widgetWithText(AkButton, '继续观看'), findsNothing);
       expect(tester.takeException(), isNull);
-      // 点播放从头加载，失败时不丢进度。
-      await tester.tap(find.byTooltip('播放 ${_main.title}'));
+      // 点行从头加载，失败时不丢进度。
+      await tester.tap(find.byKey(ValueKey(_main.path)));
       await tester.pump();
       repo.pending!.completeError(StateError('网络暂不可用'));
       await tester.pumpAndSettle();
@@ -426,7 +426,7 @@ void main() {
     await _mount(tester, repository: repo);
     await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('播放 ${_main.title}'));
+    await tester.tap(find.byKey(ValueKey(_main.path)));
     await tester.pump();
     repo.pending!.complete(
       StoryDocument(title: _main.title, script: StoryScript.parse('正文')),
@@ -478,7 +478,7 @@ void main() {
     await _mount(tester, repository: repo);
     await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('播放 ${_main.title}'));
+    await tester.tap(find.byKey(ValueKey(_main.path)));
     await tester.pump();
     repo.pending!.complete(
       StoryDocument(title: _main.title, script: StoryScript.parse('新正文')),
@@ -1127,10 +1127,8 @@ void main() {
     expect(find.byTooltip('已缓存'), findsOneWidget);
     await tester.tap(find.byTooltip('${_main.title}的更多操作'));
     await tester.pumpAndSettle();
-    expect(find.text('已缓存'), findsOneWidget);
-    await tester.tap(find.text('已缓存'));
-    await tester.pump();
-    expect(find.text('已缓存'), findsOneWidget);
+    expect(find.text('缓存'), findsNothing);
+    expect(find.text('删除此幕缓存'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1182,7 +1180,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('播放 ${_main.title}'));
+    await tester.tap(find.byKey(ValueKey(_main.path)));
     await tester.pump();
     expect(find.text('正在准备演出'), findsOneWidget);
     repo.pending!.completeError(const FormatException('脚本缺失'));
@@ -1248,7 +1246,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byTooltip('播放 ${_main.title}'));
+    await tester.tap(find.byKey(ValueKey(_main.path)));
     await tester.pump();
     expect(find.text('正在准备演出'), findsOneWidget);
     repo.pending!.complete(
@@ -1326,7 +1324,10 @@ void main() {
     expect(find.text('没有名为「巴别塔」的剧情'), findsOneWidget);
     expect(find.byKey(const Key('search-scope-lines-badge')), findsOneWidget);
     expect(find.text('1幕'), findsOneWidget);
-    expect(find.byKey(const Key('search-cross-scope-cta-button')), findsOneWidget);
+    expect(
+      find.byKey(const Key('search-cross-scope-cta-button')),
+      findsOneWidget,
+    );
 
     // 3. 点击跨 scope CTA 直达台词全文结果
     await tester.tap(find.byKey(const Key('search-cross-scope-cta-button')));

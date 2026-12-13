@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/data/story_repository.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/cache/cache_job.dart';
@@ -17,6 +18,10 @@ class CachePage extends StatefulWidget {
     required this.onBrowse,
     required this.onRetry,
     required this.onOpen,
+    this.onOpenWithMode,
+    this.onDerive,
+    this.onExport,
+    this.supportsExport = false,
     required this.jobs,
     required this.onToggleJob,
     required this.onRemoveJob,
@@ -42,6 +47,10 @@ class CachePage extends StatefulWidget {
   final VoidCallback onBrowse;
   final ValueChanged<CacheJob> onRetry;
   final ValueChanged<StoryEntry> onOpen;
+  final void Function(StoryEntry entry, StoryOpenMode mode)? onOpenWithMode;
+  final ValueChanged<StoryEntry>? onDerive;
+  final ValueChanged<StoryEntry>? onExport;
+  final bool supportsExport;
   final Map<String, CacheJob> jobs;
   final ValueChanged<CacheJob> onToggleJob;
   final ValueChanged<CacheJob> onRemoveJob;
@@ -247,7 +256,8 @@ class _CachePageState extends State<CachePage> {
                                 '已处理 ${widget.done} / ${widget.total} 幕',
                                 style: TextStyle(
                                   fontSize: AkTypography.sm,
-                                  color: AkControlTheme.colorsOf(context).fgMuted,
+                                  color: AkControlTheme.colorsOf(context)
+                                      .fgMuted,
                                 ),
                               ),
                             ],
@@ -258,9 +268,8 @@ class _CachePageState extends State<CachePage> {
                                   widget.message!,
                                   style: TextStyle(
                                     fontSize: AkTypography.sm,
-                                    color: AkControlTheme.colorsOf(
-                                      context,
-                                    ).fgSecondary,
+                                    color: AkControlTheme.colorsOf(context)
+                                        .fgSecondary,
                                   ),
                                 ),
                               ),
@@ -281,7 +290,7 @@ class _CachePageState extends State<CachePage> {
                           final jobIndex = pending.length >= 2
                               ? index - 1
                               : index;
-                          return _jobTile(pending[jobIndex]);
+                          return _jobTile(pending[jobIndex], pending);
                         },
                       ),
                     ),
@@ -387,32 +396,70 @@ class _CachePageState extends State<CachePage> {
 
   Widget _groupTile(StoryGroup group) {
     final c = AkControlTheme.colorsOf(context);
+    void openGroup() => setState(() {
+      _activity = group;
+      _managing = false;
+      _selectedOffline.clear();
+    });
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: AkPanel(
-        padding: EdgeInsets.zero,
-        child: AkListItem(
-          key: ValueKey('offline-${group.name}'),
-          title: Text(group.name),
-          subtitle: Text('已缓存 ${group.entries.length} 幕'),
-          trailing: Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
-          onTap: () => setState(() {
-            _activity = group;
-            _managing = false;
-            _selectedOffline.clear();
-          }),
+      child: AkContextMenuRegion<String>(
+        key: ValueKey('offline-group-context-${group.name}'),
+        enableLongPress: true,
+        mobileSheetTitle: group.name,
+        itemBuilder: (context, _) => [
+          AkMenuEntry.header(group.name),
+          const AkMenuEntry(
+            value: 'open',
+            icon: Icons.folder_open_outlined,
+            label: '查看已缓存幕次',
+          ),
+          const AkMenuEntry.divider(),
+          AkMenuEntry(
+            value: 'delete_group',
+            icon: Icons.delete_outline,
+            danger: true,
+            enabled: !widget.deleting && !widget.exporting,
+            label: '删除本章全部缓存（${group.entries.length} 幕）',
+          ),
+        ],
+        onSelected: (action) => switch (action) {
+          'open' => openGroup(),
+          'delete_group' => widget.onDeleteCached(group.entries),
+          _ => null,
+        },
+        child: AkPanel(
+          padding: EdgeInsets.zero,
+          child: AkListItem(
+            key: ValueKey('offline-${group.name}'),
+            title: Text(group.name),
+            subtitle: Text('已缓存 ${group.entries.length} 幕'),
+            trailing: Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
+            onTap: openGroup,
+          ),
         ),
       ),
     );
   }
 
-  Widget _jobTile(CacheJob job) {
+  Widget _jobTile(CacheJob job, List<CacheJob> pending) {
     final c = AkControlTheme.colorsOf(context);
     final entry = job.entry;
     final active =
         job.status == CacheJobStatus.waiting ||
         job.status == CacheJobStatus.downloading ||
         job.status == CacheJobStatus.paused;
+    final activeJobs = pending
+        .where(
+          (item) =>
+              item.status == CacheJobStatus.waiting ||
+              item.status == CacheJobStatus.downloading ||
+              item.status == CacheJobStatus.paused,
+        )
+        .toList();
+    final allPaused =
+        activeJobs.isNotEmpty &&
+        activeJobs.every((item) => item.control.paused);
     final status = switch (job.status) {
       CacheJobStatus.waiting => '等待中',
       CacheJobStatus.paused => '已暂停',
@@ -421,116 +468,66 @@ class _CachePageState extends State<CachePage> {
     };
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: AkPanel(
-        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    entry.title,
-                    style: TextStyle(
-                      fontSize: AkTypography.base,
-                      color: c.fg,
-                      height: 1.45,
-                    ),
-                  ),
-                ),
-                if (active)
-                  AkIconButton(
-                    size: AkControlSize.sm,
-                    tooltip:
-                        '${job.control.paused ? '恢复' : '暂停'} ${entry.title}',
-                    onPressed: () => widget.onToggleJob(job),
-                    icon: job.control.paused ? Icons.play_arrow : Icons.pause,
-                  ),
-                if (job.status == CacheJobStatus.failed)
-                  AkIconButton(
-                    size: AkControlSize.sm,
-                    tooltip: '重试失败任务',
-                    onPressed: () => widget.onRetry(job),
-                    icon: Icons.refresh,
-                  ),
-                AkIconButton(
-                  size: AkControlSize.sm,
-                  tooltip: '删除任务 ${entry.title}',
-                  onPressed: () => widget.onRemoveJob(job),
-                  icon: Icons.close,
-                ),
-              ],
+      child: AkContextMenuRegion<String>(
+        key: ValueKey('cache-job-context-${entry.path}'),
+        enableLongPress: true,
+        mobileSheetTitle: entry.title,
+        itemBuilder: (context, _) => [
+          AkMenuEntry.header(entry.title),
+          if (active)
+            AkMenuEntry(
+              value: 'toggle',
+              icon: job.control.paused ? Icons.play_arrow : Icons.pause,
+              label: job.control.paused ? '恢复下载' : '暂停下载',
             ),
-            const SizedBox(height: 8),
-            AkProgress(
-              value: job.total == 0
-                  ? (job.status == CacheJobStatus.downloading ? null : 0)
-                  : (job.done / job.total).clamp(0, 1),
-              semanticsLabel: '${entry.title} 缓存进度',
+          if (job.status == CacheJobStatus.failed)
+            const AkMenuEntry(
+              value: 'retry',
+              icon: Icons.refresh,
+              label: '重试下载',
             ),
-            const SizedBox(height: 6),
-            AnimatedDefaultTextStyle(
-              duration: AkMotion.duration(context, AkMotion.fast),
-              style: DefaultTextStyle.of(context).style.copyWith(
-                fontSize: AkTypography.sm,
-                color: job.status == CacheJobStatus.failed
-                    ? c.danger
-                    : c.fgMuted,
+          const AkMenuEntry(
+            value: 'remove',
+            icon: Icons.close,
+            danger: true,
+            label: '取消并移除任务',
+          ),
+          if (pending.length >= 2 &&
+              ((activeJobs.isNotEmpty && widget.onToggleAllJobs != null) ||
+                  widget.onCancelAllJobs != null)) ...[
+            const AkMenuEntry.divider(),
+            if (activeJobs.isNotEmpty && widget.onToggleAllJobs != null)
+              AkMenuEntry(
+                value: 'toggle_all',
+                icon: allPaused ? Icons.play_arrow : Icons.pause,
+                label: allPaused ? '全部恢复' : '全部暂停',
               ),
-              child: Text(status),
-            ),
+            if (widget.onCancelAllJobs != null)
+              AkMenuEntry(
+                value: 'cancel_all',
+                icon: Icons.clear_all,
+                danger: true,
+                label: activeJobs.isEmpty ? '清空失败项' : '取消全部',
+              ),
           ],
-        ),
-      ),
-    );
-  }
-
-  Widget _offlineTile(StoryEntry entry) {
-    final c = AkControlTheme.colorsOf(context);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: AkPanel(
-        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-        child: Row(
-          children: [
-            if (_managing) ...[
-              AkCheckbox(
-                value: _selectedOffline.contains(entry.path),
-                semanticLabel: '选择离线剧情 ${entry.title}',
-                onChanged: widget.deleting || widget.exporting
-                    ? null
-                    : (selected) => setState(() {
-                        if (selected == true) {
-                          _selectedOffline.add(entry.path);
-                        } else {
-                          _selectedOffline.remove(entry.path);
-                        }
-                      }),
-              ),
-              const SizedBox(width: 8),
-            ],
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (widget.progressPaths.contains(entry.path)) ...[
-                      AkTag(
-                        '继续观看',
-                        key: ValueKey('continue-${entry.path}'),
-                        tone: AkTagTone.warningSoft,
-                      ),
-                      const SizedBox(height: 6),
-                    ] else if (widget.completedPaths.contains(entry.path)) ...[
-                      AkTag(
-                        '已看完',
-                        key: ValueKey('completed-${entry.path}'),
-                        tone: AkTagTone.successSoft,
-                      ),
-                      const SizedBox(height: 6),
-                    ],
-                    Text(
+        ],
+        onSelected: (action) => switch (action) {
+          'toggle' => widget.onToggleJob(job),
+          'retry' => widget.onRetry(job),
+          'remove' => widget.onRemoveJob(job),
+          'toggle_all' => widget.onToggleAllJobs?.call(),
+          'cancel_all' => widget.onCancelAllJobs?.call(),
+          _ => null,
+        },
+        child: AkPanel(
+          padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
                       entry.title,
                       style: TextStyle(
                         fontSize: AkTypography.base,
@@ -538,28 +535,209 @@ class _CachePageState extends State<CachePage> {
                         height: 1.45,
                       ),
                     ),
-                  ],
+                  ),
+                  if (active)
+                    AkIconButton(
+                      size: AkControlSize.sm,
+                      tooltip:
+                          '${job.control.paused ? '恢复' : '暂停'} ${entry.title}',
+                      onPressed: () => widget.onToggleJob(job),
+                      icon: job.control.paused ? Icons.play_arrow : Icons.pause,
+                    ),
+                  if (job.status == CacheJobStatus.failed)
+                    AkIconButton(
+                      size: AkControlSize.sm,
+                      tooltip: '重试失败任务',
+                      onPressed: () => widget.onRetry(job),
+                      icon: Icons.refresh,
+                    ),
+                  AkIconButton(
+                    size: AkControlSize.sm,
+                    tooltip: '删除任务 ${entry.title}',
+                    onPressed: () => widget.onRemoveJob(job),
+                    icon: Icons.close,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              AkProgress(
+                value: job.total == 0
+                    ? (job.status == CacheJobStatus.downloading ? null : 0)
+                    : (job.done / job.total).clamp(0, 1),
+                semanticsLabel: '${entry.title} 缓存进度',
+              ),
+              const SizedBox(height: 6),
+              AnimatedDefaultTextStyle(
+                duration: AkMotion.duration(context, AkMotion.fast),
+                style: DefaultTextStyle.of(context).style.copyWith(
+                  fontSize: AkTypography.sm,
+                  color: job.status == CacheJobStatus.failed
+                      ? c.danger
+                      : c.fgMuted,
                 ),
-              ),
-            ),
-            if (!_managing) ...[
-              AkIconButton(
-                size: AkControlSize.sm,
-                tooltip: '播放 ${entry.title}',
-                onPressed: widget.deleting ? null : () => widget.onOpen(entry),
-                icon: Icons.play_arrow,
-              ),
-              const SizedBox(width: 4),
-              AkIconButton(
-                size: AkControlSize.sm,
-                tooltip: '删除缓存 ${entry.title}',
-                onPressed: widget.deleting || widget.exporting
-                    ? null
-                    : () => widget.onDeleteCached([entry]),
-                icon: Icons.delete_outline,
+                child: Text(status),
               ),
             ],
-          ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<AkMenuEntry<String>> _offlineEntryMenuEntries(
+    StoryEntry entry, {
+    required bool includeHeader,
+  }) => [
+    if (includeHeader) AkMenuEntry.header(entry.title),
+    if (widget.onOpenWithMode != null) ...[
+      AkMenuEntry(
+        value: 'play_theater',
+        icon: Icons.play_arrow,
+        enabled: !widget.deleting,
+        label: '剧场播放',
+      ),
+      AkMenuEntry(
+        value: 'read_script',
+        icon: Icons.menu_book_outlined,
+        enabled: !widget.deleting,
+        label: '剧本阅读',
+      ),
+    ] else
+      AkMenuEntry(
+        value: 'open',
+        icon: Icons.play_arrow,
+        enabled: !widget.deleting,
+        label: '打开剧情',
+      ),
+    if (!_managing)
+      AkMenuEntry(
+        value: 'multiselect',
+        icon: Icons.checklist_outlined,
+        enabled: !widget.deleting && !widget.exporting,
+        label: '多选管理',
+      ),
+    if (widget.onDerive != null)
+      AkMenuEntry(
+        value: 'derive',
+        icon: Icons.edit_note,
+        enabled: !widget.deleting,
+        label: '派生到创作',
+      ),
+    if (widget.supportsExport && widget.onExport != null)
+      AkMenuEntry(
+        value: 'export',
+        icon: Icons.collections_outlined,
+        enabled: !widget.deleting,
+        label: '导出素材…',
+      ),
+    const AkMenuEntry.divider(),
+    AkMenuEntry(
+      value: 'delete',
+      icon: Icons.delete_outline,
+      danger: true,
+      enabled: !widget.deleting && !widget.exporting,
+      label: '删除此幕缓存',
+    ),
+  ];
+
+  void _handleOfflineEntryAction(StoryEntry entry, String action) {
+    switch (action) {
+      case 'open':
+        widget.onOpen(entry);
+      case 'play_theater':
+        widget.onOpenWithMode?.call(entry, StoryOpenMode.theater);
+      case 'read_script':
+        widget.onOpenWithMode?.call(entry, StoryOpenMode.script);
+      case 'multiselect':
+        setState(() {
+          _managing = true;
+          _selectedOffline.add(entry.path);
+        });
+      case 'derive':
+        widget.onDerive?.call(entry);
+      case 'export':
+        widget.onExport?.call(entry);
+      case 'delete':
+        widget.onDeleteCached([entry]);
+    }
+  }
+
+  Widget _offlineTile(StoryEntry entry) {
+    final c = AkControlTheme.colorsOf(context);
+    final selected = _selectedOffline.contains(entry.path);
+    void toggleSelection() => setState(() {
+      if (selected) {
+        _selectedOffline.remove(entry.path);
+      } else {
+        _selectedOffline.add(entry.path);
+      }
+    });
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: AkContextMenuRegion<String>(
+        key: ValueKey('offline-entry-context-${entry.path}'),
+        enableLongPress: true,
+        mobileSheetTitle: entry.title,
+        itemBuilder: (context, _) =>
+            _offlineEntryMenuEntries(entry, includeHeader: true),
+        onSelected: (action) => _handleOfflineEntryAction(entry, action),
+        child: AkPanel(
+          padding: EdgeInsets.zero,
+          child: AkListItem(
+            key: ValueKey('offline-entry-${entry.path}'),
+            padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+            leading: _managing
+                ? AkCheckbox(
+                    value: selected,
+                    semanticLabel: '选择离线剧情 ${entry.title}',
+                    onChanged: widget.deleting || widget.exporting
+                        ? null
+                        : (_) => toggleSelection(),
+                  )
+                : null,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (widget.progressPaths.contains(entry.path)) ...[
+                  AkTag(
+                    '继续观看',
+                    key: ValueKey('continue-${entry.path}'),
+                    tone: AkTagTone.warningSoft,
+                  ),
+                  const SizedBox(height: 6),
+                ] else if (widget.completedPaths.contains(entry.path)) ...[
+                  AkTag(
+                    '已看完',
+                    key: ValueKey('completed-${entry.path}'),
+                    tone: AkTagTone.successSoft,
+                  ),
+                  const SizedBox(height: 6),
+                ],
+                Text(
+                  entry.title,
+                  style: TextStyle(
+                    fontSize: AkTypography.base,
+                    color: c.fg,
+                    height: 1.45,
+                  ),
+                ),
+              ],
+            ),
+            trailing: _managing
+                ? null
+                : AkMenuButton<String>(
+                    size: AkControlSize.sm,
+                    tooltip: '${entry.title}的更多操作',
+                    mobileSheetTitle: entry.title,
+                    itemBuilder: (context) =>
+                        _offlineEntryMenuEntries(entry, includeHeader: false),
+                    onSelected: (action) =>
+                        _handleOfflineEntryAction(entry, action),
+                  ),
+            onTap: _managing
+                ? (widget.deleting || widget.exporting ? null : toggleSelection)
+                : (widget.deleting ? null : () => widget.onOpen(entry)),
+          ),
         ),
       ),
     );

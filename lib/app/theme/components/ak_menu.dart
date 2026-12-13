@@ -72,6 +72,8 @@ Future<T?> showAkMenu<T>({
 }) async {
   final mq = MediaQuery.sizeOf(context);
   final isMobile = mq.width < AkSizing.compactBreakpoint;
+  final c = AkControlTheme.colorsOf(context);
+  final defaultSize = AkControlTheme.defaultSizeOf(context);
   final actionCount = entries.where((e) => !e.isDivider && !e.isHeader).length;
   var autofocusIndex = entries.indexWhere(
     (entry) => entry.isInteractive && entry.selected,
@@ -89,33 +91,34 @@ Future<T?> showAkMenu<T>({
         (mobileSheetTitle == null || leadHeader == mobileSheetTitle);
     return showAkBottomSheet<T>(
       context: context,
-      builder: (sheetContext) => AkBottomSheet(
-        title: effectiveTitle,
-        padding: const EdgeInsets.symmetric(vertical: AkSpacing.s1),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: mq.height * 0.65),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var i = skipHeader ? 1 : 0; i < entries.length; i++)
-                  if (entries[i].isDivider)
-                    Divider(
-                      height: 1,
-                      color: AkControlTheme.colorsOf(sheetContext).borderSubtle,
-                    )
-                  else if (entries[i].isHeader)
-                    _AkMenuHeader(label: entries[i].label)
-                  else
-                    _AkMenuRow<T>(
-                      entry: entries[i],
-                      height: 40,
-                      showShortcut: false,
-                      autofocus: i == autofocusIndex,
-                      onSelected: (v) => Navigator.of(sheetContext).pop(v),
-                    ),
-              ],
+      builder: (sheetContext) => AkControlTheme(
+        colors: c,
+        defaultSize: defaultSize,
+        child: AkBottomSheet(
+          title: effectiveTitle,
+          padding: const EdgeInsets.symmetric(vertical: AkSpacing.s1),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: mq.height * 0.65),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = skipHeader ? 1 : 0; i < entries.length; i++)
+                    if (entries[i].isDivider)
+                      Divider(height: 1, color: c.borderSubtle)
+                    else if (entries[i].isHeader)
+                      _AkMenuHeader(label: entries[i].label)
+                    else
+                      _AkMenuRow<T>(
+                        entry: entries[i],
+                        height: 40,
+                        showShortcut: false,
+                        autofocus: i == autofocusIndex,
+                        onSelected: (v) => Navigator.of(sheetContext).pop(v),
+                      ),
+                ],
+              ),
             ),
           ),
         ),
@@ -123,121 +126,124 @@ Future<T?> showAkMenu<T>({
     );
   }
 
-  final c = AkControlTheme.colorsOf(context);
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,
     barrierLabel: '关闭菜单',
     barrierColor: Colors.transparent,
     transitionDuration: AkMotion.duration(context, AkMotion.instant),
-    pageBuilder: (dialogContext, _, _) => LayoutBuilder(
-      builder: (layoutContext, constraints) {
-        final vw = constraints.maxWidth.isFinite
-            ? constraints.maxWidth
-            : mq.width;
-        final vh = constraints.maxHeight.isFinite
-            ? constraints.maxHeight
-            : mq.height;
-        final pos = anchorOffset ?? Offset(vw / 2 - 95, vh / 2 - 80);
-        const menuMinWidth = 176.0;
-        final horizontalInset = math.min(8.0, vw / 2);
-        final verticalInset = math.min(8.0, vh / 2);
-        final maxAllowedWidth = math.max(0.0, vw - horizontalInset * 2);
-        final effectiveMaxWidth = math.min(
-          maxAllowedWidth,
-          math.max(320.0, anchorSize.width),
-        );
-        final effectiveMinWidth = math.min(
-          effectiveMaxWidth,
-          math.max(menuMinWidth, anchorSize.width),
-        );
-        final maxAllowedHeight = vh - verticalInset * 2;
-        return FocusTraversalGroup(
-          policy: WidgetOrderTraversalPolicy(),
-          child: Focus(
-            autofocus: autofocusIndex == -1,
-            skipTraversal: true,
-            onKeyEvent: (node, event) {
-              if (event is KeyDownEvent &&
-                  event.logicalKey == LogicalKeyboardKey.escape) {
-                Navigator.of(dialogContext).pop();
-                return KeyEventResult.handled;
-              }
-              return KeyEventResult.ignored;
-            },
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: () => Navigator.of(dialogContext).pop(),
-                    onSecondaryTapDown: (_) =>
-                        Navigator.of(dialogContext).pop(),
+    pageBuilder: (dialogContext, _, _) => AkControlTheme(
+      colors: c,
+      defaultSize: defaultSize,
+      child: LayoutBuilder(
+        builder: (layoutContext, constraints) {
+          final vw = constraints.maxWidth.isFinite
+              ? constraints.maxWidth
+              : mq.width;
+          final vh = constraints.maxHeight.isFinite
+              ? constraints.maxHeight
+              : mq.height;
+          final pos = anchorOffset ?? Offset(vw / 2 - 95, vh / 2 - 80);
+          const menuMinWidth = 176.0;
+          final horizontalInset = math.min(8.0, vw / 2);
+          final verticalInset = math.min(8.0, vh / 2);
+          final maxAllowedWidth = math.max(0.0, vw - horizontalInset * 2);
+          final effectiveMaxWidth = math.min(
+            maxAllowedWidth,
+            math.max(320.0, anchorSize.width),
+          );
+          final effectiveMinWidth = math.min(
+            effectiveMaxWidth,
+            math.max(menuMinWidth, anchorSize.width),
+          );
+          final maxAllowedHeight = vh - verticalInset * 2;
+          return FocusTraversalGroup(
+            policy: WidgetOrderTraversalPolicy(),
+            child: Focus(
+              autofocus: autofocusIndex == -1,
+              skipTraversal: true,
+              onKeyEvent: (node, event) {
+                if (event is KeyDownEvent &&
+                    event.logicalKey == LogicalKeyboardKey.escape) {
+                  Navigator.of(dialogContext).pop();
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () => Navigator.of(dialogContext).pop(),
+                      onSecondaryTapDown: (_) =>
+                          Navigator.of(dialogContext).pop(),
+                    ),
                   ),
-                ),
-                CustomSingleChildLayout(
-                  delegate: _AkMenuPositionDelegate(
-                    anchorOffset: pos,
-                    anchorSize: anchorSize,
-                    horizontalInset: horizontalInset,
-                    verticalInset: verticalInset,
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minWidth: effectiveMinWidth,
-                        maxWidth: effectiveMaxWidth,
-                        maxHeight: maxAllowedHeight,
-                      ),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: c.bgSurface,
-                          border: Border.all(color: c.borderStrong),
-                          borderRadius: AkRadius.none,
-                          boxShadow: c.shadowLg,
+                  CustomSingleChildLayout(
+                    delegate: _AkMenuPositionDelegate(
+                      anchorOffset: pos,
+                      anchorSize: anchorSize,
+                      horizontalInset: horizontalInset,
+                      verticalInset: verticalInset,
+                    ),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minWidth: effectiveMinWidth,
+                          maxWidth: effectiveMaxWidth,
+                          maxHeight: maxAllowedHeight,
                         ),
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: IntrinsicWidth(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                for (var i = 0; i < entries.length; i++)
-                                  if (entries[i].isDivider)
-                                    Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 3,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: c.bgSurface,
+                            border: Border.all(color: c.borderStrong),
+                            borderRadius: AkRadius.none,
+                            boxShadow: c.shadowLg,
+                          ),
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: IntrinsicWidth(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  for (var i = 0; i < entries.length; i++)
+                                    if (entries[i].isDivider)
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 3,
+                                        ),
+                                        child: Divider(
+                                          height: 1,
+                                          color: c.border,
+                                        ),
+                                      )
+                                    else if (entries[i].isHeader)
+                                      _AkMenuHeader(label: entries[i].label)
+                                    else
+                                      _AkMenuRow<T>(
+                                        entry: entries[i],
+                                        height: AkSizing.menuItemHeight,
+                                        autofocus: i == autofocusIndex,
+                                        onSelected: (v) =>
+                                            Navigator.of(dialogContext).pop(v),
                                       ),
-                                      child: Divider(
-                                        height: 1,
-                                        color: c.border,
-                                      ),
-                                    )
-                                  else if (entries[i].isHeader)
-                                    _AkMenuHeader(label: entries[i].label)
-                                  else
-                                    _AkMenuRow<T>(
-                                      entry: entries[i],
-                                      height: AkSizing.menuItemHeight,
-                                      autofocus: i == autofocusIndex,
-                                      onSelected: (v) =>
-                                          Navigator.of(dialogContext).pop(v),
-                                    ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     ),
   );
 }
@@ -267,7 +273,8 @@ class _AkMenuPositionDelegate extends SingleChildLayoutDelegate {
     // 水平方向：优先从锚点左侧对齐展开；指针锚点贴近右缘时自动向左翻转。
     double left = anchorOffset.dx;
     if (left + childSize.width > size.width - horizontalInset) {
-      if (!hasAnchorBox && anchorOffset.dx - childSize.width >= horizontalInset) {
+      if (!hasAnchorBox &&
+          anchorOffset.dx - childSize.width >= horizontalInset) {
         left = anchorOffset.dx - childSize.width;
       } else {
         left = size.width - childSize.width - horizontalInset;
@@ -582,8 +589,9 @@ class _AkContextMenuRegionState<T> extends State<AkContextMenuRegion<T>> {
         onSecondaryTapUp: (details) =>
             unawaited(_openAt(details.globalPosition, fromLongPress: false)),
         onLongPressStart: widget.enableLongPress
-            ? (details) =>
-                  unawaited(_openAt(details.globalPosition, fromLongPress: true))
+            ? (details) => unawaited(
+                _openAt(details.globalPosition, fromLongPress: true),
+              )
             : null,
         child: widget.child,
       ),

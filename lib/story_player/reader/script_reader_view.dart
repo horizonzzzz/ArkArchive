@@ -9,6 +9,7 @@ import 'package:arknights_story_player/app/character/character_archive_data.dart
 import 'package:arknights_story_player/app/collections/collections_model.dart';
 import 'package:arknights_story_player/app/collections/collections_store.dart';
 import 'package:arknights_story_player/app/collections/quote_editor_dialog.dart';
+import 'package:arknights_story_player/app/collections/quote_share_dialog.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 
 import '../data/playback_settings.dart';
@@ -194,9 +195,9 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
 
   void _mergeExpanded(Map<int, Set<int>> extra) {
     for (final entry in extra.entries) {
-      _expandedBranches.putIfAbsent(entry.key, () => <int>{}).addAll(
-        entry.value,
-      );
+      _expandedBranches
+          .putIfAbsent(entry.key, () => <int>{})
+          .addAll(entry.value);
     }
   }
 
@@ -290,6 +291,13 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
     widget.onSettingsChanged(next);
   }
 
+  void _hideInlineCg() {
+    _updateSettings(_settings.copyWith(readerShowCg: false));
+    if (mounted) {
+      AkToast.show(context, '已隐藏全部内联 CG，可在阅读排版设置中重新开启', tone: AkToastTone.info);
+    }
+  }
+
   void _jumpToTopLevel(
     int topLevelIndex, {
     int? highlightCommand,
@@ -377,6 +385,26 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
     }
   }
 
+  Future<void> _shareLine(ScriptLineBlock block) async {
+    await showQuoteShareDialog(
+      context: context,
+      lines: [_toQuoteLine(block)],
+      sourceLabel: _sourceLabel,
+      doctorName: _settings.effectiveDoctorName,
+    );
+  }
+
+  void _searchSpeaker(String speaker) {
+    final trimmed = speaker.trim();
+    if (trimmed.isEmpty) return;
+    _searchCtrl.value = TextEditingValue(
+      text: trimmed,
+      selection: TextSelection.collapsed(offset: trimmed.length),
+    );
+    setState(() => _searching = true);
+    _runSearch(trimmed);
+  }
+
   QuoteLine _toQuoteLine(ScriptLineBlock block) => QuoteLine(
     commandIndex: block.jumpTarget?.commandIndex ?? block.commandIndex,
     line: block.line,
@@ -434,11 +462,7 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
       }
     } catch (_) {
       if (mounted) {
-        AkToast.show(
-          context,
-          '摘录保存失败，请检查存储权限或稍后重试',
-          tone: AkToastTone.danger,
-        );
+        AkToast.show(context, '摘录保存失败，请检查存储权限或稍后重试', tone: AkToastTone.danger);
       }
     }
   }
@@ -502,8 +526,7 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
                             ? null
                             : () => apply(
                                 _settings.copyWith(
-                                  readerFontSize:
-                                      _settings.readerFontSize - 1,
+                                  readerFontSize: _settings.readerFontSize - 1,
                                 ),
                               ),
                       ),
@@ -534,8 +557,7 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
                             ? null
                             : () => apply(
                                 _settings.copyWith(
-                                  readerFontSize:
-                                      _settings.readerFontSize + 1,
+                                  readerFontSize: _settings.readerFontSize + 1,
                                 ),
                               ),
                       ),
@@ -1250,78 +1272,131 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
         top: block.groupedWithPrevious ? 4 : 10,
         bottom: 2,
       ),
-      child: AnimatedContainer(
-        duration: AkMotion.duration(context, AkMotion.fast),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected
-              ? c.accentSubtle
-              : (highlighted ? c.bgSurface2 : Colors.transparent),
-          border: Border(
-            left: BorderSide(
-              color: selected
-                  ? c.accent
-                  : (highlighted ? c.borderStrong : Colors.transparent),
-              width: 2.5,
+      child: AkContextMenuRegion<String>(
+        key: ValueKey('reader-line-context-${block.commandIndex}'),
+        enableLongPress: true,
+        onBeforeOpen: (_) {
+          if (_highlightCommandIndex != block.commandIndex) {
+            setState(() => _highlightCommandIndex = block.commandIndex);
+          }
+        },
+        itemBuilder: (context, _) => [
+          AkMenuEntry.header(block.hasSpeaker ? block.speaker : '台词操作'),
+          if (block.jumpTarget != null)
+            const AkMenuEntry(
+              value: 'play',
+              icon: Icons.play_arrow,
+              label: '从此播放',
+            ),
+          if (widget.collections != null)
+            const AkMenuEntry(
+              value: 'bookmark',
+              icon: Icons.bookmark_add_outlined,
+              label: '收藏到摘录本…',
+            ),
+          const AkMenuEntry(
+            value: 'share',
+            icon: Icons.image_outlined,
+            label: '生成分享图…',
+          ),
+          const AkMenuEntry.divider(),
+          const AkMenuEntry(
+            value: 'copy',
+            icon: Icons.copy_outlined,
+            label: '复制台词',
+          ),
+          if (block.hasSpeaker)
+            AkMenuEntry(
+              value: 'search_speaker',
+              icon: Icons.person_search_outlined,
+              label: '幕内搜索「${block.speaker}」',
+            ),
+        ],
+        onSelected: (action) => switch (action) {
+          'play' when block.jumpTarget != null => unawaited(
+            widget.onJumpToTheater(block.jumpTarget!),
+          ),
+          'bookmark' => unawaited(_bookmarkLine(block, siblings)),
+          'share' => unawaited(_shareLine(block)),
+          'copy' => unawaited(_copyLine(block)),
+          'search_speaker' => _searchSpeaker(block.speaker),
+          _ => null,
+        },
+        child: AnimatedContainer(
+          duration: AkMotion.duration(context, AkMotion.fast),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected
+                ? c.accentSubtle
+                : (highlighted ? c.bgSurface2 : Colors.transparent),
+            border: Border(
+              left: BorderSide(
+                color: selected
+                    ? c.accent
+                    : (highlighted ? c.borderStrong : Colors.transparent),
+                width: 2.5,
+              ),
             ),
           ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            GestureDetector(
-              key: ValueKey('reader-line-${block.commandIndex}'),
-              behavior: HitTestBehavior.opaque,
-              onTap: () => setState(() {
-                _selectedCommandIndex = selected ? null : block.commandIndex;
-                _highlightCommandIndex = block.commandIndex;
-              }),
-              onDoubleTap: block.jumpTarget == null
-                  ? null
-                  : () => unawaited(widget.onJumpToTheater(block.jumpTarget!)),
-              child: content,
-            ),
-            if (selected) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                key: ValueKey('reader-line-actions-${block.commandIndex}'),
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  if (block.jumpTarget != null)
-                    AkButton(
-                      key: ValueKey('reader-play-from-${block.commandIndex}'),
-                      variant: AkButtonVariant.primary,
-                      size: AkControlSize.xs,
-                      icon: Icons.play_arrow,
-                      label: '从此播放',
-                      onPressed: () =>
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              GestureDetector(
+                key: ValueKey('reader-line-${block.commandIndex}'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() {
+                  _selectedCommandIndex = selected ? null : block.commandIndex;
+                  _highlightCommandIndex = block.commandIndex;
+                }),
+                onDoubleTap: block.jumpTarget == null
+                    ? null
+                    : () =>
                           unawaited(widget.onJumpToTheater(block.jumpTarget!)),
-                    ),
-                  if (widget.collections != null)
-                    AkButton(
-                      key: ValueKey(
-                        'reader-bookmark-line-${block.commandIndex}',
-                      ),
-                      variant: AkButtonVariant.outline,
-                      size: AkControlSize.xs,
-                      icon: Icons.bookmark_add_outlined,
-                      label: '摘录',
-                      onPressed: () =>
-                          unawaited(_bookmarkLine(block, siblings)),
-                    ),
-                  AkButton(
-                    key: ValueKey('reader-copy-line-${block.commandIndex}'),
-                    variant: AkButtonVariant.ghost,
-                    size: AkControlSize.xs,
-                    icon: Icons.copy_outlined,
-                    label: '复制',
-                    onPressed: () => unawaited(_copyLine(block)),
-                  ),
-                ],
+                child: content,
               ),
+              if (selected) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  key: ValueKey('reader-line-actions-${block.commandIndex}'),
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (block.jumpTarget != null)
+                      AkButton(
+                        key: ValueKey('reader-play-from-${block.commandIndex}'),
+                        variant: AkButtonVariant.primary,
+                        size: AkControlSize.xs,
+                        icon: Icons.play_arrow,
+                        label: '从此播放',
+                        onPressed: () => unawaited(
+                          widget.onJumpToTheater(block.jumpTarget!),
+                        ),
+                      ),
+                    if (widget.collections != null)
+                      AkButton(
+                        key: ValueKey(
+                          'reader-bookmark-line-${block.commandIndex}',
+                        ),
+                        variant: AkButtonVariant.outline,
+                        size: AkControlSize.xs,
+                        icon: Icons.bookmark_add_outlined,
+                        label: '摘录',
+                        onPressed: () =>
+                            unawaited(_bookmarkLine(block, siblings)),
+                      ),
+                    AkButton(
+                      key: ValueKey('reader-copy-line-${block.commandIndex}'),
+                      variant: AkButtonVariant.ghost,
+                      size: AkControlSize.xs,
+                      icon: Icons.copy_outlined,
+                      label: '复制',
+                      onPressed: () => unawaited(_copyLine(block)),
+                    ),
+                  ],
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -1397,11 +1472,7 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
         Expanded(child: Container(height: 1, color: c.borderSubtle)),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Container(
-            width: 5,
-            height: 5,
-            color: c.borderStrong,
-          ),
+          child: Container(width: 5, height: 5, color: c.borderStrong),
         ),
         Expanded(child: Container(height: 1, color: c.borderSubtle)),
       ],
@@ -1419,134 +1490,191 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
     final item = block.items[slideIndex];
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-      child: AkPanel(
-        key: ValueKey('reader-cg-${block.commandIndex}'),
-        padding: EdgeInsets.zero,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => unawaited(_openCgViewer(block, slideIndex)),
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: ColoredBox(
-                  color: c.bgSurface2,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      _ReaderCgImage(
-                        uri: item.uri,
-                        preloaded: widget.preloadedTextures[item.uri],
-                        cache: _cgCache,
-                        fit: BoxFit.cover,
-                        cacheWidth: 760,
-                      ),
-                      Positioned(
-                        left: 8,
-                        top: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          color: Colors.black.withValues(alpha: 0.7),
-                          child: Text(
-                            block.items.length > 1
-                                ? '${item.kindLabel} ${slideIndex + 1}/${block.items.length}'
-                                : item.kindLabel,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
+      child: AkContextMenuRegion<String>(
+        key: ValueKey('reader-cg-context-${block.commandIndex}'),
+        enableLongPress: true,
+        itemBuilder: (context, _) => [
+          AkMenuEntry.header(item.kindLabel),
+          const AkMenuEntry(
+            value: 'zoom',
+            icon: Icons.zoom_in,
+            label: '全屏缩放查看',
+          ),
+          if (item.jumpTarget != null)
+            const AkMenuEntry(
+              value: 'play',
+              icon: Icons.play_arrow,
+              label: '从此场景进入剧场',
+            ),
+          if (block.items.length > 1) ...[
+            const AkMenuEntry.divider(),
+            AkMenuEntry(
+              value: 'prev',
+              icon: Icons.chevron_left,
+              label: '上一张差分',
+              enabled: slideIndex > 0,
+            ),
+            AkMenuEntry(
+              value: 'next',
+              icon: Icons.chevron_right,
+              label: '下一张差分',
+              enabled: slideIndex < block.items.length - 1,
+            ),
+          ],
+          const AkMenuEntry.divider(),
+          const AkMenuEntry(
+            value: 'hide_cg',
+            icon: Icons.visibility_off_outlined,
+            label: '隐藏全部内联 CG',
+          ),
+        ],
+        onSelected: (action) => switch (action) {
+          'zoom' => unawaited(_openCgViewer(block, slideIndex)),
+          'play' when item.jumpTarget != null => unawaited(
+            widget.onJumpToTheater(item.jumpTarget!),
+          ),
+          'prev' when slideIndex > 0 => setState(
+            () => _cgSlideIndex[block.commandIndex] = slideIndex - 1,
+          ),
+          'next' when slideIndex < block.items.length - 1 => setState(
+            () => _cgSlideIndex[block.commandIndex] = slideIndex + 1,
+          ),
+          'hide_cg' => _hideInlineCg(),
+          _ => null,
+        },
+        child: AkPanel(
+          key: ValueKey('reader-cg-${block.commandIndex}'),
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => unawaited(_openCgViewer(block, slideIndex)),
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: ColoredBox(
+                    color: c.bgSurface2,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _ReaderCgImage(
+                          uri: item.uri,
+                          preloaded: widget.preloadedTextures[item.uri],
+                          cache: _cgCache,
+                          fit: BoxFit.cover,
+                          cacheWidth: 760,
+                        ),
+                        Positioned(
+                          left: 8,
+                          top: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            color: Colors.black.withValues(alpha: 0.7),
+                            child: Text(
+                              block.items.length > 1
+                                  ? '${item.kindLabel} ${slideIndex + 1}/${block.items.length}'
+                                  : item.kindLabel,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      Positioned(
-                        right: 8,
-                        bottom: 8,
-                        child: Container(
-                          padding: const EdgeInsets.all(4),
-                          color: Colors.black.withValues(alpha: 0.65),
-                          child: const Icon(
-                            Icons.zoom_in,
-                            size: 16,
-                            color: Colors.white,
+                        Positioned(
+                          right: 8,
+                          bottom: 8,
+                          child: Container(
+                            padding: const EdgeInsets.all(4),
+                            color: Colors.black.withValues(alpha: 0.65),
+                            child: const Icon(
+                              Icons.zoom_in,
+                              size: 16,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (block.items.length > 1 || item.jumpTarget != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                child: Row(
-                  children: [
-                    if (block.items.length > 1) ...[
-                      AkIconButton(
-                        key: ValueKey('reader-cg-prev-${block.commandIndex}'),
-                        size: AkControlSize.xs,
-                        tooltip: '上一张差分',
-                        icon: Icons.chevron_left,
-                        onPressed: slideIndex > 0
-                            ? () => setState(
-                                () => _cgSlideIndex[block.commandIndex] =
-                                    slideIndex - 1,
-                              )
-                            : null,
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Text(
-                          '差分 ${slideIndex + 1} / ${block.items.length}',
-                          style: TextStyle(
-                            fontSize: AkTypography.xs,
-                            color: c.fgMuted,
+              if (block.items.length > 1 || item.jumpTarget != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    children: [
+                      if (block.items.length > 1) ...[
+                        AkIconButton(
+                          key: ValueKey('reader-cg-prev-${block.commandIndex}'),
+                          size: AkControlSize.xs,
+                          tooltip: '上一张差分',
+                          icon: Icons.chevron_left,
+                          onPressed: slideIndex > 0
+                              ? () => setState(
+                                  () => _cgSlideIndex[block.commandIndex] =
+                                      slideIndex - 1,
+                                )
+                              : null,
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Text(
+                            '差分 ${slideIndex + 1} / ${block.items.length}',
+                            style: TextStyle(
+                              fontSize: AkTypography.xs,
+                              color: c.fgMuted,
+                            ),
                           ),
                         ),
-                      ),
-                      AkIconButton(
-                        key: ValueKey('reader-cg-next-${block.commandIndex}'),
-                        size: AkControlSize.xs,
-                        tooltip: '下一张差分',
-                        icon: Icons.chevron_right,
-                        onPressed: slideIndex < block.items.length - 1
-                            ? () => setState(
-                                () => _cgSlideIndex[block.commandIndex] =
-                                    slideIndex + 1,
-                              )
-                            : null,
-                      ),
-                    ] else
-                      Expanded(
-                        child: Text(
-                          item.key,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: AkTypography.xs,
-                            color: c.fgMuted,
+                        AkIconButton(
+                          key: ValueKey('reader-cg-next-${block.commandIndex}'),
+                          size: AkControlSize.xs,
+                          tooltip: '下一张差分',
+                          icon: Icons.chevron_right,
+                          onPressed: slideIndex < block.items.length - 1
+                              ? () => setState(
+                                  () => _cgSlideIndex[block.commandIndex] =
+                                      slideIndex + 1,
+                                )
+                              : null,
+                        ),
+                      ] else
+                        Expanded(
+                          child: Text(
+                            item.key,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: AkTypography.xs,
+                              color: c.fgMuted,
+                            ),
                           ),
                         ),
-                      ),
-                    if (block.items.length > 1) const Spacer(),
-                    if (item.jumpTarget != null)
-                      AkButton(
-                        variant: AkButtonVariant.ghost,
-                        size: AkControlSize.xs,
-                        icon: Icons.play_arrow,
-                        label: '进入剧场',
-                        onPressed: () =>
-                            unawaited(widget.onJumpToTheater(item.jumpTarget!)),
-                      ),
-                  ],
+                      if (block.items.length > 1) const Spacer(),
+                      if (item.jumpTarget != null)
+                        AkButton(
+                          variant: AkButtonVariant.ghost,
+                          size: AkControlSize.xs,
+                          icon: Icons.play_arrow,
+                          label: '进入剧场',
+                          onPressed: () => unawaited(
+                            widget.onJumpToTheater(item.jumpTarget!),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1554,43 +1682,59 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
 
   Widget _buildVideoBlock(ScriptVideoBlock block, AkSemantic c) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-    child: AkPanel(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: Row(
-        children: [
-          Icon(Icons.movie_outlined, size: 20, color: c.accent),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '过场视频',
-                  style: TextStyle(
-                    fontSize: AkTypography.sm,
-                    fontWeight: FontWeight.w600,
-                    color: c.fg,
+    child: AkContextMenuRegion<String>(
+      enabled: block.jumpTarget != null,
+      enableLongPress: true,
+      itemBuilder: (context, _) => [
+        const AkMenuEntry.header('过场视频'),
+        const AkMenuEntry(value: 'play', icon: Icons.play_arrow, label: '剧场播放'),
+      ],
+      onSelected: (action) {
+        if (action == 'play' && block.jumpTarget != null) {
+          unawaited(widget.onJumpToTheater(block.jumpTarget!));
+        }
+      },
+      child: AkPanel(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Icon(Icons.movie_outlined, size: 20, color: c.accent),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '过场视频',
+                    style: TextStyle(
+                      fontSize: AkTypography.sm,
+                      fontWeight: FontWeight.w600,
+                      color: c.fg,
+                    ),
                   ),
-                ),
-                Text(
-                  block.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: AkTypography.xs, color: c.fgMuted),
-                ),
-              ],
+                  Text(
+                    block.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AkTypography.xs,
+                      color: c.fgMuted,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          if (block.jumpTarget != null)
-            AkButton(
-              variant: AkButtonVariant.outline,
-              size: AkControlSize.xs,
-              icon: Icons.play_arrow,
-              label: '剧场播放',
-              onPressed: () =>
-                  unawaited(widget.onJumpToTheater(block.jumpTarget!)),
-            ),
-        ],
+            if (block.jumpTarget != null)
+              AkButton(
+                variant: AkButtonVariant.outline,
+                size: AkControlSize.xs,
+                icon: Icons.play_arrow,
+                label: '剧场播放',
+                onPressed: () =>
+                    unawaited(widget.onJumpToTheater(block.jumpTarget!)),
+              ),
+          ],
+        ),
       ),
     ),
   );
@@ -1614,6 +1758,14 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
     final allExpanded =
         block.branches.isNotEmpty && expanded.length >= block.branches.length;
 
+    void toggleAllBranches() => setState(() {
+      if (allExpanded) {
+        expanded.clear();
+      } else {
+        expanded.addAll(Iterable<int>.generate(block.branches.length));
+      }
+    });
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
       child: Container(
@@ -1625,52 +1777,72 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(
-              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-              decoration: BoxDecoration(
-                color: c.bgSurface2,
-                border: Border(bottom: BorderSide(color: c.borderSubtle)),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.alt_route, size: 15, color: c.accent),
-                  const SizedBox(width: 6),
-                  Text(
-                    block.hasBranchContent ? '选项分支' : '互动选项',
-                    style: TextStyle(
-                      fontSize: AkTypography.sm,
-                      fontWeight: FontWeight.w700,
-                      color: c.fg,
-                    ),
+            AkContextMenuRegion<String>(
+              key: ValueKey('reader-decision-context-${block.commandIndex}'),
+              enabled: block.branches.length > 1 || block.jumpTarget != null,
+              enableLongPress: true,
+              itemBuilder: (context, _) => [
+                AkMenuEntry.header(block.hasBranchContent ? '选项分支' : '互动选项'),
+                if (block.branches.length > 1)
+                  AkMenuEntry(
+                    value: 'toggle_all',
+                    icon: allExpanded ? Icons.unfold_less : Icons.unfold_more,
+                    label: allExpanded ? '收起全部分支' : '展开全部分支',
                   ),
-                  const Spacer(),
-                  if (block.branches.length > 1)
-                    AkButton(
-                      key: ValueKey(
-                        'reader-decision-toggle-all-${block.commandIndex}',
+                if (block.jumpTarget != null)
+                  const AkMenuEntry(
+                    value: 'play',
+                    icon: Icons.play_arrow,
+                    label: '从此处选项进入剧场',
+                  ),
+              ],
+              onSelected: (action) => switch (action) {
+                'toggle_all' => toggleAllBranches(),
+                'play' when block.jumpTarget != null => unawaited(
+                  widget.onJumpToTheater(block.jumpTarget!),
+                ),
+                _ => null,
+              },
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                decoration: BoxDecoration(
+                  color: c.bgSurface2,
+                  border: Border(bottom: BorderSide(color: c.borderSubtle)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.alt_route, size: 15, color: c.accent),
+                    const SizedBox(width: 6),
+                    Text(
+                      block.hasBranchContent ? '选项分支' : '互动选项',
+                      style: TextStyle(
+                        fontSize: AkTypography.sm,
+                        fontWeight: FontWeight.w700,
+                        color: c.fg,
                       ),
-                      variant: AkButtonVariant.ghost,
-                      size: AkControlSize.xs,
-                      label: allExpanded ? '收起全部' : '展开全部',
-                      onPressed: () => setState(() {
-                        if (allExpanded) {
-                          expanded.clear();
-                        } else {
-                          expanded.addAll(
-                            Iterable<int>.generate(block.branches.length),
-                          );
-                        }
-                      }),
                     ),
-                  if (block.jumpTarget != null)
-                    AkIconButton(
-                      tooltip: '从此处选项进入剧场',
-                      size: AkControlSize.xs,
-                      icon: Icons.play_arrow,
-                      onPressed: () =>
-                          unawaited(widget.onJumpToTheater(block.jumpTarget!)),
-                    ),
-                ],
+                    const Spacer(),
+                    if (block.branches.length > 1)
+                      AkButton(
+                        key: ValueKey(
+                          'reader-decision-toggle-all-${block.commandIndex}',
+                        ),
+                        variant: AkButtonVariant.ghost,
+                        size: AkControlSize.xs,
+                        label: allExpanded ? '收起全部' : '展开全部',
+                        onPressed: toggleAllBranches,
+                      ),
+                    if (block.jumpTarget != null)
+                      AkIconButton(
+                        tooltip: '从此处选项进入剧场',
+                        size: AkControlSize.xs,
+                        icon: Icons.play_arrow,
+                        onPressed: () => unawaited(
+                          widget.onJumpToTheater(block.jumpTarget!),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
             if (!block.hasBranchContent)
@@ -1723,9 +1895,11 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
                       branchIndex: b,
                       branch: block.branches[b],
                       isExpanded: expanded.contains(b),
+                      allExpanded: allExpanded,
                       onToggle: () => setState(() {
                         if (!expanded.remove(b)) expanded.add(b);
                       }),
+                      onToggleAll: toggleAllBranches,
                       c: c,
                       brightness: brightness,
                     ),
@@ -1742,53 +1916,95 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
     required int branchIndex,
     required ScriptBranchSection branch,
     required bool isExpanded,
+    required bool allExpanded,
     required VoidCallback onToggle,
+    required VoidCallback onToggleAll,
     required AkSemantic c,
     required Brightness brightness,
   }) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       if (branchIndex > 0) Container(height: 1, color: c.borderSubtle),
-      GestureDetector(
-        key: ValueKey('reader-branch-${decision.commandIndex}-$branchIndex'),
-        behavior: HitTestBehavior.opaque,
-        onTap: onToggle,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          color: isExpanded ? c.accentSubtle.withValues(alpha: 0.45) : null,
-          child: Row(
-            children: [
-              Icon(
-                isExpanded
-                    ? Icons.keyboard_arrow_down
-                    : Icons.keyboard_arrow_right,
-                size: 18,
-                color: isExpanded ? c.accent : c.fgMuted,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  branch.title,
-                  style: TextStyle(
-                    fontSize: math.max(13, _settings.readerFontSize - 1),
-                    fontWeight: isExpanded ? FontWeight.w600 : FontWeight.w500,
-                    color: branch.isDisabledOnly ? c.fgMuted : c.fg,
+      AkContextMenuRegion<String>(
+        key: ValueKey(
+          'reader-branch-context-${decision.commandIndex}-$branchIndex',
+        ),
+        enableLongPress: true,
+        itemBuilder: (context, _) => [
+          AkMenuEntry.header(branch.title),
+          AkMenuEntry(
+            value: 'toggle',
+            icon: isExpanded
+                ? Icons.keyboard_arrow_up
+                : Icons.keyboard_arrow_down,
+            label: isExpanded ? '收起此分支' : '展开此分支',
+          ),
+          if (decision.branches.length > 1)
+            AkMenuEntry(
+              value: 'toggle_all',
+              icon: allExpanded ? Icons.unfold_less : Icons.unfold_more,
+              label: allExpanded ? '收起全部分支' : '展开全部分支',
+            ),
+          if (decision.jumpTarget != null) ...[
+            const AkMenuEntry.divider(),
+            const AkMenuEntry(
+              value: 'play',
+              icon: Icons.play_arrow,
+              label: '从此处选项进入剧场',
+            ),
+          ],
+        ],
+        onSelected: (action) => switch (action) {
+          'toggle' => onToggle(),
+          'toggle_all' => onToggleAll(),
+          'play' when decision.jumpTarget != null => unawaited(
+            widget.onJumpToTheater(decision.jumpTarget!),
+          ),
+          _ => null,
+        },
+        child: GestureDetector(
+          key: ValueKey('reader-branch-${decision.commandIndex}-$branchIndex'),
+          behavior: HitTestBehavior.opaque,
+          onTap: onToggle,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            color: isExpanded ? c.accentSubtle.withValues(alpha: 0.45) : null,
+            child: Row(
+              children: [
+                Icon(
+                  isExpanded
+                      ? Icons.keyboard_arrow_down
+                      : Icons.keyboard_arrow_right,
+                  size: 18,
+                  color: isExpanded ? c.accent : c.fgMuted,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    branch.title,
+                    style: TextStyle(
+                      fontSize: math.max(13, _settings.readerFontSize - 1),
+                      fontWeight: isExpanded
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      color: branch.isDisabledOnly ? c.fgMuted : c.fg,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              if (branch.isDisabledOnly) ...[
-                const AkTag('不可选', tone: AkTagTone.subtle),
-                const SizedBox(width: 6),
-              ],
-              Text(
-                '${branch.lineCount} 句',
-                style: AkTypography.tacticalCode.copyWith(
-                  fontSize: AkTypography.xs,
-                  color: c.fgMuted,
+                const SizedBox(width: 8),
+                if (branch.isDisabledOnly) ...[
+                  const AkTag('不可选', tone: AkTagTone.subtle),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  '${branch.lineCount} 句',
+                  style: AkTypography.tacticalCode.copyWith(
+                    fontSize: AkTypography.xs,
+                    color: c.fgMuted,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1798,7 +2014,10 @@ class _ScriptReaderViewState extends State<ScriptReaderView> {
           padding: const EdgeInsets.only(left: 8),
           decoration: BoxDecoration(
             border: Border(
-              left: BorderSide(color: c.accent.withValues(alpha: 0.5), width: 2),
+              left: BorderSide(
+                color: c.accent.withValues(alpha: 0.5),
+                width: 2,
+              ),
             ),
           ),
           child: Column(
@@ -2046,7 +2265,8 @@ class _ReaderCgImageState extends State<_ReaderCgImage> {
   @override
   void didUpdateWidget(covariant _ReaderCgImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.uri != widget.uri || oldWidget.preloaded != widget.preloaded) {
+    if (oldWidget.uri != widget.uri ||
+        oldWidget.preloaded != widget.preloaded) {
       _load();
     }
   }
@@ -2089,7 +2309,11 @@ class _ReaderCgImageState extends State<_ReaderCgImage> {
           cacheWidth: widget.cacheWidth,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => Center(
-            child: Icon(Icons.broken_image_outlined, size: 24, color: c.fgMuted),
+            child: Icon(
+              Icons.broken_image_outlined,
+              size: 24,
+              color: c.fgMuted,
+            ),
           ),
         );
       },

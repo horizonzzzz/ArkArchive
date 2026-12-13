@@ -492,11 +492,7 @@ void main() {
       find.byKey(const Key('secondary-box')),
     );
     AkToast.show(primaryContext, '当前提示', duration: const Duration(hours: 1));
-    AkToast.show(
-      secondaryContext,
-      '失效子队列',
-      duration: const Duration(hours: 1),
-    );
+    AkToast.show(secondaryContext, '失效子队列', duration: const Duration(hours: 1));
     AkToast.show(primaryContext, '有效后续提示', duration: const Duration(hours: 1));
     await tester.pump();
 
@@ -590,7 +586,9 @@ void main() {
         ),
       );
 
-      final targetCenter = tester.getCenter(find.byKey(const Key('inner-target')));
+      final targetCenter = tester.getCenter(
+        find.byKey(const Key('inner-target')),
+      );
       await tester.tapAt(targetCenter, buttons: kSecondaryMouseButton);
       await tester.pumpAndSettle();
 
@@ -630,7 +628,9 @@ void main() {
               var column = 0;
               return AkContextMenuRegion<int>(
                 onBeforeOpen: (_) => rebuild(() => column = 3),
-                itemBuilder: (_, _) => [AkMenuEntry(value: 1, label: '列 $column')],
+                itemBuilder: (_, _) => [
+                  AkMenuEntry(value: 1, label: '列 $column'),
+                ],
                 onSelected: (_) => picked = column,
                 child: const Text('轨道'),
               );
@@ -723,6 +723,58 @@ void main() {
       expect(find.byType(AkBottomSheet), findsOneWidget);
       expect(find.text('自动抽屉标题'), findsOneWidget);
       await tester.tap(find.text('操作甲'));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('浅色主题下 AkHudScope 内弹出菜单向浮层与抽屉透传 HUD 深色语义', (tester) async {
+      tester.view.physicalSize = const Size(390, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(light: true),
+          home: Scaffold(
+            body: AkHudScope(
+              child: Center(
+                child: AkContextMenuRegion<String>(
+                  enableLongPress: true,
+                  itemBuilder: (_, _) => const [
+                    AkMenuEntry.header('HUD 控制'),
+                    AkMenuEntry(value: 'pause', label: '暂停播放'),
+                  ],
+                  onSelected: (_) {},
+                  child: const SizedBox(
+                    key: Key('hud-menu-target'),
+                    width: 160,
+                    height: 48,
+                    child: Center(child: Text('舞台区域')),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 桌面右键锚定浮层应保持 AkSemantic.hudOverlay 前景色。
+      await tester.tapAt(
+        tester.getCenter(find.byKey(const Key('hud-menu-target'))),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      final rowText = tester.widget<Text>(find.text('暂停播放'));
+      expect(rowText.style?.color, AkSemantic.hudOverlay.fg);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // 移动端长按底部抽屉同样保持 AkSemantic.hudOverlay 前景色。
+      await tester.longPress(find.byKey(const Key('hud-menu-target')));
+      await tester.pumpAndSettle();
+      expect(find.byType(AkBottomSheet), findsOneWidget);
+      final sheetRowText = tester.widget<Text>(find.text('暂停播放'));
+      expect(sheetRowText.style?.color, AkSemantic.hudOverlay.fg);
+      await tester.tap(find.text('暂停播放'));
       await tester.pumpAndSettle();
     });
   });

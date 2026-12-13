@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/collections/collections_store.dart';
@@ -372,7 +375,9 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
                 child: AkTabs(
                   selectedIndex: kindIndex,
                   onSelected: (i) => _selectKind(kinds[i].$1),
-                  items: [for (final (_, label) in kinds) AkTabItem(label: label)],
+                  items: [
+                    for (final (_, label) in kinds) AkTabItem(label: label),
+                  ],
                 ),
               ),
               const SizedBox(width: 8),
@@ -381,9 +386,7 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
                 children: [
                   AkIconButton(
                     size: AkControlSize.sm,
-                    tooltip: _filterCount == 0
-                        ? '筛选'
-                        : '筛选：已选 $_filterCount 项',
+                    tooltip: _filterCount == 0 ? '筛选' : '筛选：已选 $_filterCount 项',
                     selected: _filterCount > 0,
                     onPressed: () => _filters(index),
                     icon: Icons.filter_alt_outlined,
@@ -423,66 +426,140 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
     );
   }
 
+  Future<void> _toggleFavorite(CharacterSummary person) async {
+    final collections = widget.collections;
+    if (collections == null) return;
+    try {
+      final added = await collections.toggleCharacter(person);
+      if (mounted) {
+        AkToast.show(
+          context,
+          added ? '已收藏「${person.name}」' : '已取消收藏「${person.name}」',
+          tone: AkToastTone.info,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '收藏保存失败，请检查存储权限或稍后重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
+  Future<void> _copyName(String name) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: name));
+      if (mounted) {
+        AkToast.show(context, '已复制人物名', tone: AkToastTone.success);
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '复制失败，请重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
   Widget _card(CharacterIndex index, CharacterSummary person) {
     final c = AkControlTheme.colorsOf(context);
     final favorited =
         widget.collections?.isCharacterFavorited(person.id) ?? false;
-    return AkCard(
-      padding: EdgeInsets.zero,
-      onTap: () => _open(index, person),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                CharacterPortrait(
-                  store: widget.store,
-                  url: person.thumbnailUrl,
-                  name: person.name,
-                  fit: BoxFit.cover,
-                ),
-                if (favorited)
-                  Positioned(
-                    right: 6,
-                    top: 6,
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      color: c.bgOverlay,
-                      child: Icon(Icons.bookmark, size: 15, color: c.accent),
+    return AkContextMenuRegion<String>(
+      key: ValueKey('character-card-context-${person.id}'),
+      enableLongPress: true,
+      mobileSheetTitle: person.name,
+      itemBuilder: (context, _) => [
+        AkMenuEntry.header(person.name),
+        const AkMenuEntry(
+          value: 'open',
+          icon: Icons.person_outline,
+          label: '查看档案详情',
+        ),
+        if (widget.collections != null)
+          AkMenuEntry(
+            value: 'favorite',
+            icon: favorited
+                ? Icons.bookmark_remove_outlined
+                : Icons.bookmark_add_outlined,
+            label: favorited ? '取消收藏人物' : '收藏人物',
+          ),
+        if (widget.onSearchAllLines != null && person.lineCount > 0)
+          const AkMenuEntry(
+            value: 'search_lines',
+            icon: Icons.manage_search,
+            label: '搜索全部台词',
+          ),
+        const AkMenuEntry.divider(),
+        if (person.isOperator && person.faction.isNotEmpty)
+          AkMenuEntry(
+            value: 'filter_faction',
+            icon: Icons.filter_alt_outlined,
+            label: '按阵营「${person.faction}」筛选',
+          ),
+        const AkMenuEntry(
+          value: 'copy_name',
+          icon: Icons.copy_outlined,
+          label: '复制人物名',
+        ),
+      ],
+      onSelected: (action) => switch (action) {
+        'open' => unawaited(_open(index, person)),
+        'favorite' => unawaited(_toggleFavorite(person)),
+        'search_lines' => widget.onSearchAllLines?.call(person),
+        'filter_faction' => _change(() {
+          _kind = 'operator';
+          _faction = person.faction;
+        }),
+        'copy_name' => unawaited(_copyName(person.name)),
+        _ => null,
+      },
+      child: AkCard(
+        padding: EdgeInsets.zero,
+        onTap: () => _open(index, person),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  CharacterPortrait(
+                    store: widget.store,
+                    url: person.thumbnailUrl,
+                    name: person.name,
+                    fit: BoxFit.cover,
+                  ),
+                  if (favorited)
+                    Positioned(
+                      right: 6,
+                      top: 6,
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        color: c.bgOverlay,
+                        child: Icon(Icons.bookmark, size: 15, color: c.accent),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    person.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AkTypography.lg,
+                      fontWeight: FontWeight.w700,
+                      color: c.fg,
                     ),
                   ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  person.name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AkTypography.lg,
-                    fontWeight: FontWeight.w700,
-                    color: c.fg,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  person.isOperator
-                      ? '${person.profession} · ${person.rarity} 星'
-                      : '剧情角色',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: c.fgMuted, fontSize: AkTypography.sm),
-                ),
-                if (person.faction.isNotEmpty)
+                  const SizedBox(height: 3),
                   Text(
-                    person.faction,
+                    person.isOperator
+                        ? '${person.profession} · ${person.rarity} 星'
+                        : '剧情角色',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -490,20 +567,31 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
                       fontSize: AkTypography.sm,
                     ),
                   ),
-                const SizedBox(height: 6),
-                Text(
-                  '${person.storyCount} 幕 · ${person.lineCount} 句',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AkTypography.sm,
-                    color: c.fgSecondary,
+                  if (person.faction.isNotEmpty)
+                    Text(
+                      person.faction,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: c.fgMuted,
+                        fontSize: AkTypography.sm,
+                      ),
+                    ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '${person.storyCount} 幕 · ${person.lineCount} 句',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AkTypography.sm,
+                      color: c.fgSecondary,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -572,7 +660,8 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
                               child: Text(
                                 '显示 ${people.length} 位 · 出场统计仅包含已识别台词 · 数据 $date',
                                 style: TextStyle(
-                                  color: AkControlTheme.colorsOf(context).fgMuted,
+                                  color: AkControlTheme.colorsOf(context)
+                                      .fgMuted,
                                   fontSize: AkTypography.sm,
                                 ),
                               ),
@@ -590,9 +679,8 @@ class _CharacterArchivePageState extends State<CharacterArchivePage> {
                                       '没有找到匹配的人物',
                                       style: TextStyle(
                                         fontSize: AkTypography.xl,
-                                        color: AkControlTheme.colorsOf(
-                                          context,
-                                        ).fg,
+                                        color: AkControlTheme.colorsOf(context)
+                                            .fg,
                                       ),
                                     ),
                                     const SizedBox(height: 12),

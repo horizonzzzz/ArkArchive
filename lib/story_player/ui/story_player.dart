@@ -774,400 +774,412 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
       builder: (context, _) {
         final hud = AkControlTheme.colorsOf(context);
         final disabled = _progressDisabled;
-      final position = _scrubPosition ?? engine.progress;
-      final previewStop = _displayedPreviewStop;
-      final previewState = previewStop == null
-          ? null
-          : _previewStageState(previewStop);
-      // 精细展开跟手连续（§5-A5）：深度 0→1 驱动轨道厚度 10→22 与面板下移。
-      final fineDepth = (_finePull / 110).clamp(0.0, 1.0);
-      final fineEased = 1 - math.pow(1 - fineDepth, 3).toDouble();
-      final fineSensitivity = 1 - .82 * fineEased;
-      final targetThickness = _scrubbing
-          ? 10 + 12 * fineDepth
-          : _progressHovered
-          ? 6.0
-          : 4.0;
-      final currentStop = _currentStop;
-      final stopPoints = engine.stopPoints;
-      return MouseRegion(
-        onEnter: (_) {
-          _revealProgress();
-          if (!_progressHovered) setState(() => _progressHovered = true);
-        },
-        onExit: (_) {
-          if (_progressHovered) setState(() => _progressHovered = false);
-        },
-        child: AnimatedOpacity(
-          key: const Key('story-progress-fade'),
-          // 剧场模式与未开始完全不显示；其余隐藏态只受自动隐藏控制，
-          // choices/结束等禁用态沿用 .35 半透明告知。
-          opacity:
-              engine.theaterMode ||
-                  !ready ||
-                  engine.cursor == 0 ||
-                  !_progressActive
-              ? 0
-              : (disabled ? .35 : 1),
-          duration: const Duration(milliseconds: 200),
-          child: IgnorePointer(
-            ignoring: engine.theaterMode,
-            child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: MediaQuery.sizeOf(context).width * .025,
-              ),
-              child: LayoutBuilder(
-                builder: (context, constraints) => Semantics(
-                  label: '剧情进度',
-                  value: currentStop == null || stopPoints.isEmpty
-                      ? '未开始'
-                      : '第 ${currentStop.ordinal} / ${stopPoints.length} 句',
-                  increasedValue: '跳到下一句',
-                  decreasedValue: '跳到上一句',
-                  onIncrease: disabled ? null : () => _seekRelativeStop(1),
-                  onDecrease: disabled ? null : () => _seekRelativeStop(-1),
-                  child: GestureDetector(
-                    key: const Key('story-progress-hit-area'),
-                    behavior: HitTestBehavior.opaque,
-                    dragStartBehavior: DragStartBehavior.down,
-                    onTapUp: disabled
-                        ? null
-                        : (details) {
-                            // 隐藏态轻点只呼出不跳转（防误触）；
-                            // 显示态轻点才跳转到附近的停顿点。
-                            if (!_progressActive) {
-                              _revealProgress();
-                              return;
-                            }
-                            _startScrub(
+        final position = _scrubPosition ?? engine.progress;
+        final previewStop = _displayedPreviewStop;
+        final previewState = previewStop == null
+            ? null
+            : _previewStageState(previewStop);
+        // 精细展开跟手连续（§5-A5）：深度 0→1 驱动轨道厚度 10→22 与面板下移。
+        final fineDepth = (_finePull / 110).clamp(0.0, 1.0);
+        final fineEased = 1 - math.pow(1 - fineDepth, 3).toDouble();
+        final fineSensitivity = 1 - .82 * fineEased;
+        final targetThickness = _scrubbing
+            ? 10 + 12 * fineDepth
+            : _progressHovered
+            ? 6.0
+            : 4.0;
+        final currentStop = _currentStop;
+        final stopPoints = engine.stopPoints;
+        return MouseRegion(
+          onEnter: (_) {
+            _revealProgress();
+            if (!_progressHovered) setState(() => _progressHovered = true);
+          },
+          onExit: (_) {
+            if (_progressHovered) setState(() => _progressHovered = false);
+          },
+          child: AnimatedOpacity(
+            key: const Key('story-progress-fade'),
+            // 剧场模式与未开始完全不显示；其余隐藏态只受自动隐藏控制，
+            // choices/结束等禁用态沿用 .35 半透明告知。
+            opacity:
+                engine.theaterMode ||
+                    !ready ||
+                    engine.cursor == 0 ||
+                    !_progressActive
+                ? 0
+                : (disabled ? .35 : 1),
+            duration: const Duration(milliseconds: 200),
+            child: IgnorePointer(
+              ignoring: engine.theaterMode,
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: MediaQuery.sizeOf(context).width * .025,
+                ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) => Semantics(
+                    label: '剧情进度',
+                    value: currentStop == null || stopPoints.isEmpty
+                        ? '未开始'
+                        : '第 ${currentStop.ordinal} / ${stopPoints.length} 句',
+                    increasedValue: '跳到下一句',
+                    decreasedValue: '跳到上一句',
+                    onIncrease: disabled ? null : () => _seekRelativeStop(1),
+                    onDecrease: disabled ? null : () => _seekRelativeStop(-1),
+                    child: GestureDetector(
+                      key: const Key('story-progress-hit-area'),
+                      behavior: HitTestBehavior.opaque,
+                      dragStartBehavior: DragStartBehavior.down,
+                      onTapUp: disabled
+                          ? null
+                          : (details) {
+                              // 隐藏态轻点只呼出不跳转（防误触）；
+                              // 显示态轻点才跳转到附近的停顿点。
+                              if (!_progressActive) {
+                                _revealProgress();
+                                return;
+                              }
+                              _startScrub(
+                                DragStartDetails(
+                                  localPosition: details.localPosition,
+                                ),
+                                constraints.maxWidth,
+                                seekToPointer: true,
+                              );
+                              _finishScrub();
+                            },
+                      onPanStart: disabled
+                          ? null
+                          : (details) => _startScrub(
                               DragStartDetails(
                                 localPosition: details.localPosition,
                               ),
                               constraints.maxWidth,
-                              seekToPointer: true,
-                            );
-                            _finishScrub();
-                          },
-                    onPanStart: disabled
-                        ? null
-                        : (details) => _startScrub(
-                            DragStartDetails(
-                              localPosition: details.localPosition,
                             ),
-                            constraints.maxWidth,
-                          ),
-                    onPanUpdate: disabled
-                        ? null
-                        : (details) {
-                            final originY = _scrubDragOriginY;
-                            if (!_fineScrubbing &&
-                                originY != null &&
-                                details.localPosition.dy - originY > 24) {
-                              _startFineScrub();
-                            }
-                            if (_fineScrubbing) {
-                              _updateFineScrub(details, constraints.maxWidth);
-                            } else {
-                              _applyCoarseScrub(details, constraints.maxWidth);
-                            }
-                          },
-                    onPanEnd: disabled ? null : (_) => _finishScrub(),
-                    onPanCancel: _cancelScrub,
-                    child: SizedBox(
-                      height: _scrubbing ? 200 : 28,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          Align(
-                            alignment: Alignment.topCenter,
-                            child: SizedBox(
-                              key: const Key('story-progress-track'),
-                              width: double.infinity,
-                              height: 28,
-                              child: TweenAnimationBuilder<double>(
-                                tween: Tween<double>(
-                                  begin: 4,
-                                  end: targetThickness,
+                      onPanUpdate: disabled
+                          ? null
+                          : (details) {
+                              final originY = _scrubDragOriginY;
+                              if (!_fineScrubbing &&
+                                  originY != null &&
+                                  details.localPosition.dy - originY > 24) {
+                                _startFineScrub();
+                              }
+                              if (_fineScrubbing) {
+                                _updateFineScrub(details, constraints.maxWidth);
+                              } else {
+                                _applyCoarseScrub(
+                                  details,
+                                  constraints.maxWidth,
+                                );
+                              }
+                            },
+                      onPanEnd: disabled ? null : (_) => _finishScrub(),
+                      onPanCancel: _cancelScrub,
+                      child: SizedBox(
+                        height: _scrubbing ? 200 : 28,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Align(
+                              alignment: Alignment.topCenter,
+                              child: SizedBox(
+                                key: const Key('story-progress-track'),
+                                width: double.infinity,
+                                height: 28,
+                                child: TweenAnimationBuilder<double>(
+                                  tween: Tween<double>(
+                                    begin: 4,
+                                    end: targetThickness,
+                                  ),
+                                  // 精细跟手时不加缓动；按下展开 120ms（§5-A2），hover 增厚 80ms（§5-A1）。
+                                  duration: Duration(
+                                    milliseconds: _scrubbing
+                                        ? (fineDepth > 0 ? 0 : 120)
+                                        : 80,
+                                  ),
+                                  curve: Curves.easeOutCubic,
+                                  builder: (context, thickness, _) {
+                                    final thumbRadius = thickness <= 10
+                                        ? 4 + (thickness - 4) * 2 / 3
+                                        : 8 + (thickness - 10) / 6;
+                                    return CustomPaint(
+                                      painter: _ProgressTrackPainter(
+                                        value: position,
+                                        disabled: disabled,
+                                        thickness: thickness,
+                                        thumbRadius: thumbRadius,
+                                        colors: hud,
+                                        // 精细模式刻度点（S2）：随展开淡入。
+                                        tickAlpha: _fineScrubbing
+                                            ? fineEased
+                                            : 0,
+                                        tickFractions: [
+                                          for (final stop in stopPoints)
+                                            (stop.commandIndex + 1) /
+                                                engine.script.commands.length,
+                                        ],
+                                      ),
+                                    );
+                                  },
                                 ),
-                                // 精细跟手时不加缓动；按下展开 120ms（§5-A2），hover 增厚 80ms（§5-A1）。
+                              ),
+                            ),
+                            if (_fineScrubbing)
+                              Positioned(
+                                key: const Key('story-fine-tag'),
+                                left: 0,
+                                top: 30,
+                                child: IgnorePointer(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: hud.bgCanvas,
+                                      border: Border.all(
+                                        color: hud.borderSubtle,
+                                      ),
+                                      borderRadius: AkRadius.none,
+                                    ),
+                                    child: Text(
+                                      // 实时倍率（§5-A5）：1.0 → 0.18 随下拉深度连续变化。
+                                      '精细定位 · 灵敏度 ×${fineSensitivity.toStringAsFixed(2)} · 拉得越深越慢',
+                                      style: TextStyle(
+                                        fontFamily: AkTypography.sans,
+                                        color: hud.fgSecondary,
+                                        fontSize: AkTypography.overline,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (previewStop != null)
+                              AnimatedPositioned(
+                                // 跟手连续：精细展开时卡宽 22%→32%、下沉 36→68px（S2/§5-A5）。
                                 duration: Duration(
-                                  milliseconds: _scrubbing
-                                      ? (fineDepth > 0 ? 0 : 120)
-                                      : 80,
+                                  milliseconds: _fineScrubbing ? 0 : 120,
                                 ),
                                 curve: Curves.easeOutCubic,
-                                builder: (context, thickness, _) {
-                                  final thumbRadius = thickness <= 10
-                                      ? 4 + (thickness - 4) * 2 / 3
-                                      : 8 + (thickness - 10) / 6;
-                                  return CustomPaint(
-                                    painter: _ProgressTrackPainter(
-                                      value: position,
-                                      disabled: disabled,
-                                      thickness: thickness,
-                                      thumbRadius: thumbRadius,
-                                      colors: hud,
-                                      // 精细模式刻度点（S2）：随展开淡入。
-                                      tickAlpha: _fineScrubbing ? fineEased : 0,
-                                      tickFractions: [
-                                        for (final stop in stopPoints)
-                                          (stop.commandIndex + 1) /
-                                              engine.script.commands.length,
-                                      ],
-                                    ),
-                                  );
-                                },
-                              ),
-                            ),
-                          ),
-                          if (_fineScrubbing)
-                            Positioned(
-                              key: const Key('story-fine-tag'),
-                              left: 0,
-                              top: 30,
-                              child: IgnorePointer(
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: hud.bgCanvas,
-                                    border: Border.all(color: hud.borderSubtle),
-                                    borderRadius: AkRadius.none,
-                                  ),
-                                  child: Text(
-                                    // 实时倍率（§5-A5）：1.0 → 0.18 随下拉深度连续变化。
-                                    '精细定位 · 灵敏度 ×${fineSensitivity.toStringAsFixed(2)} · 拉得越深越慢',
-                                    style: TextStyle(
-                                      fontFamily: AkTypography.sans,
-                                      color: hud.fgSecondary,
-                                      fontSize: AkTypography.overline,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          if (previewStop != null)
-                            AnimatedPositioned(
-                              // 跟手连续：精细展开时卡宽 22%→32%、下沉 36→68px（S2/§5-A5）。
-                              duration: Duration(
-                                milliseconds: _fineScrubbing ? 0 : 120,
-                              ),
-                              curve: Curves.easeOutCubic,
-                              left:
-                                  ((constraints.maxWidth * position) -
+                                left:
+                                    ((constraints.maxWidth * position) -
+                                            constraints.maxWidth *
+                                                (.11 + .05 * fineDepth))
+                                        .clamp(
+                                          0.0,
                                           constraints.maxWidth *
-                                              (.11 + .05 * fineDepth))
-                                      .clamp(
-                                        0.0,
-                                        constraints.maxWidth *
-                                            (.78 - .10 * fineDepth),
-                                      ),
-                              top: 36 + 32 * fineDepth,
-                              child: IgnorePointer(
-                                child: AnimatedOpacity(
-                                  opacity: _previewVisible && _scrubbing
-                                      ? 1
-                                      : 0,
-                                  duration: Duration(
-                                    milliseconds: _scrubbing ? 200 : 220,
-                                  ),
-                                  curve: Curves.easeOut,
-                                  child: AnimatedScale(
-                                    scale: _previewVisible && _scrubbing
+                                              (.78 - .10 * fineDepth),
+                                        ),
+                                top: 36 + 32 * fineDepth,
+                                child: IgnorePointer(
+                                  child: AnimatedOpacity(
+                                    opacity: _previewVisible && _scrubbing
                                         ? 1
-                                        : .97,
+                                        : 0,
                                     duration: Duration(
                                       milliseconds: _scrubbing ? 200 : 220,
                                     ),
-                                    curve: Curves.easeOutCubic,
-                                    alignment: Alignment.topCenter,
-                                    child: Container(
-                                      width:
-                                          constraints.maxWidth *
-                                          (.22 + .10 * fineDepth),
-                                      decoration: BoxDecoration(
-                                        color: hud.bgSurface,
-                                        border: Border.all(
-                                          color: hud.borderStrong,
-                                        ),
-                                        borderRadius: AkRadius.none,
-                                        boxShadow: hud.shadowLg,
+                                    curve: Curves.easeOut,
+                                    child: AnimatedScale(
+                                      scale: _previewVisible && _scrubbing
+                                          ? 1
+                                          : .97,
+                                      duration: Duration(
+                                        milliseconds: _scrubbing ? 200 : 220,
                                       ),
-                                      clipBehavior: Clip.antiAlias,
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.stretch,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          AspectRatio(
-                                            aspectRatio: 16 / 9,
-                                            child: AnimatedSwitcher(
-                                              duration: const Duration(
-                                                milliseconds: 160,
-                                              ),
-                                              switchInCurve:
-                                                  Curves.easeOutCubic,
-                                              switchOutCurve: Curves.easeOut,
-                                              // 滚动式切换（§3-B）：新卡自下方 60% 滑入，
-                                              // 旧卡向上 -115% 滚出；交叠期 RepaintBoundary
-                                              // 隔离两块 1280x720 画面，避免快扫掉帧。
-                                              transitionBuilder:
-                                                  (
-                                                    child,
-                                                    animation,
-                                                  ) => _rollTransition(
-                                                    child,
-                                                    animation,
-                                                    // 黑幕态与画面态 key 不同，入场方向都要按「新卡」判定。
-                                                    incomingKey:
-                                                        previewStop.blockerDark
-                                                        ? ValueKey(
-                                                            'blocker-${previewStop.commandIndex}',
-                                                          )
-                                                        : ValueKey(
-                                                            previewStop
-                                                                .commandIndex,
+                                      curve: Curves.easeOutCubic,
+                                      alignment: Alignment.topCenter,
+                                      child: Container(
+                                        width:
+                                            constraints.maxWidth *
+                                            (.22 + .10 * fineDepth),
+                                        decoration: BoxDecoration(
+                                          color: hud.bgSurface,
+                                          border: Border.all(
+                                            color: hud.borderStrong,
+                                          ),
+                                          borderRadius: AkRadius.none,
+                                          boxShadow: hud.shadowLg,
+                                        ),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            AspectRatio(
+                                              aspectRatio: 16 / 9,
+                                              child: AnimatedSwitcher(
+                                                duration: const Duration(
+                                                  milliseconds: 160,
+                                                ),
+                                                switchInCurve:
+                                                    Curves.easeOutCubic,
+                                                switchOutCurve: Curves.easeOut,
+                                                // 滚动式切换（§3-B）：新卡自下方 60% 滑入，
+                                                // 旧卡向上 -115% 滚出；交叠期 RepaintBoundary
+                                                // 隔离两块 1280x720 画面，避免快扫掉帧。
+                                                transitionBuilder:
+                                                    (
+                                                      child,
+                                                      animation,
+                                                    ) => _rollTransition(
+                                                      child,
+                                                      animation,
+                                                      // 黑幕态与画面态 key 不同，入场方向都要按「新卡」判定。
+                                                      incomingKey:
+                                                          previewStop
+                                                              .blockerDark
+                                                          ? ValueKey(
+                                                              'blocker-${previewStop.commandIndex}',
+                                                            )
+                                                          : ValueKey(
+                                                              previewStop
+                                                                  .commandIndex,
+                                                            ),
+                                                    ),
+                                                child: previewStop.blockerDark
+                                                    ? DecoratedBox(
+                                                        key: ValueKey(
+                                                          'blocker-${previewStop.commandIndex}',
+                                                        ),
+                                                        decoration:
+                                                            const BoxDecoration(
+                                                              color:
+                                                                  Colors.black,
+                                                            ),
+                                                        child: Center(
+                                                          child: Text(
+                                                            '黑幕演出',
+                                                            style: TextStyle(
+                                                              fontFamily:
+                                                                  AkTypography
+                                                                      .sans,
+                                                              color:
+                                                                  hud.fgMuted,
+                                                              fontSize:
+                                                                  AkTypography
+                                                                      .md,
+                                                            ),
                                                           ),
-                                                  ),
-                                              child: previewStop.blockerDark
-                                                  ? DecoratedBox(
-                                                      key: ValueKey(
-                                                        'blocker-${previewStop.commandIndex}',
-                                                      ),
-                                                      decoration:
-                                                          const BoxDecoration(
-                                                            color: Colors.black,
-                                                          ),
-                                                      child: Center(
-                                                        child: Text(
-                                                          '黑幕演出',
-                                                          style: TextStyle(
-                                                            fontFamily:
-                                                                AkTypography
-                                                                    .sans,
-                                                            color: hud.fgMuted,
-                                                            fontSize:
-                                                                AkTypography.md,
+                                                        ),
+                                                      )
+                                                    : FittedBox(
+                                                        key: ValueKey(
+                                                          previewStop
+                                                              .commandIndex,
+                                                        ),
+                                                        fit: BoxFit.cover,
+                                                        child: SizedBox(
+                                                          width: 1280,
+                                                          height: 720,
+                                                          child: CustomPaint(
+                                                            key: const Key(
+                                                              'story-progress-preview-stage',
+                                                            ),
+                                                            size: const Size(
+                                                              1280,
+                                                              720,
+                                                            ),
+                                                            painter: StagePainter(
+                                                              previewState!,
+                                                              widget
+                                                                  .story
+                                                                  .catalog,
+                                                              textures,
+                                                              slideMask,
+                                                              slideMaskShader,
+                                                              sprites,
+                                                              fontFamily:
+                                                                  fontFamily,
+                                                            ),
                                                           ),
                                                         ),
                                                       ),
-                                                    )
-                                                  : FittedBox(
-                                                      key: ValueKey(
-                                                        previewStop
-                                                            .commandIndex,
+                                              ),
+                                            ),
+                                            Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 12,
+                                                    vertical: 8,
+                                                  ),
+                                              child: AnimatedSwitcher(
+                                                duration: const Duration(
+                                                  milliseconds: 160,
+                                                ),
+                                                switchInCurve:
+                                                    Curves.easeOutCubic,
+                                                switchOutCurve: Curves.easeOut,
+                                                layoutBuilder:
+                                                    _previewStackLayout,
+                                                transitionBuilder:
+                                                    (
+                                                      child,
+                                                      animation,
+                                                    ) => _rollTransition(
+                                                      child,
+                                                      animation,
+                                                      incomingKey: ValueKey(
+                                                        'preview-text-${previewStop.commandIndex}',
                                                       ),
-                                                      fit: BoxFit.cover,
-                                                      child: SizedBox(
-                                                        width: 1280,
-                                                        height: 720,
-                                                        child: CustomPaint(
-                                                          key: const Key(
-                                                            'story-progress-preview-stage',
-                                                          ),
-                                                          size: const Size(
-                                                            1280,
-                                                            720,
-                                                          ),
-                                                          painter: StagePainter(
-                                                            previewState!,
-                                                            widget
-                                                                .story
-                                                                .catalog,
-                                                            textures,
-                                                            slideMask,
-                                                            slideMaskShader,
-                                                            sprites,
-                                                            fontFamily:
-                                                                fontFamily,
-                                                          ),
+                                                    ),
+                                                // 无障碍（§6）：缩影卡台词同步 liveRegion。
+                                                // key 必须挂在 AnimatedSwitcher 的直接 child 上，
+                                                // 否则跨句不触发切换、滚动方向判定也会失效。
+                                                child: Semantics(
+                                                  key: ValueKey(
+                                                    'preview-text-${previewStop.commandIndex}',
+                                                  ),
+                                                  liveRegion: true,
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .stretch,
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Text(
+                                                        '第 ${previewStop.ordinal} / ${stopPoints.length} 句',
+                                                        style: TextStyle(
+                                                          fontFamily:
+                                                              AkTypography.sans,
+                                                          color: hud.fgMuted,
+                                                          fontSize: AkTypography
+                                                              .overline,
+                                                          height: 1.2,
                                                         ),
                                                       ),
-                                                    ),
-                                            ),
-                                          ),
-                                          Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 12,
-                                              vertical: 8,
-                                            ),
-                                            child: AnimatedSwitcher(
-                                              duration: const Duration(
-                                                milliseconds: 160,
-                                              ),
-                                              switchInCurve:
-                                                  Curves.easeOutCubic,
-                                              switchOutCurve: Curves.easeOut,
-                                              layoutBuilder:
-                                                  _previewStackLayout,
-                                              transitionBuilder:
-                                                  (
-                                                    child,
-                                                    animation,
-                                                  ) => _rollTransition(
-                                                    child,
-                                                    animation,
-                                                    incomingKey: ValueKey(
-                                                      'preview-text-${previewStop.commandIndex}',
-                                                    ),
+                                                      const SizedBox(height: 2),
+                                                      Text(
+                                                        '${previewStop.speaker.isEmpty ? '剧情' : previewStop.speaker}\n${previewStop.text}',
+                                                        maxLines: 4,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          fontFamily:
+                                                              AkTypography.sans,
+                                                          color: hud.fg,
+                                                          fontSize:
+                                                              AkTypography.sm,
+                                                          height: 1.25,
+                                                        ),
+                                                      ),
+                                                    ],
                                                   ),
-                                              // 无障碍（§6）：缩影卡台词同步 liveRegion。
-                                              // key 必须挂在 AnimatedSwitcher 的直接 child 上，
-                                              // 否则跨句不触发切换、滚动方向判定也会失效。
-                                              child: Semantics(
-                                                key: ValueKey(
-                                                  'preview-text-${previewStop.commandIndex}',
-                                                ),
-                                                liveRegion: true,
-                                                child: Column(
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment
-                                                          .stretch,
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: [
-                                                    Text(
-                                                      '第 ${previewStop.ordinal} / ${stopPoints.length} 句',
-                                                      style: TextStyle(
-                                                        fontFamily:
-                                                            AkTypography.sans,
-                                                        color: hud.fgMuted,
-                                                        fontSize:
-                                                            AkTypography
-                                                                .overline,
-                                                        height: 1.2,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(height: 2),
-                                                    Text(
-                                                      '${previewStop.speaker.isEmpty ? '剧情' : previewStop.speaker}\n${previewStop.text}',
-                                                      maxLines: 4,
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                      style: TextStyle(
-                                                        fontFamily:
-                                                            AkTypography.sans,
-                                                        color: hud.fg,
-                                                        fontSize:
-                                                            AkTypography.sm,
-                                                        height: 1.25,
-                                                      ),
-                                                    ),
-                                                  ],
                                                 ),
                                               ),
                                             ),
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -1175,9 +1187,8 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
               ),
             ),
           ),
-        ),
-      );
-    },
+        );
+      },
     ),
   );
 
@@ -1386,6 +1397,172 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _copyCurrentStageLine() async {
+    final current = _currentStageQuoteLine();
+    if (current == null) {
+      AkToast.show(context, '当前画面暂无可复制的台词', tone: AkToastTone.info);
+      return;
+    }
+    final doctor = widget.settings.effectiveDoctorName;
+    final speaker = StoryEngine.replaceNickname(current.speaker, doctor).trim();
+    final text = StoryEngine.plainText(
+      StoryEngine.replaceNickname(current.text, doctor),
+    );
+    final payload = speaker.isEmpty ? text : '$speaker：$text';
+    try {
+      await Clipboard.setData(ClipboardData(text: payload));
+      if (mounted) {
+        AkToast.show(context, '已复制当前台词', tone: AkToastTone.success);
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '复制失败，请重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
+  List<AkMenuEntry<String>> _stageContextMenuEntries() {
+    if (!ready ||
+        _resumeFailed ||
+        _readingScript ||
+        _showingHistory ||
+        engine.videoSession != null) {
+      return const [];
+    }
+    if (engine.theaterMode) {
+      return const [
+        AkMenuEntry.header('剧场模式'),
+        AkMenuEntry(
+          value: 'exit_theater',
+          icon: Icons.visibility_outlined,
+          label: '退出剧场模式',
+        ),
+      ];
+    }
+    if (engine.cursor == 0 || engine.finished) {
+      final canResume =
+          !_archiveMode &&
+          widget.resumable != null &&
+          engine.cursor == 0 &&
+          !engine.finished;
+      return [
+        const AkMenuEntry.header('剧场演出'),
+        AkMenuEntry(
+          value: 'start_or_restart',
+          icon: engine.finished ? Icons.replay : Icons.play_arrow,
+          label: engine.finished ? '重新播放' : '开始播放',
+        ),
+        if (canResume)
+          const AkMenuEntry(
+            value: 'resume',
+            icon: Icons.history,
+            label: '从上次继续',
+          ),
+        const AkMenuEntry.divider(),
+        const AkMenuEntry(
+          value: 'script_mode',
+          icon: Icons.menu_book_outlined,
+          label: '切换剧本模式',
+        ),
+      ];
+    }
+    final currentLine = _currentStageQuoteLine();
+    return [
+      const AkMenuEntry.header('剧场控制'),
+      AkMenuEntry(
+        value: 'toggle_pause',
+        icon: engine.paused ? Icons.play_arrow : Icons.pause,
+        label: engine.paused ? '继续播放' : '暂停播放',
+      ),
+      AkMenuEntry(
+        value: 'toggle_auto',
+        icon: engine.autoMode != 'default'
+            ? Icons.touch_app
+            : Icons.play_circle_outline,
+        label: engine.autoMode != 'default' ? '切换为手动播放' : '开启自动播放',
+        enabled: engine.state.metadata.isAutoable,
+      ),
+      AkMenuEntry(
+        value: 'reveal_progress',
+        icon: Icons.linear_scale,
+        label: '呼出进度条',
+        enabled: !_progressDisabled,
+      ),
+      const AkMenuEntry.divider(),
+      const AkMenuEntry(value: 'history', icon: Icons.history, label: '查看对话记录'),
+      const AkMenuEntry(
+        value: 'script_mode',
+        icon: Icons.menu_book_outlined,
+        label: '切换剧本模式',
+      ),
+      const AkMenuEntry.divider(),
+      if (widget.collections != null)
+        AkMenuEntry(
+          value: 'bookmark',
+          icon: Icons.bookmark_add_outlined,
+          label: '摘录当前台词…',
+          enabled: currentLine != null,
+        ),
+      const AkMenuEntry(
+        value: 'screenshot',
+        icon: Icons.photo_camera_outlined,
+        label: '舞台截图 / 分享图…',
+      ),
+      AkMenuEntry(
+        value: 'copy_line',
+        icon: Icons.copy_outlined,
+        label: '复制当前台词',
+        enabled: currentLine != null,
+      ),
+      if (_archiveMode) ...[
+        const AkMenuEntry.divider(),
+        const AkMenuEntry(
+          value: 'continue_archive',
+          icon: Icons.play_circle_outline,
+          label: '从这里继续观看…',
+        ),
+      ],
+    ];
+  }
+
+  void _handleStageContextAction(String action) {
+    switch (action) {
+      case 'exit_theater':
+        engine.theaterMode = false;
+        if (mounted) setState(() {});
+      case 'start_or_restart':
+        if (engine.finished) {
+          unawaited(engine.restart());
+        } else {
+          unawaited(engine.start());
+        }
+      case 'resume':
+        unawaited(_resumeFromCheckpoint());
+      case 'toggle_pause':
+        unawaited(engine.setPaused(!engine.paused));
+      case 'toggle_auto':
+        if (engine.state.metadata.isAutoable) {
+          engine.setAutoMode(
+            engine.autoMode == 'default' ? 'button_auto' : 'default',
+          );
+        }
+      case 'reveal_progress':
+        _revealProgress();
+      case 'history':
+        unawaited(_showLog());
+      case 'script_mode':
+        unawaited(_enterScriptMode());
+      case 'bookmark':
+        unawaited(_bookmarkCurrentLine());
+      case 'screenshot':
+        unawaited(_openStageShare());
+      case 'copy_line':
+        unawaited(_copyCurrentStageLine());
+      case 'continue_archive':
+        unawaited(_continueFromArchive());
+    }
+  }
+
   Future<void> _bookmarkCurrentLine() async {
     final current = _currentStageQuoteLine();
     if (current == null) {
@@ -1483,15 +1660,11 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                   }
                                 } catch (_) {
                                   if (context.mounted) {
-                                    setCopyState(
-                                      () => copyStatus = '复制失败，请重试',
-                                    );
+                                    setCopyState(() => copyStatus = '复制失败，请重试');
                                   }
                                 }
                               },
-                        icon: copyStatus == '已复制全部'
-                            ? Icons.check
-                            : Icons.copy,
+                        icon: copyStatus == '已复制全部' ? Icons.check : Icons.copy,
                       ),
                       const SizedBox(width: 4),
                       AkIconButton(
@@ -1712,21 +1885,35 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
             Positioned.fill(
               child: Offstage(
                 offstage: _readingScript,
-                child: AnimatedOpacity(
-                  opacity: _scrubbing ? .55 : 1,
-                  duration: const Duration(milliseconds: 120),
-                  child: StoryStage(
-                    engine: engine,
-                    catalog: widget.story.catalog,
-                    textures: textures,
-                    slideMask: slideMask,
-                    slideMaskShader: slideMaskShader,
-                    sprites: sprites,
-                    fontFamily: fontFamily,
-                    showDialogue: !_showingHistory,
-                    onFastForwardStart: _fastForwardStart,
-                    onFastForwardMove: _fastForwardMove,
-                    onFastForwardEnd: _fastForwardEnd,
+                // 舞台长按已绑定变速快进，右键菜单严格禁用长按触发，仅响应桌面鼠标右键。
+                child: AkHudScope(
+                  child: AkContextMenuRegion<String>(
+                    key: const Key('player-stage-context'),
+                    enabled: !_readingScript && !_showingHistory,
+                    enableLongPress: false,
+                    onBeforeOpen: (_) {
+                      _fastForwardEnd();
+                      _cancelScrub();
+                    },
+                    itemBuilder: (context, _) => _stageContextMenuEntries(),
+                    onSelected: _handleStageContextAction,
+                    child: AnimatedOpacity(
+                      opacity: _scrubbing ? .55 : 1,
+                      duration: const Duration(milliseconds: 120),
+                      child: StoryStage(
+                        engine: engine,
+                        catalog: widget.story.catalog,
+                        textures: textures,
+                        slideMask: slideMask,
+                        slideMaskShader: slideMaskShader,
+                        sprites: sprites,
+                        fontFamily: fontFamily,
+                        showDialogue: !_showingHistory,
+                        onFastForwardStart: _fastForwardStart,
+                        onFastForwardMove: _fastForwardMove,
+                        onFastForwardEnd: _fastForwardEnd,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -1932,23 +2119,29 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                   if (!engine.theaterMode) ...[
                                     if (ready && !_resumeFailed) ...[
                                       AkMenuButton<String>(
-                                        key: const Key('player-excerpt-share-btn'),
+                                        key: const Key(
+                                          'player-excerpt-share-btn',
+                                        ),
                                         tooltip: '摘录与截图',
                                         mobileSheetTitle: '摘录与截图',
-                                        icon: Icons.collections_bookmark_outlined,
+                                        icon:
+                                            Icons.collections_bookmark_outlined,
                                         size: AkControlSize.md,
-                                        onSelected: (action) => switch (action) {
-                                          'bookmark' => unawaited(
-                                            _bookmarkCurrentLine(),
-                                          ),
-                                          'screenshot' => unawaited(
-                                            _openStageShare(),
-                                          ),
-                                          'cinema' => unawaited(
-                                            _showLog(startMultiSelect: true),
-                                          ),
-                                          _ => null,
-                                        },
+                                        onSelected: (action) =>
+                                            switch (action) {
+                                              'bookmark' => unawaited(
+                                                _bookmarkCurrentLine(),
+                                              ),
+                                              'screenshot' => unawaited(
+                                                _openStageShare(),
+                                              ),
+                                              'cinema' => unawaited(
+                                                _showLog(
+                                                  startMultiSelect: true,
+                                                ),
+                                              ),
+                                              _ => null,
+                                            },
                                         itemBuilder: (context) => [
                                           if (widget.collections != null)
                                             AkMenuEntry(
@@ -1975,7 +2168,9 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
                                       ),
                                       const SizedBox(width: AkSpacing.s1),
                                       _overlayButton(
-                                        key: const Key('player-script-mode-btn'),
+                                        key: const Key(
+                                          'player-script-mode-btn',
+                                        ),
                                         tooltip: '剧本模式',
                                         icon: Icons.menu_book_outlined,
                                         onPressed: () =>
@@ -2211,7 +2406,8 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
 
   /// hover 中的显示行索引（reverse 列表索引，0 为最新一行）。
   int? _hoveredIndex;
-  late bool _multiSelect = widget.initialMultiSelect && widget.history.isNotEmpty;
+  late bool _multiSelect =
+      widget.initialMultiSelect && widget.history.isNotEmpty;
 
   /// 多选模式下存储正向历史下标（0 为最早一句）。
   final Set<int> _selectedHistoryIndices = {};
@@ -2222,7 +2418,11 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
     if (_multiSelect && widget.history.isNotEmpty) {
       // 默认选中最近 2 句（若有），方便用户直接微调生成多句电影长图。
       final count = math.min(2, widget.history.length);
-      for (var i = widget.history.length - count; i < widget.history.length; i++) {
+      for (
+        var i = widget.history.length - count;
+        i < widget.history.length;
+        i++
+      ) {
         _selectedHistoryIndices.add(i);
       }
     }
@@ -2250,6 +2450,22 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
     });
   }
 
+  Future<void> _copyHistoryLine(DialogueLine line) async {
+    final speaker = line.speaker.trim();
+    final text = StoryEngine.plainText(line.text);
+    final payload = speaker.isEmpty ? text : '$speaker：$text';
+    try {
+      await Clipboard.setData(ClipboardData(text: payload));
+      if (mounted) {
+        AkToast.show(context, '已复制台词', tone: AkToastTone.success);
+      }
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '复制失败，请重试', tone: AkToastTone.danger);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final hud = AkControlTheme.colorsOf(context);
@@ -2261,9 +2477,8 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
             final scale = math
                 .min(constraints.maxWidth / 1280, constraints.maxHeight / 720)
                 .clamp(0.65, 2.0);
-            final base = storyDialogueStyle(
-              widget.fontFamily,
-            ).copyWith(fontSize: 24 * scale);
+            final base = storyDialogueStyle(widget.fontFamily)
+                .copyWith(fontSize: 24 * scale);
             return Stack(
               children: [
                 if (widget.history.isEmpty)
@@ -2296,108 +2511,217 @@ class _DialogueHistoryState extends State<_DialogueHistory> {
                           historyIndex,
                         );
                         final isHovered = _hoveredIndex == index;
-                        return MouseRegion(
-                          onEnter: jumpable || _multiSelect
-                              ? (_) => setState(() => _hoveredIndex = index)
-                              : null,
-                          onExit: isHovered
-                              ? (_) => setState(() => _hoveredIndex = null)
-                              : null,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: _multiSelect
-                                  ? (isSelected
-                                        ? hud.accentSubtle
-                                        : (isHovered ? hud.bgHover : null))
-                                  : (isCurrent
-                                        ? hud.accentSubtle
-                                        : (isHovered && jumpable
-                                              ? hud.bgHover
-                                              : null)),
+                        return AkContextMenuRegion<String>(
+                          key: ValueKey('history-row-context-$historyIndex'),
+                          enableLongPress: true,
+                          itemBuilder: (context, _) {
+                            if (_multiSelect) {
+                              return [
+                                AkMenuEntry.header(
+                                  '已选 ${_selectedHistoryIndices.length} 句',
+                                ),
+                                AkMenuEntry(
+                                  value: 'toggle_select',
+                                  icon: isSelected
+                                      ? Icons.check_box_outline_blank
+                                      : Icons.check_box_outlined,
+                                  label: isSelected ? '取消选中此句' : '选中此句',
+                                ),
+                                if (widget.onBookmarkLines != null)
+                                  AkMenuEntry(
+                                    value: 'bookmark_selected',
+                                    icon: Icons.bookmark_add_outlined,
+                                    label: '保存段落摘录',
+                                    enabled: _selectedHistoryIndices.isNotEmpty,
+                                  ),
+                                if (widget.onShareLines != null)
+                                  AkMenuEntry(
+                                    value: 'share_selected',
+                                    icon: Icons.view_day_outlined,
+                                    label: '生成电影长图',
+                                    enabled: _selectedHistoryIndices.isNotEmpty,
+                                  ),
+                                const AkMenuEntry.divider(),
+                                const AkMenuEntry(
+                                  value: 'exit_multiselect',
+                                  icon: Icons.close,
+                                  label: '取消多选',
+                                ),
+                              ];
+                            }
+                            return [
+                              AkMenuEntry.header(
+                                line.speaker.trim().isEmpty
+                                    ? '对话记录'
+                                    : line.speaker,
+                              ),
+                              if (jumpable)
+                                const AkMenuEntry(
+                                  value: 'jump',
+                                  icon: Icons.play_arrow,
+                                  label: '跳转到此句',
+                                ),
+                              if (widget.canBookmark &&
+                                  widget.onBookmarkLines != null)
+                                const AkMenuEntry(
+                                  value: 'bookmark',
+                                  icon: Icons.bookmark_add_outlined,
+                                  label: '摘录此句…',
+                                ),
+                              if (widget.onShareLines != null)
+                                const AkMenuEntry(
+                                  value: 'share',
+                                  icon: Icons.image_outlined,
+                                  label: '生成分享图…',
+                                ),
+                              const AkMenuEntry(
+                                value: 'copy',
+                                icon: Icons.copy_outlined,
+                                label: '复制台词',
+                              ),
+                              const AkMenuEntry.divider(),
+                              const AkMenuEntry(
+                                value: 'multiselect',
+                                icon: Icons.checklist_outlined,
+                                label: '多选并选中此句',
+                              ),
+                            ];
+                          },
+                          onSelected: (action) => switch (action) {
+                            'jump' when jumpable => unawaited(
+                              widget.onSelect(line),
                             ),
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: _multiSelect
-                                  ? () => _toggleSelection(historyIndex)
-                                  : (jumpable
-                                        ? () => widget.onSelect(line)
-                                        : null),
-                              child: Padding(
-                                padding: EdgeInsets.only(bottom: 22 * scale),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    if (_multiSelect) ...[
-                                      Padding(
-                                        padding: EdgeInsets.only(
-                                          top: 4 * scale,
-                                          right: 12 * scale,
-                                        ),
-                                        child: AkCheckbox(
-                                          value: isSelected,
-                                          onChanged: (_) =>
-                                              _toggleSelection(historyIndex),
-                                        ),
-                                      ),
-                                    ],
-                                    SizedBox(
-                                      width: constraints.maxWidth * .14,
-                                      child: Text(
-                                        line.speaker,
-                                        textAlign: TextAlign.right,
-                                        textScaler: TextScaler.noScaling,
-                                        style: base.copyWith(
-                                          fontSize: 30 * scale,
-                                          color: hud.fgMuted,
-                                        ),
-                                      ),
-                                    ),
-                                    SizedBox(width: 32 * scale),
-                                    Expanded(
-                                      child: Text.rich(
-                                        TextSpan(
-                                          children: storyTextSpans(
-                                            line.text,
-                                            line.text.runes.length,
-                                            base,
+                            'bookmark' when widget.onBookmarkLines != null =>
+                              widget.onBookmarkLines!([line]),
+                            'share' when widget.onShareLines != null =>
+                              widget.onShareLines!([line]),
+                            'copy' => unawaited(_copyHistoryLine(line)),
+                            'multiselect' => setState(() {
+                              _multiSelect = true;
+                              _selectedHistoryIndices
+                                ..clear()
+                                ..add(historyIndex);
+                            }),
+                            'toggle_select' => _toggleSelection(historyIndex),
+                            'bookmark_selected'
+                                when widget.onBookmarkLines != null &&
+                                    _selectedHistoryIndices.isNotEmpty =>
+                              widget.onBookmarkLines!(_orderedSelectedLines()),
+                            'share_selected'
+                                when widget.onShareLines != null &&
+                                    _selectedHistoryIndices.isNotEmpty =>
+                              widget.onShareLines!(_orderedSelectedLines()),
+                            'exit_multiselect' => setState(() {
+                              _multiSelect = false;
+                              _selectedHistoryIndices.clear();
+                            }),
+                            _ => null,
+                          },
+                          child: MouseRegion(
+                            onEnter: jumpable || _multiSelect
+                                ? (_) => setState(() => _hoveredIndex = index)
+                                : null,
+                            onExit: isHovered
+                                ? (_) => setState(() => _hoveredIndex = null)
+                                : null,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: _multiSelect
+                                    ? (isSelected
+                                          ? hud.accentSubtle
+                                          : (isHovered ? hud.bgHover : null))
+                                    : (isCurrent
+                                          ? hud.accentSubtle
+                                          : (isHovered && jumpable
+                                                ? hud.bgHover
+                                                : null)),
+                              ),
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: _multiSelect
+                                    ? () => _toggleSelection(historyIndex)
+                                    : (jumpable
+                                          ? () => widget.onSelect(line)
+                                          : null),
+                                child: Padding(
+                                  padding: EdgeInsets.only(bottom: 22 * scale),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      if (_multiSelect) ...[
+                                        Padding(
+                                          padding: EdgeInsets.only(
+                                            top: 4 * scale,
+                                            right: 12 * scale,
+                                          ),
+                                          child: AkCheckbox(
+                                            value: isSelected,
+                                            onChanged: (_) =>
+                                                _toggleSelection(historyIndex),
                                           ),
                                         ),
-                                        textScaler: TextScaler.noScaling,
-                                      ),
-                                    ),
-                                    if (!_multiSelect &&
-                                        (isCurrent || (isHovered && jumpable)))
-                                      Padding(
-                                        padding: EdgeInsets.only(
-                                          left: 12 * scale,
-                                        ),
+                                      ],
+                                      SizedBox(
+                                        width: constraints.maxWidth * .14,
                                         child: Text(
-                                          isCurrent ? '当前句 ▸' : '跳转 ↵',
+                                          line.speaker,
+                                          textAlign: TextAlign.right,
+                                          textScaler: TextScaler.noScaling,
                                           style: base.copyWith(
-                                            fontSize: 20 * scale,
-                                            color: isCurrent
-                                                ? hud.accent
-                                                : hud.fgMuted,
+                                            fontSize: 30 * scale,
+                                            color: hud.fgMuted,
                                           ),
                                         ),
                                       ),
-                                    if (!_multiSelect &&
-                                        widget.canBookmark &&
-                                        widget.onBookmarkLines != null)
-                                      Padding(
-                                        padding: EdgeInsets.only(
-                                          left: 8 * scale,
-                                        ),
-                                        child: AkIconButton(
-                                          tooltip: '摘录此句',
-                                          size: AkControlSize.sm,
-                                          icon: Icons.bookmark_add_outlined,
-                                          color: hud.fgMuted,
-                                          onPressed: () =>
-                                              widget.onBookmarkLines!([line]),
+                                      SizedBox(width: 32 * scale),
+                                      Expanded(
+                                        child: Text.rich(
+                                          TextSpan(
+                                            children: storyTextSpans(
+                                              line.text,
+                                              line.text.runes.length,
+                                              base,
+                                            ),
+                                          ),
+                                          textScaler: TextScaler.noScaling,
                                         ),
                                       ),
-                                  ],
+                                      if (!_multiSelect &&
+                                          (isCurrent ||
+                                              (isHovered && jumpable)))
+                                        Padding(
+                                          padding: EdgeInsets.only(
+                                            left: 12 * scale,
+                                          ),
+                                          child: Text(
+                                            isCurrent ? '当前句 ▸' : '跳转 ↵',
+                                            style: base.copyWith(
+                                              fontSize: 20 * scale,
+                                              color: isCurrent
+                                                  ? hud.accent
+                                                  : hud.fgMuted,
+                                            ),
+                                          ),
+                                        ),
+                                      if (!_multiSelect &&
+                                          widget.canBookmark &&
+                                          widget.onBookmarkLines != null)
+                                        Padding(
+                                          padding: EdgeInsets.only(
+                                            left: 8 * scale,
+                                          ),
+                                          child: AkIconButton(
+                                            tooltip: '摘录此句',
+                                            size: AkControlSize.sm,
+                                            icon: Icons.bookmark_add_outlined,
+                                            color: hud.fgMuted,
+                                            onPressed: () =>
+                                                widget.onBookmarkLines!([line]),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),

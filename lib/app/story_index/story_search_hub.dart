@@ -154,7 +154,11 @@ class StorySearchHubResults extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.library_books_outlined, size: 32, color: c.fgMuted),
+                  Icon(
+                    Icons.library_books_outlined,
+                    size: 32,
+                    color: c.fgMuted,
+                  ),
                   const SizedBox(height: 10),
                   Text(
                     '没有名为「$trimmed」的剧情',
@@ -223,10 +227,7 @@ class StorySearchHubResults extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
             child: Text(
               '命中 ${catalogGroups.length} 个章节 · $catalogEntryCount 部剧情',
-              style: TextStyle(
-                color: c.fgMuted,
-                fontSize: AkTypography.sm,
-              ),
+              style: TextStyle(color: c.fgMuted, fontSize: AkTypography.sm),
             ),
           ),
         ),
@@ -317,7 +318,9 @@ class StorySearchHubResults extends StatelessWidget {
           const SizedBox(width: 10),
           AkButton(
             key: const Key('search-cross-scope-cta-button'),
-            variant: prominent ? AkButtonVariant.primary : AkButtonVariant.outline,
+            variant: prominent
+                ? AkButtonVariant.primary
+                : AkButtonVariant.outline,
             size: AkControlSize.sm,
             label: '查看台词命中 →',
             onPressed: () => onScopeChanged(StorySearchScope.lines),
@@ -392,10 +395,7 @@ class StorySearchSuggestionsOverlay extends StatelessWidget {
           if (entry.title.toLowerCase().contains(lowerQuery) &&
               seen.add(entry.title)) {
             results.add(
-              _StorySuggestion(
-                label: entry.title,
-                subtitle: group.name,
-              ),
+              _StorySuggestion(label: entry.title, subtitle: group.name),
             );
           }
         }
@@ -479,126 +479,183 @@ class StorySearchSuggestionsOverlay extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                        if (matchedHistory.isNotEmpty) ...[
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 2, 8, 4),
-                            child: Row(
-                              children: [
-                                Text(
-                                  '历史搜索',
-                                  style: TextStyle(
-                                    fontFamily: AkTypography.sans,
-                                    fontSize: AkTypography.xs,
-                                    fontWeight: FontWeight.w700,
-                                    color: c.fgMuted,
+                              if (matchedHistory.isNotEmpty) ...[
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    12,
+                                    2,
+                                    8,
+                                    4,
                                   ),
-                                ),
-                                const Spacer(),
-                                if (trimmed.isEmpty)
-                                  AkButton(
-                                    key: const Key('search-history-clear'),
-                                    variant: AkButtonVariant.ghost,
-                                    size: AkControlSize.xs,
-                                    label: '清空',
-                                    onPressed: onClearHistory,
-                                  ),
-                              ],
-                            ),
-                          ),
-                          for (final item in matchedHistory)
-                            _SuggestionRow(
-                              key: ValueKey('search-history-$item'),
-                              icon: Icons.history,
-                              title: item,
-                              onTap: () => onSelectQuery(item),
-                              trailing: AkIconButton(
-                                size: AkControlSize.xs,
-                                tooltip: '移除历史',
-                                icon: Icons.close,
-                                onPressed: () => onRemoveHistory(item),
-                              ),
-                            ),
-                        ],
-                        if (showSamples) ...[
-                          if (matchedHistory.isNotEmpty)
-                            Divider(height: 12, color: c.borderSubtle),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '示例检索',
-                                  style: TextStyle(
-                                    fontFamily: AkTypography.sans,
-                                    fontSize: AkTypography.xs,
-                                    fontWeight: FontWeight.w700,
-                                    color: c.fgMuted,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    for (final sample
-                                        in storySearchSampleQueries)
-                                      AkButton(
-                                        key: ValueKey('search-sample-$sample'),
-                                        variant: AkButtonVariant.outline,
-                                        size: AkControlSize.xs,
-                                        label: sample,
-                                        onPressed: () => onSelectQuery(sample),
+                                  child: Row(
+                                    children: [
+                                      Text(
+                                        '历史搜索',
+                                        style: TextStyle(
+                                          fontFamily: AkTypography.sans,
+                                          fontSize: AkTypography.xs,
+                                          fontWeight: FontWeight.w700,
+                                          color: c.fgMuted,
+                                        ),
                                       ),
-                                  ],
+                                      const Spacer(),
+                                      if (trimmed.isEmpty)
+                                        AkButton(
+                                          key: const Key(
+                                            'search-history-clear',
+                                          ),
+                                          variant: AkButtonVariant.ghost,
+                                          size: AkControlSize.xs,
+                                          label: '清空',
+                                          onPressed: onClearHistory,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                for (final item in matchedHistory)
+                                  AkContextMenuRegion<String>(
+                                    key: ValueKey(
+                                      'search-history-context-$item',
+                                    ),
+                                    enableLongPress: true,
+                                    itemBuilder: (context, _) => [
+                                      AkMenuEntry.header(item),
+                                      const AkMenuEntry(
+                                        value: 'search',
+                                        icon: Icons.search,
+                                        label: '填入搜索',
+                                      ),
+                                      const AkMenuEntry(
+                                        value: 'remove',
+                                        icon: Icons.delete_outline,
+                                        label: '移除此条历史',
+                                      ),
+                                      if (history.length > 1) ...[
+                                        const AkMenuEntry.divider(),
+                                        const AkMenuEntry(
+                                          value: 'clear_all',
+                                          icon: Icons.clear_all,
+                                          danger: true,
+                                          label: '清空全部历史',
+                                        ),
+                                      ],
+                                    ],
+                                    onSelected: (action) => switch (action) {
+                                      'search' => onSelectQuery(item),
+                                      'remove' => onRemoveHistory(item),
+                                      'clear_all' => onClearHistory(),
+                                      _ => null,
+                                    },
+                                    child: _SuggestionRow(
+                                      key: ValueKey('search-history-$item'),
+                                      icon: Icons.history,
+                                      title: item,
+                                      onTap: () => onSelectQuery(item),
+                                      trailing: AkIconButton(
+                                        size: AkControlSize.xs,
+                                        tooltip: '移除历史',
+                                        icon: Icons.close,
+                                        onPressed: () => onRemoveHistory(item),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                              if (showSamples) ...[
+                                if (matchedHistory.isNotEmpty)
+                                  Divider(height: 12, color: c.borderSubtle),
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    12,
+                                    4,
+                                    12,
+                                    8,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '示例检索',
+                                        style: TextStyle(
+                                          fontFamily: AkTypography.sans,
+                                          fontSize: AkTypography.xs,
+                                          fontWeight: FontWeight.w700,
+                                          color: c.fgMuted,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        children: [
+                                          for (final sample
+                                              in storySearchSampleQueries)
+                                            AkButton(
+                                              key: ValueKey(
+                                                'search-sample-$sample',
+                                              ),
+                                              variant: AkButtonVariant.outline,
+                                              size: AkControlSize.xs,
+                                              label: sample,
+                                              onPressed: () =>
+                                                  onSelectQuery(sample),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ],
-                            ),
+                              if (storySuggestions.isNotEmpty ||
+                                  speakerSuggestions.isNotEmpty) ...[
+                                if (matchedHistory.isNotEmpty)
+                                  Divider(height: 12, color: c.borderSubtle),
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    12,
+                                    2,
+                                    12,
+                                    4,
+                                  ),
+                                  child: Text(
+                                    '联想',
+                                    style: TextStyle(
+                                      fontFamily: AkTypography.sans,
+                                      fontSize: AkTypography.xs,
+                                      fontWeight: FontWeight.w700,
+                                      color: c.fgMuted,
+                                    ),
+                                  ),
+                                ),
+                                for (final story in storySuggestions)
+                                  _SuggestionRow(
+                                    key: ValueKey(
+                                      'search-suggest-story-${story.label}',
+                                    ),
+                                    icon: Icons.menu_book_outlined,
+                                    title: '剧情 · ${story.label}',
+                                    subtitle: story.subtitle,
+                                    onTap: () => onSelectQuery(story.label),
+                                  ),
+                                for (final speaker in speakerSuggestions)
+                                  _SuggestionRow(
+                                    key: ValueKey(
+                                      'search-suggest-speaker-${speaker.rawName}',
+                                    ),
+                                    icon: Icons.person_outline,
+                                    title: '说话人 · ${speaker.rawName}',
+                                    subtitle: '在台词全文中按说话人筛选',
+                                    accentIcon: true,
+                                    onTap: () => onSelectSpeaker(speaker),
+                                  ),
+                              ],
+                            ],
                           ),
-                        ],
-                        if (storySuggestions.isNotEmpty ||
-                            speakerSuggestions.isNotEmpty) ...[
-                          if (matchedHistory.isNotEmpty)
-                            Divider(height: 12, color: c.borderSubtle),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
-                            child: Text(
-                              '联想',
-                              style: TextStyle(
-                                fontFamily: AkTypography.sans,
-                                fontSize: AkTypography.xs,
-                                fontWeight: FontWeight.w700,
-                                color: c.fgMuted,
-                              ),
-                            ),
-                          ),
-                          for (final story in storySuggestions)
-                            _SuggestionRow(
-                              key: ValueKey('search-suggest-story-${story.label}'),
-                              icon: Icons.menu_book_outlined,
-                              title: '剧情 · ${story.label}',
-                              subtitle: story.subtitle,
-                              onTap: () => onSelectQuery(story.label),
-                            ),
-                          for (final speaker in speakerSuggestions)
-                            _SuggestionRow(
-                              key: ValueKey(
-                                'search-suggest-speaker-${speaker.rawName}',
-                              ),
-                              icon: Icons.person_outline,
-                              title: '说话人 · ${speaker.rawName}',
-                              subtitle: '在台词全文中按说话人筛选',
-                              accentIcon: true,
-                              onTap: () => onSelectSpeaker(speaker),
-                            ),
-                        ],
-                      ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ),
-          ),
               ),
             ),
           ),
@@ -635,11 +692,7 @@ class _SuggestionRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         child: Row(
           children: [
-            Icon(
-              icon,
-              size: 16,
-              color: accentIcon ? c.accent : c.fgMuted,
-            ),
+            Icon(icon, size: 16, color: accentIcon ? c.accent : c.fgMuted),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
