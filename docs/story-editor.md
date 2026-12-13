@@ -37,7 +37,7 @@ CG 候选项来自 PRTS 的剧情资源索引；首次打开 CG 选择器时分�
 
 桌面端（Windows / macOS / Linux）与 Android 端在导出菜单顶部提供「导出视频」入口。导出采用确定性虚拟时钟步进（`StoryEngine(manualClock: true)`）配合 `StageFramePainter` 离屏绘制原始 RGBA 帧，并在静止阅读期复用上一帧以减少重复光栅化开销；音频通过 `AudioTimelineRecorder` 捕获精确逻辑时间戳事件，统一解码为 48kHz 立体声浮点 PCM 后在后台 Dart Isolate 内由 `OfflineAudioMixer` 完成 `intro→loop` 无缝衔接、交叉淡化、多通道音效与软限幅混音，再与视频流封装输出。
 
-- **桌面端**：直通外部 FFmpeg 管道导出 MP4（H.264 + AAC，强制 `yuv420p`、`bt709`、`+faststart` 与可选 `-14 LUFS` 响度归一化及显卡硬件编码）与 WebM（VP9 + Opus）；内置 B 站 1080p / 2K、小红书 9:16 竖屏 / 3:4 图文视频、轻量 720p MP4 与 WebM 预设；自动探测自定义路径、系统 `PATH` 与常见目录中的 FFmpeg（手动路径保存在 `editorFfmpegPath`）。
+- **桌面端**：直通外部 FFmpeg 管道导出 MP4（H.264 + AAC，强制 `yuv420p`、`bt709`、`+faststart` 与可选 `-14 LUFS` 响度归一化及显卡硬件编码）与 WebM（VP9 + Opus）；内置 B 站 1080p / 2K、小红书 9:16 竖屏 / 3:4 图文视频、轻量 720p MP4 与 WebM 预设；依次自动探测手动路径（`editorFfmpegPath`）、应用内置托管目录（`tools/ffmpeg/`）、系统 `PATH` 与常见安装目录。未检测到 FFmpeg 或缺少编码器时支持在导出弹窗内一键下载托管静态组件（多源代理回退 + 压缩包与可执行文件双重 SHA-256 校验 + 流式解压，随时可取消）。
 - **Android 端**：通过原生 `MethodChannel`（`story_editor/video_export`）调用系统 `MediaExtractor`、`MediaCodec`（`EGL14` + `GLES20` 硬编 H.264 + AAC，静止帧零字节复用显存纹理）与 `MediaMuxer` 导出 MP4，无额外安装包体积增量；提供适配移动端的 MP4 预设（不含 2K 与 WebM），完成后支持直接保存到系统相册（`Movies/方舟档案室`）或拉起系统分享面板直发小红书 / B 站。
 
 两平台均支持按整部作品 / 当前幕 / 当前分镜切片、多分支路线预选、全阶段百分比进度反馈与随时取消清理；脚本中的 `[Video]` 过场视频指令在当前离线导出中会记录警告并跳过。

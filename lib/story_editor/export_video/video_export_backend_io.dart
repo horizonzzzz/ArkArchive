@@ -5,10 +5,13 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import 'package:arknights_story_player/app/update/app_update.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_package.dart';
@@ -20,9 +23,12 @@ import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart';
 
 import 'audio_timeline_recorder.dart';
+import 'ffmpeg_installer.dart';
 import 'offline_audio_mixer.dart';
 import 'video_export_args.dart';
 import 'video_export_config.dart';
+
+export 'ffmpeg_installer.dart';
 
 /// Windows、macOS 与 Linux 桌面端通过外部 FFmpeg 管道导出 MP4 / WebM。
 bool get isDesktopVideoExportSupported =>
@@ -39,7 +45,20 @@ const _androidVideoChannel = MethodChannel('story_editor/video_export');
 
 /// 探测本机 FFmpeg 可执行文件及支持的编码器列表（仅桌面端使用）。
 class FfmpegLocator {
-  /// 依次检测：[customPath]、系统 PATH 与桌面常见安装目录。
+  /// 应用内一键安装 FFmpeg 的托管可执行文件路径；在无 path_provider 绑定的纯单测中安全返回 null。
+  static Future<String?> managedExecutablePath() async {
+    if (!isDesktopVideoExportSupported) return null;
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      final sep = Platform.pathSeparator;
+      final exeName = Platform.isWindows ? 'ffmpeg.exe' : 'ffmpeg';
+      return '${supportDir.path}${sep}tools${sep}ffmpeg$sep$exeName';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 依次检测：[customPath]、应用内置托管目录、系统 PATH 与桌面常见安装目录。
   static Future<FfmpegEnvironment?> detect({String? customPath}) async {
     if (!isDesktopVideoExportSupported) return null;
 
@@ -47,6 +66,13 @@ class FfmpegLocator {
     final trimmedCustom = customPath?.trim() ?? '';
     if (trimmedCustom.isNotEmpty) {
       candidates.add(trimmedCustom);
+    }
+
+    final managed = await managedExecutablePath();
+    if (managed != null &&
+        await File(managed).exists() &&
+        !candidates.contains(managed)) {
+      candidates.add(managed);
     }
 
     final fromPath = await _findInSystemPath();
@@ -1051,5 +1077,450 @@ class DesktopVideoExporter {
     } finally {
       cancelToken.removeListener(killDecode);
     }
+  }
+}
+
+class _DigestSink implements Sink<crypto.Digest> {
+  crypto.Digest? value;
+
+  @override
+  void add(crypto.Digest data) => value = data;
+
+  @override
+  void close() {}
+}
+
+/// 桌面端应用内一键下载并安装托管 FFmpeg 组件。
+///
+/// 下载后流式校验 `.gz` 与解压后可执行文件的双重 SHA-256，支持多源代理回退、
+/// 实时进度与随时取消，绝不在安装目录残留半截可执行文件。
+class FfmpegInstaller {
+  static const Duration _connectTimeout = Duration(seconds: 15);
+  static const Duration _idleTimeout = Duration(seconds: 30);
+
+  /// 解析当前桌面主机对应的 FFmpeg 静态包规格；不支持的平台/架构返回 null。
+  static FfmpegInstallSpec? currentHostSpec() {
+    if (!isDesktopVideoExportSupported) return null;
+    final arch = _detectHostArch();
+    return FfmpegInstallCatalog.resolveForHost(
+      os: Platform.operatingSystem,
+      arch: arch,
+    );
+  }
+
+  static String? _detectHostArch() {
+    final fromDart = FfmpegInstallCatalog.parseDartRuntimeArch(
+      Platform.version,
+    );
+    if (fromDart != null) return fromDart;
+    if (Platform.isWindows) {
+      final envArch =
+          Platform.environment['PROCESSOR_ARCHITEW6432'] ??
+          Platform.environment['PROCESSOR_ARCHITECTURE'];
+      if (envArch != null && envArch.trim().isNotEmpty) {
+        return FfmpegInstallCatalog.normalizeArch(envArch);
+      }
+      return 'x64';
+    }
+    try {
+      final result = Process.runSync('uname', const ['-m'], runInShell: false);
+      if (result.exitCode == 0) {
+        final raw = result.stdout.toString().trim();
+        if (raw.isNotEmpty) return FfmpegInstallCatalog.normalizeArch(raw);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// 一键下载、校验、解压并探活 FFmpeg，落盘到应用私有 `tools/ffmpeg/` 目录。
+  ///
+  /// 参数 [client]、[installDirOverride]、[specOverride]、[probeOverride] 仅用于测试注入。
+  static Future<FfmpegEnvironment> install({
+    VideoExportCancelToken? cancelToken,
+    void Function(FfmpegInstallProgress progress)? onProgress,
+    http.Client? client,
+    Directory? installDirOverride,
+    FfmpegInstallSpec? specOverride,
+    Future<FfmpegEnvironment?> Function(String path)? probeOverride,
+  }) async {
+    final spec = specOverride ?? currentHostSpec();
+    if (spec == null) {
+      throw FormatException(
+        '当前平台或架构（${Platform.operatingSystem}）暂不支持一键安装，请手动安装 FFmpeg 并指定路径。',
+      );
+    }
+
+    final Directory installDir;
+    if (installDirOverride != null) {
+      installDir = installDirOverride;
+    } else {
+      final supportDir = await getApplicationSupportDirectory();
+      final sep = Platform.pathSeparator;
+      installDir = Directory('${supportDir.path}${sep}tools${sep}ffmpeg');
+    }
+    if (!await installDir.exists()) {
+      await installDir.create(recursive: true);
+    }
+
+    final sep = Platform.pathSeparator;
+    final archivePart = File('${installDir.path}$sep${spec.assetName}.part');
+    final binaryPart = File(
+      '${installDir.path}$sep${spec.executableName}.part',
+    );
+    final targetFile = File('${installDir.path}$sep${spec.executableName}');
+
+    void checkCancelled() {
+      if (cancelToken?.isCancelled ?? false) {
+        throw const FfmpegInstallCancelledException();
+      }
+    }
+
+    try {
+      // 阶段 1（0% → 82%）：依次尝试公开加速代理与 GitHub 直连，边流式落盘边算 SHA-256。
+      final sources = FfmpegInstallCatalog.candidateSources(spec);
+      String? lastError;
+      var downloaded = false;
+
+      for (final source in sources) {
+        checkCancelled();
+        final hostLabel = source.host;
+        onProgress?.call(
+          FfmpegInstallProgress(
+            phase: FfmpegInstallPhase.downloading,
+            label: '正在下载 FFmpeg 组件…',
+            detail: '正在连接下载线路：$hostLabel',
+            fraction: 0.02,
+            totalBytes: spec.estimatedBytes,
+            sourceHost: hostLabel,
+          ),
+        );
+        try {
+          await _downloadAndVerifyArchive(
+            source: source,
+            spec: spec,
+            destination: archivePart,
+            injectedClient: client,
+            cancelToken: cancelToken,
+            onProgress: onProgress,
+          );
+          downloaded = true;
+          break;
+        } on FfmpegInstallCancelledException {
+          rethrow;
+        } catch (e) {
+          lastError = e.toString().replaceFirst(
+            RegExp(r'^FormatException:\s*'),
+            '',
+          );
+          await _safeDelete(archivePart);
+        }
+      }
+
+      if (!downloaded) {
+        throw FormatException(
+          '所有下载线路均失败（${lastError ?? '网络连接异常'}）。请检查网络后重试，或手动指定本机 FFmpeg 路径。',
+        );
+      }
+
+      checkCancelled();
+
+      // 阶段 2（82% → 94%）：流式 GZip 解压并二次校验可执行文件 SHA-256。
+      onProgress?.call(
+        FfmpegInstallProgress(
+          phase: FfmpegInstallPhase.extracting,
+          label: '正在解压并验证组件完整性…',
+          detail: '流式写入 ${spec.executableName}',
+          fraction: 0.85,
+        ),
+      );
+      await _extractGzipAndVerify(
+        archiveFile: archivePart,
+        outputFile: binaryPart,
+        expectedBinarySha256: spec.binarySha256,
+        cancelToken: cancelToken,
+      );
+      await _safeDelete(archivePart);
+
+      checkCancelled();
+
+      // macOS / Linux 赋予可执行权限；macOS 尝试移除隔离属性以防拦截。
+      if (!Platform.isWindows && specOverride == null) {
+        await _ensureUnixExecutable(binaryPart.path);
+      } else if (!Platform.isWindows) {
+        try {
+          await Process.run('chmod', ['+x', binaryPart.path]);
+        } catch (_) {}
+      }
+
+      // 原子替换为正式可执行文件（Windows 目标已存在时先删后改名）。
+      if (await targetFile.exists()) {
+        await targetFile.delete();
+      }
+      await binaryPart.rename(targetFile.path);
+
+      // 阶段 3（94% → 100%）：探活校验编码器能力。
+      onProgress?.call(
+        FfmpegInstallProgress(
+          phase: FfmpegInstallPhase.probing,
+          label: '正在验证 FFmpeg 编码能力…',
+          detail: targetFile.path,
+          fraction: 0.96,
+        ),
+      );
+      final probe = probeOverride ?? FfmpegLocator.probeExecutable;
+      final env = await probe(targetFile.path);
+      if (env == null) {
+        await _safeDelete(targetFile);
+        throw const FormatException(
+          '组件已下载，但无法启动验证（可能被安全软件拦截或架构不兼容）。请检查安全软件设置或手动指定 FFmpeg。',
+        );
+      }
+
+      onProgress?.call(
+        FfmpegInstallProgress(
+          phase: FfmpegInstallPhase.completed,
+          label: 'FFmpeg 组件安装完成',
+          detail: env.versionLine,
+          fraction: 1.0,
+        ),
+      );
+      return env;
+    } catch (_) {
+      await _safeDelete(archivePart);
+      await _safeDelete(binaryPart);
+      rethrow;
+    }
+  }
+
+  static Future<void> _downloadAndVerifyArchive({
+    required Uri source,
+    required FfmpegInstallSpec spec,
+    required File destination,
+    required http.Client? injectedClient,
+    required VideoExportCancelToken? cancelToken,
+    required void Function(FfmpegInstallProgress progress)? onProgress,
+  }) async {
+    final ownClient = injectedClient == null;
+    final activeClient = injectedClient ?? http.Client();
+    void abortRequest() {
+      if (ownClient) {
+        try {
+          activeClient.close();
+        } catch (_) {}
+      }
+    }
+
+    cancelToken?.addListener(abortRequest);
+    IOSink? fileSink;
+    StreamSubscription<List<int>>? subscription;
+    try {
+      final request = http.Request('GET', source)
+        ..headers['user-agent'] = '$updateRepository-ffmpeg-installer';
+      final response = await activeClient
+          .send(request)
+          .timeout(_connectTimeout);
+      if (cancelToken?.isCancelled ?? false) {
+        throw const FfmpegInstallCancelledException();
+      }
+      if (response.statusCode != 200) {
+        throw FormatException('HTTP ${response.statusCode}');
+      }
+
+      final totalBytes =
+          (response.contentLength != null && response.contentLength! > 0)
+          ? response.contentLength!
+          : spec.estimatedBytes;
+
+      fileSink = destination.openWrite();
+      final digestSink = _DigestSink();
+      final hashSink = crypto.sha256.startChunkedConversion(digestSink);
+
+      var received = 0;
+      var lastReportedBytes = 0;
+      final clock = Stopwatch()..start();
+      var lastReportMs = 0;
+      final completer = Completer<void>();
+
+      void reportNow({bool force = false}) {
+        final nowMs = clock.elapsedMilliseconds;
+        if (!force &&
+            received - lastReportedBytes < 256 * 1024 &&
+            nowMs - lastReportMs < 200) {
+          return;
+        }
+        lastReportedBytes = received;
+        lastReportMs = nowMs;
+        final ratio = (received / math.max(1, totalBytes)).clamp(0.0, 1.0);
+        onProgress?.call(
+          FfmpegInstallProgress(
+            phase: FfmpegInstallPhase.downloading,
+            label: '正在下载 FFmpeg 组件…',
+            detail:
+                '${_formatMb(received)} / ${_formatMb(totalBytes)} · 线路 ${source.host}',
+            fraction: 0.02 + 0.80 * ratio,
+            receivedBytes: received,
+            totalBytes: totalBytes,
+            sourceHost: source.host,
+          ),
+        );
+      }
+
+      subscription = response.stream
+          .timeout(_idleTimeout)
+          .listen(
+            (chunk) {
+              if (cancelToken?.isCancelled ?? false) {
+                unawaited(subscription?.cancel());
+                if (!completer.isCompleted) {
+                  completer.completeError(
+                    const FfmpegInstallCancelledException(),
+                  );
+                }
+                return;
+              }
+              fileSink!.add(chunk);
+              hashSink.add(chunk);
+              received += chunk.length;
+              reportNow();
+            },
+            onError: (Object error, StackTrace stackTrace) {
+              if (!completer.isCompleted) {
+                if (cancelToken?.isCancelled ?? false) {
+                  completer.completeError(
+                    const FfmpegInstallCancelledException(),
+                  );
+                } else {
+                  completer.completeError(error, stackTrace);
+                }
+              }
+            },
+            onDone: () {
+              if (!completer.isCompleted) {
+                completer.complete();
+              }
+            },
+            cancelOnError: true,
+          );
+
+      await completer.future;
+      await fileSink.flush();
+      await fileSink.close();
+      fileSink = null;
+      hashSink.close();
+
+      if (cancelToken?.isCancelled ?? false) {
+        throw const FfmpegInstallCancelledException();
+      }
+
+      onProgress?.call(
+        FfmpegInstallProgress(
+          phase: FfmpegInstallPhase.verifying,
+          label: '正在校验文件完整性（SHA-256）…',
+          detail: '核对官方数字摘要',
+          fraction: 0.83,
+          receivedBytes: received,
+          totalBytes: totalBytes,
+          sourceHost: source.host,
+        ),
+      );
+
+      final actualSha = digestSink.value?.toString().toLowerCase() ?? '';
+      final expectedSha = spec.archiveSha256.trim().toLowerCase();
+      if (expectedSha.isNotEmpty && actualSha != expectedSha) {
+        throw const FormatException('压缩包 SHA-256 校验不一致，已自动切换备用线路');
+      }
+    } on TimeoutException {
+      if (cancelToken?.isCancelled ?? false) {
+        throw const FfmpegInstallCancelledException();
+      }
+      throw const FormatException('下载连接超时');
+    } on FfmpegInstallCancelledException {
+      rethrow;
+    } catch (e) {
+      if (cancelToken?.isCancelled ?? false) {
+        throw const FfmpegInstallCancelledException();
+      }
+      rethrow;
+    } finally {
+      cancelToken?.removeListener(abortRequest);
+      try {
+        await subscription?.cancel();
+      } catch (_) {}
+      try {
+        await fileSink?.close();
+      } catch (_) {}
+      if (ownClient) {
+        try {
+          activeClient.close();
+        } catch (_) {}
+      }
+    }
+  }
+
+  static Future<void> _extractGzipAndVerify({
+    required File archiveFile,
+    required File outputFile,
+    required String expectedBinarySha256,
+    required VideoExportCancelToken? cancelToken,
+  }) async {
+    final digestSink = _DigestSink();
+    final hashSink = crypto.sha256.startChunkedConversion(digestSink);
+    final sink = outputFile.openWrite();
+    try {
+      await for (final chunk in archiveFile.openRead().transform(
+        gzip.decoder,
+      )) {
+        if (cancelToken?.isCancelled ?? false) {
+          throw const FfmpegInstallCancelledException();
+        }
+        sink.add(chunk);
+        hashSink.add(chunk);
+      }
+      await sink.flush();
+      await sink.close();
+      hashSink.close();
+    } catch (_) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      rethrow;
+    }
+
+    final expected = expectedBinarySha256.trim().toLowerCase();
+    final actual = digestSink.value?.toString().toLowerCase() ?? '';
+    if (expected.isNotEmpty && actual != expected) {
+      throw const FormatException('解压后的 FFmpeg 文件完整性校验失败');
+    }
+  }
+
+  static Future<void> _ensureUnixExecutable(String filePath) async {
+    final chmod = await Process.run('chmod', [
+      '+x',
+      filePath,
+    ], runInShell: false);
+    if (chmod.exitCode != 0) {
+      throw FormatException('无法设置 FFmpeg 可执行权限：${chmod.stderr}');
+    }
+    if (Platform.isMacOS) {
+      try {
+        await Process.run('xattr', [
+          '-d',
+          'com.apple.quarantine',
+          filePath,
+        ], runInShell: false);
+      } catch (_) {}
+    }
+  }
+
+  static Future<void> _safeDelete(File file) async {
+    try {
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {}
+  }
+
+  static String _formatMb(int bytes) {
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 }

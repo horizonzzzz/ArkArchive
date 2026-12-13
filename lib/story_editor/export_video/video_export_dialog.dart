@@ -47,6 +47,12 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   bool _detectingFfmpeg = false;
   FfmpegEnvironment? _ffmpeg;
   String _customFfmpegPath = '';
+  FfmpegInstallSpec? _installSpec;
+  bool _installingFfmpeg = false;
+  bool _cancellingInstall = false;
+  VideoExportCancelToken? _installCancelToken;
+  FfmpegInstallProgress? _installProgress;
+  String? _managedFfmpegPath;
 
   bool _exporting = false;
   bool _cancelling = false;
@@ -71,6 +77,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     );
     _refreshDecisions();
     if (!_isAndroid) {
+      _installSpec = FfmpegInstaller.currentHostSpec();
       _detectingFfmpeg = true;
       unawaited(_detectFfmpeg());
     }
@@ -79,6 +86,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   @override
   void dispose() {
     _cancelToken?.cancel();
+    _installCancelToken?.cancel();
     super.dispose();
   }
 
@@ -117,12 +125,89 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
       _error = null;
     });
     final target = pathOverride ?? _customFfmpegPath;
+    final managedPath = await FfmpegLocator.managedExecutablePath();
     final env = await FfmpegLocator.detect(customPath: target);
     if (!mounted) return;
     setState(() {
       _detectingFfmpeg = false;
+      _managedFfmpegPath = managedPath;
       _ffmpeg = env;
     });
+  }
+
+  Future<void> _installFfmpeg() async {
+    if (_installingFfmpeg || _exporting) return;
+    final spec = _installSpec;
+    if (spec == null) return;
+
+    final token = VideoExportCancelToken();
+    setState(() {
+      _installingFfmpeg = true;
+      _cancellingInstall = false;
+      _installCancelToken = token;
+      _error = null;
+      _installProgress = FfmpegInstallProgress(
+        phase: FfmpegInstallPhase.downloading,
+        label: '正在准备下载 FFmpeg 组件…',
+        detail: spec.displayLabel,
+        fraction: 0.01,
+        totalBytes: spec.estimatedBytes,
+      );
+    });
+
+    try {
+      final env = await FfmpegInstaller.install(
+        cancelToken: token,
+        onProgress: (progress) {
+          if (!mounted) return;
+          setState(() => _installProgress = progress);
+        },
+      );
+      if (!mounted) return;
+      final managedPath = await FfmpegLocator.managedExecutablePath();
+      if (!mounted) return;
+      // 若之前保存过无效或残缺的手动路径，自动清空以免下次启动覆盖新安装的托管组件。
+      if (_customFfmpegPath.isNotEmpty) {
+        _customFfmpegPath = '';
+        final current = widget.store.playbackSettings;
+        unawaited(
+          widget.store.setPlaybackSettings(
+            current.copyWith(editorFfmpegPath: ''),
+          ),
+        );
+      }
+      setState(() {
+        _installingFfmpeg = false;
+        _cancellingInstall = false;
+        _installProgress = null;
+        _managedFfmpegPath = managedPath;
+        _ffmpeg = env;
+      });
+    } on FfmpegInstallCancelledException {
+      if (!mounted) return;
+      setState(() {
+        _installingFfmpeg = false;
+        _cancellingInstall = false;
+        _installProgress = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _installingFfmpeg = false;
+        _cancellingInstall = false;
+        _installProgress = null;
+        _error =
+            'FFmpeg 组件安装失败：${e.toString().replaceFirst(RegExp(r'^FormatException:\s*'), '')}';
+      });
+    } finally {
+      _installCancelToken = null;
+    }
+  }
+
+  void _cancelFfmpegInstall() {
+    if (_cancellingInstall) return;
+    setState(() => _cancellingInstall = true);
+    _installCancelToken?.cancel();
   }
 
   Future<void> _pickFfmpegPath() async {
@@ -303,6 +388,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     final ready =
         _isAndroid ||
         (!_detectingFfmpeg &&
+            !_installingFfmpeg &&
             ffmpeg != null &&
             (_config.format == VideoExportFormat.mp4
                 ? ffmpeg.supportsMp4
@@ -314,7 +400,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
           ? '系统硬件加速渲染与多轨混音 · 导出后可存相册或直发 B 站 / 小红书'
           : '离屏逐帧渲染与多轨混音 · 适配 B 站与小红书直接发布',
       size: AkDialogSize.lg,
-      showCloseButton: !_exporting,
+      showCloseButton: !_exporting && !_installingFfmpeg,
       content: _exporting
           ? _buildProgressBody(c)
           : _result != null
@@ -391,7 +477,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
       AkButton(
         variant: AkButtonVariant.ghost,
         size: AkControlSize.sm,
-        onPressed: () => Navigator.pop(context),
+        onPressed: _installingFfmpeg ? null : () => Navigator.pop(context),
         label: '取消',
       ),
       AkButton(
@@ -738,7 +824,79 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
       );
     }
 
+    if (_installingFfmpeg) {
+      final prog = _installProgress;
+      final fraction = (prog?.fraction ?? 0.0).clamp(0.0, 1.0);
+      final percent = (fraction * 100).round();
+      return Container(
+        padding: const EdgeInsets.all(AkSpacing.s3),
+        decoration: BoxDecoration(
+          color: c.bgSurface2,
+          border: Border.all(color: c.accent),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.downloading_outlined, size: 18, color: c.accent),
+                const SizedBox(width: AkSpacing.s2),
+                Expanded(
+                  child: Text(
+                    prog?.label ?? '正在下载 FFmpeg 组件…',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.md,
+                      fontWeight: FontWeight.w700,
+                      color: c.fg,
+                    ),
+                  ),
+                ),
+                Text(
+                  '$percent%',
+                  style: AkTypography.tabular.copyWith(
+                    fontSize: AkTypography.sm,
+                    fontWeight: FontWeight.w700,
+                    color: c.accent,
+                  ),
+                ),
+                const SizedBox(width: AkSpacing.s2),
+                AkButton(
+                  variant: AkButtonVariant.danger,
+                  size: AkControlSize.xs,
+                  loading: _cancellingInstall,
+                  onPressed: _cancellingInstall ? null : _cancelFfmpegInstall,
+                  label: _cancellingInstall ? '取消中…' : '取消安装',
+                ),
+              ],
+            ),
+            const SizedBox(height: AkSpacing.s2),
+            AkProgress(value: fraction, height: 6),
+            const SizedBox(height: AkSpacing.s2),
+            Text(
+              prog?.detail.isNotEmpty == true
+                  ? prog!.detail
+                  : '正在从托管镜像拉取并校验 SHA-256，安装完成后即可直接导出视频。',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.xs,
+                color: c.fgSecondary,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final ffmpeg = _ffmpeg;
+    final canAutoInstall = _installSpec != null;
+    final isManaged =
+        ffmpeg != null &&
+        _managedFfmpegPath != null &&
+        ffmpeg.executablePath.toLowerCase() ==
+            _managedFfmpegPath!.toLowerCase();
     final borderColor = _detectingFfmpeg
         ? c.border
         : ready
@@ -754,16 +912,19 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     final String detail;
     if (_detectingFfmpeg) {
       title = '正在检测本机 FFmpeg 编码环境…';
-      detail = '将自动扫描系统 PATH 与已保存路径';
+      detail = '将自动扫描应用内置组件、系统 PATH 与已保存路径';
     } else if (ffmpeg == null) {
-      title = '未检测到 FFmpeg';
-      detail = '请安装 FFmpeg 并加入系统 PATH（如 Windows 执行 winget install Gyan.FFmpeg / macOS 执行 brew install ffmpeg），或点击右侧手动选择 ffmpeg 可执行文件。';
+      title = '未检测到 FFmpeg 编码组件';
+      detail = canAutoInstall
+          ? '点击「一键安装」自动下载并校验完整编码组件（${_installSpec!.displayLabel}，内置于应用目录，不修改系统环境），或手动指定已有 FFmpeg 路径。'
+          : '请安装 FFmpeg 并加入系统 PATH，或点击右侧手动选择 ffmpeg 可执行文件。';
     } else if (!ready) {
       title = 'FFmpeg 缺少当前格式所需编码器';
       detail =
-          '已找到 ${ffmpeg.executablePath}，但不支持 ${_config.format == VideoExportFormat.mp4 ? 'H.264' : 'VP9'} 编码，请切换封装格式或更换完整版 FFmpeg。';
+          '已找到 ${ffmpeg.executablePath}，但不支持 ${_config.format == VideoExportFormat.mp4 ? 'H.264' : 'VP9'} 编码，可一键下载完整组件或切换封装格式。';
     } else {
-      title = 'FFmpeg 就绪 · ${ffmpeg.selectVideoEncoder(_config) ?? ''}';
+      title =
+          'FFmpeg 就绪 · ${ffmpeg.selectVideoEncoder(_config) ?? ''}${isManaged ? '（应用内置）' : ''}';
       detail = '${ffmpeg.versionLine}\n路径：${ffmpeg.executablePath}';
     }
 
@@ -818,11 +979,26 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
             ),
           ),
           const SizedBox(width: AkSpacing.s2),
-          AkButton(
-            variant: AkButtonVariant.standard,
-            size: AkControlSize.xs,
-            onPressed: _detectingFfmpeg ? null : _pickFfmpegPath,
-            label: '指定路径',
+          Wrap(
+            spacing: AkSpacing.s2,
+            runSpacing: AkSpacing.s2,
+            alignment: WrapAlignment.end,
+            children: [
+              if (!_detectingFfmpeg && !ready && canAutoInstall)
+                AkButton(
+                  variant: AkButtonVariant.primary,
+                  size: AkControlSize.xs,
+                  icon: Icons.download_outlined,
+                  onPressed: _installFfmpeg,
+                  label: ffmpeg == null ? '一键安装' : '下载完整组件',
+                ),
+              AkButton(
+                variant: AkButtonVariant.standard,
+                size: AkControlSize.xs,
+                onPressed: _detectingFfmpeg ? null : _pickFfmpegPath,
+                label: '指定路径',
+              ),
+            ],
           ),
         ],
       ),

@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'package:arknights_story_player/story_editor/export_video/audio_timeline_recorder.dart';
 import 'package:arknights_story_player/story_editor/export_video/offline_audio_mixer.dart';
@@ -567,6 +571,202 @@ void main() {
         beatIndex: 1,
       );
       expect((beat1.start, beat1.end), (1, 2));
+    });
+  });
+
+  group('FfmpegInstallCatalog 与 FfmpegInstaller 应用内一键安装', () {
+    test('按主机操作系统与 Dart 运行时架构解析正确静态包并构造代理多源列表', () {
+      expect(
+        FfmpegInstallCatalog.parseDartRuntimeArch(
+          '3.13.7 (stable) on "windows_x64"',
+        ),
+        'x64',
+      );
+      expect(
+        FfmpegInstallCatalog.parseDartRuntimeArch(
+          '3.13.7 (stable) on "macos_arm64"',
+        ),
+        'arm64',
+      );
+      expect(
+        FfmpegInstallCatalog.resolveForHost(
+          os: 'windows',
+          arch: 'arm64',
+        )?.assetName,
+        'ffmpeg-win32-x64.gz',
+      );
+      expect(
+        FfmpegInstallCatalog.resolveForHost(
+          os: 'macos',
+          arch: 'arm64',
+        )?.assetName,
+        'ffmpeg-darwin-arm64.gz',
+      );
+      expect(
+        FfmpegInstallCatalog.resolveForHost(
+          os: 'macos',
+          arch: 'x86_64',
+        )?.assetName,
+        'ffmpeg-darwin-x64.gz',
+      );
+      expect(
+        FfmpegInstallCatalog.resolveForHost(
+          os: 'linux',
+          arch: 'aarch64',
+        )?.assetName,
+        'ffmpeg-linux-arm64.gz',
+      );
+      expect(
+        FfmpegInstallCatalog.resolveForHost(os: 'android', arch: 'arm64'),
+        isNull,
+      );
+
+      final sources = FfmpegInstallCatalog.candidateSources(
+        FfmpegInstallCatalog.windowsX64,
+      );
+      expect(sources.length, greaterThan(1));
+      expect(sources.last, FfmpegInstallCatalog.windowsX64.downloadUri);
+    });
+
+    test('支持代理失败与 SHA-256 篡改自动切换线路，流式解压校验并落盘探活', () async {
+      final rawPayload = Uint8List.fromList(
+        List<int>.generate(4096, (i) => (i * 31 + 7) & 0xFF),
+      );
+      final gzPayload = Uint8List.fromList(gzip.encode(rawPayload));
+      final archiveSha = crypto.sha256.convert(gzPayload).toString();
+      final binarySha = crypto.sha256.convert(rawPayload).toString();
+
+      final spec = FfmpegInstallSpec(
+        os: 'windows',
+        arch: 'x64',
+        assetName: 'ffmpeg-test.gz',
+        downloadUri: Uri.parse(
+          'https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-test.gz',
+        ),
+        archiveSha256: archiveSha,
+        binarySha256: binarySha,
+        estimatedBytes: gzPayload.length,
+        executableName: 'ffmpeg_test.bin',
+        displayLabel: '测试包',
+      );
+
+      final requestedHosts = <String>[];
+      var attempt = 0;
+      final mockClient = MockClient.streaming((request, _) async {
+        attempt++;
+        requestedHosts.add(request.url.host);
+        if (attempt == 1) {
+          // 模拟首个公开代理返回 HTTP 502。
+          return http.StreamedResponse(const Stream.empty(), 502);
+        }
+        if (attempt == 2) {
+          // 模拟次级代理返回被篡改的内容，触发 SHA-256 校验失败自动切源。
+          return http.StreamedResponse(
+            Stream.value(Uint8List.fromList([1, 2, 3, 4])),
+            200,
+            contentLength: 4,
+          );
+        }
+        return http.StreamedResponse(
+          Stream.fromIterable([
+            gzPayload.sublist(0, gzPayload.length ~/ 2),
+            gzPayload.sublist(gzPayload.length ~/ 2),
+          ]),
+          200,
+          contentLength: gzPayload.length,
+        );
+      });
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'arkarchive-ffmpeg-install-test-',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final phases = <FfmpegInstallPhase>[];
+      final env = await FfmpegInstaller.install(
+        client: mockClient,
+        installDirOverride: tempDir,
+        specOverride: spec,
+        onProgress: (p) => phases.add(p.phase),
+        probeOverride: (path) async => FfmpegEnvironment(
+          executablePath: path,
+          versionLine: 'ffmpeg version 6.1.1-test',
+          encoders: const {'libx264', 'aac', 'libvpx-vp9', 'libopus'},
+        ),
+      );
+
+      expect(attempt, 3);
+      expect(requestedHosts.length, 3);
+      expect(env.supportsMp4, isTrue);
+      expect(env.supportsWebm, isTrue);
+      expect(phases, contains(FfmpegInstallPhase.downloading));
+      expect(phases, contains(FfmpegInstallPhase.verifying));
+      expect(phases, contains(FfmpegInstallPhase.extracting));
+      expect(phases, contains(FfmpegInstallPhase.completed));
+
+      final installedFile = File(env.executablePath);
+      expect(await installedFile.exists(), isTrue);
+      expect(await installedFile.readAsBytes(), rawPayload);
+      // 确认无残留 .part 临时文件。
+      final leftoverParts = tempDir
+          .listSync()
+          .where((e) => e.path.endsWith('.part'))
+          .toList();
+      expect(leftoverParts, isEmpty);
+    });
+
+    test('下载中途取消立即抛出 FfmpegInstallCancelledException 并清理临时文件', () async {
+      final token = VideoExportCancelToken();
+      final spec = FfmpegInstallSpec(
+        os: 'windows',
+        arch: 'x64',
+        assetName: 'ffmpeg-cancel.gz',
+        downloadUri: Uri.parse('https://example.invalid/ffmpeg-cancel.gz'),
+        archiveSha256: '',
+        binarySha256: '',
+        estimatedBytes: 1024 * 1024,
+        executableName: 'ffmpeg_cancel.bin',
+        displayLabel: '测试取消',
+      );
+
+      final mockClient = MockClient.streaming((request, _) async {
+        final controller = StreamController<List<int>>();
+        controller.add(Uint8List(1024));
+        scheduleMicrotask(() {
+          token.cancel();
+          controller.add(Uint8List(1024));
+        });
+        return http.StreamedResponse(
+          controller.stream,
+          200,
+          contentLength: 1024 * 1024,
+        );
+      });
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'arkarchive-ffmpeg-cancel-test-',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      await expectLater(
+        () => FfmpegInstaller.install(
+          cancelToken: token,
+          client: mockClient,
+          installDirOverride: tempDir,
+          specOverride: spec,
+        ),
+        throwsA(isA<FfmpegInstallCancelledException>()),
+      );
+
+      expect(tempDir.listSync(), isEmpty);
     });
   });
 

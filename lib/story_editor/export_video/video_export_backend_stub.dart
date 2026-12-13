@@ -3,7 +3,10 @@ import 'package:arknights_story_player/story_editor/project/editor_project.dart'
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 
+import 'ffmpeg_installer.dart';
 import 'video_export_config.dart';
+
+export 'ffmpeg_installer.dart';
 
 /// 非 IO 平台（Web 存根）不支持视频导出。
 bool get isDesktopVideoExportSupported => false;
@@ -13,9 +16,22 @@ bool get isAndroidVideoExportSupported => false;
 bool get isVideoExportSupported => false;
 
 class FfmpegLocator {
+  static Future<String?> managedExecutablePath() async => null;
+
   static Future<FfmpegEnvironment?> detect({String? customPath}) async => null;
 
   static Future<String?> pickExecutable() async => null;
+}
+
+class FfmpegInstaller {
+  static FfmpegInstallSpec? currentHostSpec() => null;
+
+  static Future<FfmpegEnvironment> install({
+    VideoExportCancelToken? cancelToken,
+    void Function(FfmpegInstallProgress progress)? onProgress,
+  }) async {
+    throw UnsupportedError('当前平台不支持应用内安装 FFmpeg');
+  }
 }
 
 class DesktopVideoExporter {

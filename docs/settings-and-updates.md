@@ -33,7 +33,7 @@
 - `editorStageSnap`（默认 `true`）：舞台拖动吸附对齐开关，桌面端按住 `Alt` 仍可临时关闭。
 - `editorExpandAdvanced`（默认 `false`）：检查器「高级」字段分组是否默认展开。
 - `editorExportEmbedPrts`（默认 `false`）：导出 `.json` 作品时是否默认勾选打包引用的 PRTS 官方素材。
-- `editorFfmpegPath`（默认空串）：桌面端视频导出手动指定的 FFmpeg 可执行文件路径，留空时自动探测系统 `PATH`。
+- `editorFfmpegPath`（默认空串）：桌面端视频导出手动指定的 FFmpeg 可执行文件路径，留空时依次自动探测应用内置托管目录（`tools/ffmpeg/`）与系统 `PATH`。
 
 设置入口按“基础设置”“创作设置”“缓存设置”“数据备份”“网络设置”“关于”排列。基础设置集中主题、博士称呼、音频和演出速度；创作设置集中编辑器偏好与本地草稿存储信息（桌面端提供打开草稿目录）；数据备份提供 WebDAV 与 S3 兼容存储的手动备份和恢复（支持阅读进度、个人收藏与台词摘录、创作作品与可选应用偏好，结构化对象与素材均采用 SHA-256 内容寻址去重、最后提交 `manifest.json` 原子切换，收藏清单字段向后兼容 v1 协议，备份前基于清单元数据启发式比对远端数量差异并提示损坏草稿，恢复采用先全量校验再按内容签名合并落盘的两阶段流程；密钥通过 `flutter_secure_storage` 托管，macOS 关闭 `usesDataProtectionKeychain` 以兼容无签名构建，Android 关闭 `allowBackup`，安全存储不可用时仅在当次运行期内存暂存而不落盘明文并提示）；网络设置仍在进入时自动检测。
 
