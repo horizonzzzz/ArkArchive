@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -59,6 +61,12 @@ class EditorBoardView extends StatefulWidget {
     required this.onDeleteBeats,
     required this.onMoveBeat,
     required this.onMarkBeat,
+    this.onRenameBeat,
+    this.onPreviewFromBeat,
+    this.onBatchMarkBeats,
+    this.onMoveBeatsToScene,
+    this.onSceneAction,
+    this.onMarkScene,
   });
 
   final EditorProject project;
@@ -76,6 +84,12 @@ class EditorBoardView extends StatefulWidget {
   final void Function(List<BeatRef> refs) onDeleteBeats;
   final void Function(BeatRef from, int toScene, int toBeat) onMoveBeat;
   final void Function(int scene, int beat) onMarkBeat;
+  final void Function(int scene, int beat)? onRenameBeat;
+  final void Function(int scene, int beat)? onPreviewFromBeat;
+  final void Function(List<BeatRef> refs)? onBatchMarkBeats;
+  final void Function(List<BeatRef> refs, int targetScene)? onMoveBeatsToScene;
+  final void Function(int scene, String action)? onSceneAction;
+  final void Function(int scene)? onMarkScene;
 
   @override
   State<EditorBoardView> createState() => _EditorBoardViewState();
@@ -504,14 +518,54 @@ class _EditorBoardViewState extends State<EditorBoardView> {
     return _buildDesktopBoard(context);
   }
 
-  /// 移动端轻量化分镜切换：不做多选批量，点击卡片直回演出台。
+  Future<void> _pickMoveTargetScene(List<BeatRef> refs) async {
+    if (refs.isEmpty || widget.onMoveBeatsToScene == null) return;
+    final picked = await showAkDialog<int>(
+      context: context,
+      builder: (dialog) => AkDialog(
+        title: '移动 ${refs.length} 个分镜至指定幕',
+        size: AkDialogSize.sm,
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 320),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (si, scene) in widget.project.scenes.indexed)
+                  AkListItem(
+                    dense: true,
+                    showBottomBorder: true,
+                    title: Text(scene.title),
+                    subtitle: Text('${scene.beats.length} 个分镜'),
+                    onTap: () => Navigator.pop(dialog, si),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          AkButton(
+            variant: AkButtonVariant.ghost,
+            size: AkControlSize.sm,
+            onPressed: () => Navigator.pop(dialog),
+            label: '取消',
+          ),
+        ],
+      ),
+    );
+    if (!mounted || picked == null) return;
+    widget.onMoveBeatsToScene!(refs, picked);
+    setState(_selected.clear);
+  }
+
+  /// 移动端轻量化分镜切换：不做多选批量，点击卡片直回演出台，长按呼出操作抽屉。
   Widget _buildMobileSwitcher(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
         const AkNotice(
-          text: '轻分镜列表：点击条目回到演出台；多选批量与剧本表格请用桌面端。',
+          text: '轻分镜列表：点击条目回到演出台，长按条目可管理分镜；多选批量与剧本表格请用桌面端。',
           tone: AkNoticeTone.info,
         ),
         const SizedBox(height: 12),
@@ -540,44 +594,104 @@ class _EditorBoardViewState extends State<EditorBoardView> {
           ),
           const SizedBox(height: 6),
           for (var bi = 0; bi < widget.project.scenes[si].beats.length; bi++)
-            AkListItem(
-              key: ValueKey(('mobile-beat', si, bi)),
-              selected: si == widget.activeScene && bi == widget.activeBeat,
-              showBottomBorder: true,
-              leading: Container(
-                width: 26,
-                height: 26,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: c.bgSurface2,
-                  border: Border.all(color: c.border),
+            AkContextMenuRegion<String>(
+              enableLongPress: true,
+              mobileSheetTitle:
+                  widget.project.scenes[si].beats[bi].title.trim().isEmpty
+                  ? '未命名分镜'
+                  : widget.project.scenes[si].beats[bi].title,
+              itemBuilder: (_, _) => [
+                const AkMenuEntry(
+                  value: 'open',
+                  label: '在演出台打开',
+                  icon: Icons.open_in_new,
                 ),
-                child: Text(
-                  '${bi + 1}',
-                  style: AkTypography.tacticalCode.copyWith(
-                    fontSize: 11,
-                    color: c.fgSecondary,
+                const AkMenuEntry(
+                  value: 'insert_after',
+                  label: '在此后插入分镜',
+                  icon: Icons.post_add,
+                ),
+                const AkMenuEntry(
+                  value: 'duplicate',
+                  label: '从此派生副本',
+                  icon: Icons.copy,
+                ),
+                if (widget.onRenameBeat != null)
+                  const AkMenuEntry(
+                    value: 'rename',
+                    label: '重命名分镜',
+                    icon: Icons.edit_outlined,
+                  ),
+                const AkMenuEntry(
+                  value: 'mark',
+                  label: '设置标记与备注',
+                  icon: Icons.bookmark_outline,
+                ),
+                const AkMenuEntry.divider(),
+                AkMenuEntry(
+                  value: 'delete',
+                  label: '删除分镜',
+                  icon: Icons.delete_outline,
+                  danger: true,
+                  enabled: widget.project.scenes[si].beats.length > 1,
+                ),
+              ],
+              onSelected: (action) {
+                final ref = (scene: si, beat: bi);
+                switch (action) {
+                  case 'open':
+                    widget.onOpenBeat(si, bi);
+                  case 'insert_after':
+                    widget.onInsertBeatAfter(si, bi);
+                  case 'duplicate':
+                    widget.onDuplicateBeats([ref]);
+                  case 'rename':
+                    widget.onRenameBeat?.call(si, bi);
+                  case 'mark':
+                    widget.onMarkBeat(si, bi);
+                  case 'delete':
+                    widget.onDeleteBeats([ref]);
+                }
+              },
+              child: AkListItem(
+                key: ValueKey(('mobile-beat', si, bi)),
+                selected: si == widget.activeScene && bi == widget.activeBeat,
+                showBottomBorder: true,
+                leading: Container(
+                  width: 26,
+                  height: 26,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: c.bgSurface2,
+                    border: Border.all(color: c.border),
+                  ),
+                  child: Text(
+                    '${bi + 1}',
+                    style: AkTypography.tacticalCode.copyWith(
+                      fontSize: 11,
+                      color: c.fgSecondary,
+                    ),
                   ),
                 ),
+                title: Text(
+                  widget.project.scenes[si].beats[bi].title.trim().isEmpty
+                      ? '未命名分镜'
+                      : widget.project.scenes[si].beats[bi].title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  widget.project.scenes[si].beats[bi].leadLine.isEmpty
+                      ? '${widget.project.scenes[si].beats[bi].commands.length} 条指令'
+                      : widget.project.scenes[si].beats[bi].leadLine,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: si == widget.activeScene && bi == widget.activeBeat
+                    ? Icon(Icons.play_arrow, size: 20, color: c.accent)
+                    : null,
+                onTap: () => widget.onOpenBeat(si, bi),
               ),
-              title: Text(
-                widget.project.scenes[si].beats[bi].title.trim().isEmpty
-                    ? '未命名分镜'
-                    : widget.project.scenes[si].beats[bi].title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                widget.project.scenes[si].beats[bi].leadLine.isEmpty
-                    ? '${widget.project.scenes[si].beats[bi].commands.length} 条指令'
-                    : widget.project.scenes[si].beats[bi].leadLine,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: si == widget.activeScene && bi == widget.activeBeat
-                  ? Icon(Icons.play_arrow, size: 20, color: c.accent)
-                  : null,
-              onTap: () => widget.onOpenBeat(si, bi),
             ),
           const SizedBox(height: 14),
         ],
@@ -642,96 +756,150 @@ class _EditorBoardViewState extends State<EditorBoardView> {
                   icon: Icons.add,
                   label: '新建分镜',
                 ),
-                if (_selected.isNotEmpty) ...[
+                if (_selected.isNotEmpty)
                   AkTag('已选 ${_selected.length} 镜', tone: AkTagTone.accentSoft),
-                  AkButton(
-                    variant: AkButtonVariant.standard,
-                    size: AkControlSize.sm,
-                    onPressed: () {
-                      final list = _selected.toList();
-                      widget.onDuplicateBeats(list);
-                      setState(_selected.clear);
-                    },
-                    icon: Icons.copy,
-                    label: '复制',
-                  ),
-                  AkButton(
-                    variant: AkButtonVariant.danger,
-                    size: AkControlSize.sm,
-                    onPressed: () {
-                      final list = _selected.toList();
-                      widget.onDeleteBeats(list);
-                      setState(_selected.clear);
-                    },
-                    icon: Icons.delete_outline,
-                    label: '删除',
-                  ),
-                  AkButton(
-                    variant: AkButtonVariant.ghost,
-                    size: AkControlSize.sm,
-                    onPressed: () => setState(_selected.clear),
-                    label: '取消选择',
-                  ),
-                ],
               ],
             ),
           ),
         ),
         // 按幕分组的卡片墙；Scrollbar 置于框选 Listener 外层，避免右侧滚动条拖动触发框选。
         Expanded(
-          child: Scrollbar(
-            key: _scrollbarKey,
-            controller: _scroll,
-            thumbVisibility: true,
-            child: Listener(
-              onPointerDown: _onBoardPointerDown,
-              onPointerMove: _onBoardPointerMove,
-              onPointerUp: _onBoardPointerUp,
-              onPointerCancel: _onBoardPointerCancel,
-              onPointerSignal: _onBoardPointerSignal,
-              child: Stack(
-                key: _boardAreaKey,
-                fit: StackFit.expand,
-                children: [
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      _gridWidth = (constraints.maxWidth - 2 * _padding).clamp(
-                        0.0,
-                        double.infinity,
-                      );
-                      _visible = [
-                        for (final (si, scene) in widget.project.scenes.indexed)
-                          [
-                            for (final (bi, _) in scene.beats.indexed)
-                              if (_matchesFilter(si, bi)) bi,
-                          ],
-                      ];
-                      return ScrollConfiguration(
-                        behavior: ScrollConfiguration.of(context)
-                            .copyWith(scrollbars: false),
-                        child: NotificationListener<ScrollNotification>(
-                          onNotification: _onBoardScrollNotification,
-                          child: CustomScrollView(
-                            controller: _scroll,
-                            slivers: [
-                              SliverPadding(
-                                padding: const EdgeInsets.all(_padding),
-                                sliver: SliverMainAxisGroup(
-                                  slivers: [
-                                    for (final (si, visible)
-                                        in _visible.indexed)
-                                      _buildSceneSection(context, si, visible),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
+          child: AkContextMenuRegion<String>(
+            key: const ValueKey('board-empty-context'),
+            enableLongPress: true,
+            itemBuilder: (_, _) {
+              final visibleRefs = [
+                for (final (si, beats) in _visible.indexed)
+                  for (final bi in beats) (scene: si, beat: bi),
+              ];
+              return [
+                const AkMenuEntry.header('编排台 · 故事板'),
+                const AkMenuEntry(
+                  value: 'add_beat',
+                  label: '新建分镜（当前幕）',
+                  icon: Icons.add,
+                ),
+                if (widget.onSceneAction != null)
+                  const AkMenuEntry(
+                    value: 'add_scene',
+                    label: '新建幕',
+                    icon: Icons.create_new_folder_outlined,
                   ),
-                  if (_marquee != null) _marqueeOverlay(),
-                ],
+                const AkMenuEntry.divider(),
+                AkMenuEntry(
+                  value: 'select_all',
+                  label: '全选当前筛选分镜',
+                  icon: Icons.select_all,
+                  enabled: visibleRefs.isNotEmpty,
+                ),
+                if (_selected.isNotEmpty)
+                  const AkMenuEntry(
+                    value: 'clear_selection',
+                    label: '取消选择',
+                    icon: Icons.deselect,
+                  ),
+                const AkMenuEntry.divider(),
+                const AkMenuEntry.header('卡片尺寸'),
+                AkMenuEntry(
+                  value: 'size_small',
+                  label: '小卡',
+                  selected: _cardSize == BoardCardSize.small,
+                ),
+                AkMenuEntry(
+                  value: 'size_medium',
+                  label: '中卡',
+                  selected: _cardSize == BoardCardSize.medium,
+                ),
+                AkMenuEntry(
+                  value: 'size_large',
+                  label: '大卡',
+                  selected: _cardSize == BoardCardSize.large,
+                ),
+              ];
+            },
+            onSelected: (action) {
+              switch (action) {
+                case 'add_beat':
+                  widget.onAddBeat(widget.activeScene);
+                case 'add_scene':
+                  widget.onSceneAction?.call(widget.activeScene, 'add');
+                case 'select_all':
+                  setState(() {
+                    _selected
+                      ..clear()
+                      ..addAll([
+                        for (final (si, beats) in _visible.indexed)
+                          for (final bi in beats) (scene: si, beat: bi),
+                      ]);
+                  });
+                case 'clear_selection':
+                  setState(_selected.clear);
+                case 'size_small':
+                  setState(() => _cardSize = BoardCardSize.small);
+                case 'size_medium':
+                  setState(() => _cardSize = BoardCardSize.medium);
+                case 'size_large':
+                  setState(() => _cardSize = BoardCardSize.large);
+              }
+            },
+            child: Scrollbar(
+              key: _scrollbarKey,
+              controller: _scroll,
+              thumbVisibility: true,
+              child: Listener(
+                onPointerDown: _onBoardPointerDown,
+                onPointerMove: _onBoardPointerMove,
+                onPointerUp: _onBoardPointerUp,
+                onPointerCancel: _onBoardPointerCancel,
+                onPointerSignal: _onBoardPointerSignal,
+                child: Stack(
+                  key: _boardAreaKey,
+                  fit: StackFit.expand,
+                  children: [
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        _gridWidth = (constraints.maxWidth - 2 * _padding)
+                            .clamp(0.0, double.infinity);
+                        _visible = [
+                          for (final (si, scene)
+                              in widget.project.scenes.indexed)
+                            [
+                              for (final (bi, _) in scene.beats.indexed)
+                                if (_matchesFilter(si, bi)) bi,
+                            ],
+                        ];
+                        return ScrollConfiguration(
+                          behavior: ScrollConfiguration.of(
+                            context,
+                          ).copyWith(scrollbars: false),
+                          child: NotificationListener<ScrollNotification>(
+                            onNotification: _onBoardScrollNotification,
+                            child: CustomScrollView(
+                              controller: _scroll,
+                              slivers: [
+                                SliverPadding(
+                                  padding: const EdgeInsets.all(_padding),
+                                  sliver: SliverMainAxisGroup(
+                                    slivers: [
+                                      for (final (si, visible)
+                                          in _visible.indexed)
+                                        _buildSceneSection(
+                                          context,
+                                          si,
+                                          visible,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    if (_marquee != null) _marqueeOverlay(),
+                  ],
+                ),
               ),
             ),
           ),
@@ -758,7 +926,7 @@ class _EditorBoardViewState extends State<EditorBoardView> {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  '空白处拖拽框选 · 双击卡片进入演出台 · 拖拽卡片可同幕或跨幕重排',
+                  '右键卡片或幕标题操作 · 空白处拖拽框选 · 双击进入演出台 · 拖拽可跨幕重排',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.right,
@@ -786,42 +954,110 @@ class _EditorBoardViewState extends State<EditorBoardView> {
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
-          child: SizedBox(
-            height: _header,
-            child: Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  margin: const EdgeInsets.only(right: 6),
-                  decoration: BoxDecoration(
-                    color: AkMarkerColors.resolve(scene.marker.color, c),
-                    shape: BoxShape.circle,
-                  ),
+          child: AkContextMenuRegion<String>(
+            key: ValueKey(('board-scene-header', sceneIndex)),
+            behavior: HitTestBehavior.opaque,
+            enableLongPress: true,
+            itemBuilder: (_, _) => [
+              AkMenuEntry.header(scene.title),
+              const AkMenuEntry(
+                value: 'add_beat',
+                label: '新建分镜',
+                icon: Icons.add,
+              ),
+              AkMenuEntry(
+                value: 'select_scene',
+                label: '选中本幕全部 ${visibleBeats.length} 镜',
+                icon: Icons.select_all,
+                enabled: visibleBeats.isNotEmpty,
+              ),
+              if (widget.onSceneAction != null) ...[
+                const AkMenuEntry.divider(),
+                const AkMenuEntry(
+                  value: 'rename',
+                  label: '重命名幕',
+                  icon: Icons.edit_outlined,
                 ),
-                Expanded(
-                  child: Text(
-                    '${scene.title} · ${scene.beats.length} 镜 · 约 ${formatEstimatedDuration(scene.estimatedSeconds)}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: AkTypography.sans,
-                      fontSize: AkTypography.base,
-                      fontWeight: FontWeight.w700,
-                      color: c.fg,
-                    ),
-                  ),
+                const AkMenuEntry(
+                  value: 'duplicate',
+                  label: '复制本幕',
+                  icon: Icons.copy_all,
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  '双击卡片进演出台',
-                  style: TextStyle(
-                    fontFamily: AkTypography.sans,
-                    fontSize: AkTypography.overline,
-                    color: c.fgMuted,
+                if (widget.onMarkScene != null)
+                  const AkMenuEntry(
+                    value: 'mark',
+                    label: '标记与备注',
+                    icon: Icons.bookmark_outline,
                   ),
+                AkMenuEntry(
+                  value: 'up',
+                  label: '上移幕',
+                  icon: Icons.arrow_upward,
+                  enabled: sceneIndex > 0,
+                ),
+                AkMenuEntry(
+                  value: 'down',
+                  label: '下移幕',
+                  icon: Icons.arrow_downward,
+                  enabled: sceneIndex + 1 < widget.project.scenes.length,
+                ),
+                const AkMenuEntry.divider(),
+                AkMenuEntry(
+                  value: 'delete',
+                  label: '删除幕',
+                  icon: Icons.delete_outline,
+                  danger: true,
+                  enabled: widget.project.scenes.length > 1,
                 ),
               ],
+            ],
+            onSelected: (action) {
+              switch (action) {
+                case 'add_beat':
+                  widget.onAddBeat(sceneIndex);
+                case 'select_scene':
+                  setState(() {
+                    _selected
+                      ..clear()
+                      ..addAll([
+                        for (final bi in visibleBeats)
+                          (scene: sceneIndex, beat: bi),
+                      ]);
+                  });
+                case 'mark':
+                  widget.onMarkScene?.call(sceneIndex);
+                default:
+                  widget.onSceneAction?.call(sceneIndex, action);
+              }
+            },
+            child: SizedBox(
+              height: _header,
+              child: Row(
+                children: [
+                  Container(
+                    width: 10,
+                    height: 10,
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: AkMarkerColors.resolve(scene.marker.color, c),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      '${scene.title} · ${scene.beats.length} 镜 · 约 ${formatEstimatedDuration(scene.estimatedSeconds)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.base,
+                        fontWeight: FontWeight.w700,
+                        color: c.fg,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -901,6 +1137,8 @@ class _EditorBoardViewState extends State<EditorBoardView> {
     final selected = _selected.contains(ref);
     final warnings = _warningsFor(sceneIndex, beatIndex);
 
+    final beat = widget.project.scenes[sceneIndex].beats[beatIndex];
+    final beatCountInScene = widget.project.scenes[sceneIndex].beats.length;
     final card = SizedBox(
       width: _cardWidth,
       height: _height,
@@ -914,54 +1152,177 @@ class _EditorBoardViewState extends State<EditorBoardView> {
         active: active,
         selected: selected,
         affected: widget.affectedBeats.contains(ref),
-        compact: false,
         onTap: () {
           _toggleSelect(ref);
           widget.onPreviewBeat?.call(sceneIndex, beatIndex);
         },
         onDoubleTap: () => widget.onOpenBeat(sceneIndex, beatIndex),
         onToggleSelect: () => _toggleSelect(ref),
-        onMenuAction: (action) {
-          switch (action) {
-            case 'open':
-              widget.onOpenBeat(sceneIndex, beatIndex);
-            case 'insert_after':
-              widget.onInsertBeatAfter(sceneIndex, beatIndex);
-            case 'duplicate':
-              widget.onDuplicateBeats([ref]);
-            case 'mark':
-              widget.onMarkBeat(sceneIndex, beatIndex);
-            case 'delete':
-              widget.onDeleteBeats([ref]);
-          }
-        },
       ),
     );
 
-    return DragTarget<BeatRef>(
-      key: ValueKey(ref),
-      onWillAcceptWithDetails: (details) => details.data != ref,
-      onAcceptWithDetails: (details) =>
-          widget.onMoveBeat(details.data, sceneIndex, beatIndex),
-      builder: (context, candidate, _) => Draggable<BeatRef>(
-        data: ref,
-        feedback: Material(
-          elevation: 6,
-          borderRadius: AkRadius.none,
-          child: Opacity(opacity: 0.9, child: card),
-        ),
-        childWhenDragging: Opacity(opacity: 0.35, child: card),
-        child: Container(
-          decoration: candidate.isNotEmpty
-              ? BoxDecoration(
-                  borderRadius: AkRadius.none,
-                  border: Border.all(
-                    color: AkControlTheme.colorsOf(context).accent,
-                    width: 2,
-                  ),
-                )
-              : null,
-          child: card,
+    return AkContextMenuRegion<String>(
+      enableLongPress: true,
+      onBeforeOpen: (_) {
+        if (!(_selected.contains(ref) && _selected.length > 1)) {
+          widget.onPreviewBeat?.call(sceneIndex, beatIndex);
+        }
+      },
+      itemBuilder: (_, _) {
+        final isMulti = _selected.contains(ref) && _selected.length > 1;
+        if (isMulti) {
+          final count = _selected.length;
+          return [
+            AkMenuEntry.header('已选 $count 个分镜'),
+            AkMenuEntry(
+              value: 'batch_duplicate',
+              label: '复制已选 $count 镜',
+              icon: Icons.copy,
+            ),
+            if (widget.onBatchMarkBeats != null)
+              const AkMenuEntry(
+                value: 'batch_mark',
+                label: '批量设置标记与备注',
+                icon: Icons.bookmark_outline,
+              ),
+            if (widget.onMoveBeatsToScene != null &&
+                widget.project.scenes.length > 1)
+              const AkMenuEntry(
+                value: 'batch_move_scene',
+                label: '移动到其他幕…',
+                icon: Icons.drive_file_move_outlined,
+              ),
+            const AkMenuEntry(
+              value: 'clear_selection',
+              label: '取消选择',
+              icon: Icons.deselect,
+            ),
+            const AkMenuEntry.divider(),
+            AkMenuEntry(
+              value: 'batch_delete',
+              label: '删除已选 $count 镜',
+              icon: Icons.delete_outline,
+              danger: true,
+            ),
+          ];
+        }
+        return [
+          AkMenuEntry.header(beat.title),
+          const AkMenuEntry(
+            value: 'open',
+            label: '在演出台打开',
+            icon: Icons.open_in_new,
+          ),
+          if (widget.onPreviewFromBeat != null)
+            const AkMenuEntry(
+              value: 'preview',
+              label: '从本镜全屏试播',
+              icon: Icons.play_arrow,
+            ),
+          const AkMenuEntry(
+            value: 'insert_after',
+            label: '在此后插入分镜',
+            icon: Icons.post_add,
+          ),
+          const AkMenuEntry(
+            value: 'duplicate',
+            label: '从此派生副本',
+            icon: Icons.copy,
+          ),
+          if (widget.onRenameBeat != null)
+            const AkMenuEntry(
+              value: 'rename',
+              label: '重命名分镜',
+              icon: Icons.edit_outlined,
+            ),
+          const AkMenuEntry(
+            value: 'mark',
+            label: '设置标记与备注',
+            icon: Icons.bookmark_outline,
+          ),
+          if (widget.onMoveBeatsToScene != null &&
+              widget.project.scenes.length > 1)
+            const AkMenuEntry(
+              value: 'move_scene',
+              label: '移动到其他幕…',
+              icon: Icons.drive_file_move_outlined,
+            ),
+          if (_selected.isNotEmpty)
+            const AkMenuEntry(
+              value: 'clear_selection',
+              label: '取消选择',
+              icon: Icons.deselect,
+            ),
+          const AkMenuEntry.divider(),
+          AkMenuEntry(
+            value: 'delete',
+            label: '删除分镜',
+            icon: Icons.delete_outline,
+            danger: true,
+            enabled: beatCountInScene > 1,
+          ),
+        ];
+      },
+      onSelected: (action) {
+        switch (action) {
+          case 'batch_duplicate':
+            final list = _selected.toList();
+            widget.onDuplicateBeats(list);
+            setState(_selected.clear);
+          case 'batch_mark':
+            widget.onBatchMarkBeats?.call(_selected.toList());
+          case 'batch_move_scene':
+            unawaited(_pickMoveTargetScene(_selected.toList()));
+          case 'clear_selection':
+            setState(_selected.clear);
+          case 'batch_delete':
+            final list = _selected.toList();
+            widget.onDeleteBeats(list);
+            setState(_selected.clear);
+          case 'open':
+            widget.onOpenBeat(sceneIndex, beatIndex);
+          case 'preview':
+            widget.onPreviewFromBeat?.call(sceneIndex, beatIndex);
+          case 'insert_after':
+            widget.onInsertBeatAfter(sceneIndex, beatIndex);
+          case 'duplicate':
+            widget.onDuplicateBeats([ref]);
+          case 'rename':
+            widget.onRenameBeat?.call(sceneIndex, beatIndex);
+          case 'mark':
+            widget.onMarkBeat(sceneIndex, beatIndex);
+          case 'move_scene':
+            unawaited(_pickMoveTargetScene([ref]));
+          case 'delete':
+            widget.onDeleteBeats([ref]);
+            setState(() => _selected.remove(ref));
+        }
+      },
+      child: DragTarget<BeatRef>(
+        key: ValueKey(ref),
+        onWillAcceptWithDetails: (details) => details.data != ref,
+        onAcceptWithDetails: (details) =>
+            widget.onMoveBeat(details.data, sceneIndex, beatIndex),
+        builder: (context, candidate, _) => Draggable<BeatRef>(
+          data: ref,
+          feedback: Material(
+            elevation: 6,
+            borderRadius: AkRadius.none,
+            child: Opacity(opacity: 0.9, child: card),
+          ),
+          childWhenDragging: Opacity(opacity: 0.35, child: card),
+          child: Container(
+            decoration: candidate.isNotEmpty
+                ? BoxDecoration(
+                    borderRadius: AkRadius.none,
+                    border: Border.all(
+                      color: AkControlTheme.colorsOf(context).accent,
+                      width: 2,
+                    ),
+                  )
+                : null,
+            child: card,
+          ),
         ),
       ),
     );
@@ -979,11 +1340,9 @@ class _BeatCard extends StatelessWidget {
     required this.active,
     required this.selected,
     required this.affected,
-    required this.compact,
     required this.onTap,
     required this.onDoubleTap,
     required this.onToggleSelect,
-    required this.onMenuAction,
   });
 
   final EditorProject project;
@@ -995,11 +1354,9 @@ class _BeatCard extends StatelessWidget {
   final bool active;
   final bool selected;
   final bool affected;
-  final bool compact;
   final VoidCallback onTap;
   final VoidCallback? onDoubleTap;
   final VoidCallback? onToggleSelect;
-  final void Function(String action)? onMenuAction;
 
   @override
   Widget build(BuildContext context) {
@@ -1228,76 +1585,35 @@ class _BeatCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  // 卡片信息行
+                  // 卡片信息行（桌面操作已整合至右键菜单，留出完整标题空间）
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
-                    child: Row(
+                    padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                beat.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontFamily: AkTypography.sans,
-                                  fontSize: AkTypography.md,
-                                  fontWeight: FontWeight.w600,
-                                  color: c.fg,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${beat.commands.length} 条指令 · 约 ${formatEstimatedDuration(beat.estimatedSeconds)}'
-                                '${visual.characterCount > 0 ? ' · ${visual.characterCount} 立绘' : ''}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontFamily: AkTypography.sans,
-                                  fontSize: AkTypography.overline,
-                                  color: c.fgMuted,
-                                ),
-                              ),
-                            ],
+                        Text(
+                          beat.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AkTypography.sans,
+                            fontSize: AkTypography.md,
+                            fontWeight: FontWeight.w600,
+                            color: c.fg,
                           ),
                         ),
-                        if (!compact && onMenuAction != null)
-                          AkMenuButton<String>(
-                            tooltip: '分镜操作',
-                            size: AkControlSize.xs,
-                            onSelected: onMenuAction!,
-                            itemBuilder: (context) => const [
-                              AkMenuEntry(
-                                value: 'open',
-                                label: '在演出台打开',
-                                icon: Icons.open_in_new,
-                              ),
-                              AkMenuEntry(
-                                value: 'insert_after',
-                                label: '在此后插入分镜',
-                                icon: Icons.post_add,
-                              ),
-                              AkMenuEntry(
-                                value: 'duplicate',
-                                label: '从此派生副本',
-                                icon: Icons.copy,
-                              ),
-                              AkMenuEntry(
-                                value: 'mark',
-                                label: '设置标记与备注',
-                                icon: Icons.bookmark_outline,
-                              ),
-                              AkMenuEntry.divider(),
-                              AkMenuEntry(
-                                value: 'delete',
-                                label: '删除分镜',
-                                icon: Icons.delete_outline,
-                                danger: true,
-                              ),
-                            ],
+                        const SizedBox(height: 2),
+                        Text(
+                          '${beat.commands.length} 条指令 · 约 ${formatEstimatedDuration(beat.estimatedSeconds)}'
+                          '${visual.characterCount > 0 ? ' · ${visual.characterCount} 立绘' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AkTypography.sans,
+                            fontSize: AkTypography.overline,
+                            color: c.fgMuted,
                           ),
+                        ),
                       ],
                     ),
                   ),

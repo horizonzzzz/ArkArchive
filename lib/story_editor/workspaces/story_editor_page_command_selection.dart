@@ -164,14 +164,15 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
     }
   }
 
-  void _pasteClipboardCommands() {
+  void _pasteClipboardCommands({int? after}) {
     if (_sharedCommandClipboard.isEmpty) {
       _toast('剪贴板为空');
       return;
     }
-    final insertAt = _command < 0
+    final anchor = after ?? _command;
+    final insertAt = anchor < 0
         ? beat.commands.length
-        : (_command + 1).clamp(0, beat.commands.length);
+        : (anchor + 1).clamp(0, beat.commands.length);
     final next = [...beat.commands]
       ..insertAll(insertAt, _sharedCommandClipboard);
     final pastedSet = {

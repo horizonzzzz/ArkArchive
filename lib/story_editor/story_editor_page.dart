@@ -1275,47 +1275,98 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             for (final draft in drafts)
               Padding(
                 padding: const EdgeInsets.only(bottom: AkSpacing.s2),
-                child: AkCard(
-                  padding: EdgeInsets.zero,
-                  child: AkListItem(
-                    leading: const Icon(Icons.auto_stories_outlined),
-                    title: Text(draft.title),
-                    subtitle: Text(
-                      '${draft.scenes.length} 幕 · 最近修改 ${draft.updatedAt.toLocal().toString().split('.').first}',
+                child: AkContextMenuRegion<String>(
+                  enableLongPress: true,
+                  mobileSheetTitle: draft.title,
+                  itemBuilder: (_, _) => [
+                    AkMenuEntry.header(draft.title),
+                    const AkMenuEntry(
+                      value: 'open',
+                      label: '打开编辑',
+                      icon: Icons.edit_note,
                     ),
-                    trailing: AkMenuButton<String>(
-                      tooltip: '作品操作',
-                      size: AkControlSize.sm,
-                      onSelected: (action) async {
-                        switch (action) {
-                          case 'play':
-                            if (widget.onPlayProject != null) {
-                              await widget.onPlayProject!(draft);
-                            }
-                          case 'rename':
-                            await _renameProject(draft);
-                          case 'duplicate':
-                            await _duplicateProject(draft);
-                          case 'delete':
-                            await _deleteProject(draft);
+                    AkMenuEntry(
+                      value: 'play',
+                      enabled: widget.onPlayProject != null,
+                      label: '播放',
+                      icon: Icons.play_arrow,
+                    ),
+                    const AkMenuEntry(
+                      value: 'rename',
+                      label: '重命名',
+                      icon: Icons.edit_outlined,
+                    ),
+                    const AkMenuEntry(
+                      value: 'duplicate',
+                      label: '复制',
+                      icon: Icons.copy,
+                    ),
+                    const AkMenuEntry.divider(),
+                    const AkMenuEntry(
+                      value: 'delete',
+                      danger: true,
+                      label: '删除',
+                      icon: Icons.delete_outline,
+                    ),
+                  ],
+                  onSelected: (action) async {
+                    switch (action) {
+                      case 'open':
+                        _open(draft);
+                      case 'play':
+                        if (widget.onPlayProject != null) {
+                          await widget.onPlayProject!(draft);
                         }
-                      },
-                      itemBuilder: (_) => [
-                        AkMenuEntry(
-                          value: 'play',
-                          enabled: widget.onPlayProject != null,
-                          label: '播放',
-                        ),
-                        const AkMenuEntry(value: 'rename', label: '重命名'),
-                        const AkMenuEntry(value: 'duplicate', label: '复制'),
-                        const AkMenuEntry(
-                          value: 'delete',
-                          danger: true,
-                          label: '删除',
-                        ),
-                      ],
+                      case 'rename':
+                        await _renameProject(draft);
+                      case 'duplicate':
+                        await _duplicateProject(draft);
+                      case 'delete':
+                        await _deleteProject(draft);
+                    }
+                  },
+                  child: AkCard(
+                    padding: EdgeInsets.zero,
+                    child: AkListItem(
+                      leading: const Icon(Icons.auto_stories_outlined),
+                      title: Text(draft.title),
+                      subtitle: Text(
+                        '${draft.scenes.length} 幕 · 最近修改 ${draft.updatedAt.toLocal().toString().split('.').first}',
+                      ),
+                      trailing: AkMenuButton<String>(
+                        tooltip: '作品操作',
+                        size: AkControlSize.sm,
+                        onSelected: (action) async {
+                          switch (action) {
+                            case 'play':
+                              if (widget.onPlayProject != null) {
+                                await widget.onPlayProject!(draft);
+                              }
+                            case 'rename':
+                              await _renameProject(draft);
+                            case 'duplicate':
+                              await _duplicateProject(draft);
+                            case 'delete':
+                              await _deleteProject(draft);
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          AkMenuEntry(
+                            value: 'play',
+                            enabled: widget.onPlayProject != null,
+                            label: '播放',
+                          ),
+                          const AkMenuEntry(value: 'rename', label: '重命名'),
+                          const AkMenuEntry(value: 'duplicate', label: '复制'),
+                          const AkMenuEntry(
+                            value: 'delete',
+                            danger: true,
+                            label: '删除',
+                          ),
+                        ],
+                      ),
+                      onTap: () => _open(draft),
                     ),
-                    onTap: () => _open(draft),
                   ),
                 ),
               ),
@@ -1622,6 +1673,15 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           }
         },
         onInheritedDrag: _handleInheritedStageDrag,
+        onGotoInheritedSource: (s, b, c) =>
+            _gotoInheritedSource(s, b, c, showToast: true),
+        onOverrideInherited: _overrideInheritedStage,
+        onDeleteCommand: (index) => _commandAction(index, 'delete'),
+        onAddCommand: _workspace == _EditorWorkspace.stage
+            ? () => unawaited(_showCommandChooser())
+            : null,
+        onFullscreenPreview: () =>
+            unawaited(_preview(widget.settings.editorPreviewRange)),
         onMove: (index, values) {
           _change(
             _withCommands(
@@ -1660,6 +1720,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         onMarkBeat: _markBeat,
         onMoveBeat: _moveBeatTo,
         onOpenSearch: _openGlobalSearch,
+        onPreviewFromBeat: _previewFromBeat,
       );
 
       Widget centerContent;
@@ -1700,6 +1761,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           onDeleteBeats: _deleteBeats,
           onMoveBeat: _moveBeatTo,
           onMarkBeat: _markBeat,
+          onRenameBeat: (si, bi) => _beatActionAt(si, bi, 'rename'),
+          onPreviewFromBeat: _previewFromBeat,
+          onBatchMarkBeats: _batchMarkBeats,
+          onMoveBeatsToScene: _moveBeatsToScene,
+          onSceneAction: _sceneActionAt,
+          onMarkScene: _markScene,
         );
         final lanes = EditorTimelineView(
           timeline: timeline,
@@ -1730,6 +1797,25 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             project: project,
             resources: _resources,
             storage: widget.storage,
+            onInsertMaterial: (material, {characterSlot}) =>
+                _insertMaterialFromBox(
+                  timeline,
+                  playhead,
+                  material,
+                  characterSlot: characterSlot,
+                ),
+            canReplaceSelected: (type) =>
+                _replaceableSelectedMedia(timeline, playhead, type) != null,
+            onReplaceSelected: (material) {
+              final target = _replaceableSelectedMedia(
+                timeline,
+                playhead,
+                material.type,
+              );
+              if (target != null) {
+                _replaceTimelineMedia(target.$1, target.$2, material);
+              }
+            },
           ),
           inspector: source == null
               ? const SizedBox.shrink()
@@ -1752,6 +1838,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             timeline.insertAfter(playhead),
             timeline.freeze(playhead),
           ),
+          onDeleteCommand: _deleteTimelineCommand,
+          onPickReplaceMedia: _pickReplaceTimelineMedia,
+          onPickInsertMedia: _pickInsertTimelineMedia,
+          onInsertBeatAfter: (beatIndex) =>
+              _beatActionAt(_scene, beatIndex, 'add'),
         );
         centerContent = compact
             ? board
@@ -1975,6 +2066,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           onExportScript: _exportScriptFormat,
           onAppendDialogue: _appendDialogue,
           onAppendDialogues: _appendDialogues,
+          onInsertDialogueAfter: _insertDialogueAfterRow,
+          onDuplicateRow: _duplicateScriptRow,
+          onDeleteRows: _deleteScriptRows,
         );
       } else if (wide) {
         centerContent = Row(
@@ -2043,7 +2137,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             _timelineInheritance(),
             _outline(vertical: false, showScene: false),
             const AkDivider(),
-            _commandHeader(),
+            _commandHeader(showBeatActions: true),
             if (_selectedCommands.length > 1) _batchBar(compact: true),
             // 窄屏指令同样支持拖动重排（P0-6）。
             ReorderableListView(

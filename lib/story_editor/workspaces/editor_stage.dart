@@ -81,6 +81,11 @@ class EditorStage extends StatefulWidget {
     this.onPlaybackEnded,
     this.onSelectCommand,
     this.onInheritedDrag,
+    this.onGotoInheritedSource,
+    this.onOverrideInherited,
+    this.onDeleteCommand,
+    this.onAddCommand,
+    this.onFullscreenPreview,
   });
 
   final EditorProject project;
@@ -117,6 +122,21 @@ class EditorStage extends StatefulWidget {
 
   /// 拖动继承自前序分镜的对象时通知页面弹出二选一（跳到来源/在当前分镜插入覆盖）。
   final Future<void> Function(StageInheritedRequest request)? onInheritedDrag;
+
+  /// 右键继承对象直接跳转到来源指令。
+  final void Function(int scene, int beat, int command)? onGotoInheritedSource;
+
+  /// 右键继承对象直接在当前分镜插入覆盖指令。
+  final void Function(StageInheritedRequest request)? onOverrideInherited;
+
+  /// 右键本镜舞台对象删除对应指令。
+  final ValueChanged<int>? onDeleteCommand;
+
+  /// 右键舞台空白处添加演出指令。
+  final VoidCallback? onAddCommand;
+
+  /// 右键舞台空白处启动全屏试播。
+  final VoidCallback? onFullscreenPreview;
   @override
   State<EditorStage> createState() => _EditorStageState();
 }
@@ -1296,6 +1316,26 @@ class _EditorStageState extends State<EditorStage> {
     ];
   }
 
+  StageInheritedRequest _inheritedRequestFor(_Handle h) {
+    final parts = h.keyName.split(':');
+    final slot = h.tag == 'charslot' ? parts.first : '';
+    final keyName = h.tag == 'charslot' && parts.length > 1
+        ? parts.sublist(1).join(':')
+        : h.keyName;
+    return (
+      tag: h.tag,
+      label: h.label,
+      keyName: keyName,
+      slot: slot,
+      sourceScene: h.sourceScene,
+      sourceBeat: h.sourceBeat,
+      sourceCommand: h.sourceCommand,
+      values: h.tag == 'charslot'
+          ? {'posto': '${_format(h.position.dx)},${_format(h.position.dy)}'}
+          : {'x': _format(h.position.dx), 'y': _format(h.position.dy)},
+    );
+  }
+
   Widget _handle(
     _Handle handle,
     List<_Handle> allHandles,
@@ -1321,113 +1361,206 @@ class _EditorStageState extends State<EditorStage> {
         0.0,
         math.max(0.0, size.height - 44),
       ),
-      child: Semantics(
-        label: handle.inherited ? '拖动继承对象$label' : '拖动$label',
-        child: MouseRegion(
-          cursor: SystemMouseCursors.move,
-          onEnter: (_) => setState(() => _hoveredHandle = index),
-          onExit: (_) {
-            if (_hoveredHandle == index) setState(() => _hoveredHandle = null);
-          },
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              _focusNode.requestFocus();
-              if (!handle.inherited) widget.onSelectCommand?.call(index);
-            },
-            onPanStart: (_) {
-              _drag = handle;
-              _stageCanSnapshot = false;
-              _point = handle.position;
-              _dragOrigin = handle.position;
-              setState(() {
-                _dragBubble =
-                    'X ${_format(_point.dx)}  Y ${_format(_point.dy)}';
-              });
-            },
-            onPanUpdate: (d) {
-              final drag = _drag;
-              if (drag == null) return;
-              var raw =
-                  _point +
-                  Offset(d.delta.dx, drag.yUp ? -d.delta.dy : d.delta.dy) /
-                      scale;
-              // Shift 锁定单轴（水平或垂直）。
-              if (HardwareKeyboard.instance.isShiftPressed) {
-                final diff = raw - _dragOrigin;
-                if (diff.dx.abs() >= diff.dy.abs()) {
-                  raw = Offset(raw.dx, _dragOrigin.dy);
-                } else {
-                  raw = Offset(_dragOrigin.dx, raw.dy);
-                }
+      child: AkContextMenuRegion<String>(
+        onBeforeOpen: (_) {
+          _focusNode.requestFocus();
+          if (!handle.inherited) widget.onSelectCommand?.call(index);
+        },
+        itemBuilder: (_, _) {
+          if (handle.inherited) {
+            return [
+              AkMenuEntry.header('$label（跨镜继承）'),
+              if (widget.onGotoInheritedSource != null)
+                const AkMenuEntry(
+                  value: 'goto_source',
+                  label: '跳转到来源指令',
+                  icon: Icons.my_location,
+                ),
+              if (widget.onOverrideInherited != null)
+                const AkMenuEntry(
+                  value: 'override_here',
+                  label: '在当前分镜插入覆盖指令',
+                  icon: Icons.add_box_outlined,
+                ),
+            ];
+          }
+          return [
+            AkMenuEntry.header(label),
+            const AkMenuEntry(
+              value: 'select',
+              label: '选中此指令',
+              icon: Icons.my_location,
+            ),
+            const AkMenuEntry(
+              value: 'center_x',
+              label: '水平居中',
+              icon: Icons.align_horizontal_center,
+            ),
+            const AkMenuEntry(
+              value: 'reset_pos',
+              label: '重置坐标',
+              icon: Icons.restart_alt,
+            ),
+            if (widget.onDeleteCommand != null) ...[
+              const AkMenuEntry.divider(),
+              const AkMenuEntry(
+                value: 'delete',
+                label: '删除此指令',
+                icon: Icons.delete_outline,
+                danger: true,
+              ),
+            ],
+          ];
+        },
+        onSelected: (action) {
+          switch (action) {
+            case 'goto_source':
+              widget.onGotoInheritedSource?.call(
+                handle.sourceScene,
+                handle.sourceBeat,
+                handle.sourceCommand,
+              );
+            case 'override_here':
+              widget.onOverrideInherited?.call(_inheritedRequestFor(handle));
+            case 'select':
+              widget.onSelectCommand?.call(index);
+            case 'center_x':
+              if (tag == 'subtitle') {
+                final w = handle.width ?? 800.0;
+                final cx = ((1280.0 - w) / 2).clamp(0.0, 1279.0);
+                widget.onMove(index, {'x': _format(cx)});
+              } else if (tag == 'charslot') {
+                widget.onMove(index, {
+                  'posto': '0,${_format(handle.position.dy)}',
+                });
+              } else {
+                widget.onMove(index, {'x': '0'});
               }
-              final min = drag.yUp ? -1.0 : 0.0;
-              raw = Offset(
-                raw.dx.clamp(min * 1280, tag == 'subtitle' ? 1279.0 : 1280.0),
-                raw.dy.clamp(min * 720, 720.0),
-              );
-              final (snapped, guideX, guideY) = _applySnap(
-                drag,
-                raw,
-                allHandles,
-              );
-              _point = snapped;
-              _cacheDraggedHandle(drag, snapped);
-              setState(() {
-                _snapGuideX = guideX;
-                _snapGuideY = guideY;
-                _dragBubble =
-                    'X ${_format(_point.dx)}  Y ${_format(_point.dy)}'
-                    '${drag.inherited ? ' · 继承' : ''}';
-                drag.update(_point);
-              });
+            case 'reset_pos':
+              if (tag == 'subtitle') {
+                widget.onMove(index, {'x': '240', 'y': '300'});
+              } else if (tag == 'charslot') {
+                widget.onMove(index, {'posto': '0,0'});
+              } else {
+                widget.onMove(index, {'x': '0', 'y': '0'});
+              }
+            case 'delete':
+              widget.onDeleteCommand?.call(index);
+          }
+        },
+        child: Semantics(
+          label: handle.inherited ? '拖动继承对象$label' : '拖动$label',
+          child: MouseRegion(
+            cursor: SystemMouseCursors.move,
+            onEnter: (_) => setState(() => _hoveredHandle = index),
+            onExit: (_) {
+              if (_hoveredHandle == index) {
+                setState(() => _hoveredHandle = null);
+              }
             },
-            onPanCancel: () {
-              final drag = _drag;
-              if (drag != null) {
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                _focusNode.requestFocus();
+                if (!handle.inherited) widget.onSelectCommand?.call(index);
+              },
+              onPanStart: (_) {
+                _drag = handle;
+                _stageCanSnapshot = false;
+                _point = handle.position;
+                _dragOrigin = handle.position;
                 setState(() {
-                  drag.update(drag.position);
+                  _dragBubble =
+                      'X ${_format(_point.dx)}  Y ${_format(_point.dy)}';
+                });
+              },
+              onPanUpdate: (d) {
+                final drag = _drag;
+                if (drag == null) return;
+                var raw =
+                    _point +
+                    Offset(d.delta.dx, drag.yUp ? -d.delta.dy : d.delta.dy) /
+                        scale;
+                // Shift 锁定单轴（水平或垂直）。
+                if (HardwareKeyboard.instance.isShiftPressed) {
+                  final diff = raw - _dragOrigin;
+                  if (diff.dx.abs() >= diff.dy.abs()) {
+                    raw = Offset(raw.dx, _dragOrigin.dy);
+                  } else {
+                    raw = Offset(_dragOrigin.dx, raw.dy);
+                  }
+                }
+                final min = drag.yUp ? -1.0 : 0.0;
+                raw = Offset(
+                  raw.dx.clamp(
+                    min * 1280,
+                    tag == 'subtitle' ? 1279.0 : 1280.0,
+                  ),
+                  raw.dy.clamp(min * 720, 720.0),
+                );
+                final (snapped, guideX, guideY) = _applySnap(
+                  drag,
+                  raw,
+                  allHandles,
+                );
+                _point = snapped;
+                _cacheDraggedHandle(drag, snapped);
+                setState(() {
+                  _snapGuideX = guideX;
+                  _snapGuideY = guideY;
+                  _dragBubble =
+                      'X ${_format(_point.dx)}  Y ${_format(_point.dy)}'
+                      '${drag.inherited ? ' · 继承' : ''}';
+                  drag.update(_point);
+                });
+              },
+              onPanCancel: () {
+                final drag = _drag;
+                if (drag != null) {
+                  setState(() {
+                    drag.update(drag.position);
+                    _drag = null;
+                    _snapGuideX = null;
+                    _snapGuideY = null;
+                    _dragBubble = null;
+                  });
+                }
+              },
+              onPanEnd: (_) {
+                final drag = _drag;
+                if (drag == null) return;
+                setState(() {
                   _drag = null;
                   _snapGuideX = null;
                   _snapGuideY = null;
                   _dragBubble = null;
                 });
-              }
-            },
-            onPanEnd: (_) {
-              final drag = _drag;
-              if (drag == null) return;
-              setState(() {
-                _drag = null;
-                _snapGuideX = null;
-                _snapGuideY = null;
-                _dragBubble = null;
-              });
-              _finishDrag(drag);
-            },
-            child: SizedBox.square(
-              dimension: 44,
-              child: Center(
-                child: AnimatedOpacity(
-                  duration: const Duration(milliseconds: 120),
-                  opacity: showGrip ? 1.0 : 0.0,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: handle.inherited
-                          ? AkEditorStageTokens.inheritedHighlight
-                          : selected
-                          ? AkSemantic.hudOverlay.accent
-                          : AkSemantic.hudOverlay.bgSurface,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(3),
-                      child: Icon(
-                        Icons.open_with,
-                        color: handle.inherited || selected
-                            ? AkSemantic.hudOverlay.accentFg
-                            : AkSemantic.hudOverlay.fg,
-                        size: 16,
+                _finishDrag(drag);
+              },
+              child: SizedBox.square(
+                dimension: 44,
+                child: Center(
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 120),
+                    opacity: showGrip ? 1.0 : 0.0,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: handle.inherited
+                            ? AkEditorStageTokens.inheritedHighlight
+                            : selected
+                            ? AkSemantic.hudOverlay.accent
+                            : AkSemantic.hudOverlay.bgSurface,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Icon(
+                          Icons.open_with,
+                          color: handle.inherited || selected
+                              ? AkSemantic.hudOverlay.accentFg
+                              : AkSemantic.hudOverlay.fg,
+                          size: 16,
+                        ),
                       ),
                     ),
                   ),
@@ -1726,14 +1859,80 @@ class _EditorStageState extends State<EditorStage> {
                 fit: StackFit.expand,
                 children: [
                   Positioned.fill(
-                    child: GestureDetector(
+                    child: AkContextMenuRegion<String>(
+                      key: const ValueKey('stage-bg-context'),
                       behavior: HitTestBehavior.opaque,
-                      onTap: _focusNode.requestFocus,
-                      onDoubleTap: _resetViewport,
-                      onPanUpdate: _spaceDown || _zoom > 1.0
-                          ? (d) => setState(() => _pan += d.delta)
-                          : null,
-                      child: const SizedBox.expand(),
+                      onBeforeOpen: (_) => _focusNode.requestFocus(),
+                      itemBuilder: (_, _) => [
+                        const AkMenuEntry.header('预览舞台'),
+                        AkMenuEntry(
+                          value: 'fit',
+                          label: '适配窗口（100%）',
+                          icon: Icons.fit_screen,
+                          enabled: _zoom != 1.0 || _pan != Offset.zero,
+                        ),
+                        AkMenuEntry(
+                          value: 'zoom_in',
+                          label: '放大舞台',
+                          icon: Icons.zoom_in,
+                          enabled: _zoom < 2.0,
+                        ),
+                        AkMenuEntry(
+                          value: 'zoom_out',
+                          label: '缩小舞台',
+                          icon: Icons.zoom_out,
+                          enabled: _zoom > 0.5,
+                        ),
+                        if (handles.isNotEmpty)
+                          AkMenuEntry(
+                            value: 'toggle_objects',
+                            label: _showObjects
+                                ? '隐藏对象列表'
+                                : '显示对象列表（${handles.length}）',
+                            icon: Icons.layers_outlined,
+                          ),
+                        if (widget.onAddCommand != null ||
+                            widget.onFullscreenPreview != null) ...[
+                          const AkMenuEntry.divider(),
+                          if (widget.onAddCommand != null)
+                            const AkMenuEntry(
+                              value: 'add_command',
+                              label: '添加演出指令…',
+                              icon: Icons.add,
+                            ),
+                          if (widget.onFullscreenPreview != null)
+                            const AkMenuEntry(
+                              value: 'fullscreen',
+                              label: '全屏试播',
+                              icon: Icons.fullscreen,
+                            ),
+                        ],
+                      ],
+                      onSelected: (action) {
+                        switch (action) {
+                          case 'fit':
+                            _resetViewport();
+                          case 'zoom_in':
+                            _setZoom(_zoom + 0.25);
+                          case 'zoom_out':
+                            _setZoom(_zoom - 0.25);
+                          case 'toggle_objects':
+                            setState(() => _showObjects = !_showObjects);
+                          case 'add_command':
+                            widget.onAddCommand?.call();
+                          case 'fullscreen':
+                            widget.onFullscreenPreview?.call();
+                        }
+                      },
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _focusNode.requestFocus,
+                        onDoubleTap: _resetViewport,
+                        onPanUpdate: _spaceDown || _zoom > 1.0
+                            ? (d) => setState(() => _pan += d.delta)
+                            : null,
+                        child: const SizedBox.expand(),
+                      ),
                     ),
                   ),
                   Center(

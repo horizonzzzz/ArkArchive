@@ -97,8 +97,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已选 1 镜'), findsOneWidget);
 
-      // 批量删除选中的分镜二。
-      await tester.tap(find.text('删除'));
+      // 顶部工具栏不再重复渲染复制/删除/取消选择按钮，通过右键选中卡片删除分镜二。
+      expect(find.text('删除'), findsNothing);
+      await tester.tapAt(
+        tester.getCenter(find.byKey(const ValueKey(('board-card', 0, 1)))),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除分镜'));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(milliseconds: 600));
 

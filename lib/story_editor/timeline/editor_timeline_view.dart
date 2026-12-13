@@ -50,6 +50,10 @@ class EditorTimelineView extends StatefulWidget {
     required this.onResize,
     required this.onReplace,
     required this.onFreeze,
+    this.onDeleteCommand,
+    this.onPickReplaceMedia,
+    this.onPickInsertMedia,
+    this.onInsertBeatAfter,
     this.externalInspector = false,
     this.inspectorExpanded = false,
     this.onToggleInspector,
@@ -57,8 +61,8 @@ class EditorTimelineView extends StatefulWidget {
     this.onToggleBoardCollapsed,
   });
 
-  final EditorTimeline timeline;
   final EditorProject project;
+  final EditorTimeline timeline;
   final int playhead, affectedCount;
   final TrackAddress? source;
   final bool Function(TrackValue value, TrackKind kind) missing;
@@ -87,6 +91,24 @@ class EditorTimelineView extends StatefulWidget {
   )
   onReplace;
   final VoidCallback onFreeze;
+
+  /// 右键菜单删除指定来源或刻度指令。
+  final ValueChanged<TrackAddress>? onDeleteCommand;
+
+  /// 右键片段直接打开素材选择器替换素材。
+  final Future<void> Function(
+    TrackAddress address,
+    String field,
+    FieldType type,
+  )?
+  onPickReplaceMedia;
+
+  /// 右键空白轨道列直接打开素材选择器插入素材。
+  final Future<void> Function(TrackSlot slot, TrackAddress insertAt)?
+  onPickInsertMedia;
+
+  /// 右键标尺在目标分镜后插入新分镜。
+  final ValueChanged<int>? onInsertBeatAfter;
 
   @override
   State<EditorTimelineView> createState() => _EditorTimelineViewState();
@@ -224,6 +246,15 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   int _columnAt(double x) =>
       (x / _unit).floor().clamp(0, _timeline.columns.length - 1);
 
+  int _columnFromGlobal(Offset global, {int? min, int? max}) {
+    final box = _boardKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return widget.playhead;
+    final raw = (box.globalToLocal(global).dx / _unit).floor();
+    final lo = min ?? 0;
+    final hi = max ?? (_timeline.columns.length - 1);
+    return raw.clamp(lo, hi);
+  }
+
   TrackSpan? get _selectedSpan {
     final source = widget.source;
     if (source == null) return null;
@@ -234,19 +265,28 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     );
   }
 
-  void _split(TrackSpan span) {
-    final (address, command) = _timeline.splitOperation(span, widget.playhead);
+  void _splitAt(TrackSpan span, int column) {
+    final (address, command) = _timeline.splitOperation(span, column);
     widget.onSplit(address, command);
   }
 
-  void _trimAtPlayhead(TrackSpan span) {
+  void _trimAt(TrackSpan span, int column) {
     final plan = _timeline.planResize(
       span,
       TimelineResizeEdge.end,
-      widget.playhead + 1,
+      column + 1,
     );
     if (plan != null) widget.onResize(plan);
   }
+
+  void _freezeAt(int column) => widget.onInsert(
+    _timeline.insertAfter(column),
+    _timeline.freeze(column),
+  );
+
+  void _split(TrackSpan span) => _splitAt(span, widget.playhead);
+
+  void _trimAtPlayhead(TrackSpan span) => _trimAt(span, widget.playhead);
 
   double _rawBoundaryAt(Offset global) {
     final box = _boardKey.currentContext!.findRenderObject()! as RenderBox;
@@ -594,59 +634,61 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                   icon: Icons.tune,
                 ),
               ),
-          ] else if (widget.source != null)
+          ] else ...[
+            if (widget.source != null)
+              Center(
+                child: AkIconButton(
+                  size: AkControlSize.sm,
+                  selected: _showInspector,
+                  tooltip: _showInspector ? '收起来源参数' : '编辑来源参数（影响整段）',
+                  onPressed: () =>
+                      setState(() => _showInspector = !_showInspector),
+                  icon: _showInspector
+                      ? Icons.view_timeline_outlined
+                      : Icons.tune,
+                ),
+              ),
+            if (widget.source != null)
+              Center(
+                child: AkIconButton(
+                  size: AkControlSize.sm,
+                  tooltip: '在演出台定位来源',
+                  onPressed: () => widget.onOpen(widget.source!),
+                  icon: Icons.my_location,
+                ),
+              ),
             Center(
               child: AkIconButton(
                 size: AkControlSize.sm,
-                selected: _showInspector,
-                tooltip: _showInspector ? '收起来源参数' : '编辑来源参数（影响整段）',
-                onPressed: () =>
-                    setState(() => _showInspector = !_showInspector),
-                icon: _showInspector
-                    ? Icons.view_timeline_outlined
-                    : Icons.tune,
+                tooltip: '在播放头后插入状态更新（分割区间）',
+                onPressed: span != null && widget.playhead + 1 < span.end
+                    ? () => _split(span)
+                    : null,
+                icon: Icons.call_split,
               ),
             ),
-          if (widget.source != null)
             Center(
               child: AkIconButton(
                 size: AkControlSize.sm,
-                tooltip: '在演出台定位来源',
-                onPressed: () => widget.onOpen(widget.source!),
-                icon: Icons.my_location,
+                tooltip: '在播放头后裁尾',
+                onPressed:
+                    span != null &&
+                        widget.playhead + 1 < span.end &&
+                        clearTrack(span.slot) != null
+                    ? () => _trimAtPlayhead(span)
+                    : null,
+                icon: Icons.content_cut,
               ),
             ),
-          Center(
-            child: AkIconButton(
-              size: AkControlSize.sm,
-              tooltip: '在播放头后插入状态更新（分割区间）',
-              onPressed: span != null && widget.playhead + 1 < span.end
-                  ? () => _split(span)
-                  : null,
-              icon: Icons.call_split,
+            Center(
+              child: AkIconButton(
+                size: AkControlSize.sm,
+                tooltip: '在此固化状态',
+                onPressed: widget.onFreeze,
+                icon: Icons.push_pin_outlined,
+              ),
             ),
-          ),
-          Center(
-            child: AkIconButton(
-              size: AkControlSize.sm,
-              tooltip: '在播放头后裁尾',
-              onPressed:
-                  span != null &&
-                      widget.playhead + 1 < span.end &&
-                      clearTrack(span.slot) != null
-                  ? () => _trimAtPlayhead(span)
-                  : null,
-              icon: Icons.content_cut,
-            ),
-          ),
-          Center(
-            child: AkIconButton(
-              size: AkControlSize.sm,
-              tooltip: '在此固化状态',
-              onPressed: widget.onFreeze,
-              icon: Icons.push_pin_outlined,
-            ),
-          ),
+          ],
         ],
       ),
     );
@@ -675,12 +717,16 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                       '播放头 ${_timeline.columns[widget.playhead].globalEnd}',
                     ),
                     for (final slot in rows)
-                      _header(trackSlotLabel(slot), switch (_timeline
-                          .spanAt(slot, widget.playhead)
-                          ?.at(widget.playhead)) {
-                        final value? => _label(value),
-                        _ => '—',
-                      }),
+                      _header(
+                        trackSlotLabel(slot),
+                        switch (_timeline
+                            .spanAt(slot, widget.playhead)
+                            ?.at(widget.playhead)) {
+                          final value? => _label(value),
+                          _ => '—',
+                        },
+                        slot: slot,
+                      ),
                   ],
                 ),
               ),
@@ -753,9 +799,9 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     );
   }
 
-  Widget _header(String name, String value) {
+  Widget _header(String name, String value, {TrackSlot? slot}) {
     final c = AkControlTheme.colorsOf(context);
-    return Container(
+    final Widget content = Container(
       height: _row,
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -794,55 +840,212 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
         ),
       ),
     );
+    if (slot == null) return content;
+    final activeChar = slot.kind == TrackKind.character
+        ? _timeline.spanAt(slot, widget.playhead)?.at(widget.playhead)
+        : null;
+    final activeRole = activeChar == null
+        ? null
+        : characterTrackBase(activeChar.label);
+    return AkContextMenuRegion<String>(
+      key: ValueKey(('timeline-header', slot)),
+      enableLongPress: true,
+      itemBuilder: (_, _) => [
+        AkMenuEntry.header(name),
+        AkMenuEntry(
+          value: 'filter_kind',
+          label: _filter == slot.kind ? '显示全部轨道类型' : '仅看「${slot.kind.label}」轨道',
+          icon: _filter == slot.kind
+              ? Icons.filter_alt_off_outlined
+              : Icons.filter_alt_outlined,
+        ),
+        if (activeRole != null && activeRole.isNotEmpty)
+          AkMenuEntry(
+            value: 'filter_role',
+            label: _role == activeRole ? '显示全部角色' : '仅看角色「$activeRole」',
+            icon: Icons.person_search_outlined,
+          ),
+        if (_filter != null || _role != null) ...[
+          const AkMenuEntry.divider(),
+          const AkMenuEntry(
+            value: 'reset_filter',
+            label: '重置全部筛选',
+            icon: Icons.restart_alt,
+          ),
+        ],
+      ],
+      onSelected: (action) => setState(() {
+        switch (action) {
+          case 'filter_kind':
+            _filter = _filter == slot.kind ? null : slot.kind;
+          case 'filter_role':
+            _role = _role == activeRole ? null : activeRole;
+          case 'reset_filter':
+            _filter = null;
+            _role = null;
+        }
+      }),
+      child: content,
+    );
   }
 
   Widget _ruler(double width) {
     final c = AkControlTheme.colorsOf(context);
+    var contextColumn = widget.playhead;
     return Positioned(
       left: 0,
       top: 0,
       width: width,
       height: _row,
-      child: Stack(
-        children: [
-          for (final (index, range) in _timeline.beats.indexed)
-            Positioned(
-              left: range.$1 * _unit,
-              width: (range.$2 - range.$1) * _unit,
-              top: 0,
-              bottom: 0,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    '${index + 1} · ${widget.project.scenes[_timeline.scene].beats[index].title}',
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: AkTypography.sans,
-                      fontSize: AkTypography.overline,
-                      color: c.fgSecondary,
+      child: AkContextMenuRegion<String>(
+        key: const ValueKey('timeline-ruler'),
+        enableLongPress: true,
+        onBeforeOpen: (global) {
+          contextColumn = _columnFromGlobal(global);
+          widget.onSeek(_timeline.columns[contextColumn].address);
+        },
+        itemBuilder: (_, _) {
+          final address = _timeline.columns[contextColumn].address;
+          final beatTitle =
+              widget.project.scenes[_timeline.scene].beats[address.beat].title;
+          return [
+            AkMenuEntry.header('分镜 ${address.beat + 1} · $beatTitle'),
+            const AkMenuEntry(
+              value: 'open',
+              label: '在演出台打开此分镜',
+              icon: Icons.open_in_new,
+            ),
+            if (widget.onInsertBeatAfter != null)
+              const AkMenuEntry(
+                value: 'insert_beat',
+                label: '在此镜后插入新分镜',
+                icon: Icons.post_add,
+              ),
+            const AkMenuEntry(
+              value: 'freeze',
+              label: '在此处固化全部状态',
+              icon: Icons.push_pin_outlined,
+            ),
+          ];
+        },
+        onSelected: (action) {
+          final address = _timeline.columns[contextColumn].address;
+          switch (action) {
+            case 'open':
+              widget.onOpen(address);
+            case 'insert_beat':
+              widget.onInsertBeatAfter?.call(address.beat);
+            case 'freeze':
+              _freezeAt(contextColumn);
+          }
+        },
+        child: Stack(
+          children: [
+            for (final (index, range) in _timeline.beats.indexed)
+              Positioned(
+                left: range.$1 * _unit,
+                width: (range.$2 - range.$1) * _unit,
+                top: 0,
+                bottom: 0,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '${index + 1} · ${widget.project.scenes[_timeline.scene].beats[index].title}',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.overline,
+                        color: c.fgSecondary,
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          Positioned.fill(child: _seekSurface()),
-        ],
+            Positioned.fill(child: _seekSurface()),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _seekSurface() => GestureDetector(
-    behavior: HitTestBehavior.opaque,
-    onTapUp: (event) => widget.onSeek(
-      _timeline.columns[_columnAt(event.localPosition.dx)].address,
-    ),
-    onDoubleTapDown: (event) => widget.onOpen(
-      _timeline.columns[_columnAt(event.localPosition.dx)].address,
-    ),
-    onDoubleTap: () {},
-  );
+  Widget _seekSurface({TrackSlot? slot}) {
+    final gesture = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapUp: (event) => widget.onSeek(
+        _timeline.columns[_columnAt(event.localPosition.dx)].address,
+      ),
+      onDoubleTapDown: (event) => widget.onOpen(
+        _timeline.columns[_columnAt(event.localPosition.dx)].address,
+      ),
+      onDoubleTap: () {},
+    );
+    if (slot == null) return gesture;
+    var contextColumn = widget.playhead;
+    return AkContextMenuRegion<String>(
+      enableLongPress: true,
+      onBeforeOpen: (global) {
+        contextColumn = _columnFromGlobal(global);
+        widget.onSeek(_timeline.columns[contextColumn].address);
+      },
+      itemBuilder: (_, _) {
+        final occupied = _timeline.spanAt(slot, contextColumn) != null;
+        final mediaType = slot.kind.media;
+        return [
+          AkMenuEntry.header(trackSlotLabel(slot)),
+          if (mediaType != null &&
+              !occupied &&
+              widget.onPickInsertMedia != null)
+            AkMenuEntry(
+              value: 'insert_media',
+              label: '在此处插入${trackSlotLabel(slot)}…',
+              icon: mediaType == FieldType.music
+                  ? Icons.music_note_outlined
+                  : Icons.add_photo_alternate_outlined,
+            ),
+          if (occupied && clearTrack(slot) != null)
+            const AkMenuEntry(
+              value: 'clear_here',
+              label: '在此处退场 / 清场',
+              icon: Icons.layers_clear_outlined,
+            ),
+          const AkMenuEntry(
+            value: 'freeze',
+            label: '在此处固化全部状态',
+            icon: Icons.push_pin_outlined,
+          ),
+          const AkMenuEntry(
+            value: 'open',
+            label: '在演出台打开此处',
+            icon: Icons.open_in_new,
+          ),
+        ];
+      },
+      onSelected: (action) {
+        final address = _timeline.columns[contextColumn].address;
+        switch (action) {
+          case 'insert_media':
+            unawaited(
+              widget.onPickInsertMedia?.call(
+                slot,
+                _timeline.insertAfter(contextColumn),
+              ),
+            );
+          case 'clear_here':
+            final clearCmd = clearTrack(slot);
+            if (clearCmd != null) {
+              widget.onInsert(_timeline.insertAfter(contextColumn), [clearCmd]);
+            }
+          case 'freeze':
+            _freezeAt(contextColumn);
+          case 'open':
+            widget.onOpen(address);
+        }
+      },
+      child: gesture,
+    );
+  }
 
   Widget _track(TrackSlot slot) {
     final c = AkControlTheme.colorsOf(context);
@@ -853,7 +1056,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
       ),
       child: Stack(
         children: [
-          Positioned.fill(child: _seekSurface()),
+          Positioned.fill(child: _seekSurface(slot: slot)),
           if (slot.kind.media case final type?)
             Positioned.fill(
               child: DragTarget<TimelineMaterial>(
@@ -939,39 +1142,87 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     final color = speaker.isEmpty
         ? c.bgSurface2
         : AkTrackPalette.speakerColor(speaker, isLight: c.isLight);
+    final targetAddress = source ?? _timeline.columns[column].address;
+    final canDelete =
+        widget.onDeleteCommand != null && targetAddress.command >= 0;
     return Positioned(
       left: column * _unit + 2,
       width: _unit - 3,
       top: 3,
       bottom: 3,
-      child: Tooltip(
-        message: tooltip ?? (speaker.isEmpty ? label : '$speaker · $label'),
-        child: Material(
-          color: color,
-          child: InkWell(
-            onTap: () {
-              final cursor = _timeline.columns[column].address;
-              if (source == null) {
-                widget.onSeek(cursor);
-              } else {
-                widget.onSelectSource(cursor, source);
-                setState(() => _showInspector = true);
-              }
-            },
-            onDoubleTap: () => widget.onOpen(_timeline.columns[column].address),
-            child: CustomPaint(
-              painter: missing
-                  ? AkHatchPainter(color: c.danger, stripeWidth: 1.5, gap: 6.5)
-                  : null,
-              child: Center(
-                child: Text(
-                  speaker.isEmpty ? label : speaker,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AkTypography.sans,
-                    fontSize: 10,
-                    color: speaker.isEmpty ? c.fgSecondary : palette.clipFg,
+      child: AkContextMenuRegion<String>(
+        enableLongPress: true,
+        onBeforeOpen: (_) {
+          final cursor = _timeline.columns[column].address;
+          if (source == null) {
+            widget.onSeek(cursor);
+          } else {
+            widget.onSelectSource(cursor, source);
+            setState(() => _showInspector = true);
+          }
+        },
+        itemBuilder: (_, _) => [
+          AkMenuEntry.header(speaker.isEmpty ? label : '$speaker · $label'),
+          const AkMenuEntry(
+            value: 'open',
+            label: '在演出台打开',
+            icon: Icons.open_in_new,
+          ),
+          const AkMenuEntry(
+            value: 'freeze',
+            label: '在此处固化全部状态',
+            icon: Icons.push_pin_outlined,
+          ),
+          if (canDelete) ...[
+            const AkMenuEntry.divider(),
+            const AkMenuEntry(
+              value: 'delete',
+              label: '删除此指令',
+              icon: Icons.delete_outline,
+              danger: true,
+            ),
+          ],
+        ],
+        onSelected: (action) {
+          switch (action) {
+            case 'open':
+              widget.onOpen(targetAddress);
+            case 'freeze':
+              _freezeAt(column);
+            case 'delete':
+              widget.onDeleteCommand?.call(targetAddress);
+          }
+        },
+        child: Tooltip(
+          message: tooltip ?? (speaker.isEmpty ? label : '$speaker · $label'),
+          child: Material(
+            color: color,
+            child: InkWell(
+              onTap: () {
+                final cursor = _timeline.columns[column].address;
+                if (source == null) {
+                  widget.onSeek(cursor);
+                } else {
+                  widget.onSelectSource(cursor, source);
+                  setState(() => _showInspector = true);
+                }
+              },
+              onDoubleTap: () =>
+                  widget.onOpen(_timeline.columns[column].address),
+              child: CustomPaint(
+                painter: missing
+                    ? AkHatchPainter(color: c.danger, stripeWidth: 1.5, gap: 6.5)
+                    : null,
+                child: Center(
+                  child: Text(
+                    speaker.isEmpty ? label : speaker,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: 10,
+                      color: speaker.isEmpty ? c.fgSecondary : palette.clipFg,
+                    ),
                   ),
                 ),
               ),
@@ -1240,6 +1491,100 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
         ),
       ),
     );
+    var clipContextColumn = widget.playhead.clamp(span.start, span.end - 1);
+    final clipLabel = _label(initial).isEmpty
+        ? trackSlotLabel(span.slot)
+        : '${trackSlotLabel(span.slot)} · ${_label(initial)}';
+    final clipInteractiveContent = AkContextMenuRegion<String>(
+      key: ValueKey(('timeline-clip', span.slot, span.start)),
+      enableLongPress: true,
+      onBeforeOpen: (global) {
+        clipContextColumn = _columnFromGlobal(
+          global,
+          min: span.start,
+          max: span.end - 1,
+        );
+        widget.onSelectSource(
+          _timeline.columns[clipContextColumn].address,
+          initial.source,
+        );
+        setState(() {
+          _slot = span.slot;
+          _showInspector = true;
+        });
+      },
+      itemBuilder: (_, _) {
+        final canSplitHere = clipContextColumn + 1 < span.end;
+        final canTrimHere = canSplitHere && clearTrack(span.slot) != null;
+        return [
+          AkMenuEntry.header(clipLabel),
+          const AkMenuEntry(
+            value: 'open_source',
+            label: '在演出台定位来源',
+            icon: Icons.my_location,
+          ),
+          const AkMenuEntry(
+            value: 'open_here',
+            label: '在演出台打开此处',
+            icon: Icons.open_in_new,
+          ),
+          const AkMenuEntry.divider(),
+          AkMenuEntry(
+            value: 'split',
+            label: '在此处分割更新',
+            icon: Icons.call_split,
+            enabled: canSplitHere,
+          ),
+          AkMenuEntry(
+            value: 'trim',
+            label: '在此处裁尾',
+            icon: Icons.content_cut,
+            enabled: canTrimHere,
+          ),
+          if (type != null && canReplace && widget.onPickReplaceMedia != null)
+            const AkMenuEntry(
+              value: 'replace_media',
+              label: '替换素材…',
+              icon: Icons.swap_horiz,
+            ),
+          const AkMenuEntry(
+            value: 'freeze',
+            label: '在此处固化全部状态',
+            icon: Icons.push_pin_outlined,
+          ),
+          if (!inherited && widget.onDeleteCommand != null) ...[
+            const AkMenuEntry.divider(),
+            const AkMenuEntry(
+              value: 'delete_source',
+              label: '删除来源指令',
+              icon: Icons.delete_outline,
+              danger: true,
+            ),
+          ],
+        ];
+      },
+      onSelected: (action) {
+        switch (action) {
+          case 'open_source':
+            widget.onOpen(initial.source);
+          case 'open_here':
+            widget.onOpen(_timeline.columns[clipContextColumn].address);
+          case 'split':
+            _splitAt(span, clipContextColumn);
+          case 'trim':
+            _trimAt(span, clipContextColumn);
+          case 'replace_media':
+            if (media != null && type != null) {
+              unawaited(widget.onPickReplaceMedia?.call(media.$1, media.$2, type));
+            }
+          case 'freeze':
+            _freezeAt(clipContextColumn);
+          case 'delete_source':
+            widget.onDeleteCommand?.call(initial.source);
+        }
+      },
+      child: content,
+    );
     return Positioned(
       left: span.start * _unit,
       top: 3,
@@ -1272,16 +1617,16 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                           ),
                           builder: (context, candidates, rejected) =>
                               candidates.isEmpty
-                              ? content
+                              ? clipInteractiveContent
                               : ColoredBox(
                                   color: c.accent,
                                   child: Padding(
                                     padding: const EdgeInsets.all(2),
-                                    child: content,
+                                    child: clipInteractiveContent,
                                   ),
                                 ),
                         )
-                      : content,
+                      : clipInteractiveContent,
                 ),
               ),
               for (final (column, marker) in span.markers)
@@ -1290,28 +1635,66 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                   width: 13,
                   top: 0,
                   bottom: 0,
-                  child: Tooltip(
-                    message: '立绘状态更新 · ${_tooltip(marker, span.slot.kind)}',
-                    child: InkWell(
-                      onTap: () {
-                        widget.onSelectSource(
-                          _timeline.columns[column].address,
-                          marker.source,
-                        );
-                        setState(() {
-                          _slot = span.slot;
-                          _showInspector = true;
-                        });
-                      },
-                      child: Center(
-                        child: ColoredBox(
-                          color:
-                              widget.source != null &&
-                                      marker.dependsOn(widget.source!) ||
-                                  widget.missing(marker, span.slot.kind)
-                              ? c.danger
-                              : fg,
-                          child: const SizedBox(width: 3, height: 16),
+                  child: AkContextMenuRegion<String>(
+                    enableLongPress: true,
+                    onBeforeOpen: (_) {
+                      widget.onSelectSource(
+                        _timeline.columns[column].address,
+                        marker.source,
+                      );
+                      setState(() {
+                        _slot = span.slot;
+                        _showInspector = true;
+                      });
+                    },
+                    itemBuilder: (_, _) => [
+                      const AkMenuEntry.header('立绘状态更新'),
+                      const AkMenuEntry(
+                        value: 'open_source',
+                        label: '在演出台定位此更新',
+                        icon: Icons.my_location,
+                      ),
+                      if (widget.onDeleteCommand != null) ...[
+                        const AkMenuEntry.divider(),
+                        const AkMenuEntry(
+                          value: 'delete',
+                          label: '删除此状态更新',
+                          icon: Icons.delete_outline,
+                          danger: true,
+                        ),
+                      ],
+                    ],
+                    onSelected: (action) {
+                      switch (action) {
+                        case 'open_source':
+                          widget.onOpen(marker.source);
+                        case 'delete':
+                          widget.onDeleteCommand?.call(marker.source);
+                      }
+                    },
+                    child: Tooltip(
+                      message: '立绘状态更新 · ${_tooltip(marker, span.slot.kind)}',
+                      child: InkWell(
+                        onTap: () {
+                          widget.onSelectSource(
+                            _timeline.columns[column].address,
+                            marker.source,
+                          );
+                          setState(() {
+                            _slot = span.slot;
+                            _showInspector = true;
+                          });
+                        },
+                        child: Center(
+                          child: ColoredBox(
+                            color:
+                                widget.source != null &&
+                                        marker.dependsOn(widget.source!) ||
+                                    widget.missing(marker, span.slot.kind)
+                                ? c.danger
+                                : fg,
+                            child: const SizedBox(width: 3, height: 16),
+                          ),
                         ),
                       ),
                     ),

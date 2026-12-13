@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
@@ -17,6 +20,9 @@ class EditorScriptView extends StatefulWidget {
     required this.onExportScript,
     required this.onAppendDialogue,
     required this.onAppendDialogues,
+    this.onInsertDialogueAfter,
+    this.onDuplicateRow,
+    this.onDeleteRows,
   });
 
   final EditorProject project;
@@ -32,6 +38,9 @@ class EditorScriptView extends StatefulWidget {
   final void Function(int sceneIndex) onAppendDialogue;
   final void Function(int sceneIndex, List<(String, String)> dialogues)
   onAppendDialogues;
+  final ValueChanged<ScriptRowRef>? onInsertDialogueAfter;
+  final ValueChanged<ScriptRowRef>? onDuplicateRow;
+  final ValueChanged<List<ScriptRowRef>>? onDeleteRows;
 
   @override
   State<EditorScriptView> createState() => EditorScriptViewState();
@@ -230,6 +239,95 @@ class EditorScriptViewState extends State<EditorScriptView> {
     );
   }
 
+  ({String speaker, String text}) _latestRowValues(
+    ScriptRowRef row,
+    Map<String, ({ScriptRowRef row, String? speaker, String? text})> pendingMap,
+  ) {
+    final pending = pendingMap[_rowId(row)];
+    var speaker = row.speaker;
+    var text = row.text;
+    if (row.sceneIndex < widget.project.scenes.length) {
+      final scene = widget.project.scenes[row.sceneIndex];
+      if (row.beatIndex < scene.beats.length) {
+        final beat = scene.beats[row.beatIndex];
+        if (row.commandIndex < beat.commands.length) {
+          final cmd = beat.commands[row.commandIndex];
+          speaker = cmd.tag == 'dialogue' ? cmd.value('name') : '';
+          text = cmd.value('text');
+        }
+      }
+    }
+    return (
+      speaker: pending?.speaker ?? speaker,
+      text: pending?.text ?? text,
+    );
+  }
+
+  Future<void> _promptBatchReplaceSpeaker(List<ScriptRowRef> target) async {
+    final pendingSnapshot = Map.of(_pendingEdits);
+    commitPendingEdits();
+    final initialSpeaker = target.length == 1
+        ? _latestRowValues(target.first, pendingSnapshot).speaker
+        : _batchSpeaker.text;
+    final controller = TextEditingController(text: initialSpeaker);
+    final speaker = await showAkDialog<String>(
+      context: context,
+      builder: (dialog) => AkDialog(
+        title: '批量替换说话人（${target.length} 条）',
+        size: AkDialogSize.sm,
+        content: AkInput(
+          key: const ValueKey('script-context-speaker-input'),
+          controller: controller,
+          autofocus: true,
+          hintText: '输入新说话人（留空表示旁白）',
+          onSubmitted: (v) => Navigator.pop(dialog, v.trim()),
+        ),
+        actions: [
+          AkButton(
+            variant: AkButtonVariant.ghost,
+            size: AkControlSize.sm,
+            onPressed: () => Navigator.pop(dialog),
+            label: '取消',
+          ),
+          AkButton(
+            key: const ValueKey('script-context-speaker-confirm'),
+            variant: AkButtonVariant.primary,
+            size: AkControlSize.sm,
+            onPressed: () => Navigator.pop(dialog, controller.text.trim()),
+            label: '应用',
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (!mounted || speaker == null) return;
+    commitPendingEdits();
+    widget.onBatchReplaceSpeaker(target, speaker);
+  }
+
+  Future<void> _copyRowsText(List<ScriptRowRef> target) async {
+    final pendingSnapshot = Map.of(_pendingEdits);
+    commitPendingEdits();
+    final buffer = StringBuffer();
+    for (var i = 0; i < target.length; i++) {
+      final r = target[i];
+      final latest = _latestRowValues(r, pendingSnapshot);
+      if (i > 0) buffer.writeln();
+      if (r.isDialogue && latest.speaker.trim().isNotEmpty) {
+        buffer.write('${latest.speaker.trim()}：${latest.text}');
+      } else {
+        buffer.write(latest.text);
+      }
+    }
+    await Clipboard.setData(ClipboardData(text: buffer.toString()));
+    if (mounted) {
+      AkToast.show(
+        context,
+        target.length == 1 ? '已复制台词' : '已复制 ${target.length} 条台词',
+      );
+    }
+  }
+
   List<ScriptRowRef> _filteredRows() {
     final all = collectScriptRows(
       widget.project,
@@ -310,33 +408,34 @@ class EditorScriptViewState extends State<EditorScriptView> {
                   color: c.fgSecondary,
                 ),
               ),
-              SizedBox(
-                width: 170,
-                child: AkInput(
-                  key: const ValueKey('script-batch-speaker'),
-                  controller: _batchSpeaker,
-                  hintText: '批量替换说话人',
-                  compact: true,
+              if (_selectedKeys.isNotEmpty) ...[
+                SizedBox(
+                  width: 170,
+                  child: AkInput(
+                    key: const ValueKey('script-batch-speaker'),
+                    controller: _batchSpeaker,
+                    hintText: '批量替换说话人',
+                    compact: true,
+                  ),
                 ),
-              ),
-              AkButton(
-                key: const ValueKey('script-batch-apply'),
-                variant: AkButtonVariant.standard,
-                size: AkControlSize.sm,
-                onPressed: _selectedKeys.isEmpty
-                    ? null
-                    : () {
-                        final target = [
-                          for (final r in rows)
-                            if (_selectedKeys.contains(_rowId(r))) r,
-                        ];
-                        widget.onBatchReplaceSpeaker(
-                          target,
-                          _batchSpeaker.text.trim(),
-                        );
-                      },
-                label: '批量替换说话人',
-              ),
+                AkButton(
+                  key: const ValueKey('script-batch-apply'),
+                  variant: AkButtonVariant.standard,
+                  size: AkControlSize.sm,
+                  onPressed: () {
+                    commitPendingEdits();
+                    final target = [
+                      for (final r in rows)
+                        if (_selectedKeys.contains(_rowId(r))) r,
+                    ];
+                    widget.onBatchReplaceSpeaker(
+                      target,
+                      _batchSpeaker.text.trim(),
+                    );
+                  },
+                  label: '批量替换说话人',
+                ),
+              ],
               AkMenuButton<String>(
                 tooltip: '导出台本',
                 onSelected: widget.onExportScript,
@@ -448,147 +547,297 @@ class EditorScriptViewState extends State<EditorScriptView> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '台词 / 舞台文字（行内即改 · 双击定位演出台）',
+                  '台词 / 舞台文字（点击行内编辑 · 右键行操作）',
                   style: headerStyle,
                 ),
-              ),
-              SizedBox(
-                width: 68,
-                child: Text('类型', style: headerStyle),
               ),
             ],
           ),
         ),
         // 表格主体
         Expanded(
-          child: rows.isEmpty
-              ? Center(
-                  child: Text(
-                    '没有匹配的台词',
-                    style: TextStyle(
-                      fontFamily: AkTypography.sans,
-                      fontSize: AkTypography.md,
-                      color: c.fgMuted,
-                    ),
-                  ),
-                )
-              : ListView.separated(
-                  itemCount: rows.length,
-                  separatorBuilder: (_, _) => const AkDivider(),
-                  itemBuilder: (context, index) {
-                    final row = rows[index];
-                    final id = _rowId(row);
-                    final checked = _selectedKeys.contains(id);
-                    final beat = widget
-                        .project
-                        .scenes[row.sceneIndex]
-                        .beats[row.beatIndex];
-                    return Container(
-                      color: checked ? c.accentSubtle : null,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
+          child: AkContextMenuRegion<String>(
+            key: const ValueKey('script-empty-context'),
+            enableLongPress: true,
+            itemBuilder: (_, _) => [
+              const AkMenuEntry.header('剧本台'),
+              const AkMenuEntry(
+                value: 'append',
+                label: '追加新对白',
+                icon: Icons.add,
+              ),
+              const AkMenuEntry(
+                value: 'paste',
+                label: '粘贴多行对白…',
+                icon: Icons.content_paste,
+              ),
+              const AkMenuEntry.divider(),
+              const AkMenuEntry(
+                value: 'export_txt',
+                label: '导出台本 (.txt)',
+                icon: Icons.description_outlined,
+              ),
+              const AkMenuEntry(
+                value: 'export_csv',
+                label: '导出对白表 (.csv)',
+                icon: Icons.table_chart_outlined,
+              ),
+              const AkMenuEntry(
+                value: 'export_srt',
+                label: '导出字幕 (.srt)',
+                icon: Icons.subtitles_outlined,
+              ),
+            ],
+            onSelected: (action) {
+              switch (action) {
+                case 'append':
+                  _appendDialogue();
+                case 'paste':
+                  unawaited(_pasteDialogues());
+                case 'export_txt':
+                  widget.onExportScript('txt');
+                case 'export_csv':
+                  widget.onExportScript('csv');
+                case 'export_srt':
+                  widget.onExportScript('srt');
+              }
+            },
+            child: rows.isEmpty
+                ? Center(
+                    child: Text(
+                      '没有匹配的台词',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.md,
+                        color: c.fgMuted,
                       ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          SizedBox(
-                            width: 36,
-                            child: Center(
-                              child: AkCheckbox(
-                                value: checked,
-                                onChanged: (v) => setState(() {
-                                  if (v == true) {
-                                    _selectedKeys.add(id);
-                                  } else {
-                                    _selectedKeys.remove(id);
-                                  }
-                                }),
-                              ),
-                            ),
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: rows.length,
+                    separatorBuilder: (_, _) => const AkDivider(),
+                    itemBuilder: (context, index) {
+                      final row = rows[index];
+                      final id = _rowId(row);
+                      final checked = _selectedKeys.contains(id);
+                      final beat = widget
+                          .project
+                          .scenes[row.sceneIndex]
+                          .beats[row.beatIndex];
+                      final isMulti = checked && _selectedKeys.length > 1;
+                      final targetRows = isMulti
+                          ? [
+                              for (final r in rows)
+                                if (_selectedKeys.contains(_rowId(r))) r,
+                            ]
+                          : [row];
+                      final hasDialogueTarget = targetRows.any(
+                        (r) => r.isDialogue,
+                      );
+                      return AkContextMenuRegion<String>(
+                        key: ValueKey(('script-row', id)),
+                        behavior: HitTestBehavior.opaque,
+                        enableLongPress: true,
+                        onBeforeOpen: (_) => commitPendingEdits(),
+                        itemBuilder: (_, _) => [
+                          AkMenuEntry.header(
+                            isMulti
+                                ? '已选 ${targetRows.length} 条台词'
+                                : '${row.sceneTitle} / ${row.beatTitle} · #${row.commandIndex + 1}',
                           ),
-                          SizedBox(
-                            width: 165,
-                            child: InkWell(
-                              onTap: () => widget.onJumpToRow(row),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
+                          if (!isMulti) ...[
+                            const AkMenuEntry(
+                              value: 'jump',
+                              label: '定位到演出台',
+                              icon: Icons.open_in_new,
+                            ),
+                            if (widget.onInsertDialogueAfter != null)
+                              const AkMenuEntry(
+                                value: 'insert_after',
+                                label: '在此后插入对白',
+                                icon: Icons.add_comment_outlined,
+                              ),
+                            if (widget.onDuplicateRow != null)
+                              const AkMenuEntry(
+                                value: 'duplicate',
+                                label: '创建副本',
+                                icon: Icons.copy_all,
+                              ),
+                            if (row.isDialogue)
+                              AkMenuEntry(
+                                value: 'select_same_speaker',
+                                label:
+                                    '选中「${row.speaker.isEmpty ? '旁白' : row.speaker}」全部行',
+                                icon: Icons.group_outlined,
+                              ),
+                            const AkMenuEntry.divider(),
+                          ],
+                          AkMenuEntry(
+                            value: 'batch_speaker',
+                            label: isMulti
+                                ? '批量替换已选 ${targetRows.length} 条说话人…'
+                                : '替换说话人…',
+                            icon: Icons.record_voice_over_outlined,
+                            enabled: hasDialogueTarget,
+                          ),
+                          AkMenuEntry(
+                            value: 'copy_text',
+                            label: isMulti
+                                ? '复制已选 ${targetRows.length} 条台词'
+                                : '复制台词文本',
+                            icon: Icons.copy,
+                          ),
+                          if (isMulti)
+                            const AkMenuEntry(
+                              value: 'clear_selection',
+                              label: '取消选择',
+                              icon: Icons.deselect,
+                            ),
+                          if (widget.onDeleteRows != null) ...[
+                            const AkMenuEntry.divider(),
+                            AkMenuEntry(
+                              value: 'delete',
+                              label: isMulti
+                                  ? '删除已选 ${targetRows.length} 条'
+                                  : '删除此行',
+                              icon: Icons.delete_outline,
+                              danger: true,
+                            ),
+                          ],
+                        ],
+                        onSelected: (action) {
+                          switch (action) {
+                            case 'jump':
+                              commitPendingEdits();
+                              widget.onJumpToRow(row);
+                            case 'insert_after':
+                              commitPendingEdits();
+                              widget.onInsertDialogueAfter?.call(row);
+                            case 'duplicate':
+                              commitPendingEdits();
+                              widget.onDuplicateRow?.call(row);
+                            case 'select_same_speaker':
+                              setState(() {
+                                _selectedKeys
+                                  ..clear()
+                                  ..addAll([
+                                    for (final r in rows)
+                                      if (r.isDialogue &&
+                                          r.speaker == row.speaker)
+                                        _rowId(r),
+                                  ]);
+                              });
+                            case 'batch_speaker':
+                              unawaited(_promptBatchReplaceSpeaker(targetRows));
+                            case 'copy_text':
+                              unawaited(_copyRowsText(targetRows));
+                            case 'clear_selection':
+                              setState(_selectedKeys.clear);
+                            case 'delete':
+                              commitPendingEdits();
+                              widget.onDeleteRows?.call(targetRows);
+                              if (isMulti) setState(_selectedKeys.clear);
+                          }
+                        },
+                        child: Container(
+                          color: checked ? c.accentSubtle : null,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              SizedBox(
+                                width: 36,
+                                child: Center(
+                                  child: AkCheckbox(
+                                    value: checked,
+                                    onChanged: (v) => setState(() {
+                                      if (v == true) {
+                                        _selectedKeys.add(id);
+                                      } else {
+                                        _selectedKeys.remove(id);
+                                      }
+                                    }),
+                                  ),
+                                ),
+                              ),
+                              SizedBox(
+                                width: 165,
+                                child: InkWell(
+                                  onTap: () => widget.onJumpToRow(row),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      Container(
-                                        width: 8,
-                                        height: 8,
-                                        margin: const EdgeInsets.only(right: 4),
-                                        decoration: BoxDecoration(
-                                          color: AkMarkerColors.resolve(
-                                            beat.marker.color,
-                                            c,
+                                      Row(
+                                        children: [
+                                          Container(
+                                            width: 8,
+                                            height: 8,
+                                            margin: const EdgeInsets.only(
+                                              right: 4,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: AkMarkerColors.resolve(
+                                                beat.marker.color,
+                                                c,
+                                              ),
+                                              shape: BoxShape.circle,
+                                            ),
                                           ),
-                                          shape: BoxShape.circle,
-                                        ),
+                                          Expanded(
+                                            child: Text(
+                                              '${row.sceneTitle} / ${row.beatTitle}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontFamily: AkTypography.sans,
+                                                fontSize: AkTypography.sm,
+                                                color: c.fg,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                      Expanded(
-                                        child: Text(
-                                          '${row.sceneTitle} / ${row.beatTitle}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontFamily: AkTypography.sans,
-                                            fontSize: AkTypography.sm,
-                                            color: c.fg,
-                                          ),
+                                      Text(
+                                        '指令 #${row.commandIndex + 1}',
+                                        style: TextStyle(
+                                          fontFamily: AkTypography.sans,
+                                          fontSize: AkTypography.overline,
+                                          color: c.fgMuted,
                                         ),
                                       ),
                                     ],
                                   ),
-                                  Text(
-                                    '指令 #${row.commandIndex + 1}',
-                                    style: TextStyle(
-                                      fontFamily: AkTypography.sans,
-                                      fontSize: AkTypography.overline,
-                                      color: c.fgMuted,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          SizedBox(
-                            width: 150,
-                            child: row.isDialogue
-                                ? _editableCell(row, speaker: true)
-                                : Text(
-                                    '舞台文字',
-                                    style: TextStyle(
-                                      fontFamily: AkTypography.sans,
-                                      fontSize: AkTypography.sm,
-                                      color: c.fgMuted,
-                                    ),
-                                  ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(child: _editableCell(row, speaker: false)),
-                          const SizedBox(width: 8),
-                          SizedBox(
-                            width: 60,
-                            child: Row(
-                              children: [
-                                AkIconButton(
-                                  tooltip: '定位到演出台',
-                                  size: AkControlSize.xs,
-                                  onPressed: () => widget.onJumpToRow(row),
-                                  icon: Icons.open_in_new,
                                 ),
-                              ],
-                            ),
+                              ),
+                              const SizedBox(width: 8),
+                              SizedBox(
+                                width: 150,
+                                child: row.isDialogue
+                                    ? _editableCell(row, speaker: true)
+                                    : Text(
+                                        '舞台文字',
+                                        style: TextStyle(
+                                          fontFamily: AkTypography.sans,
+                                          fontSize: AkTypography.sm,
+                                          color: c.fgMuted,
+                                        ),
+                                      ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: _editableCell(row, speaker: false),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
         ),
       ],
     );

@@ -46,27 +46,42 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
     }
     if (!mounted || choice == null) return;
     if (choice == 'goto') {
-      final keepBoardSource = _workspace == _EditorWorkspace.board;
-      _navigateTo(
+      _gotoInheritedSource(
         req.sourceScene,
         req.sourceBeat,
-        commandIndex: req.sourceCommand,
+        req.sourceCommand,
+        showToast:
+            widget.settings.editorInheritedDragAction ==
+            EditorInheritedDragAction.gotoSource,
       );
-      if (keepBoardSource) {
-        setState(() {
-          _timelineSource = (
-            scene: req.sourceScene,
-            beat: req.sourceBeat,
-            command: req.sourceCommand,
-          );
-        });
-      }
-      if (widget.settings.editorInheritedDragAction ==
-          EditorInheritedDragAction.gotoSource) {
-        _toast('已跳转到继承来源指令');
-      }
       return;
     }
+    _overrideInheritedStage(req);
+  }
+
+  void _gotoInheritedSource(
+    int sourceScene,
+    int sourceBeat,
+    int sourceCommand, {
+    bool showToast = false,
+  }) {
+    final keepBoardSource = _workspace == _EditorWorkspace.board;
+    _navigateTo(sourceScene, sourceBeat, commandIndex: sourceCommand);
+    if (keepBoardSource) {
+      setState(() {
+        _timelineSource = (
+          scene: sourceScene,
+          beat: sourceBeat,
+          command: sourceCommand,
+        );
+      });
+    }
+    if (showToast) {
+      _toast('已跳转到继承来源指令');
+    }
+  }
+
+  Future<void> _overrideInheritedStage(StageInheritedRequest req) async {
     final insertAt = _command < 0
         ? beat.commands.length
         : (_command + 1).clamp(0, beat.commands.length);
@@ -94,6 +109,10 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
 
   Future<void> _sceneActionAt(int si, String action) async {
     if (si < 0 || si >= project.scenes.length) return;
+    if (action == 'add_beat') {
+      _addBeatToScene(si);
+      return;
+    }
     final original = project;
     final targetScene = project.scenes[si];
     if (action == 'add' || action == 'rename') {
@@ -310,6 +329,89 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
     _toast('已删除 $deleted 个分镜');
   }
 
+  Future<void> _batchMarkBeats(List<BeatRef> refs) async {
+    if (refs.isEmpty) return;
+    final next = await showMarkerDialog(
+      context,
+      targetTitle: '已选 ${refs.length} 个分镜',
+    );
+    if (!mounted || next == null) return;
+    final marker = next.clear
+        ? const EditorMarker()
+        : (next.marker ?? const EditorMarker());
+    final scenes = [
+      for (final s in project.scenes) s.copyWith(beats: [...s.beats]),
+    ];
+    var updated = 0;
+    for (final ref in refs) {
+      if (ref.scene < 0 || ref.scene >= scenes.length) continue;
+      final list = scenes[ref.scene].beats;
+      if (ref.beat < 0 || ref.beat >= list.length) continue;
+      list[ref.beat] = list[ref.beat].copyWith(marker: marker);
+      updated++;
+    }
+    if (updated == 0) return;
+    _change(project.copyWith(scenes: scenes));
+    _toast(next.clear ? '已清除 $updated 个分镜的标记' : '已标记 $updated 个分镜');
+  }
+
+  void _moveBeatsToScene(List<BeatRef> refs, int targetScene) {
+    if (refs.isEmpty || targetScene < 0 || targetScene >= project.scenes.length) {
+      return;
+    }
+    final scenes = [
+      for (final s in project.scenes) s.copyWith(beats: [...s.beats]),
+    ];
+    final sorted = [...refs]
+      ..sort((a, b) {
+        final s = a.scene.compareTo(b.scene);
+        return s != 0 ? s : a.beat.compareTo(b.beat);
+      });
+    // 按幕降序移除并保持移动分镜原有的相对顺序。
+    final movable = <BeatRef>[];
+    final remainingByScene = <int, int>{
+      for (final (si, s) in scenes.indexed) si: s.beats.length,
+    };
+    for (final ref in sorted) {
+      if (ref.scene == targetScene) continue;
+      if (ref.scene < 0 || ref.scene >= scenes.length) continue;
+      if (ref.beat < 0 || ref.beat >= scenes[ref.scene].beats.length) continue;
+      if ((remainingByScene[ref.scene] ?? 0) <= 1) continue;
+      remainingByScene[ref.scene] = remainingByScene[ref.scene]! - 1;
+      movable.add(ref);
+    }
+    if (movable.isEmpty) {
+      _toast('目标幕相同，或源幕仅剩一个分镜无法移出');
+      return;
+    }
+    final extracted = [
+      for (final ref in movable) scenes[ref.scene].beats[ref.beat],
+    ];
+    final descending = [...movable]
+      ..sort((a, b) {
+        final s = b.scene.compareTo(a.scene);
+        return s != 0 ? s : b.beat.compareTo(a.beat);
+      });
+    for (final ref in descending) {
+      scenes[ref.scene].beats.removeAt(ref.beat);
+    }
+    final dstBeats = scenes[targetScene].beats;
+    final firstInserted = dstBeats.length;
+    dstBeats.addAll(extracted);
+    _change(
+      project.copyWith(scenes: scenes),
+      sceneIndex: targetScene,
+      beatIndex: firstInserted,
+      selected: -1,
+    );
+    _toast('已移动 ${extracted.length} 个分镜至「${scenes[targetScene].title}」');
+  }
+
+  void _previewFromBeat(int si, int bi) {
+    _navigateTo(si, bi, commandIndex: -1);
+    unawaited(_preview(EditorPreviewRange.fromBeat));
+  }
+
   Future<void> _markScene(int si) async {
     if (si < 0 || si >= project.scenes.length) return;
     final target = project.scenes[si];
@@ -398,6 +500,90 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
     }
     _change(project.copyWith(scenes: scenes));
     _toast('已批量替换 $changed 条对白的说话人');
+  }
+
+  void _insertDialogueAfterRow(ScriptRowRef row) {
+    if (row.sceneIndex < 0 || row.sceneIndex >= project.scenes.length) return;
+    final targetScene = project.scenes[row.sceneIndex];
+    if (row.beatIndex < 0 || row.beatIndex >= targetScene.beats.length) return;
+    final targetBeat = targetScene.beats[row.beatIndex];
+    final insertAt = (row.commandIndex + 1).clamp(0, targetBeat.commands.length);
+    final speaker = row.isDialogue ? row.speaker.trim() : '';
+    final nextCommands = [...targetBeat.commands]
+      ..insert(
+        insertAt,
+        EditCommand('dialogue', {if (speaker.isNotEmpty) 'name': speaker}),
+      );
+    _change(
+      _withBeat(
+        targetBeat.copyWith(commands: nextCommands),
+        sceneIndex: row.sceneIndex,
+        beatIndex: row.beatIndex,
+      ),
+      sceneIndex: row.sceneIndex,
+      beatIndex: row.beatIndex,
+      selected: insertAt,
+    );
+  }
+
+  void _duplicateScriptRow(ScriptRowRef row) {
+    if (row.sceneIndex < 0 || row.sceneIndex >= project.scenes.length) return;
+    final targetScene = project.scenes[row.sceneIndex];
+    if (row.beatIndex < 0 || row.beatIndex >= targetScene.beats.length) return;
+    final targetBeat = targetScene.beats[row.beatIndex];
+    if (row.commandIndex < 0 || row.commandIndex >= targetBeat.commands.length) {
+      return;
+    }
+    final nextCommands = [...targetBeat.commands]
+      ..insert(row.commandIndex + 1, targetBeat.commands[row.commandIndex]);
+    _change(
+      _withBeat(
+        targetBeat.copyWith(commands: nextCommands),
+        sceneIndex: row.sceneIndex,
+        beatIndex: row.beatIndex,
+      ),
+      sceneIndex: row.sceneIndex,
+      beatIndex: row.beatIndex,
+      selected: row.commandIndex + 1,
+    );
+    _toast('已创建台词副本');
+  }
+
+  void _deleteScriptRows(List<ScriptRowRef> rows) {
+    if (rows.isEmpty) return;
+    final scenes = [
+      for (final s in project.scenes)
+        s.copyWith(
+          beats: [
+            for (final b in s.beats) b.copyWith(commands: [...b.commands]),
+          ],
+        ),
+    ];
+    final sorted = [...rows]
+      ..sort((a, b) {
+        final s = b.sceneIndex.compareTo(a.sceneIndex);
+        if (s != 0) return s;
+        final beatCmp = b.beatIndex.compareTo(a.beatIndex);
+        if (beatCmp != 0) return beatCmp;
+        return b.commandIndex.compareTo(a.commandIndex);
+      });
+    var deleted = 0;
+    for (final row in sorted) {
+      if (row.sceneIndex < 0 || row.sceneIndex >= scenes.length) continue;
+      final beats = scenes[row.sceneIndex].beats;
+      if (row.beatIndex < 0 || row.beatIndex >= beats.length) continue;
+      final cmds = beats[row.beatIndex].commands;
+      if (row.commandIndex < 0 || row.commandIndex >= cmds.length) continue;
+      cmds.removeAt(row.commandIndex);
+      deleted++;
+    }
+    if (deleted == 0) return;
+    final curCmds = scenes[_scene].beats[_beat].commands;
+    final nextSelected = _command < 0 || curCmds.isEmpty
+        ? -1
+        : _command.clamp(0, curCmds.length - 1);
+    _change(project.copyWith(scenes: scenes), selected: nextSelected);
+    _toast('已删除 $deleted 条台词');
   }
 
   void _appendDialogue(int sceneIndex) {

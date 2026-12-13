@@ -305,6 +305,136 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
     );
   }
 
+  void _deleteTimelineCommand(TrackAddress address) {
+    if (address.scene < 0 || address.scene >= project.scenes.length) return;
+    final targetScene = project.scenes[address.scene];
+    if (address.beat < 0 || address.beat >= targetScene.beats.length) return;
+    final targetBeat = targetScene.beats[address.beat];
+    if (address.command < 0 || address.command >= targetBeat.commands.length) {
+      return;
+    }
+    final nextCommands = [...targetBeat.commands]..removeAt(address.command);
+    final nextSelected = nextCommands.isEmpty
+        ? -1
+        : math.min(address.command, nextCommands.length - 1);
+    _change(
+      _withBeat(
+        targetBeat.copyWith(commands: nextCommands),
+        sceneIndex: address.scene,
+        beatIndex: address.beat,
+      ),
+      sceneIndex: address.scene,
+      beatIndex: address.beat,
+      selected: nextSelected,
+      timelineSource: null,
+    );
+    _toast('已删除该轨道指令');
+  }
+
+  Future<void> _pickReplaceTimelineMedia(
+    TrackAddress address,
+    String field,
+    FieldType type,
+  ) async {
+    final original = project;
+    final current = _timelineBeat(address).commands[address.command];
+    if (current.raw != null) return;
+    final result = await showAkDialog<(String, EditorAsset?)>(
+      context: context,
+      builder: (_) => EditorMaterialPicker(
+        field: EditorField(field, '替换素材', type),
+        current: current.value(field),
+        resources: _resources,
+        assets: original.assets,
+        storage: widget.storage,
+      ),
+    );
+    if (!mounted || !identical(original, project) || result == null) return;
+    if (result.$1.isEmpty) return;
+    _replaceTimelineMedia(
+      address,
+      field,
+      TimelineMaterial(type, result.$1, result.$2),
+    );
+  }
+
+  Future<void> _pickInsertTimelineMedia(
+    TrackSlot slot,
+    TrackAddress insertAt,
+  ) async {
+    final type = slot.kind.media;
+    if (type == null) return;
+    final original = project;
+    final result = await showAkDialog<(String, EditorAsset?)>(
+      context: context,
+      builder: (_) => EditorMaterialPicker(
+        field: EditorField('material', trackSlotLabel(slot), type),
+        current: '',
+        resources: _resources,
+        assets: original.assets,
+        storage: widget.storage,
+      ),
+    );
+    if (!mounted ||
+        !identical(original, project) ||
+        result == null ||
+        result.$1.isEmpty) {
+      return;
+    }
+    final command = trackMaterialCommand(slot, result.$1);
+    if (command == null) return;
+    _insertTimelineCommands(insertAt, [command], result.$2);
+  }
+
+  void _insertMaterialFromBox(
+    EditorTimeline timeline,
+    int playhead,
+    TimelineMaterial material, {
+    String? characterSlot,
+  }) {
+    final TrackSlot? slot = switch (material.type) {
+      FieldType.background => (kind: TrackKind.background, id: ''),
+      FieldType.cg => (kind: TrackKind.cg, id: ''),
+      FieldType.character => (
+        kind: TrackKind.character,
+        id: characterSlot ?? 'm',
+      ),
+      FieldType.music => (kind: TrackKind.music, id: ''),
+      _ => null,
+    };
+    if (slot == null) return;
+    if (timeline.spanAt(slot, playhead) != null) {
+      _toast('${trackSlotLabel(slot)}当前位置已有片段，可改用右键「替换当前选中片段素材」');
+      return;
+    }
+    final command = trackMaterialCommand(slot, material.key);
+    if (command == null) return;
+    _insertTimelineCommands(
+      timeline.insertAfter(playhead),
+      [command],
+      material.asset,
+    );
+  }
+
+  (TrackAddress, String)? _replaceableSelectedMedia(
+    EditorTimeline timeline,
+    int playhead,
+    FieldType type,
+  ) {
+    final source = _timelineSource;
+    if (source == null) return null;
+    final span = timeline.spanForSource(playhead, source);
+    if (span == null || span.slot.kind.media != type) return null;
+    final origin = span.initial.mediaOrigin;
+    if (origin == null) return null;
+    final cmd = project
+        .scenes[origin.$1.scene]
+        .beats[origin.$1.beat]
+        .commands[origin.$1.command];
+    if (cmd.raw != null) return null;
+    return origin;
+  }
+
   bool _timelineMissing(TrackValue value, TrackKind kind) {
     final key = value.label;
     if (!key.startsWith('local_')) {

@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
@@ -20,10 +23,21 @@ class TimelineMaterialBox extends StatefulWidget {
     required this.project,
     required this.resources,
     required this.storage,
+    this.onInsertMaterial,
+    this.onReplaceSelected,
+    this.canReplaceSelected,
   });
   final EditorProject project;
   final EditorPreviewResources resources;
   final EditorStorage storage;
+
+  /// 通过右键菜单直接将素材插入播放头后的目标轨道。
+  final void Function(TimelineMaterial material, {String? characterSlot})?
+  onInsertMaterial;
+
+  /// 通过右键菜单替换当前选中轨道片段的素材。
+  final ValueChanged<TimelineMaterial>? onReplaceSelected;
+  final bool Function(FieldType type)? canReplaceSelected;
 
   @override
   State<TimelineMaterialBox> createState() => _TimelineMaterialBoxState();
@@ -167,26 +181,120 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
                         constraints: const BoxConstraints(maxWidth: 170),
                         child: AkChip(
                           label: material.label,
-                          tooltip: '拖放 ${material.label}',
+                          tooltip: '拖放或右键操作 ${material.label}',
                         ),
                       );
-                      return LongPressDraggable<TimelineMaterial>(
-                        key: ValueKey((
-                          'timeline-material',
-                          material.type,
-                          material.key,
-                        )),
-                        delay: const Duration(milliseconds: 150),
-                        data: material,
-                        dragAnchorStrategy: pointerDragAnchorStrategy,
-                        feedback: Material(
-                          color: Colors.transparent,
-                          child: chip,
-                        ),
-                        childWhenDragging: Opacity(opacity: .4, child: chip),
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.grab,
-                          child: chip,
+                      final canReplace =
+                          widget.onReplaceSelected != null &&
+                          (widget.canReplaceSelected?.call(material.type) ??
+                              false);
+                      final isPicked = _picked.containsKey((
+                        material.type,
+                        material.key,
+                      ));
+                      return AkContextMenuRegion<String>(
+                        itemBuilder: (_, _) => [
+                          AkMenuEntry.header(material.label),
+                          if (widget.onInsertMaterial != null) ...[
+                            if (material.type == FieldType.character) ...[
+                              const AkMenuEntry(
+                                value: 'insert_l',
+                                label: '插入到左立绘（播放头后）',
+                                icon: Icons.align_horizontal_left,
+                              ),
+                              const AkMenuEntry(
+                                value: 'insert_m',
+                                label: '插入到中立绘（播放头后）',
+                                icon: Icons.align_horizontal_center,
+                              ),
+                              const AkMenuEntry(
+                                value: 'insert_r',
+                                label: '插入到右立绘（播放头后）',
+                                icon: Icons.align_horizontal_right,
+                              ),
+                            ] else
+                              AkMenuEntry(
+                                value: 'insert',
+                                label: '插入到${_types[material.type]}轨（播放头后）',
+                                icon: Icons.playlist_add,
+                              ),
+                          ],
+                          if (canReplace)
+                            const AkMenuEntry(
+                              value: 'replace',
+                              label: '替换当前选中片段素材',
+                              icon: Icons.swap_horiz,
+                            ),
+                          const AkMenuEntry(
+                            value: 'copy_key',
+                            label: '复制素材键名',
+                            icon: Icons.copy,
+                          ),
+                          if (isPicked) ...[
+                            const AkMenuEntry.divider(),
+                            const AkMenuEntry(
+                              value: 'remove_picked',
+                              label: '从常用箱移除',
+                              icon: Icons.close,
+                              danger: true,
+                            ),
+                          ],
+                        ],
+                        onSelected: (action) {
+                          switch (action) {
+                            case 'insert':
+                              widget.onInsertMaterial?.call(material);
+                            case 'insert_l':
+                              widget.onInsertMaterial?.call(
+                                material,
+                                characterSlot: 'l',
+                              );
+                            case 'insert_m':
+                              widget.onInsertMaterial?.call(
+                                material,
+                                characterSlot: 'm',
+                              );
+                            case 'insert_r':
+                              widget.onInsertMaterial?.call(
+                                material,
+                                characterSlot: 'r',
+                              );
+                            case 'replace':
+                              widget.onReplaceSelected?.call(material);
+                            case 'copy_key':
+                              unawaited(
+                                Clipboard.setData(
+                                  ClipboardData(text: material.key),
+                                ),
+                              );
+                              AkToast.show(context, '已复制素材键名：${material.key}');
+                            case 'remove_picked':
+                              setState(
+                                () => _picked.remove((
+                                  material.type,
+                                  material.key,
+                                )),
+                              );
+                          }
+                        },
+                        child: LongPressDraggable<TimelineMaterial>(
+                          key: ValueKey((
+                            'timeline-material',
+                            material.type,
+                            material.key,
+                          )),
+                          delay: const Duration(milliseconds: 150),
+                          data: material,
+                          dragAnchorStrategy: pointerDragAnchorStrategy,
+                          feedback: Material(
+                            color: Colors.transparent,
+                            child: chip,
+                          ),
+                          childWhenDragging: Opacity(opacity: .4, child: chip),
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.grab,
+                            child: chip,
+                          ),
                         ),
                       );
                     },

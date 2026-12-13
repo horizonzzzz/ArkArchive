@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -38,20 +39,30 @@ void main() {
       // 多选状态下检查器进入多选编辑模式
       expect(find.textContaining('批量属性'), findsOneWidget);
 
-      // 复制所选，切换到分镜二并粘贴
-      await tester.tap(
+      // 桌面宽屏批量条仅保留批量修改说话人，复制/副本/删除归口至右键菜单。
+      expect(
         find.descendant(
           of: find.byKey(const ValueKey('editor-batch-bar')),
           matching: find.text('复制'),
         ),
+        findsNothing,
       );
+
+      // 右键已选指令行复制所选，切换到分镜二并粘贴
+      await tester.tapAt(
+        tester.getCenter(find.text('对白：博士，天快亮了。')),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('复制').last);
       await tester.pumpAndSettle();
 
       // 在结构树点击分镜二
       await tester.tap(find.text('分镜二：舰桥继承'));
       await tester.pumpAndSettle();
-      // 点击粘贴按钮
-      await tester.tap(find.byIcon(Icons.content_paste));
+      await tester.tap(find.byTooltip('选择与批量'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('粘贴到播放头后（5）'));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(milliseconds: 600));
 

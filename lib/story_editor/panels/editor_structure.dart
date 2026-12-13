@@ -108,7 +108,7 @@ List<EditorSearchHit> searchProjectContent(EditorProject project, String raw) {
   return hits;
 }
 
-/// 左栏常驻三级折叠结构树（P1-4：作品 → 幕 → 分镜，含指令数/警告数/标记色/估算时长/拖拽重排/操作菜单）。
+/// 左栏常驻三级折叠结构树（P1-4：作品 → 幕 → 分镜，含指令数/警告数/标记色/估算时长/拖拽重排/右键菜单）。
 class EditorStructureTree extends StatefulWidget {
   const EditorStructureTree({
     super.key,
@@ -123,6 +123,7 @@ class EditorStructureTree extends StatefulWidget {
     required this.onMarkBeat,
     required this.onMoveBeat,
     required this.onOpenSearch,
+    this.onPreviewFromBeat,
   });
 
   final EditorProject project;
@@ -137,6 +138,7 @@ class EditorStructureTree extends StatefulWidget {
   final void Function(({int scene, int beat}) from, int toScene, int toBeat)
   onMoveBeat;
   final VoidCallback onOpenSearch;
+  final void Function(int scene, int beat)? onPreviewFromBeat;
 
   @override
   State<EditorStructureTree> createState() => _EditorStructureTreeState();
@@ -208,14 +210,6 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
                 ),
               ),
               AkIconButton(
-                tooltip: '全局搜索（Ctrl+K）',
-                size: AkControlSize.xs,
-                iconSize: 16,
-                onPressed: widget.onOpenSearch,
-                icon: Icons.search,
-              ),
-              const SizedBox(width: 2),
-              AkIconButton(
                 tooltip: _onlyMarked ? '显示全部分镜' : '仅看已标记',
                 size: AkControlSize.xs,
                 iconSize: 16,
@@ -237,18 +231,66 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
         ),
         const AkDivider(),
         Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            itemCount: rows.length,
-            itemBuilder: (context, index) {
-              final (si, bi) = rows[index];
-              return KeyedSubtree(
-                key: ValueKey((si, bi)),
-                child: bi < 0
-                    ? _buildSceneNode(context, si, c)
-                    : _buildBeatNode(context, si, bi, c),
-              );
+          child: AkContextMenuRegion<String>(
+            key: const ValueKey('tree-empty-context'),
+            enableLongPress: true,
+            itemBuilder: (_, _) => [
+              const AkMenuEntry.header('作品结构树'),
+              const AkMenuEntry(
+                value: 'add_scene',
+                label: '新建幕',
+                icon: Icons.create_new_folder_outlined,
+              ),
+              const AkMenuEntry(
+                value: 'expand_all',
+                label: '展开全部幕',
+                icon: Icons.unfold_more,
+              ),
+              const AkMenuEntry(
+                value: 'collapse_all',
+                label: '折叠全部幕',
+                icon: Icons.unfold_less,
+              ),
+              const AkMenuEntry.divider(),
+              const AkMenuEntry(
+                value: 'search',
+                label: '全局搜索',
+                icon: Icons.search,
+              ),
+            ],
+            onSelected: (action) {
+              switch (action) {
+                case 'add_scene':
+                  widget.onSceneAction(widget.activeScene, 'add');
+                case 'expand_all':
+                  setState(() {
+                    for (var i = 0; i < widget.project.scenes.length; i++) {
+                      _expansion[i] = true;
+                    }
+                  });
+                case 'collapse_all':
+                  setState(() {
+                    for (var i = 0; i < widget.project.scenes.length; i++) {
+                      _expansion[i] = false;
+                    }
+                  });
+                case 'search':
+                  widget.onOpenSearch();
+              }
             },
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: rows.length,
+              itemBuilder: (context, index) {
+                final (si, bi) = rows[index];
+                return KeyedSubtree(
+                  key: ValueKey((si, bi)),
+                  child: bi < 0
+                      ? _buildSceneNode(context, si, c)
+                      : _buildBeatNode(context, si, bi, c),
+                );
+              },
+            ),
           ),
         ),
         Container(
@@ -274,101 +316,165 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
     final sceneWarnings = _sceneWarnings[si] ?? 0;
     final markerColor = AkMarkerColors.resolve(scene.marker.color, c);
 
-    return DragTarget<({int scene, int beat})>(
-      onAcceptWithDetails: (d) =>
-          widget.onMoveBeat(d.data, si, scene.beats.length),
-      builder: (context, candidate, _) => Container(
-        color: candidate.isNotEmpty ? c.accentSubtle : null,
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Row(
-          children: [
-            AkIconButton(
-              size: AkControlSize.xs,
-              iconSize: 16,
-              onPressed: () => setState(() {
-                _expansion[si] = collapsed;
-              }),
-              icon: collapsed ? Icons.chevron_right : Icons.expand_more,
-            ),
-            Container(
-              width: 8,
-              height: 8,
-              margin: const EdgeInsets.only(right: 5),
-              decoration: BoxDecoration(
-                color: markerColor,
-                shape: BoxShape.circle,
+    return AkContextMenuRegion<String>(
+      key: ValueKey(('tree-scene', si)),
+      behavior: HitTestBehavior.opaque,
+      enableLongPress: true,
+      itemBuilder: (_, _) => [
+        AkMenuEntry.header(scene.title),
+        const AkMenuEntry(
+          value: 'add_beat',
+          label: '新建分镜',
+          icon: Icons.add,
+        ),
+        const AkMenuEntry(
+          value: 'rename',
+          label: '重命名幕',
+          icon: Icons.edit_outlined,
+        ),
+        const AkMenuEntry(
+          value: 'duplicate',
+          label: '复制本幕',
+          icon: Icons.copy_all,
+        ),
+        const AkMenuEntry(
+          value: 'mark',
+          label: '标记与备注',
+          icon: Icons.bookmark_outline,
+        ),
+        AkMenuEntry(
+          value: 'up',
+          enabled: si > 0,
+          label: '上移幕',
+          icon: Icons.arrow_upward,
+        ),
+        AkMenuEntry(
+          value: 'down',
+          enabled: si + 1 < widget.project.scenes.length,
+          label: '下移幕',
+          icon: Icons.arrow_downward,
+        ),
+        const AkMenuEntry.divider(),
+        AkMenuEntry(
+          value: collapsed ? 'expand_this' : 'collapse_this',
+          label: collapsed ? '展开本幕' : '折叠本幕',
+          icon: collapsed ? Icons.expand_more : Icons.chevron_right,
+        ),
+        const AkMenuEntry(
+          value: 'expand_all',
+          label: '展开全部幕',
+          icon: Icons.unfold_more,
+        ),
+        const AkMenuEntry(
+          value: 'collapse_all',
+          label: '折叠全部幕',
+          icon: Icons.unfold_less,
+        ),
+        const AkMenuEntry.divider(),
+        AkMenuEntry(
+          value: 'delete',
+          enabled: widget.project.scenes.length > 1,
+          danger: true,
+          label: '删除幕',
+          icon: Icons.delete_outline,
+        ),
+      ],
+      onSelected: (action) {
+        switch (action) {
+          case 'mark':
+            widget.onMarkScene(si);
+          case 'expand_this':
+            setState(() => _expansion[si] = true);
+          case 'collapse_this':
+            setState(() => _expansion[si] = false);
+          case 'expand_all':
+            setState(() {
+              for (var i = 0; i < widget.project.scenes.length; i++) {
+                _expansion[i] = true;
+              }
+            });
+          case 'collapse_all':
+            setState(() {
+              for (var i = 0; i < widget.project.scenes.length; i++) {
+                _expansion[i] = false;
+              }
+            });
+          default:
+            widget.onSceneAction(si, action);
+        }
+      },
+      child: DragTarget<({int scene, int beat})>(
+        onAcceptWithDetails: (d) =>
+            widget.onMoveBeat(d.data, si, scene.beats.length),
+        builder: (context, candidate, _) => Container(
+          color: candidate.isNotEmpty ? c.accentSubtle : null,
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Row(
+            children: [
+              AkIconButton(
+                size: AkControlSize.xs,
+                iconSize: 16,
+                onPressed: () => setState(() {
+                  _expansion[si] = collapsed;
+                }),
+                icon: collapsed ? Icons.chevron_right : Icons.expand_more,
               ),
-            ),
-            Expanded(
-              child: InkWell(
-                onTap: () => widget.onSelectBeat(si, 0),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        scene.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: AkTypography.sans,
-                          fontSize: AkTypography.sm,
-                          fontWeight: si == widget.activeScene
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                          color: c.fg,
+              Container(
+                width: 8,
+                height: 8,
+                margin: const EdgeInsets.only(right: 5),
+                decoration: BoxDecoration(
+                  color: markerColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              Expanded(
+                child: InkWell(
+                  onTap: () => widget.onSelectBeat(si, 0),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 4,
+                      horizontal: 2,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          scene.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AkTypography.sans,
+                            fontSize: AkTypography.sm,
+                            fontWeight: si == widget.activeScene
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: c.fg,
+                          ),
                         ),
-                      ),
-                      Text(
-                        '${scene.beats.length} 镜 · ${formatEstimatedDuration(scene.estimatedSeconds)}'
-                        '${sceneWarnings > 0 ? ' · !$sceneWarnings' : ''}',
-                        style: AkTypography.tabular.copyWith(
-                          fontSize: 10,
-                          color: c.fgMuted,
+                        Text(
+                          '${scene.beats.length} 镜 · ${formatEstimatedDuration(scene.estimatedSeconds)}'
+                          '${sceneWarnings > 0 ? ' · !$sceneWarnings' : ''}',
+                          style: AkTypography.tabular.copyWith(
+                            fontSize: 10,
+                            color: c.fgMuted,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            AkMenuButton<String>(
-              tooltip: '幕操作 ${si + 1}',
-              size: AkControlSize.xs,
-              onSelected: (action) {
-                if (action == 'mark') {
-                  widget.onMarkScene(si);
-                } else {
-                  widget.onSceneAction(si, action);
-                }
-              },
-              itemBuilder: (_) => [
-                const AkMenuEntry(value: 'add_beat', label: '新建分镜'),
-                const AkMenuEntry(value: 'rename', label: '重命名幕'),
-                const AkMenuEntry(value: 'mark', label: '标记与备注'),
-                AkMenuEntry(value: 'up', enabled: si > 0, label: '上移幕'),
-                AkMenuEntry(
-                  value: 'down',
-                  enabled: si + 1 < widget.project.scenes.length,
-                  label: '下移幕',
-                ),
-                AkMenuEntry(
-                  value: 'delete',
-                  enabled: widget.project.scenes.length > 1,
-                  danger: true,
-                  label: '删除幕',
-                ),
-              ],
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildBeatNode(BuildContext context, int si, int bi, AkSemantic c) {
-    final beat = widget.project.scenes[si].beats[bi];
+    final scene = widget.project.scenes[si];
+    final beat = scene.beats[bi];
     final selected = si == widget.activeScene && bi == widget.activeBeat;
     final warnings = _beatWarnings[(si, bi)] ?? 0;
     final markerColor = AkMarkerColors.resolve(beat.marker.color, c);
@@ -385,7 +491,7 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
           ),
         ),
       ),
-      padding: const EdgeInsets.only(left: 22, right: 4, top: 2, bottom: 2),
+      padding: const EdgeInsets.only(left: 22, right: 8, top: 2, bottom: 2),
       child: Row(
         children: [
           Container(
@@ -412,7 +518,9 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
                       style: TextStyle(
                         fontFamily: AkTypography.sans,
                         fontSize: AkTypography.sm,
-                        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w400,
                         color: selected ? c.accent : c.fg,
                       ),
                     ),
@@ -429,60 +537,98 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
               ),
             ),
           ),
-          AkMenuButton<String>(
-            tooltip: '分镜操作 ${si + 1}-${bi + 1}',
-            size: AkControlSize.xs,
-            onSelected: (action) {
-              if (action == 'mark') {
-                widget.onMarkBeat(si, bi);
-              } else {
-                widget.onBeatAction(si, bi, action);
-              }
-            },
-            itemBuilder: (_) => [
-              const AkMenuEntry(value: 'rename', label: '重命名分镜'),
-              const AkMenuEntry(value: 'duplicate', label: '复制分镜'),
-              const AkMenuEntry(value: 'mark', label: '标记与备注'),
-              AkMenuEntry(
-                value: 'delete',
-                enabled: widget.project.scenes[si].beats.length > 1,
-                danger: true,
-                label: '删除分镜',
-              ),
-            ],
-          ),
         ],
       ),
     );
 
-    return DragTarget<({int scene, int beat})>(
-      onWillAcceptWithDetails: (d) => d.data != ref,
-      onAcceptWithDetails: (d) => widget.onMoveBeat(d.data, si, bi),
-      builder: (context, candidate, _) => Draggable<({int scene, int beat})>(
-        data: ref,
-        feedback: Material(
-          color: c.bgSurface,
-          elevation: 4,
-          borderRadius: AkRadius.none,
-          child: Container(
-            width: 190,
-            decoration: BoxDecoration(
-              border: Border.all(color: c.accent),
-              borderRadius: AkRadius.none,
+    return AkContextMenuRegion<String>(
+      behavior: HitTestBehavior.opaque,
+      enableLongPress: true,
+      itemBuilder: (_, _) => [
+        AkMenuEntry.header(beat.title),
+        const AkMenuEntry(
+          value: 'add',
+          label: '在此后插入分镜',
+          icon: Icons.post_add,
+        ),
+        if (widget.onPreviewFromBeat != null)
+          const AkMenuEntry(
+            value: 'preview',
+            label: '从本镜全屏试播',
+            icon: Icons.play_arrow,
+          ),
+        const AkMenuEntry(
+          value: 'rename',
+          label: '重命名分镜',
+          icon: Icons.edit_outlined,
+        ),
+        const AkMenuEntry(
+          value: 'duplicate',
+          label: '复制分镜',
+          icon: Icons.copy,
+        ),
+        const AkMenuEntry(
+          value: 'mark',
+          label: '标记与备注',
+          icon: Icons.bookmark_outline,
+        ),
+        AkMenuEntry(
+          value: 'up',
+          enabled: bi > 0,
+          label: '上移分镜',
+          icon: Icons.arrow_upward,
+        ),
+        AkMenuEntry(
+          value: 'down',
+          enabled: bi + 1 < scene.beats.length,
+          label: '下移分镜',
+          icon: Icons.arrow_downward,
+        ),
+        const AkMenuEntry.divider(),
+        AkMenuEntry(
+          value: 'delete',
+          enabled: scene.beats.length > 1,
+          danger: true,
+          label: '删除分镜',
+          icon: Icons.delete_outline,
+        ),
+      ],
+      onSelected: (action) {
+        if (action == 'mark') {
+          widget.onMarkBeat(si, bi);
+        } else if (action == 'preview') {
+          widget.onPreviewFromBeat?.call(si, bi);
+        } else {
+          widget.onBeatAction(si, bi, action);
+        }
+      },
+      child: DragTarget<({int scene, int beat})>(
+        onWillAcceptWithDetails: (d) => d.data != ref,
+        onAcceptWithDetails: (d) => widget.onMoveBeat(d.data, si, bi),
+        builder: (context, candidate, _) => Draggable<({int scene, int beat})>(
+          data: ref,
+          feedback: Material(
+            color: c.bgSurface,
+            elevation: 4,
+            borderRadius: AkRadius.none,
+            child: Container(
+              width: 190,
+              decoration: BoxDecoration(
+                border: Border.all(color: c.accent),
+                borderRadius: AkRadius.none,
+              ),
+              child: row,
             ),
+          ),
+          childWhenDragging: Opacity(opacity: 0.4, child: row),
+          child: Container(
+            decoration: candidate.isNotEmpty
+                ? BoxDecoration(
+                    border: Border(top: BorderSide(color: c.accent, width: 2)),
+                  )
+                : null,
             child: row,
           ),
-        ),
-        childWhenDragging: Opacity(opacity: 0.4, child: row),
-        child: Container(
-          decoration: candidate.isNotEmpty
-              ? BoxDecoration(
-                  border: Border(
-                    top: BorderSide(color: c.accent, width: 2),
-                  ),
-                )
-              : null,
-          child: row,
         ),
       ),
     );

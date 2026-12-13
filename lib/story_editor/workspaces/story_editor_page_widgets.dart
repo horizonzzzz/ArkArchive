@@ -266,6 +266,24 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     return usage;
   }
 
+  (int scene, int beat, int command)? _firstAssetUsage(
+    EditorProject value,
+    String assetKey,
+  ) {
+    for (var si = 0; si < value.scenes.length; si++) {
+      final s = value.scenes[si];
+      for (var bi = 0; bi < s.beats.length; bi++) {
+        final cmds = s.beats[bi].commands;
+        for (var ci = 0; ci < cmds.length; ci++) {
+          if (cmds[ci].args.values.contains(assetKey)) {
+            return (si, bi, ci);
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   Future<void> _assets() async {
     var current = project;
     await showAkDialog<void>(
@@ -299,7 +317,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: Text(
-                            '${current.assets.length} 项 · ${(totalBytes / 1024 / 1024).toStringAsFixed(1)} MB',
+                            '${current.assets.length} 项 · ${(totalBytes / 1024 / 1024).toStringAsFixed(1)} MB（右键或长按条目可定位引用或删除未引用素材）',
                             style: TextStyle(
                               fontFamily: AkTypography.sans,
                               fontSize: AkTypography.sm,
@@ -308,16 +326,83 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                           ),
                         ),
                         for (final asset in current.assets.values)
-                          AkListItem(
-                            showBottomBorder: true,
-                            leading: Icon(
-                              asset.isImage
-                                  ? Icons.image_outlined
-                                  : Icons.audiotrack_outlined,
-                            ),
-                            title: Text(asset.name),
-                            subtitle: Text(
-                              '${usage[asset.key]} 处引用 · ${(asset.bytes.length / 1024 / 1024).toStringAsFixed(1)} MB',
+                          AkContextMenuRegion<String>(
+                            enableLongPress: true,
+                            mobileSheetTitle: asset.name,
+                            itemBuilder: (_, _) {
+                              final count = usage[asset.key] ?? 0;
+                              return [
+                                AkMenuEntry.header(asset.name),
+                                if (count > 0)
+                                  const AkMenuEntry(
+                                    value: 'goto',
+                                    label: '跳转到首次引用',
+                                    icon: Icons.my_location,
+                                  ),
+                                const AkMenuEntry(
+                                  value: 'copy_key',
+                                  label: '复制素材键名',
+                                  icon: Icons.copy,
+                                ),
+                                if (count == 0) ...[
+                                  const AkMenuEntry.divider(),
+                                  const AkMenuEntry(
+                                    value: 'delete',
+                                    label: '删除未引用素材',
+                                    icon: Icons.delete_outline,
+                                    danger: true,
+                                  ),
+                                ],
+                              ];
+                            },
+                            onSelected: (action) {
+                              switch (action) {
+                                case 'goto':
+                                  final loc = _firstAssetUsage(
+                                    current,
+                                    asset.key,
+                                  );
+                                  if (loc != null) {
+                                    Navigator.pop(dialog);
+                                    _navigateTo(
+                                      loc.$1,
+                                      loc.$2,
+                                      commandIndex: loc.$3,
+                                      workspace: _EditorWorkspace.stage,
+                                    );
+                                  }
+                                case 'copy_key':
+                                  unawaited(
+                                    Clipboard.setData(
+                                      ClipboardData(text: asset.key),
+                                    ),
+                                  );
+                                  _toast('已复制素材键名：${asset.key}');
+                                case 'delete':
+                                  final next = current.copyWith(
+                                    assets: {
+                                      for (final entry
+                                          in current.assets.entries)
+                                        if (entry.key != asset.key)
+                                          entry.key: entry.value,
+                                    },
+                                  );
+                                  current = next;
+                                  _change(next);
+                                  setDialogState(() {});
+                              }
+                            },
+                            child: AkListItem(
+                              showBottomBorder: true,
+                              leading: Icon(
+                                asset.isImage
+                                    ? Icons.image_outlined
+                                    : Icons.audiotrack_outlined,
+                              ),
+                              title: Text(asset.name),
+                              subtitle: Text(
+                                '${usage[asset.key]} 处引用 · ${(asset.bytes.length / 1024 / 1024).toStringAsFixed(1)} MB',
+                              ),
                             ),
                           ),
                       ],
@@ -687,10 +772,9 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     );
   }
 
-  Widget _commandHeader() {
+  Widget _commandHeader({required bool showBeatActions}) {
     final c = AkControlTheme.colorsOf(context);
     final multiCount = _selectedCommands.length;
-    final hasClip = _sharedCommandClipboard.isNotEmpty;
     return Row(
       children: [
         Expanded(
@@ -728,13 +812,6 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             ),
           ),
         ),
-        if (hasClip)
-          AkIconButton(
-            tooltip: '粘贴剪贴板（${_sharedCommandClipboard.length} 条，Ctrl+V）',
-            size: AkControlSize.sm,
-            onPressed: _pasteClipboardCommands,
-            icon: Icons.content_paste,
-          ),
         AkMenuButton<String>(
           tooltip: '选择与批量',
           size: AkControlSize.sm,
@@ -778,29 +855,31 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               const AkMenuEntry(value: 'clear', label: '取消多选'),
           ],
         ),
-        AkIconButton(
-          tooltip: '添加分镜',
-          size: AkControlSize.sm,
-          onPressed: () => _beatAction('add'),
-          icon: Icons.post_add,
-        ),
-        AkMenuButton<String>(
-          tooltip: '分镜操作',
-          size: AkControlSize.sm,
-          onSelected: _beatAction,
-          itemBuilder: (_) => [
-            const AkMenuEntry(value: 'rename', label: '重命名分镜'),
-            const AkMenuEntry(value: 'duplicate', label: '复制分镜'),
-            const AkMenuEntry(value: 'mark', label: '标记与备注'),
-            ..._reorderMenu(_beat, scene.beats.length),
-            AkMenuEntry(
-              value: 'delete',
-              enabled: scene.beats.length > 1,
-              danger: true,
-              label: '删除分镜',
-            ),
-          ],
-        ),
+        if (showBeatActions) ...[
+          AkIconButton(
+            tooltip: '添加分镜',
+            size: AkControlSize.sm,
+            onPressed: () => _beatAction('add'),
+            icon: Icons.post_add,
+          ),
+          AkMenuButton<String>(
+            tooltip: '分镜操作',
+            size: AkControlSize.sm,
+            onSelected: _beatAction,
+            itemBuilder: (_) => [
+              const AkMenuEntry(value: 'rename', label: '重命名分镜'),
+              const AkMenuEntry(value: 'duplicate', label: '复制分镜'),
+              const AkMenuEntry(value: 'mark', label: '标记与备注'),
+              ..._reorderMenu(_beat, scene.beats.length),
+              AkMenuEntry(
+                value: 'delete',
+                enabled: scene.beats.length > 1,
+                danger: true,
+                label: '删除分镜',
+              ),
+            ],
+          ),
+        ],
         AkIconButton(
           tooltip: '添加演出指令',
           size: AkControlSize.sm,
@@ -811,7 +890,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     );
   }
 
-  /// P0-3 多选批量操作条（桌面端含批量改说话人；移动端仅轻量复制/删除/取消）。
+  /// P0-3 多选批量操作条（桌面端保留批量改说话人，复制/副本/删除/取消多选归口至右键菜单；移动端保留完整触控按钮）。
   Widget _batchBar({bool compact = false}) {
     final c = AkControlTheme.colorsOf(context);
     final count = _selectedCommands.length;
@@ -848,34 +927,35 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               onPressed: () => _applyBatchSpeaker(_batchSpeakerController.text),
               label: '应用',
             ),
+          ] else ...[
+            AkButton(
+              variant: AkButtonVariant.standard,
+              size: AkControlSize.sm,
+              onPressed: _copySelectedCommands,
+              icon: Icons.copy,
+              label: '复制',
+            ),
+            AkButton(
+              variant: AkButtonVariant.standard,
+              size: AkControlSize.sm,
+              onPressed: _duplicateSelectedCommands,
+              icon: Icons.copy_all,
+              label: '创建副本',
+            ),
+            AkButton(
+              variant: AkButtonVariant.danger,
+              size: AkControlSize.sm,
+              onPressed: _deleteSelectedCommands,
+              icon: Icons.delete_outline,
+              label: '删除',
+            ),
+            AkButton(
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.sm,
+              onPressed: _clearMultiSelection,
+              label: '取消选择',
+            ),
           ],
-          AkButton(
-            variant: AkButtonVariant.standard,
-            size: AkControlSize.sm,
-            onPressed: _copySelectedCommands,
-            icon: Icons.copy,
-            label: '复制',
-          ),
-          AkButton(
-            variant: AkButtonVariant.standard,
-            size: AkControlSize.sm,
-            onPressed: _duplicateSelectedCommands,
-            icon: Icons.copy_all,
-            label: '创建副本',
-          ),
-          AkButton(
-            variant: AkButtonVariant.danger,
-            size: AkControlSize.sm,
-            onPressed: _deleteSelectedCommands,
-            icon: Icons.delete_outline,
-            label: '删除',
-          ),
-          AkButton(
-            variant: AkButtonVariant.ghost,
-            size: AkControlSize.sm,
-            onPressed: _clearMultiSelection,
-            label: '取消选择',
-          ),
         ],
       ),
     );
@@ -1050,79 +1130,205 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
 
   Widget _commands({required bool inlineInspector}) => Column(
     children: [
-      _commandHeader(),
+      _commandHeader(showBeatActions: inlineInspector),
       if (_selectedCommands.length > 1) _batchBar(compact: inlineInspector),
       Expanded(
-        // 窄屏与宽屏统一支持拖动重排（P0-6 窄屏拖动修复）。
-        child: ReorderableListView(
-          buildDefaultDragHandles: false,
-          onReorderItem: _reorderCommands,
-          children: _commandRows(inlineInspector: inlineInspector),
+        child: AkContextMenuRegion<String>(
+          key: const ValueKey('commands-empty-context'),
+          itemBuilder: (_, _) => [
+            const AkMenuEntry.header('指令列表'),
+            const AkMenuEntry(
+              value: 'add',
+              label: '添加演出指令…',
+              icon: Icons.add,
+            ),
+            AkMenuEntry(
+              value: 'paste',
+              enabled: _sharedCommandClipboard.isNotEmpty,
+              label: '粘贴到末尾',
+              icon: Icons.content_paste,
+              shortcutLabel: 'Ctrl+V',
+            ),
+            AkMenuEntry(
+              value: 'select_all',
+              enabled: beat.commands.isNotEmpty,
+              label: '全选指令',
+              icon: Icons.select_all,
+              shortcutLabel: 'Ctrl+A',
+            ),
+            AkMenuEntry(
+              value: 'invert',
+              enabled: beat.commands.isNotEmpty,
+              label: '反选指令',
+              icon: Icons.flip,
+            ),
+            const AkMenuEntry.divider(),
+            const AkMenuEntry(
+              value: 'preview',
+              label: '从本镜全屏试播',
+              icon: Icons.play_arrow,
+            ),
+          ],
+          onSelected: (action) {
+            switch (action) {
+              case 'add':
+                unawaited(_showCommandChooser());
+              case 'paste':
+                _pasteClipboardCommands();
+              case 'select_all':
+                _selectAllCommands();
+              case 'invert':
+                _invertCommandSelection();
+              case 'preview':
+                _previewFromBeat(_scene, _beat);
+            }
+          },
+          // 窄屏与宽屏统一支持拖动重排（P0-6 窄屏拖动修复）。
+          child: ReorderableListView(
+            buildDefaultDragHandles: false,
+            onReorderItem: _reorderCommands,
+            children: _commandRows(inlineInspector: inlineInspector),
+          ),
         ),
       ),
     ],
   );
 
-  Future<void> _showCommandContextMenu(int index, Offset globalPosition) async {
-    if (!_selectedCommands.contains(index)) {
-      _selectCommand(index);
-    }
-    final action = await showAkMenu<String>(
-      context: context,
-      anchorOffset: globalPosition,
-      entries: [
-        const AkMenuEntry(value: 'copy', label: '复制（Ctrl+C）', icon: Icons.copy),
+  List<AkMenuEntry<String>> _commandContextEntries(int index) {
+    final isMulti =
+        _selectedCommands.contains(index) && _selectedCommands.length > 1;
+    final entry = beat.commands[index];
+    final title =
+        rawTagNames[entry.tag] ?? editorFields[entry.tag]?.$1 ?? '原始指令';
+    return [
+      AkMenuEntry.header(
+        isMulti ? '已选 ${_selectedCommands.length} 条指令' : '#${index + 1} · $title',
+      ),
+      const AkMenuEntry(
+        value: 'copy',
+        label: '复制',
+        icon: Icons.copy,
+        shortcutLabel: 'Ctrl+C',
+      ),
+      const AkMenuEntry(
+        value: 'cut',
+        label: '剪切',
+        icon: Icons.content_cut,
+        shortcutLabel: 'Ctrl+X',
+      ),
+      AkMenuEntry(
+        value: 'paste',
+        enabled: _sharedCommandClipboard.isNotEmpty,
+        label: '粘贴到此处后',
+        icon: Icons.content_paste,
+        shortcutLabel: 'Ctrl+V',
+      ),
+      const AkMenuEntry(
+        value: 'duplicate',
+        label: '创建副本',
+        icon: Icons.copy_all,
+        shortcutLabel: 'Ctrl+D',
+      ),
+      const AkMenuEntry.divider(),
+      if (!isMulti) ...[
         const AkMenuEntry(
-          value: 'cut',
-          label: '剪切（Ctrl+X）',
-          icon: Icons.content_cut,
-        ),
-        AkMenuEntry(
-          value: 'paste',
-          enabled: _sharedCommandClipboard.isNotEmpty,
-          label: '粘贴到此处后（Ctrl+V）',
-          icon: Icons.content_paste,
-        ),
-        const AkMenuEntry(
-          value: 'duplicate',
-          label: '创建副本（Ctrl+D）',
-          icon: Icons.copy_all,
+          value: 'insert_before',
+          label: '在此之前插入指令…',
+          icon: Icons.vertical_align_top,
         ),
         const AkMenuEntry(
           value: 'insert',
-          label: '在此之后插入指令',
+          label: '在此之后插入指令…',
           icon: Icons.add,
         ),
+        AkMenuEntry(
+          value: 'up',
+          enabled: index > 0,
+          label: '上移指令',
+          icon: Icons.arrow_upward,
+        ),
+        AkMenuEntry(
+          value: 'down',
+          enabled: index + 1 < beat.commands.length,
+          label: '下移指令',
+          icon: Icons.arrow_downward,
+        ),
+      ] else
+        const AkMenuEntry(
+          value: 'insert',
+          label: '在所选之后插入指令…',
+          icon: Icons.add,
+        ),
+      if (isMulti) ...[
         const AkMenuEntry(
           value: 'toggle_multi',
-          label: '加入/移出多选',
+          label: '从多选中移除此条',
           icon: Icons.checklist,
         ),
-        const AkMenuEntry.divider(),
         const AkMenuEntry(
-          value: 'delete',
-          label: '删除（Delete）',
-          icon: Icons.delete_outline,
-          danger: true,
+          value: 'clear_selection',
+          label: '取消多选',
+          icon: Icons.deselect,
         ),
       ],
-    );
-    if (action == null) return;
+      const AkMenuEntry.divider(),
+      const AkMenuEntry(
+        value: 'delete',
+        label: '删除',
+        icon: Icons.delete_outline,
+        shortcutLabel: 'Del',
+        danger: true,
+      ),
+    ];
+  }
+
+  Future<void> _handleCommandContextAction(int index, String action) async {
     switch (action) {
       case 'copy':
         _copySelectedCommands();
       case 'cut':
         _copySelectedCommands(cut: true);
       case 'paste':
-        _pasteClipboardCommands();
+        _pasteClipboardCommands(after: index);
       case 'duplicate':
         _duplicateSelectedCommands();
+      case 'insert_before':
+        await _showCommandChooser(insertAt: index);
       case 'insert':
-        await _showCommandChooser(insertAt: index + 1);
+        await _showCommandChooser(insertAt: _effectiveSelectedSorted().last + 1);
+      case 'up':
+        _commandAction(index, 'up');
+      case 'down':
+        _commandAction(index, 'down');
       case 'toggle_multi':
         _toggleMultiCommand(index);
+      case 'clear_selection':
+        _clearMultiSelection();
       case 'delete':
         _deleteSelectedCommands();
+    }
+  }
+
+  Future<void> _openCommandContextMenuAt(
+    int index,
+    Offset globalPosition, {
+    required bool fromLongPress,
+  }) async {
+    if (!mounted || index < 0 || index >= beat.commands.length) return;
+    if (fromLongPress) {
+      unawaited(HapticFeedback.mediumImpact());
+    }
+    if (!_selectedCommands.contains(index)) {
+      _selectCommand(index);
+    }
+    final picked = await showAkMenu<String>(
+      context: context,
+      entries: _commandContextEntries(index),
+      anchorOffset: globalPosition,
+      preferBottomSheetOnMobile: fromLongPress,
+    );
+    if (mounted && picked != null) {
+      await _handleCommandContextAction(index, picked);
     }
   }
 
@@ -1186,9 +1392,15 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           key: ValueKey('command-$i'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            GestureDetector(
-              onSecondaryTapDown: (d) =>
-                  _showCommandContextMenu(i, d.globalPosition),
+            AkContextMenuRegion<String>(
+              onBeforeOpen: (_) {
+                if (!_selectedCommands.contains(i)) {
+                  _selectCommand(i);
+                }
+              },
+              itemBuilder: (_, _) => _commandContextEntries(i),
+              onSelected: (action) =>
+                  unawaited(_handleCommandContextAction(i, action)),
               child: AkListItem(
                 dense: true,
                 selected: i == _command,
@@ -1208,16 +1420,24 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                     ],
                     ReorderableDragStartListener(
                       index: i,
-                      child: Icon(
-                        Icons.drag_handle,
-                        color: c.fgSubtle,
-                      ),
+                      child: Icon(Icons.drag_handle, color: c.fgSubtle),
                     ),
                   ],
                 ),
                 title: GestureDetector(
                   behavior: HitTestBehavior.translucent,
-                  onLongPress: () => _toggleMultiCommand(i),
+                  onLongPress: inlineInspector
+                      ? () => _toggleMultiCommand(i)
+                      : null,
+                  onLongPressStart: !inlineInspector
+                      ? (details) => unawaited(
+                          _openCommandContextMenuAt(
+                            i,
+                            details.globalPosition,
+                            fromLongPress: true,
+                          ),
+                        )
+                      : null,
                   child: Text(
                     rawTagNames[entry.tag] ??
                         editorFields[entry.tag]?.$1 ??
@@ -1226,7 +1446,18 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                 ),
                 subtitle: GestureDetector(
                   behavior: HitTestBehavior.translucent,
-                  onLongPress: () => _toggleMultiCommand(i),
+                  onLongPress: inlineInspector
+                      ? () => _toggleMultiCommand(i)
+                      : null,
+                  onLongPressStart: !inlineInspector
+                      ? (details) => unawaited(
+                          _openCommandContextMenuAt(
+                            i,
+                            details.globalPosition,
+                            fromLongPress: true,
+                          ),
+                        )
+                      : null,
                   child: Text(
                     entry.raw ?? _commandSummary(entry),
                     maxLines: 1,
@@ -1234,21 +1465,24 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                   ),
                 ),
                 onTap: () => _onTapCommandRow(i),
-                trailing: AkMenuButton<String>(
-                  tooltip: '指令操作 ${i + 1}',
-                  size: AkControlSize.xs,
-                  onSelected: (action) => _commandAction(i, action),
-                  itemBuilder: (_) => [
-                    const AkMenuEntry(value: 'duplicate', label: '复制指令'),
-                    const AkMenuEntry(value: 'insert', label: '在此之后插入'),
-                    ..._reorderMenu(i, beat.commands.length),
-                    const AkMenuEntry(
-                      value: 'delete',
-                      label: '删除指令',
-                      danger: true,
-                    ),
-                  ],
-                ),
+                // 桌面宽屏使用右键菜单替代每行常驻的「更多」按钮；窄屏保留触控菜单入口。
+                trailing: inlineInspector
+                    ? AkMenuButton<String>(
+                        tooltip: '指令操作 ${i + 1}',
+                        size: AkControlSize.xs,
+                        onSelected: (action) => _commandAction(i, action),
+                        itemBuilder: (_) => [
+                          const AkMenuEntry(value: 'duplicate', label: '复制指令'),
+                          const AkMenuEntry(value: 'insert', label: '在此之后插入'),
+                          ..._reorderMenu(i, beat.commands.length),
+                          const AkMenuEntry(
+                            value: 'delete',
+                            label: '删除指令',
+                            danger: true,
+                          ),
+                        ],
+                      )
+                    : null,
               ),
             ),
             if (inlineInspector && i == _command)

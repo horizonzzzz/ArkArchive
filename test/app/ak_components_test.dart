@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -527,5 +528,202 @@ void main() {
       ),
     );
     expect(resolved, AkSemantic.hudOverlay);
+  });
+
+  group('AkContextMenuRegion 与贴边自动翻转', () {
+    testWidgets('嵌套右键区域仅最内层命中，支持分组标题、快捷键列、右键遮罩关闭与底边向上翻转', (tester) async {
+      tester.view.physicalSize = const Size(800, 500);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      String? outerPicked;
+      String? innerPicked;
+      await tester.pumpWidget(
+        _wrap(
+          SizedBox.expand(
+            child: AkContextMenuRegion<String>(
+              itemBuilder: (_, _) => const [
+                AkMenuEntry.header('外层区域'),
+                AkMenuEntry(value: 'outer', label: '外层操作'),
+              ],
+              onSelected: (v) => outerPicked = v,
+              child: Align(
+                alignment: Alignment.bottomRight,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: AkContextMenuRegion<String>(
+                    itemBuilder: (_, _) => const [
+                      AkMenuEntry.header('内层对象'),
+                      AkMenuEntry(
+                        value: 'copy',
+                        label: '复制条目',
+                        icon: Icons.copy,
+                        shortcutLabel: 'Ctrl+C',
+                      ),
+                      AkMenuEntry(
+                        value: 'dup',
+                        label: '创建副本',
+                        shortcutLabel: 'Ctrl+D',
+                      ),
+                      AkMenuEntry.divider(),
+                      AkMenuEntry(
+                        value: 'del',
+                        label: '删除条目',
+                        danger: true,
+                        shortcutLabel: 'Del',
+                      ),
+                    ],
+                    onSelected: (v) => innerPicked = v,
+                    child: Container(
+                      key: const Key('inner-target'),
+                      width: 120,
+                      height: 48,
+                      alignment: Alignment.center,
+                      child: const Text('目标'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          size: const Size(800, 500),
+        ),
+      );
+
+      final targetCenter = tester.getCenter(find.byKey(const Key('inner-target')));
+      await tester.tapAt(targetCenter, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+
+      // 仅触发内层菜单，不触发外层菜单。
+      expect(find.text('内层对象'), findsOneWidget);
+      expect(find.text('外层操作'), findsNothing);
+      expect(find.text('Ctrl+C'), findsOneWidget);
+
+      // 锚点靠近右下角时，菜单自动翻转到指针上方和左侧并保持在视口内。
+      final menuRect = tester.getRect(find.byType(SingleChildScrollView).last);
+      expect(menuRect.bottom, lessThanOrEqualTo(500 - 8));
+      expect(menuRect.right, lessThanOrEqualTo(800 - 8));
+      expect(menuRect.top, lessThan(targetCenter.dy));
+
+      // 右键遮罩空白处直接关闭菜单。
+      await tester.tapAt(const Offset(40, 40), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      expect(find.text('内层对象'), findsNothing);
+      expect(innerPicked, isNull);
+      expect(outerPicked, isNull);
+
+      // 重新右键并选择内层条目。
+      await tester.tapAt(targetCenter, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('复制条目'));
+      await tester.pumpAndSettle();
+      expect(innerPicked, 'copy');
+      expect(outerPicked, isNull);
+    });
+
+    testWidgets('打开菜单触发重建后仍操作右键命中的列', (tester) async {
+      int? picked;
+      await tester.pumpWidget(
+        _wrap(
+          StatefulBuilder(
+            builder: (context, rebuild) {
+              var column = 0;
+              return AkContextMenuRegion<int>(
+                onBeforeOpen: (_) => rebuild(() => column = 3),
+                itemBuilder: (_, _) => [AkMenuEntry(value: 1, label: '列 $column')],
+                onSelected: (_) => picked = column,
+                child: const Text('轨道'),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.tap(find.text('轨道'), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('列 3'));
+      await tester.pumpAndSettle();
+      expect(picked, 3);
+    });
+    testWidgets('移动端开启 enableLongPress 时长按弹出底部抽屉菜单', (tester) async {
+      tester.view.physicalSize = const Size(390, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      String? picked;
+      await tester.pumpWidget(
+        _wrap(
+          AkContextMenuRegion<String>(
+            enableLongPress: true,
+            mobileSheetTitle: '条目操作',
+            itemBuilder: (_, _) => const [
+              AkMenuEntry.header('条目操作'),
+              AkMenuEntry(value: 'edit', label: '编辑条目'),
+              AkMenuEntry(value: 'delete', label: '删除条目', danger: true),
+            ],
+            onSelected: (v) => picked = v,
+            child: const SizedBox(
+              key: Key('mobile-target'),
+              width: 160,
+              height: 48,
+              child: Center(child: Text('长按我')),
+            ),
+          ),
+          size: const Size(390, 720),
+        ),
+      );
+
+      await tester.longPress(find.byKey(const Key('mobile-target')));
+      await tester.pumpAndSettle();
+      expect(find.text('条目操作'), findsOneWidget);
+      await tester.tap(find.text('编辑条目'));
+      await tester.pumpAndSettle();
+      expect(picked, 'edit');
+    });
+
+    testWidgets('窄窗右键默认保持锚定浮层，长按未传标题时自动提升首条分组标题（P3-3/P3-4）', (tester) async {
+      tester.view.physicalSize = const Size(390, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        _wrap(
+          AkContextMenuRegion<String>(
+            enableLongPress: true,
+            itemBuilder: (_, _) => const [
+              AkMenuEntry.header('自动抽屉标题'),
+              AkMenuEntry(value: 'a', label: '操作甲'),
+              AkMenuEntry(value: 'b', label: '操作乙'),
+            ],
+            onSelected: (_) {},
+            child: const SizedBox(
+              key: Key('narrow-target'),
+              width: 160,
+              height: 48,
+              child: Center(child: Text('窄窗目标')),
+            ),
+          ),
+          size: const Size(390, 720),
+        ),
+      );
+
+      // 窄桌面窗口右键打开锚定浮层，而不是底部抽屉。
+      await tester.tapAt(
+        tester.getCenter(find.byKey(const Key('narrow-target'))),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(AkBottomSheet), findsNothing);
+      expect(find.text('自动抽屉标题'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // 触控长按弹出底部抽屉，自动将首条 header 提升为标题且不重复显示。
+      await tester.longPress(find.byKey(const Key('narrow-target')));
+      await tester.pumpAndSettle();
+      expect(find.byType(AkBottomSheet), findsOneWidget);
+      expect(find.text('自动抽屉标题'), findsOneWidget);
+      await tester.tap(find.text('操作甲'));
+      await tester.pumpAndSettle();
+    });
   });
 }
