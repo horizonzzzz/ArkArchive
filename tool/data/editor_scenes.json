@@ -1,0 +1,26 @@
+{
+  "backgrounds": {
+    "bg_corridor": {
+      "label": "罗德岛走廊",
+      "category": "基地·室内",
+      "aliases": [
+        "走廊",
+        "罗德岛",
+        "corridor",
+        "rhodes island"
+      ]
+    },
+    "bg_lungmen_n": {
+      "label": "龙门夜景街角",
+      "category": "城邦·街景",
+      "aliases": [
+        "龙门",
+        "夜景",
+        "街角",
+        "lungmen",
+        "night street"
+      ]
+    }
+  },
+  "cgs": {}
+}

@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
+
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_materials.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
@@ -13,6 +16,12 @@ import 'package:http/testing.dart';
 
 import '../helpers/editor_storage_fake.dart';
 import '../helpers/memory_cache.dart';
+
+// 此处只测试模拟的分页和两条背景，不能让随包全量目录改变它们所在的页码。
+class _OnlineOnlyBundle extends CachingAssetBundle {
+  @override
+  Future<ByteData> load(String key) async => throw StateError('无随包目录');
+}
 
 void main() {
   testWidgets('素材选择器可跳到指定页，缩略图加载时显示进度', (tester) async {
@@ -63,7 +72,10 @@ void main() {
       }),
     );
     addTearDown(store.close);
-    final resources = EditorPreviewResources(store);
+    final resources = EditorPreviewResources(
+      store,
+      bundle: _OnlineOnlyBundle(),
+    );
     addTearDown(resources.dispose);
 
     await tester.pumpWidget(
@@ -120,7 +132,26 @@ void main() {
       }),
     );
     addTearDown(store.close);
-    final resources = EditorPreviewResources(store);
+    final resources = EditorPreviewResources(
+      store,
+      bundle: _OnlineOnlyBundle(),
+      materialIndex: Future.value(
+        EditorMaterialIndex(
+          data: const EditorMaterialIndexData(
+            backgrounds: {
+              'bg_corridor': MaterialMetadata(
+                label: '罗德岛走廊',
+                category: '基地·室内',
+              ),
+              'bg_lungmen_n': MaterialMetadata(
+                label: '龙门夜景街角',
+                category: '城邦·街景',
+              ),
+            },
+          ),
+        ),
+      ),
+    );
     addTearDown(resources.dispose);
     (String, EditorAsset?)? selected;
 
@@ -153,7 +184,7 @@ void main() {
     expect(find.text('罗德岛走廊'), findsOneWidget);
     expect(find.text('bg_corridor'), findsOneWidget);
     expect(find.text('龙门夜景街角'), findsOneWidget);
-    await tester.tap(find.text('城邦·街景'));
+    await tester.tap(find.widgetWithText(AkChip, '城邦·街景'));
     await tester.pump();
     expect(find.text('龙门夜景街角'), findsOneWidget);
     expect(find.text('罗德岛走廊'), findsNothing);

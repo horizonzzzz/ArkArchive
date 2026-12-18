@@ -1,120 +1,415 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+
+part 'editor_material_groups.dart';
+
+class MaterialMetadata {
+  const MaterialMetadata({
+    this.personId,
+    this.label = '',
+    this.category = '',
+    this.aliases = const [],
+    this.stories = const [],
+    this.scriptCount = 0,
+  });
+  factory MaterialMetadata.fromJson(Map<String, dynamic> json) =>
+      MaterialMetadata(
+        personId: json['personId'] as String?,
+        label: json['label'] as String? ?? '',
+        category: json['category'] as String? ?? '',
+        aliases: List.unmodifiable(json['aliases'] as List? ?? const []),
+        stories: List.unmodifiable(json['stories'] as List? ?? const []),
+        scriptCount: json['scriptCount'] as int? ?? 0,
+      );
+  final String? personId;
+  final String label, category;
+  final List<String> aliases, stories;
+  final int scriptCount;
+
+  String get source => stories.isEmpty
+      ? ''
+      : '出自：${stories.take(2).join('、')}${scriptCount > 1 ? ' 等 $scriptCount 篇' : ''}';
+}
+
+class EditorMaterialIndexData {
+  const EditorMaterialIndexData({
+    this.characterArt = const {},
+    this.backgrounds = const {},
+    this.cgs = const {},
+    this.audio = const {},
+    this.thresholds = const {},
+  });
+  factory EditorMaterialIndexData.fromJson(Map<String, dynamic> json) {
+    if (json['schema'] != 1) throw const FormatException('素材索引版本不支持');
+    Map<String, MaterialMetadata> table(String name) => Map.unmodifiable(
+      (json[name] as Map<String, dynamic>? ?? const {}).map(
+        (k, v) => MapEntry(
+          k.toLowerCase(),
+          MaterialMetadata.fromJson(v as Map<String, dynamic>),
+        ),
+      ),
+    );
+    return EditorMaterialIndexData(
+      characterArt: table('characterArt'),
+      backgrounds: table('backgrounds'),
+      cgs: table('cgs'),
+      audio: table('audio'),
+      thresholds: Map.unmodifiable(json['thresholds'] as Map? ?? const {}),
+    );
+  }
+  final Map<String, MaterialMetadata> characterArt, backgrounds, cgs, audio;
+  final Map<String, int> thresholds;
+}
+
+class EditorMaterialRepository {
+  EditorMaterialRepository({AssetBundle? bundle})
+    : _bundle = bundle ?? rootBundle;
+  final AssetBundle _bundle;
+  Future<EditorMaterialIndex>? _pending;
+  Future<EditorMaterialIndex> load() => _pending ??= _load();
+
+  Future<EditorMaterialIndex> _load() async {
+    // 两份资产独立降级，避免单个索引损坏导致整页素材无法选择。
+    final people = _people();
+    var data = const EditorMaterialIndexData();
+    try {
+      final text = await _bundle.loadString(
+        'assets/editor/material_index.json',
+        cache: false,
+      );
+      data = EditorMaterialIndexData.fromJson(
+        jsonDecode(text) as Map<String, dynamic>,
+      );
+    } catch (_) {
+      // 仍可使用人物档案和资源目录。
+    }
+    return EditorMaterialIndex(data: data, characters: await people);
+  }
+
+  Future<CharacterIndex?> _people() async {
+    try {
+      return await CharacterRepository(bundle: _bundle).loadIndex();
+    } catch (_) {
+      return null;
+    }
+  }
+}
 
 class EditorMaterialDetails {
   const EditorMaterialDetails({
+    required this.rawKey,
     required this.label,
     required this.category,
+    this.subtitle = '',
     this.aliases = const [],
+    this.stories = const [],
+    this.personId,
+    this.scriptCount = 0,
   });
-
-  final String label;
-  final String category;
-  final List<String> aliases;
+  final String rawKey, label, category, subtitle;
+  final String? personId;
+  final List<String> aliases, stories;
+  final int scriptCount;
 }
 
-/// 展示与筛选元数据不改变写入剧本的规范资源键。
+class EditorMaterialItem {
+  EditorMaterialItem({
+    required this.key,
+    required this.label,
+    required this.category,
+    required Iterable<String> terms,
+    this.localAsset,
+    this.common = false,
+    this.scriptCount = 0,
+    this.named = false,
+    this._subtitle = '',
+    this._loadAppearances,
+    this._bases = const {},
+  }) : searchText = [key, label, ...terms].join('\n').toLowerCase();
+  final String key, label, category, searchText, _subtitle;
+  final int scriptCount;
+  final bool named, common;
+  final EditorAsset? localAsset;
+  final Set<String> _bases;
+  final List<EditorAppearance> Function()? _loadAppearances;
+  late final List<EditorAppearance> appearances =
+      _loadAppearances?.call() ?? const [];
+  late final String subtitle = _description();
+  String _description() {
+    if (appearances.isEmpty) return _subtitle;
+    final count = appearances.fold(0, (n, a) => n + a.variants.length);
+    return [
+      if (_subtitle.isNotEmpty) _subtitle,
+      if (appearances.length > 1) '${appearances.length} 形象',
+      '$count 差分',
+    ].join(' · ');
+  }
+
+  bool matches(String query) => searchText.contains(query.trim().toLowerCase());
+  bool containsKey(String current) => _bases.isEmpty
+      ? key.toLowerCase() == current.trim().toLowerCase()
+      : _bases.contains(_base(current));
+}
+
+final _suffix = RegExp(r'[#@$]');
+String _base(String key) => key.trim().toLowerCase().split(_suffix).first;
+
+/// 语义只参与展示和检索，写回与资源解析始终使用原始键。
 class EditorMaterialIndex {
-  static const _scenes = <String, EditorMaterialDetails>{
-    'bg_corridor': EditorMaterialDetails(
-      label: '罗德岛走廊',
-      category: '基地·室内',
-      aliases: ['走廊', '罗德岛', 'corridor', 'rhodes island'],
-    ),
-    'bg_lungmen_n': EditorMaterialDetails(
-      label: '龙门夜景街角',
-      category: '城邦·街景',
-      aliases: ['龙门', '夜景', '街角', 'lungmen', 'night street'],
-    ),
-  };
-
-  static const _commonScenes = {'bg_corridor', 'bg_lungmen_n'};
-
-  static const _commonCharacters = {'char_002_amiya', 'char_003_kalts'};
-  static EditorMaterialDetails describe({
-    required FieldType type,
-    required String key,
+  EditorMaterialIndex({
+    this.data = const EditorMaterialIndexData(),
     CharacterIndex? characters,
   }) {
-    if (key.startsWith('local_')) {
-      return EditorMaterialDetails(label: key, category: '本地上传');
+    for (final p in characters?.people ?? const <CharacterSummary>[]) {
+      _people[p.id] = p;
+      if (!p.isOperator) continue;
+      for (final id in [p.id, ...p.forms.map((f) => f.id)]) {
+        _operators[id.toLowerCase().replaceFirst('op:', '')] = p;
+      }
     }
-    if (type == FieldType.background || type == FieldType.cg) {
-      return (type == FieldType.background
-              ? _scenes[key.toLowerCase()]
-              : null) ??
-          EditorMaterialDetails(
-            label: readableKey(key),
-            category: '其他',
-            aliases: [key],
-          );
+  }
+  final EditorMaterialIndexData data;
+  final _people = <String, CharacterSummary>{};
+  final _operators = <String, CharacterSummary>{};
+  final _groups = Expando<List<EditorMaterialItem>>();
+
+  CharacterSummary? _person(String base) {
+    final meta = data.characterArt[base];
+    // 已审核的不归属、冲突键不能被轻量前缀规则重新绑定。
+    if (meta != null) return _people[meta.personId];
+    if (base.startsWith('avg_npc_')) return null;
+    var id = base.replaceFirst(RegExp(r'^avg_(?:char_)?'), 'char_');
+    while (id.isNotEmpty) {
+      final p = _operators[id];
+      if (p != null) return p;
+      final cut = id.lastIndexOf('_');
+      if (cut < 0) break;
+      id = id.substring(0, cut);
     }
-    if (type == FieldType.character && characters != null) {
-      final base = key.split(RegExp(r'[@#]')).first.toLowerCase();
-      for (final person in characters.people) {
-        final id = person.id.toLowerCase().replaceFirst('op:', '');
-        if (base != id && !base.startsWith('${id}_')) continue;
-        final marker = key.indexOf(RegExp(r'[@#]'));
-        final variant = marker < 0 ? '' : key.substring(marker);
-        final category = person.isOperator && person.faction == '罗德岛'
-            ? '罗德岛'
-            : person.kind == 'npc' || person.kind == 'enemy'
-            ? 'NPC·敌人'
-            : '其他';
-        return EditorMaterialDetails(
-          label: '${person.name}${variant.isEmpty ? '' : ' · $variant'}',
-          category: category,
-          aliases: [person.id, base, person.appellation, ...person.aliases],
+    return null;
+  }
+
+  EditorMaterialDetails describe({
+    required FieldType type,
+    required String key,
+    EditorAsset? localAsset,
+  }) {
+    if (localAsset != null || key.startsWith('local_')) {
+      return EditorMaterialDetails(
+        rawKey: key,
+        label: localAsset?.name ?? key,
+        category: '本地上传',
+      );
+    }
+    final normalized = key.trim().toLowerCase();
+    final character = type == FieldType.character;
+    final base = character ? _base(key) : normalized;
+    final meta =
+        switch (type) {
+          FieldType.character => data.characterArt[base],
+          FieldType.background => data.backgrounds[base],
+          FieldType.cg => data.cgs[base],
+          FieldType.sound || FieldType.music => data.audio[base],
+          _ => null,
+        } ??
+        const MaterialMetadata();
+    final person = character ? _person(base) : null;
+    final suffix = character ? key.trim().substring(base.length) : '';
+    final expression = suffix.startsWith('#')
+        ? '表情 ${suffix.substring(1)}'
+        : suffix;
+    final readable =
+        character || type == FieldType.background || type == FieldType.cg;
+    final name =
+        person?.name ??
+        (meta.label.isNotEmpty
+            ? meta.label
+            : readable
+            ? readableKey(
+                character ? key.trim().substring(0, base.length) : key,
+              )
+            : key);
+    return EditorMaterialDetails(
+      rawKey: key,
+      label: expression.isEmpty ? name : '$name · $expression',
+      subtitle: meta.source,
+      category: person?.isOperator == true
+          ? '干员'
+          : person != null && (person.kind == 'npc' || person.kind == 'enemy')
+          ? 'NPC·敌人'
+          : meta.category.isEmpty
+          ? '其他'
+          : meta.category,
+      aliases: [
+        base,
+        ...meta.aliases,
+        if (person != null) ...[
+          person.id,
+          person.appellation,
+          person.faction,
+          ...person.aliases,
+          ...person.forms.map((f) => f.name),
+        ],
+      ],
+      stories: meta.stories,
+      scriptCount: meta.scriptCount,
+      personId: person?.id,
+    );
+  }
+
+  List<EditorMaterialItem> buildCharacterGroups(
+    MediaCatalog catalog,
+    Map<String, EditorAsset> local,
+  ) => [
+    ..._localItems(local, true),
+    ...(_groups[catalog] ??= _buildGroups(this, catalog)),
+  ];
+
+  Iterable<EditorMaterialItem> _localItems(
+    Map<String, EditorAsset> local,
+    bool image,
+  ) sync* {
+    for (final asset in local.values) {
+      if (asset.isImage == image) {
+        yield EditorMaterialItem(
+          key: asset.key,
+          label: '本地 · ${asset.name}',
+          category: '本地上传',
+          terms: const [],
+          localAsset: asset,
         );
       }
-      return EditorMaterialDetails(label: key, category: '其他', aliases: [key]);
     }
-    return EditorMaterialDetails(label: key, category: '其他', aliases: [key]);
   }
 
-  static List<String> categories(FieldType type) => switch (type) {
-    FieldType.background ||
-    FieldType.cg => const ['全部', '常用', '基地·室内', '城邦·街景', '荒野·废墟', '本地上传', '其他'],
-    FieldType.character => const ['全部', '常用角色', '罗德岛', 'NPC·敌人', '本地上传', '其他'],
-    FieldType.music ||
-    FieldType.sound ||
-    FieldType.fx => const ['全部', '本地上传', '其他'],
-    _ => const ['全部', '其他'],
-  };
-
-  static bool inCategory({
-    required FieldType type,
-    required String key,
-    required String category,
-    CharacterIndex? characters,
+  List<EditorMaterialItem> buildFlatItems(
+    FieldType type,
+    MediaCatalog catalog,
+    Map<String, EditorAsset> local, {
+    Iterable<String> cgs = const [],
+    Iterable<String> effects = const [],
   }) {
-    if (category == '全部') return true;
-    if (category == '常用') return _commonScenes.contains(key.toLowerCase());
-    final details = describe(type: type, key: key, characters: characters);
-    if (category == '常用角色') {
-      return type == FieldType.character &&
-          _commonCharacters.any((id) {
-            final base = key.split(RegExp(r'[@#]')).first.toLowerCase();
-            return base == id || base.startsWith('${id}_');
-          });
+    final sources = <String, String>{};
+    switch (type) {
+      case FieldType.background:
+        for (final k in {
+          ...data.backgrounds.keys,
+          ...catalog.backgroundPpu.keys.map((key) => key.toLowerCase()),
+        }) {
+          sources[k] = '';
+        }
+      case FieldType.cg:
+        for (final k in {
+          ...data.cgs.keys,
+          ...cgs.map((k) => k.toLowerCase()),
+        }) {
+          sources[k] = '';
+        }
+      case FieldType.fx:
+        for (final k in effects) {
+          sources[k] = '';
+        }
+      case FieldType.music || FieldType.sound:
+        for (final key in data.audio.keys) {
+          if (key.startsWith(r'$')) continue;
+          final uri = catalog.audio(key);
+          if (uri != null &&
+              uri.path.toLowerCase().contains('/music/') ==
+                  (type == FieldType.music)) {
+            sources[key] = '';
+          }
+        }
+        for (final e in catalog.variables.entries) {
+          final key = '\$${e.key}';
+          final uri = catalog.audio(key);
+          if (uri == null ||
+              uri.path.toLowerCase().contains('/music/') !=
+                  (type == FieldType.music)) {
+            continue;
+          }
+          sources[key] = e.value.toString();
+        }
+      default:
+        return const [];
     }
-    return details.category == category;
+    final minimum = switch (type) {
+      FieldType.background =>
+        data.thresholds['commonBackgroundMinScripts'] ?? 8,
+      FieldType.cg => data.thresholds['commonCgMinScripts'] ?? 2,
+      _ => null,
+    };
+    final items =
+        sources.entries.map((e) {
+          final d = describe(type: type, key: e.key);
+          return EditorMaterialItem(
+            key: e.key,
+            label: d.label,
+            category: d.category,
+            subtitle: [
+              if (d.subtitle.isNotEmpty) d.subtitle,
+              if (e.value.isNotEmpty) e.value,
+            ].join(' · '),
+            terms: [...d.aliases, ...d.stories, e.value],
+            scriptCount: d.scriptCount,
+            common: minimum != null && d.scriptCount >= minimum,
+            named: d.category != '其他' || d.label != readableKey(e.key),
+          );
+        }).toList()..sort(
+          (a, b) => _compare(
+            a.scriptCount,
+            b.scriptCount,
+            a.named,
+            b.named,
+            a.label,
+            b.label,
+            a.key,
+            b.key,
+          ),
+        );
+    return [
+      if (type != FieldType.fx)
+        ..._localItems(
+          local,
+          type == FieldType.background || type == FieldType.cg,
+        ),
+      ...items,
+    ];
   }
 
-  static bool matches({
-    required String query,
-    required String key,
-    required EditorMaterialDetails details,
-  }) {
-    final needle = query.trim().toLowerCase();
-    return needle.isEmpty ||
-        [
-          key,
-          details.label,
-          ...details.aliases,
-        ].join(' ').toLowerCase().contains(needle);
+  List<String> categories(FieldType type, List<EditorMaterialItem> items) {
+    final present = items.map((e) => e.category).toSet();
+    return [
+      '全部',
+      if (items.any((e) => e.common)) '常用',
+      for (final name in ['干员', 'NPC·敌人', '基地·室内', '城邦·街景', '荒野·废墟'])
+        if (present.remove(name)) name,
+      ...present.where((k) => k != '其他' && k != '本地上传'),
+      if (present.contains('本地上传')) '本地上传',
+      if (present.contains('其他')) '其他',
+    ];
   }
 
-  static String readableKey(String key) =>
-      key.replaceAll(RegExp(r'([a-z])([A-Z])'), r'$1 $2').replaceAll('_', ' ');
+  static String readableKey(String key) => key
+      .replaceAllMapped(RegExp(r'([a-z])([A-Z])'), (m) => '${m[1]} ${m[2]}')
+      .replaceAll('_', ' ');
+}
+
+int _compare(
+  int a,
+  int b,
+  bool namedA,
+  bool namedB,
+  String labelA,
+  String labelB,
+  String keyA,
+  String keyB,
+) {
+  if (a != b) return b.compareTo(a);
+  if (namedA != namedB) return namedA ? -1 : 1;
+  final byLabel = labelA.compareTo(labelB);
+  return byLabel != 0 ? byLabel : keyA.compareTo(keyB);
 }

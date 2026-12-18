@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline_materials.dart';
 
@@ -120,6 +123,7 @@ class EditorInspector extends StatefulWidget {
     required this.onFocusTypingEnd,
     this.allowDialogueContinuation = true,
     this.expandAdvancedByDefault = false,
+    this.materialIndex,
     required this.onContinueDialogue,
   });
 
@@ -145,6 +149,9 @@ class EditorInspector extends StatefulWidget {
   /// 是否默认展开「高级」字段分组（来自系统创作设置）。
   final bool expandAdvancedByDefault;
 
+  /// 当前创作页复用的语义素材索引 Future。
+  final Future<EditorMaterialIndex>? materialIndex;
+
   @override
   State<EditorInspector> createState() => _EditorInspectorState();
 }
@@ -153,6 +160,14 @@ class _EditorInspectorState extends State<EditorInspector> {
   late bool _advancedExpanded = widget.expandAdvancedByDefault;
   bool _layoutExpanded = true;
   bool _timingExpanded = true;
+  Future<EditorMaterialIndex>? _listeningMaterialIndex;
+  EditorMaterialIndex? _materialIndex;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncMaterialIndex();
+  }
 
   @override
   void didUpdateWidget(EditorInspector oldWidget) {
@@ -160,6 +175,23 @@ class _EditorInspectorState extends State<EditorInspector> {
     if (oldWidget.expandAdvancedByDefault != widget.expandAdvancedByDefault) {
       _advancedExpanded = widget.expandAdvancedByDefault;
     }
+    _syncMaterialIndex();
+  }
+
+  void _syncMaterialIndex() {
+    final future = widget.materialIndex;
+    if (identical(future, _listeningMaterialIndex)) return;
+    _listeningMaterialIndex = future;
+    if (future == null) {
+      _materialIndex = null;
+      return;
+    }
+    future
+        .then((index) {
+          if (!mounted || !identical(future, _listeningMaterialIndex)) return;
+          setState(() => _materialIndex = index);
+        })
+        .catchError((_) {});
   }
 
   @override
@@ -1339,11 +1371,99 @@ class _EditorInspectorState extends State<EditorInspector> {
       );
     }
 
-    // 媒体字段：缩略图/图标 + 名称 + 来源徽标（本地/PRTS）+ 更换/清除按钮（P0-5）。
+    // 媒体字段：缩略图/图标 + 语义名称/原键 + 来源徽标（本地/PRTS）+ 复制/更换/清除按钮（P0-5）。
     if (isMediaField(field.type)) {
       final asset = widget.project.assets[value];
       final isLocal = value.startsWith('local_');
-      final displayName = value.isEmpty ? '未选择' : (asset?.name ?? value);
+      final details = value.isEmpty
+          ? null
+          : _materialIndex?.describe(
+              type: field.type,
+              key: value,
+              localAsset: asset,
+            );
+      final displayName = value.isEmpty
+          ? '未选择'
+          : (details?.label ?? asset?.name ?? value);
+      final rawKey = details?.rawKey ?? value;
+      final subtitle = details?.subtitle ?? '';
+      final secondaryText = value.isEmpty
+          ? null
+          : (subtitle.isNotEmpty && rawKey != displayName
+                ? '$subtitle · $rawKey'
+                : rawKey != displayName
+                ? rawKey
+                : subtitle.isNotEmpty
+                ? subtitle
+                : null);
+      final tooltipMessage = value.isEmpty
+          ? null
+          : [
+              displayName,
+              if (subtitle.isNotEmpty) subtitle,
+              if (rawKey.isNotEmpty) '原始键：$rawKey',
+            ].join('\n');
+      final infoColumn = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  field.label,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.overline,
+                    color: c.fgMuted,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (value.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isLocal ? c.successBg : c.accentSubtle,
+                    borderRadius: AkRadius.none,
+                  ),
+                  child: Text(
+                    isLocal ? '本地' : 'PRTS',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: isLocal ? c.success : c.accent,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          Text(
+            displayName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.sm,
+              color: c.fg,
+            ),
+          ),
+          if (secondaryText != null)
+            Text(
+              secondaryText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.overline,
+                color: c.fgMuted,
+              ),
+            ),
+        ],
+      );
       final mediaField = Container(
         key: key,
         padding: const EdgeInsets.all(8),
@@ -1379,57 +1499,21 @@ class _EditorInspectorState extends State<EditorInspector> {
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          field.label,
-                          style: TextStyle(
-                            fontFamily: AkTypography.sans,
-                            fontSize: AkTypography.overline,
-                            color: c.fgMuted,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (value.isNotEmpty)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isLocal ? c.successBg : c.accentSubtle,
-                            borderRadius: AkRadius.none,
-                          ),
-                          child: Text(
-                            isLocal ? '本地' : 'PRTS',
-                            style: TextStyle(
-                              fontFamily: AkTypography.sans,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: isLocal ? c.success : c.accent,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  Text(
-                    displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: AkTypography.sans,
-                      fontSize: AkTypography.sm,
-                      color: c.fg,
-                    ),
-                  ),
-                ],
-              ),
+              child: tooltipMessage == null
+                  ? infoColumn
+                  : Tooltip(message: tooltipMessage, child: infoColumn),
             ),
+            if (value.isNotEmpty)
+              AkIconButton(
+                tooltip: '复制原始键',
+                size: AkControlSize.xs,
+                iconSize: 15,
+                onPressed: () {
+                  unawaited(Clipboard.setData(ClipboardData(text: rawKey)));
+                  AkToast.show(context, '已复制素材键名：$rawKey');
+                },
+                icon: Icons.copy,
+              ),
             AkIconButton(
               tooltip: '更换${field.label}',
               size: AkControlSize.xs,

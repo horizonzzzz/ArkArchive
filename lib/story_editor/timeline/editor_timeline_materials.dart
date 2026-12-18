@@ -7,14 +7,21 @@ import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_materials.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
 class TimelineMaterial {
-  const TimelineMaterial(this.type, this.key, [this.asset]);
+  const TimelineMaterial(
+    this.type,
+    this.key, [
+    this.asset,
+    this.semanticLabel,
+  ]);
   final FieldType type;
   final String key;
   final EditorAsset? asset;
-  String get label => asset?.name ?? key;
+  final String? semanticLabel;
+  String get label => semanticLabel ?? asset?.name ?? key;
 }
 
 class TimelineMaterialBox extends StatefulWidget {
@@ -54,6 +61,32 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
   static final _beatReferences = Expando<Set<(FieldType, String)>>();
   final _picked = <(FieldType, String), TimelineMaterial>{};
   var _type = FieldType.background;
+  Future<EditorMaterialIndex>? _listeningMaterialIndex;
+  EditorMaterialIndex? _materialIndex;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncMaterialIndex();
+  }
+
+  @override
+  void didUpdateWidget(covariant TimelineMaterialBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncMaterialIndex();
+  }
+
+  void _syncMaterialIndex() {
+    final future = widget.resources.materialIndex;
+    if (identical(future, _listeningMaterialIndex)) return;
+    _listeningMaterialIndex = future;
+    future
+        .then((index) {
+          if (!mounted || !identical(future, _listeningMaterialIndex)) return;
+          setState(() => _materialIndex = index);
+        })
+        .catchError((_) {});
+  }
 
   static Set<(FieldType, String)> _scan(List<EditCommand> commands) {
     final references = <(FieldType, String)>{};
@@ -176,12 +209,35 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
                     itemCount: assets.length,
                     separatorBuilder: (_, _) => const SizedBox(width: 5),
                     itemBuilder: (context, index) {
-                      final material = assets[index];
+                      final baseMaterial = assets[index];
+                      final details = _materialIndex?.describe(
+                        type: baseMaterial.type,
+                        key: baseMaterial.key,
+                        localAsset: baseMaterial.asset,
+                      );
+                      final displayLabel = details?.label ?? baseMaterial.label;
+                      final rawKey = details?.rawKey ?? baseMaterial.key;
+                      final subtitle = details?.subtitle ?? '';
+                      final material = TimelineMaterial(
+                        baseMaterial.type,
+                        rawKey,
+                        baseMaterial.asset,
+                        displayLabel,
+                      );
+                      final tooltip = [
+                        displayLabel,
+                        if (subtitle.isNotEmpty) subtitle,
+                        if (rawKey != displayLabel) '原始键：$rawKey',
+                        '拖放或右键操作',
+                      ].join('\n');
+                      final menuHeader = rawKey != displayLabel
+                          ? '$displayLabel ($rawKey)'
+                          : displayLabel;
                       final chip = ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 170),
                         child: AkChip(
-                          label: material.label,
-                          tooltip: '拖放或右键操作 ${material.label}',
+                          label: displayLabel,
+                          tooltip: tooltip,
                         ),
                       );
                       final canReplace =
@@ -194,7 +250,7 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
                       ));
                       return AkContextMenuRegion<String>(
                         itemBuilder: (_, _) => [
-                          AkMenuEntry.header(material.label),
+                          AkMenuEntry.header(menuHeader),
                           if (widget.onInsertMaterial != null) ...[
                             if (material.type == FieldType.character) ...[
                               const AkMenuEntry(

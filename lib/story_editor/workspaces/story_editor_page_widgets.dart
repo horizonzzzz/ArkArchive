@@ -1497,6 +1497,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
 
   Widget _buildInspectorWidget() {
     return EditorInspector(
+      materialIndex: _resources.materialIndex,
       project: project,
       commands: beat.commands,
       activeIndex: _command,

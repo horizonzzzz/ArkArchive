@@ -1,8 +1,18 @@
 # 剧情编辑器资源选择语义化设计方案
 
-> 本文是剧情编辑器素材语义索引与选择器重构的详细设计文档，与 [`story-editor.md`](story-editor.md) 和 [`character-archive.md`](character-archive.md) 配套。本文记录已确认的架构决策、数据契约、交互规格、性能优化与两阶段实施路径，供后续开发直接落地。
+> 本文是剧情编辑器素材语义索引与选择器重构的详细设计文档，与 [`story-editor.md`](story-editor.md) 和 [`character-archive.md`](character-archive.md) 配套。第 2 节保留改造前的基线。当前实现、复核范围和验收方式以本节及第 8 节为准。
 
 ---
+
+## 当前实现与数据范围
+
+2026 年 12 月 18 日使用本地缓存的 2,084 篇官方剧情、人物档案 `61810f2b61809cc1` 和 PRTS 目录构建快照 `2aed5542b82d8d5a`。统计以 `build/editor_materials/report.json` 为准。
+
+- 1,898 个立绘基础键中，1,112 个能关联到人物档案。`avg_` 开头且不含 `avg_npc_` 的键命中 354/355，`avg_npc_` 命中 534/1,313。未确定归属的基础键仍可单独检索。一级列表排除 `char_empty` 和 6 个没有有效差分的占位键，未上传本地图片时共有 1,658 张卡片，每页 24 张，共 70 页。
+- 一级只检索人物及形象信息，包括别名、阵营、形态名、代表篇章和基础键。13,713 条差分中只有 431 条提供别名。二级按形象列出真实缩略图、编号和上游别名，不索引表情编号、别名或情绪词。
+- 同一人物可有不同立绘。`avg_003_kalts_1` 的 15 个差分使用表情叠加，`char_003_kalts_1` 的 5 个差分使用独立图片，两套均保留。只折叠同一人物下完整图片签名集合一致的形象。打开或退出选择器不修改现有键。
+- 索引收录 1,108 个背景键、1,939 个 CG 键和 2,179 个剧情音频引用键。`stories` 最多保留三个代表篇章，搜索覆盖这些篇章。精确场景名沿用已复核的两条记录。私人差分备注和批量人工命名留待后续。
+- 随包 `media_catalog.json` 保存 `characters`、`variables`、`backgroundPpu` 三张精简目录表，支持首次离线选择。静态 CG 清单取自 `material_index.json`。联网时后台合并 PRTS 新键。安装包不包含这些素材的图片和音频文件。
 
 ## 1. 目标、范围与设计约束
 
@@ -21,7 +31,7 @@
 
 ---
 
-## 2. 现状诊断与实测数据
+## 2. 改造前的诊断与实测数据
 
 ### 2.1 数据链路与缺陷定位
 
@@ -37,7 +47,7 @@
 2. **硬编码常用项失效**（`editor_material_index.dart:31-33, 92-100`）：`_commonCharacters` 硬编码 `char_003_kalts`，无法匹配官方剧本主流的 `avg_003_kalts_1`；`_commonScenes` 仅含 2 个键。
 3. **扁平展开与重复计算**（`lib/story_editor/panels/editor_materials.dart:205-273`）：`matches` 是无缓存 getter，每次输入字符、切换分类或翻页都会把 1,898 个基础键与 13,713 个差分重新平铺，并对每条执行 O(1,092) 人物档案扫描。
 4. **原图直出与表情同图**（`editor_materials.dart:440-459`）：立绘缩略图仅取 `catalog.character(key)?.body` 且直接 `Image.memory` 解码原图，未合成 `face_overlay`，也未复用 `EditorPreviewResources.loadThumbnail` 的降采样与 LRU 缓存。
-5. **同图双键重复**：如 `char_003_kalts_1` 与 `avg_003_kalts_1` 解析后指向同一张立绘图片，在列表中并存造成干扰。
+5. **同人多套立绘混排**：旧列表按键平铺，无法区分同一人物的不同形象与同图别名。
 6. **语义名作用域过窄**：`EditorMaterialIndex` 目前仅在 `editor_materials.dart` 调用，检查器（`editor_inspector.dart`）与时间轴素材箱（`editor_timeline_materials.dart`）仍直接展示原始键。
 
 ### 2.3 可命名性实测基线
@@ -89,15 +99,16 @@ tool/
 assets/
   editor/
     material_index.json  # 随包发布的统一语义索引资产
+    media_catalog.json   # 立绘差分、背景和变量目录
 ```
 
-同时在 `pubspec.yaml` 的 `flutter.assets` 下新增 `- assets/editor/material_index.json`。
+同时在 `pubspec.yaml` 的 `flutter.assets` 下注册两份 JSON。
 
 ### 4.2 输入源与缓存复用
 - **人物档案**：直接读取已验收打包的 `assets/characters/index.json` 与 `assets/characters/details/*.json`（不重复拉取 PRTS Wiki 人物页）。
 - **官方资源表**：读取 `story_variables.json`、`avg/character.json`、`avg/background.json`，优先复用本地缓存目录（默认 `.cache/editor-materials/`），支持 `--offline` 离线复现与 `--refresh` 强制刷新。
 - **官方剧情脚本**：复用 `tool/character_index` 已下载的脚本缓存目录（默认 `.cache/character-archive/stories`，可通过 `--stories-cache` 指定）及 `story_review_table` 篇章标题映射。
-- **CG 静态清单**：构建期从官方脚本扫描收集全部 `[Image]` / `[LargeImg]` 引用的 CG 键，并可选联网合并 `explore` API `type=image` 全量列表，确保未在主线/常规脚本中出现但存在于图库的 CG 也纳入静态兜底集合。
+- **CG 静态清单**：构建期从官方脚本扫描收集全部 `[Image]` / `[LargeImg]` 引用的 CG 键，并合并 `explore` API `type=image` 全量列表，确保未在主线/常规脚本中出现但存在于图库的 CG 也纳入静态兜底集合。
 
 ### 4.3 CLI 设计
 
@@ -206,7 +217,7 @@ dart run tool/editor_materials/build.dart --export-candidates
 #### 字段与体积控制约定
 - `version`：对规范化排序后的内容计算 SHA-256 前 16 位，构建结果完全确定。
 - `characterArchiveVersion`：记录构建时所依赖的人物档案 `index.json` 版本号，方便后续排查同步问题。
-- 省略空数组和 `scriptCount == 0` 的冗余字段（例如无出场记录的 CG 可存为空对象 `{}` 或紧凑数组），预计全量 JSON 体积控制在 **250–450 KB**。
+- 省略空数组和 `scriptCount == 0` 的冗余字段（例如无出场记录的 CG 可存为空对象 `{}` 或紧凑数组），该快照的索引为 593,495 字节，精简目录为 1,720,051 字节，均为未压缩大小。
 - `editor_scenes.json` 允许同时为 `backgrounds` 和 `cgs` 提供 `label`、`category`、`aliases`，构建期校验其中的键是否存在于上游资源表，不存在则告警或报错。
 
 ---
@@ -285,7 +296,7 @@ dart run tool/editor_materials/build.dart --export-candidates
   - 已归属人物：按 `personId` 聚合成 1 张一级卡片；排序权重 = 名下所有基础键 `scriptCount` 之和（按篇目去重近似求和）。
   - 未归属基础键（~876 个）：每个基础键收拢为 1 张一级卡片（不再展开其差分），在「全部」中按自身 `scriptCount` 与已命名人物统一降序排序；同频次时已命名人物排在未归属键之前，再按名称排序。
   - 本地上传立绘：置顶（或归「本地上传」分类），点击直接选中返回，无二级页。
-- **一级卡片信息布局**（保持紧凑网格，每页 24 条，总页数从 650 页降至约 55–65 页）：
+- **一级卡片信息布局**（保持紧凑网格，每页 24 条，当前快照共 70 页）：
   - 缩略图：该人物最高频基础键的首差分缩略图（走合成缩略图通道）。
   - 主标题：人物中文名（未归属则显示 `readableKey(baseKey)`）。
   - 副信息行：类别/阵营小标签（如「罗德岛」「企鹅物流」「NPC」）+ 形象/差分计数（如「3 形象 · 28 差分」或「12 差分」）；未归属键副信息显示高频出场篇章（如「出自：叙拉古人」）。
@@ -310,7 +321,7 @@ dart run tool/editor_materials/build.dart --export-candidates
 
 #### 列表性能保障
 - 取消在 `build()` 中反复构造和过滤 15,600 条记录。
-- 在 `_load()` 完成后一次性构建一级列表缓存；仅当 `query` 或 `category` 变化时，对约 1,300–1,500 条一级条目执行过滤（耗时 < 1 ms）。
+- 在 `_load()` 完成后一次性构建一级列表缓存；仅当 `query` 或 `category` 变化时，对预建搜索文本的一级条目执行过滤。
 
 ### 6.2 背景 / CG / BGM / 音效 / FX 选择器
 - **排序**：
@@ -395,12 +406,12 @@ dart run tool/editor_materials/build.dart --export-candidates
   - 检查器与时间轴素材箱正确显示语义名，右键复制键名仍复制原始规范键。
 - **自动化验证**：
   - 新增 `test/tool/editor_materials_tool_test.dart`（归属优先级、覆盖表校验、双键去重、脚本频次去重、确定性哈希）。
-  - 新增/更新 `test/story_editor/editor_material_index_test.dart` 与 `test/story_editor/editor_material_picker_test.dart`（两级切换、旧键回定位、篇章搜索、空分类隐藏、CG 离线回退）。
+  - 新增/更新 `test/story_editor/story_editor_material_index_test.dart` 与 `test/story_editor/editor_material_picker_test.dart`、`editor_material_preview_test.dart`、`editor_material_labels_test.dart`（两级切换、旧键回定位、篇章搜索、空分类隐藏、CG 离线回退）。
   - 运行 `flutter analyze --fatal-infos` 与 `flutter test test/story_editor/ test/tool/` 全部通过；核对无违规 Material 控件。
 
-### 8.2 阶段二：人工场景命名规模化与体验增强
-1. **人工复核草稿导出**（`tool/editor_materials/exporter.dart`）：
-   - 导出 `build/editor_materials/scene_candidates.csv`（按 `scriptCount` 降序，列含 `key`、`type`、`scriptCount`、`topStories`、`previewUrl`、`currentLabel`、`currentCategory`）与 `bgm_stories.csv`。
-   - 沿用 `tool/character_index/draft_npc.dart` 的人工核对流程，分批扩充 `tool/data/editor_scenes.json`，将高频背景/CG 的精确中文命名从 2 条提升至百条级，逐步激活「基地·室内」「城邦·街景」「荒野·废墟」等细分分类。
-2. **可选增强：草稿级差分备注**：
-   - 在作品草稿元数据（不写入导出剧本）中允许作者为常用差分或本地素材添加私人备注，便于长篇创作期间记忆特定表情用途。
+### 8.2 人工复核与后续维护
+
+1. 首次运行 `dart run tool/editor_materials/build.dart --export-candidates`，补齐本地缓存并生成索引。已有完整缓存时可加 `--offline`。使用 `--refresh` 时会重新下载上游表、CG 清单和剧情脚本。
+2. 在 `build/editor_materials/` 查看 `report.json`，核对脚本数量、归属覆盖率、冲突键和闲置覆盖项。`scene_candidates.csv` 包含场景预览地址和已有分类，`bgm_stories.csv` 包含音频变量、路径和出处，`expression_candidates.csv` 包含原始差分、已有别名与图片地址。CSV 仅供复核，不会自动成为搜索词。
+3. 将确认的立绘归属写入 `tool/data/editor_art_overrides.json`。例如，`avg_doc_1` 指向博士，过场图 `avg_6d5_1` 用 `null` 明确排除。将确认的背景和 CG 名写入 `tool/data/editor_scenes.json`。不要猜测未核实的名称。
+4. 执行 `dart run tool/editor_materials/build.dart --offline`，核对两份 JSON 的变化并运行 `flutter analyze --fatal-infos` 和 `flutter test test/story_editor/ test/tool/`。更新人物档案时同步核对 `characterArchiveVersion` 和归属冲突。

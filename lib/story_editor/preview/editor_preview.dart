@@ -15,6 +15,8 @@ import 'package:arknights_story_player/story_player/runtime/just_audio_output.da
 import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
+import 'package:arknights_story_player/story_editor/preview/editor_thumbnail_cache.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
@@ -131,25 +133,44 @@ class PreparedStage {
 
 /// 当前创作页独占；只读借用已有 PRTS 缓存，缺失资源临时读取。
 class EditorPreviewResources extends ChangeNotifier {
-  EditorPreviewResources(this.store);
+  EditorPreviewResources(
+    this.store, {
+    AssetBundle? bundle,
+    Future<EditorMaterialIndex>? materialIndex,
+  }) : _bundle = bundle ?? rootBundle,
+       _materialIndexOverride = materialIndex,
+       _thumbnails = EditorThumbnailCache(store);
+
+  static const bundledMediaCatalogAsset = 'assets/editor/media_catalog.json';
+
   final AssetStore store;
+  final AssetBundle _bundle;
+  final Future<EditorMaterialIndex>? _materialIndexOverride;
+  final EditorThumbnailCache _thumbnails;
+  late final Future<EditorMaterialIndex> materialIndex =
+      _materialIndexOverride ?? EditorMaterialRepository(bundle: _bundle).load();
   final _textures = <(Uri, String?), Future<ui.Image>>{};
   final _assets = <String, Future<FxAsset>>{};
-  final _thumbnailValues =
-      <({String key, bool cg, bool isCharacter}), ImageProvider?>{};
-  final _pendingThumbnails =
-      <({String key, bool cg, bool isCharacter}), Future<ImageProvider?>>{};
-  static const _maxThumbnails = 64;
   static final _defaultCatalog = MediaCatalog(
     variables: const {},
     characters: const {},
     backgroundPpu: const {},
   );
   Future<MediaCatalog>? _catalog;
+  Future<MediaCatalog?>? _bundledCatalogFuture;
+  MediaCatalog? _bundledCatalog;
+  MediaCatalog? _onlineCatalog;
+  MediaCatalog? _mergedPickerCatalog;
+  Future<MediaCatalog>? _pendingPickerRefresh;
   Future<List<String>>? _effects;
-  Future<List<String>>? _cgImages;
+  List<String>? _onlineCgImages;
+  Future<List<String>>? _pendingCgImages;
+  bool _cgOffline = false;
   bool _closed = false;
   Listenable get mediaAvailability => this;
+  bool get cgOffline => _cgOffline;
+  @visibleForTesting
+  int get cachedThumbnailBodyCount => _thumbnails.cachedBodyCount;
   final _missingTextures = <Uri>{};
   final _missingEffects = <String>{};
   final _missingAudio = <Uri>{};
@@ -180,80 +201,194 @@ class EditorPreviewResources extends ChangeNotifier {
     }
   }
 
-  void _rememberThumbnail(
-    ({String key, bool cg, bool isCharacter}) cacheKey,
-    ImageProvider? provider,
-  ) {
-    _thumbnailValues.remove(cacheKey);
-    while (_thumbnailValues.length >= _maxThumbnails) {
-      _thumbnailValues.remove(_thumbnailValues.keys.first);
+  CharacterArt? _resolveCharacterSync(String raw) {
+    final merged = _mergedPickerCatalog;
+    if (merged != null) return merged.character(raw);
+    final live = _onlineCatalog ?? _resolvedPrts;
+    if (live != null) {
+      final art = live.character(raw);
+      if (art != null) return art;
     }
-    _thumbnailValues[cacheKey] = provider;
+    return _bundledCatalog?.character(raw);
   }
 
-  /// 同步命中编排台缩略图缓存；未命中返回 null，由调用方按需异步加载。
+  Future<CharacterArt?> _resolveCharacterForThumbnail(String raw) async {
+    final merged = _mergedPickerCatalog;
+    if (merged != null) return merged.character(raw);
+    final live = _onlineCatalog ?? _resolvedPrts;
+    if (live != null) {
+      final art = live.character(raw);
+      if (art != null) return art;
+    }
+    final bundled = _bundledCatalog ?? await _loadBundledCatalog();
+    final bundledArt = bundled?.character(raw);
+    if (bundledArt != null) return bundledArt;
+    try {
+      final catalog = await prts();
+      return catalog.character(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 同步命中编排台/选择器缩略图缓存；未命中返回 null，由调用方按需异步加载。
   ImageProvider? peekThumbnail(
     String key, {
     bool cg = false,
     bool isCharacter = false,
-  }) {
-    final normalized = key.trim().toLowerCase();
-    if (normalized.isEmpty) return null;
-    final cacheKey = (key: normalized, cg: cg, isCharacter: isCharacter);
-    if (!_thumbnailValues.containsKey(cacheKey)) return null;
-    final value = _thumbnailValues.remove(cacheKey);
-    _thumbnailValues[cacheKey] = value;
-    return value;
-  }
+  }) => _thumbnails.peek(
+    key,
+    cg: cg,
+    isCharacter: isCharacter,
+    resolveCharacterSync: _resolveCharacterSync,
+  );
 
   /// 加载并解码降采样后的缩略图 Provider，同键值在当前会话内去重并限制缓存上限。
+  ///
+  /// 立绘缩略图优先使用当前实时或随包离线目录解析（不依赖网络先加载目录），
+  /// 对 `face_overlay` 差分复用短生命周期 `body` 池并在离屏合成 240px PNG 缩略图。
   Future<ImageProvider?> loadThumbnail(
     String key, {
     bool cg = false,
     bool isCharacter = false,
     String? story,
-  }) {
-    final raw = key.trim();
-    final normalized = raw.toLowerCase();
-    if (_closed || normalized.isEmpty) return Future.value(null);
-    final cacheKey = (key: normalized, cg: cg, isCharacter: isCharacter);
-    if (_thumbnailValues.containsKey(cacheKey)) {
-      return Future.value(peekThumbnail(key, cg: cg, isCharacter: isCharacter));
-    }
-    return _pendingThumbnails.putIfAbsent(cacheKey, () async {
-      try {
-        Uri? uri;
-        if (isCharacter) {
-          final catalog = await prts();
-          uri = catalog.character(raw)?.body;
-        } else {
-          uri = _defaultCatalog.image(raw, cg: cg);
-        }
-        if (uri == null || _closed) return null;
-        final data = await store.loadTransient(uri, story: story);
-        if (_closed || data.isEmpty) return null;
-        final provider = ResizeImage.resizeIfNeeded(
-          isCharacter ? 240 : 480,
-          null,
-          MemoryImage(data),
-        );
-        _rememberThumbnail(cacheKey, provider);
-        return provider;
-      } catch (_) {
-        if (!_closed) _rememberThumbnail(cacheKey, null);
-        return null;
-      } finally {
-        _pendingThumbnails.remove(cacheKey);
-      }
-    });
-  }
+  }) => _thumbnails.load(
+    key,
+    cg: cg,
+    isCharacter: isCharacter,
+    story: story,
+    resolveScene: (raw, {required bool cg}) =>
+        _defaultCatalog.image(raw, cg: cg),
+    resolveCharacter: _resolveCharacterForThumbnail,
+  );
+
+  /// 释放立绘缩略图合成期间复用的短生命周期 `body` 图像池（切换角色或关闭选择器时调用）。
+  void releaseThumbnailBodies() => _thumbnails.releaseBodies();
 
   Future<MediaCatalog> prts() async {
     final pending = _catalog ??= MediaCatalog.load(store, transient: true);
     try {
-      return await pending;
+      final catalog = await pending;
+      _onlineCatalog = catalog;
+      return catalog;
     } catch (_) {
       if (identical(_catalog, pending)) _catalog = null;
+      rethrow;
+    }
+  }
+
+  Future<MediaCatalog?> _loadBundledCatalog() {
+    return _bundledCatalogFuture ??= () async {
+      try {
+        final raw = await _bundle.loadString(
+          bundledMediaCatalogAsset,
+          cache: false,
+        );
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map<String, dynamic>) return null;
+        final characters = decoded['characters'];
+        final variables = decoded['variables'];
+        final backgroundPpu = decoded['backgroundPpu'];
+        if (characters is! Map || variables is! Map || backgroundPpu is! Map) {
+          return null;
+        }
+        final variableMap = Map<String, dynamic>.from(variables);
+        if (!variableMap.keys.any((k) => k.toLowerCase() == 'e_snakeslayer')) {
+          variableMap['e_snakeslayer'] = 'avg_079_daoguang01';
+        }
+        final catalog = MediaCatalog(
+          variables: variableMap,
+          characters: Map<String, dynamic>.from(characters),
+          backgroundPpu: Map<String, dynamic>.from(backgroundPpu),
+        );
+        _bundledCatalog = catalog;
+        return catalog;
+      } catch (_) {
+        return null;
+      }
+    }();
+  }
+
+  static Map<String, dynamic> _mergeCatalogTable(
+    Map<String, dynamic> base,
+    Map<String, dynamic> override,
+  ) {
+    if (base.isEmpty) return Map<String, dynamic>.of(override);
+    if (override.isEmpty) return Map<String, dynamic>.of(base);
+    final merged = Map<String, dynamic>.of(base);
+    final lowerToKey = <String, String>{
+      for (final key in merged.keys) key.toLowerCase(): key,
+    };
+    for (final entry in override.entries) {
+      final existing = lowerToKey[entry.key.toLowerCase()];
+      if (existing != null && existing != entry.key) {
+        merged.remove(existing);
+      }
+      merged[entry.key] = entry.value;
+      lowerToKey[entry.key.toLowerCase()] = entry.key;
+    }
+    return merged;
+  }
+
+  static MediaCatalog _mergeCatalogs(
+    MediaCatalog bundled,
+    MediaCatalog online,
+  ) {
+    final variables = _mergeCatalogTable(bundled.variables, online.variables);
+    if (!variables.keys.any((k) => k.toLowerCase() == 'e_snakeslayer')) {
+      variables['e_snakeslayer'] = 'avg_079_daoguang01';
+    }
+    return MediaCatalog(
+      variables: variables,
+      characters: _mergeCatalogTable(bundled.characters, online.characters),
+      backgroundPpu: _mergeCatalogTable(
+        bundled.backgroundPpu,
+        online.backgroundPpu,
+      ),
+      assetBase: online.assetBase,
+    );
+  }
+
+  /// 选择器目录：优先读取随包离线目录，无包内目录时回退到 [prts]。
+  Future<MediaCatalog> pickerCatalog() async {
+    final merged = _mergedPickerCatalog;
+    if (merged != null) return merged;
+    final bundled = await _loadBundledCatalog();
+    if (bundled != null) {
+      final online = _onlineCatalog ?? _resolvedPrts;
+      if (online != null) {
+        return _mergedPickerCatalog ??= _mergeCatalogs(bundled, online);
+      }
+      return bundled;
+    }
+    return prts();
+  }
+
+  /// 拉取在线 PRTS 目录并与包内目录合并（在线优先）；失败时回退到包内目录。
+  Future<MediaCatalog> refreshPickerCatalog() async {
+    final merged = _mergedPickerCatalog;
+    if (merged != null) return merged;
+    final pending = _pendingPickerRefresh ??= _refreshPickerCatalog();
+    try {
+      return await pending;
+    } finally {
+      if (identical(_pendingPickerRefresh, pending)) {
+        _pendingPickerRefresh = null;
+      }
+    }
+  }
+
+  Future<MediaCatalog> _refreshPickerCatalog() async {
+    final bundled = await _loadBundledCatalog();
+    try {
+      final online = await prts();
+      final merged = bundled == null
+          ? online
+          : _mergeCatalogs(bundled, online);
+      _mergedPickerCatalog = merged;
+      return merged;
+    } catch (_) {
+      if (bundled != null) return bundled;
       rethrow;
     }
   }
@@ -261,11 +396,44 @@ class EditorPreviewResources extends ChangeNotifier {
   Future<Uint8List> loadBytes(Uri uri) => store.loadTransient(uri);
 
   Future<List<String>> cgImages() async {
-    final pending = _cgImages ??= _loadCgImages();
+    final cached = _onlineCgImages;
+    if (cached != null) return cached;
+    final pending = _pendingCgImages ??= _loadMergedCgImages();
     try {
       return await pending;
+    } finally {
+      if (identical(_pendingCgImages, pending)) _pendingCgImages = null;
+    }
+  }
+
+  Future<Set<String>> _staticCgKeys() async {
+    try {
+      final index = await materialIndex;
+      return {
+        for (final key in index.data.cgs.keys)
+          if (key.trim().isNotEmpty) key.trim().toLowerCase(),
+      };
     } catch (_) {
-      if (identical(_cgImages, pending)) _cgImages = null;
+      return const <String>{};
+    }
+  }
+
+  Future<List<String>> _loadMergedCgImages() async {
+    final staticFuture = _staticCgKeys();
+    try {
+      final online = await _loadCgImages();
+      final staticKeys = await staticFuture;
+      final merged = <String>{...staticKeys, ...online}.toList()..sort();
+      _cgOffline = false;
+      _onlineCgImages = merged;
+      return merged;
+    } catch (_) {
+      final staticKeys = await staticFuture;
+      if (staticKeys.isNotEmpty) {
+        _cgOffline = true;
+        return staticKeys.toList()..sort();
+      }
+      _cgOffline = false;
       rethrow;
     }
   }
@@ -317,7 +485,7 @@ class EditorPreviewResources extends ChangeNotifier {
   }
 
   Future<List<String>> effects() => _effects ??= () async {
-    final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+    final manifest = await AssetManifest.loadFromAssetBundle(_bundle);
     final names = {
       for (final path in manifest.listAssets())
         if (path.startsWith('assets/fx-runtime/') && path.endsWith('/fx.json'))
@@ -619,8 +787,7 @@ class EditorPreviewResources extends ChangeNotifier {
   void dispose() {
     _closed = true;
     super.dispose();
-    _thumbnailValues.clear();
-    _pendingThumbnails.clear();
+    _thumbnails.dispose();
     for (final pending in _textures.values) {
       unawaited(
         pending.then(

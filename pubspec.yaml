@@ -97,6 +97,8 @@ flutter:
     - assets/images/prts_ui/
     - assets/characters/
     - assets/characters/details/
+    - assets/editor/material_index.json
+    - assets/editor/media_catalog.json
     - assets/story_index/
     - assets/story_index/chunks/
     - assets/story_index/postings/

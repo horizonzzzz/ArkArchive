@@ -1,3 +1,5 @@
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
+
 import 'dart:convert';
 
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
@@ -211,7 +213,10 @@ void main() {
       }),
     );
     addTearDown(store.close);
-    final resources = EditorPreviewResources(store);
+    final resources = EditorPreviewResources(
+      store,
+      materialIndex: Future.value(EditorMaterialIndex()),
+    );
     addTearDown(resources.dispose);
 
     expect(await resources.cgImages(), ['cg_a', 'cg_b']);

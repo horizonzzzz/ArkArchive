@@ -466,6 +466,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
           Text('${project.scenes[address.scene].title} / ${target.title}'),
         ],
         EditorInspector(
+          materialIndex: _resources.materialIndex,
           key: ValueKey(address),
           project: project,
           commands: target.commands,

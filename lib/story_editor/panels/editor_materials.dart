@@ -1,24 +1,18 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
-
-import 'dart:ui' as ui;
-
-import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+import 'package:arknights_story_player/story_editor/panels/editor_material_cards.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
-import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
-import 'package:arknights_story_player/story_player/fx/fx_loader.dart';
-import 'package:arknights_story_player/story_player/fx/fx_painter.dart';
-import 'package:arknights_story_player/story_player/fx/fx_simulation.dart';
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 
 class EditorMaterialPicker extends StatefulWidget {
   const EditorMaterialPicker({
@@ -29,6 +23,7 @@ class EditorMaterialPicker extends StatefulWidget {
     required this.assets,
     required this.storage,
   });
+
   final EditorField field;
   final String current;
   final EditorPreviewResources resources;
@@ -39,139 +34,67 @@ class EditorMaterialPicker extends StatefulWidget {
   State<EditorMaterialPicker> createState() => _EditorMaterialPickerState();
 }
 
-class _FxThumbnail extends StatefulWidget {
-  const _FxThumbnail({super.key, required this.name, required this.resources});
-  final String name;
-  final EditorPreviewResources resources;
-
-  @override
-  State<_FxThumbnail> createState() => _FxThumbnailState();
-}
-
-class _FxThumbnailState extends State<_FxThumbnail> {
-  ui.Image? _preview;
-  bool _failed = false;
-  static const _size = 256;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    ui.Image? image;
-    try {
-      final loader = FxLoader(
-        storyFxRoot,
-        widget.resources.store,
-        transient: true,
-      );
-      final asset = await loader.load(widget.name);
-      final textures = <Uri, ui.Image>{};
-      try {
-        for (final file in asset.textures) {
-          final uri = asset.textureUri(file);
-          final codec = await ui.instantiateImageCodec(await loader.bytes(uri));
-          try {
-            textures[uri] = (await codec.getNextFrame()).image;
-          } finally {
-            codec.dispose();
-          }
-        }
-        final simulation = FxSimulation(asset, loop: true);
-        for (var step = 0; step < 30; step++) {
-          simulation.advance(1 / 60);
-        }
-        const stage = Rect.fromLTWH(0, 0, 1280, 720);
-        final recorder = ui.PictureRecorder();
-        final canvas = Canvas(recorder);
-        final scale = math.min(_size / stage.width, _size / stage.height);
-        canvas.translate(_size / 2, _size / 2);
-        canvas.scale(scale);
-        canvas.translate(-stage.center.dx, -stage.center.dy);
-        canvas.clipRect(stage);
-        final effect = StageEffect(simulation, group: 'effect', layer: 0);
-        paintEffects(
-          canvas,
-          [effect],
-          textures,
-          'effect',
-          afterBlocker: asset.drawAfterBlocker,
-        );
-
-        final background = StageEffect(simulation, group: 'bgeffect', layer: 0);
-        paintEffects(canvas, [background], textures, 'bgeffect');
-        paintScreenOverlays(canvas, stage, [effect]);
-        final picture = recorder.endRecording();
-        try {
-          image = await picture.toImage(_size, _size);
-        } finally {
-          picture.dispose();
-        }
-      } finally {
-        for (final texture in textures.values) {
-          texture.dispose();
-        }
-      }
-    } catch (_) {
-      _failed = true;
-    }
-
-    if (!mounted) {
-      image?.dispose();
-      return;
-    }
-    setState(() => _preview = image);
-  }
-
-  @override
-  void dispose() {
-    _preview?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = AkControlTheme.colorsOf(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: c.bgSurface2,
-        borderRadius: AkRadius.none,
-      ),
-      child: _preview != null
-          ? RawImage(image: _preview, fit: BoxFit.contain)
-          : Icon(
-              _failed ? Icons.broken_image_outlined : Icons.hourglass_empty,
-              color: c.fgMuted,
-            ),
-    );
-  }
-}
-
 class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
-  final _searchController = TextEditingController();
-  String query = '';
-  String category = '全部';
-  int page = 0;
   static const _pageSize = 24;
-  MediaCatalog? catalog;
-  List<String> effects = const [];
-  CharacterIndex? characters;
-  List<String> cgImages = const [];
-  bool loading = true;
-  Object? error;
+  static final _emptyCatalog = MediaCatalog(
+    variables: const {},
+    characters: const {},
+    backgroundPpu: const {},
+  );
+
+  final _searchController = TextEditingController();
   final _player = AudioPlayer();
   final _audioFiles = EditorAudioFiles();
-  String? playing;
 
-  bool get image => {
+  String _query = '';
+  String _category = '全部';
+  int _page = 0;
+
+  EditorMaterialIndex? _index;
+  MediaCatalog? _catalog;
+  List<String> _effects = const [];
+  List<String> _cgKeys = const [];
+
+  List<EditorMaterialItem> _allItems = const [];
+  List<String> _categories = const ['全部'];
+  List<EditorMaterialItem> _filteredItems = const [];
+  EditorMaterialItem? _currentCharacter;
+
+  EditorMaterialItem? _activeCharacter;
+  String? _activeAppearanceKey;
+
+  bool _loading = true;
+  bool _cgOffline = false;
+  Object? _error;
+  String? _playing;
+
+  bool get _isImage => const {
     FieldType.background,
     FieldType.cg,
     FieldType.character,
   }.contains(widget.field.type);
 
-  bool get _usesThumbnailGrid => image || widget.field.type == FieldType.fx;
+  bool get _usesThumbnailGrid => _isImage || widget.field.type == FieldType.fx;
+
+  String get _normalizedCurrent => widget.current.trim();
+
+  bool get _isCurrentEmpty =>
+      _normalizedCurrent.isEmpty ||
+      (widget.field.type == FieldType.character &&
+          _normalizedCurrent.toLowerCase() == 'char_empty');
+
+  bool get _hasCurrent => !_isCurrentEmpty;
+
+  String get _emptyReturnKey =>
+      widget.field.type == FieldType.character ? 'char_empty' : '';
+
+  String get _searchHint => switch (widget.field.type) {
+    FieldType.character => '搜索人物名、别名、阵营、活动或资源键',
+    FieldType.background || FieldType.cg => '搜索场景名、活动篇章或资源键',
+    FieldType.music || FieldType.sound => '搜索曲名、活动篇章或资源键',
+    FieldType.fx => '搜索特效名称',
+    _ => '搜索素材名称或命令键',
+  };
 
   @override
   void initState() {
@@ -180,105 +103,239 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
   }
 
   Future<void> _load() async {
+    final type = widget.field.type;
     try {
-      if (widget.field.type == FieldType.fx) {
-        effects = await widget.resources.effects();
-      } else {
-        catalog = await widget.resources.prts();
-        if (widget.field.type == FieldType.character) {
-          try {
-            characters = await CharacterRepository().loadIndex();
-          } catch (_) {
-            // 人物中文索引缺失时仍可按规范资源键选择。
-          }
-        }
-        if (widget.field.type == FieldType.cg) {
-          cgImages = await widget.resources.cgImages();
-        }
+      final index = await widget.resources.materialIndex;
+      if (!mounted) return;
+      _index = index;
+
+      if (type == FieldType.fx) {
+        _catalog = _emptyCatalog;
+        _effects = await widget.resources.effects();
+        if (!mounted) return;
+        _rebuildData(resetPage: false);
+        setState(() => _loading = false);
+        return;
       }
+
+      if (type == FieldType.cg) {
+        _catalog = _emptyCatalog;
+        final staticCgs = index.data.cgs.keys.toList();
+        _cgKeys = staticCgs;
+        if (staticCgs.isNotEmpty) {
+          _rebuildData(resetPage: false);
+          setState(() => _loading = false);
+          unawaited(_refreshCgImages(hadStaticCgs: true));
+        } else {
+          await _refreshCgImages(hadStaticCgs: false);
+          if (mounted) setState(() => _loading = false);
+        }
+        return;
+      }
+
+      _catalog = await widget.resources.pickerCatalog();
+      if (!mounted) return;
+      _rebuildData(resetPage: false);
+      setState(() => _loading = false);
+      unawaited(_refreshCatalogInBackground());
     } catch (_) {
-      error = '素材目录读取失败，请检查资源目录或稍后重试';
+      if (!mounted) return;
+      if (_index != null) {
+        _catalog ??= _emptyCatalog;
+        _rebuildData(resetPage: false);
+      }
+      setState(() {
+        _error = '素材目录读取失败，请检查资源目录或稍后重试';
+        _loading = false;
+      });
     }
-    if (mounted) setState(() => loading = false);
   }
 
-  List<(String, String)> get matches {
-    final items = <(String, String)>[];
-    final type = widget.field.type;
-    EditorMaterialDetails describe(String key) => EditorMaterialIndex.describe(
-      type: type,
-      key: key,
-      characters: characters,
-    );
-    if (type == FieldType.fx) {
-      items.addAll(effects.map((value) => (value, value)));
-    } else if (type == FieldType.cg) {
-      items.addAll(cgImages.map((key) => (key, describe(key).label)));
-    } else if (catalog != null) {
-      final c = catalog!;
-      if (type == FieldType.character) {
-        for (final entry in c.characters.entries) {
-          final key = entry.key;
-          items.add((key, describe(key).label));
-          final variants = (entry.value as Map)['array'] as List? ?? const [];
-          for (final (i, raw) in variants.indexed) {
-            if (raw is! Map) continue;
-            final alias = raw['alias'];
-            final index = (raw['index'] as int? ?? i) + 1;
-            final body = (raw['body'] as int? ?? 0) + 1;
-            final variant = alias is String && alias.isNotEmpty
-                ? '$key@$alias'
-                : '$key#$index${body > 1 ? '\$$body' : ''}';
-            items.add((variant, describe(variant).label));
-          }
+  Future<void> _refreshCgImages({required bool hadStaticCgs}) async {
+    try {
+      final merged = await widget.resources.cgImages();
+      if (!mounted) return;
+      setState(() {
+        _cgKeys = merged;
+        _cgOffline = widget.resources.cgOffline;
+        _error = null;
+        _rebuildData(resetPage: false);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      final hasLocalImages = widget.assets.values.any((asset) => asset.isImage);
+      setState(() {
+        if (hadStaticCgs || hasLocalImages || widget.resources.cgOffline) {
+          _cgOffline = true;
+          _rebuildData(resetPage: false);
+        } else {
+          _error = '素材目录读取失败，请检查资源目录或稍后重试';
         }
-      } else if (type == FieldType.background) {
-        items.addAll(
-          c.backgroundPpu.keys.map((key) => (key, describe(key).label)),
-        );
-      } else if (!image) {
-        for (final value in c.variables.entries) {
-          final key = '\$${value.key}';
-          final uri = c.audio(key);
-          if (uri == null) continue;
-          final music = uri.path.toLowerCase().contains('/music/');
-          if (music == (type == FieldType.music)) {
-            items.add((key, '${value.key} · ${value.value}'));
-          }
+      });
+    }
+  }
+
+  Future<void> _refreshCatalogInBackground() async {
+    try {
+      final refreshed = await widget.resources.refreshPickerCatalog();
+      if (!mounted || identical(refreshed, _catalog)) {
+        return;
+      }
+      setState(() {
+        _catalog = refreshed;
+        _rebuildData(resetPage: false);
+      });
+    } catch (_) {
+      // 后台刷新失败时静默保留包内目录，不中断用户当前操作。
+    }
+  }
+
+  void _rebuildData({required bool resetPage}) {
+    final index = _index;
+    if (index == null) return;
+    final catalog = _catalog ?? _emptyCatalog;
+    final type = widget.field.type;
+
+    _allItems = type == FieldType.character
+        ? index.buildCharacterGroups(catalog, widget.assets)
+        : index.buildFlatItems(
+            type,
+            catalog,
+            widget.assets,
+            cgs: _cgKeys,
+            effects: _effects,
+          );
+
+    final categories = index.categories(type, _allItems);
+    _categories = categories.isEmpty ? const ['全部'] : categories;
+    if (!_categories.contains(_category)) {
+      _category = _categories.first;
+    }
+
+    _currentCharacter = null;
+    if (type == FieldType.character && _hasCurrent) {
+      for (final item in _allItems) {
+        if (item.containsKey(_normalizedCurrent)) {
+          _currentCharacter = item;
+          break;
         }
       }
     }
-    final local = type == FieldType.fx
-        ? const <(String, String)>[]
-        : widget.assets.values
-              .where((asset) => asset.isImage == image)
-              .map((asset) => (asset.key, '本地 · ${asset.name}'));
-    final combined = [...local, ...items].where((entry) {
-      final details = describe(entry.$1);
-      final inCategory = EditorMaterialIndex.inCategory(
-        type: type,
-        key: entry.$1,
-        category: category,
-        characters: characters,
-      );
-      return inCategory &&
-          (EditorMaterialIndex.matches(
-                query: query,
-                key: entry.$1,
-                details: details,
-              ) ||
-              entry.$2.toLowerCase().contains(query.trim().toLowerCase()));
+
+    final active = _activeCharacter;
+    if (active != null) {
+      EditorMaterialItem? updated;
+      for (final item in _allItems) {
+        if (item.key == active.key) {
+          updated = item;
+          break;
+        }
+      }
+      updated ??= _allItems
+          .where((item) => item.containsKey(active.key))
+          .firstOrNull;
+      if (updated != null && updated.appearances.isNotEmpty) {
+        _activeCharacter = updated;
+        final hasAppearance = updated.appearances.any(
+          (appearance) => appearance.key == _activeAppearanceKey,
+        );
+        if (!hasAppearance) {
+          _activeAppearanceKey = updated.appearances.first.key;
+        }
+      }
+    }
+
+    _rebuildFiltered(resetPage: resetPage);
+  }
+
+  bool _matchesCategory(EditorMaterialItem item, String category) {
+    if (category == '全部') return true;
+    if (category == '常用') return item.common;
+    if (category == '本地上传') {
+      return item.localAsset != null || item.category == '本地上传';
+    }
+    return item.category == category;
+  }
+
+  void _rebuildFiltered({required bool resetPage}) {
+    _filteredItems = [
+      for (final item in _allItems)
+        if (_matchesCategory(item, _category) && item.matches(_query)) item,
+    ];
+    if (resetPage) {
+      _page = 0;
+      return;
+    }
+    final pageCount = (_filteredItems.length / _pageSize).ceil();
+    if (pageCount <= 0) {
+      _page = 0;
+    } else if (_page >= pageCount) {
+      _page = pageCount - 1;
+    }
+  }
+
+  void _onSelectLevel1Item(EditorMaterialItem item) {
+    if (widget.field.type == FieldType.character &&
+        item.localAsset == null &&
+        item.appearances.isNotEmpty) {
+      _enterCharacterDetail(item);
+      return;
+    }
+    Navigator.pop(context, (item.key, item.localAsset));
+  }
+
+  void _enterCharacterDetail(EditorMaterialItem character) {
+    if (character.localAsset != null || character.appearances.isEmpty) {
+      Navigator.pop(context, (character.key, character.localAsset));
+      return;
+    }
+    final query = _query.trim().toLowerCase();
+    var initial =
+        character.appearances.where((a) => a.containsKey(query)).firstOrNull ??
+        character.appearances.first;
+    if (_hasCurrent) {
+      for (final appearance in character.appearances) {
+        if (appearance.containsKey(_normalizedCurrent)) {
+          initial = appearance;
+          break;
+        }
+      }
+    }
+    setState(() {
+      _activeCharacter = character;
+      _activeAppearanceKey = initial.key;
     });
-    return combined.toSet().toList()..sort((a, b) => a.$2.compareTo(b.$2));
+  }
+
+  void _exitCharacterDetail() {
+    widget.resources.releaseThumbnailBodies();
+    setState(() {
+      _activeCharacter = null;
+      _activeAppearanceKey = null;
+    });
+  }
+
+  void _clearSelection() {
+    Navigator.pop(context, (_emptyReturnKey, null));
+  }
+
+  EditorAppearance _resolveActiveAppearance(EditorMaterialItem character) {
+    final key = _activeAppearanceKey;
+    if (key != null) {
+      for (final appearance in character.appearances) {
+        if (appearance.key == key) return appearance;
+      }
+    }
+    return character.appearances.first;
   }
 
   Future<void> _upload() async {
     try {
-      final file = await widget.storage.pickMedia(image: image);
+      final file = await widget.storage.pickMedia(image: _isImage);
       if (file == null || !mounted) return;
       final (name, bytes) = file;
       var width = 0, height = 0;
-      if (image) {
+      if (_isImage) {
         final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
         try {
           final descriptor = await ui.ImageDescriptor.encoded(buffer);
@@ -297,20 +354,21 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
         height: height,
       );
       if (mounted) Navigator.pop(context, (asset.key, asset));
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         AkToast.show(context, '素材无法使用，请确认文件格式和大小', tone: AkToastTone.danger);
       }
     }
   }
 
-  Future<void> _play(String key) async {
-    if (playing == key) {
+  Future<void> _play(EditorMaterialItem item) async {
+    final key = item.key;
+    if (_playing == key) {
       await _player.stop();
-      if (mounted) setState(() => playing = null);
+      if (mounted) setState(() => _playing = null);
       return;
     }
-    final local = widget.assets[key];
+    final local = item.localAsset ?? widget.assets[key];
     if (local != null &&
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.macOS &&
@@ -328,7 +386,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
     try {
       uri = local != null
           ? await _audioFiles.resolve(local.uri, () async => local.bytes)
-          : catalog?.audio(key);
+          : _catalog?.audio(key);
     } catch (_) {
       if (mounted) {
         AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
@@ -338,9 +396,9 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
     if (uri == null || !mounted) return;
     try {
       await _player.setAudioSource(AudioSource.uri(uri));
-      if (mounted) setState(() => playing = key);
+      if (mounted) setState(() => _playing = key);
       await _player.play();
-      if (mounted && playing == key) setState(() => playing = null);
+      if (mounted && _playing == key) setState(() => _playing = null);
     } catch (_) {
       if (mounted) {
         AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
@@ -353,118 +411,276 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
     _searchController.dispose();
     _player.dispose();
     unawaited(_audioFiles.dispose());
+    widget.resources.releaseThumbnailBodies();
     super.dispose();
   }
 
-  Widget _materialTile(String key, String label) {
+  Widget _buildCurrentCharacterShortcut(
+    BuildContext context,
+    EditorMaterialItem character,
+    double maxWidth,
+  ) {
     final c = AkControlTheme.colorsOf(context);
-    final local = widget.assets[key];
-    if (_usesThumbnailGrid) {
-      final selected = key == widget.current;
-      return SizedBox(
-        width: 156,
-        height: 194,
-        child: AkCard(
-          selected: selected,
-          backgroundColor: selected ? c.accentSubtle : c.bgSurface,
-          padding: const EdgeInsets.all(8),
-          onTap: () => Navigator.pop(context, (key, local)),
-          child: Column(
-            children: [
-              Expanded(child: _thumbnail(key, local)),
-              const SizedBox(height: 6),
-              Text(
-                label,
-                maxLines: 2,
-                textAlign: TextAlign.center,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: AkTypography.sans,
-                  fontSize: AkTypography.sm,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: c.fg,
-                ),
-              ),
-              Text(
-                key,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: AkTypography.sans,
-                  fontSize: AkTypography.overline,
-                  color: c.fgMuted,
-                ),
-              ),
-            ],
+    final label = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.person_pin_outlined, size: 16, color: c.accent),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            '当前角色：${character.label}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w600,
+              color: c.fg,
+            ),
           ),
         ),
-      );
-    }
-    return AkListItem(
-      dense: true,
-      selected: key == widget.current,
-      leading: _thumbnail(key, local),
-      title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: label == key
-          ? null
-          : Text(key, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: AkIconButton(
-        tooltip: playing == key ? '停止试听' : '试听',
-        size: AkControlSize.sm,
-        onPressed: () => _play(key),
-        icon: playing == key ? Icons.stop : Icons.play_arrow,
+      ],
+    );
+    final action = AkButton(
+      label: '直达当前角色差分',
+      variant: AkButtonVariant.outline,
+      size: AkControlSize.sm,
+      onPressed: () => _enterCharacterDetail(character),
+    );
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: c.accentSubtle,
+        border: Border(
+          top: BorderSide(color: c.borderSubtle),
+          right: BorderSide(color: c.borderSubtle),
+          bottom: BorderSide(color: c.borderSubtle),
+          left: BorderSide(color: c.accent, width: AkSpacing.barW),
+        ),
+        borderRadius: AkRadius.none,
       ),
-      onTap: () => Navigator.pop(context, (key, local)),
+      child: maxWidth < 340
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                label,
+                const SizedBox(height: 6),
+                Align(alignment: Alignment.centerRight, child: action),
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: label),
+                const SizedBox(width: 8),
+                action,
+              ],
+            ),
     );
   }
 
-  Widget _thumbnail(String key, EditorAsset? local) {
-    if (!image) {
-      if (widget.field.type == FieldType.fx) {
-        return _FxThumbnail(
-          key: ValueKey(key),
-          name: key,
-          resources: widget.resources,
-        );
-      }
-      return const Icon(Icons.music_note);
-    }
-    if (local != null) {
-      return Image.memory(
-        local.bytes,
-        width: double.infinity,
-        height: double.infinity,
-        fit: BoxFit.contain,
-      );
-    }
-    final uri = widget.field.type == FieldType.character
-        ? catalog?.character(key)?.body
-        : catalog?.image(key, cg: widget.field.type == FieldType.cg);
-    if (uri == null) return const Icon(Icons.image_outlined);
-    return FutureBuilder<Uint8List>(
-      key: ValueKey(uri),
-      future: widget.resources.loadBytes(uri),
-      builder: (_, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: AkSpinner(size: 20));
-        }
-        if (!snapshot.hasData) return const Icon(Icons.broken_image_outlined);
-        return Image.memory(
-          snapshot.data!,
-          width: double.infinity,
-          height: double.infinity,
-          fit: BoxFit.contain,
-        );
-      },
+  Widget _buildLevel1Content(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final results = _filteredItems;
+    final pageCount = (results.length / _pageSize).ceil();
+    final safePage = pageCount <= 0 ? 0 : _page.clamp(0, pageCount - 1);
+    final visible = results
+        .skip(safePage * _pageSize)
+        .take(_pageSize)
+        .toList(growable: false);
+    final currentCharacter = _currentCharacter;
+
+    return Column(
+      children: [
+        AkSearch(
+          controller: _searchController,
+          hintText: _searchHint,
+          compact: true,
+          onChanged: (value) => setState(() {
+            _query = value;
+            _rebuildFiltered(resetPage: true);
+          }),
+        ),
+        const SizedBox(height: AkSpacing.s2),
+        SizedBox(
+          height: 32,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: _categories.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 6),
+            itemBuilder: (_, index) {
+              final value = _categories[index];
+              return AkChip(
+                label: value,
+                selected: _category == value,
+                onTap: () => setState(() {
+                  _category = value;
+                  _rebuildFiltered(resetPage: true);
+                }),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: AkSpacing.s2),
+        if (_loading)
+          const Expanded(child: Center(child: AkSpinner(size: 24)))
+        else
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = editorMaterialGridColumns(constraints.maxWidth);
+                const spacing = 8.0;
+                final cardWidth =
+                    ((constraints.maxWidth - spacing * (columns - 1)) / columns)
+                        .floorToDouble()
+                        .clamp(112.0, double.infinity);
+
+                return ListView(
+                  children: [
+                    if (_error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: AkSpacing.s2),
+                        child: AkNotice(
+                          text: 'PRTS 素材目录暂不可用\n$_error',
+                          tone: AkNoticeTone.warning,
+                        ),
+                      ),
+                    if (_cgOffline && widget.field.type == FieldType.cg)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: AkSpacing.s2),
+                        child: AkNotice(
+                          text: '离线模式：仅显示内置 CG 目录',
+                          tone: AkNoticeTone.info,
+                        ),
+                      ),
+                    if (currentCharacter != null &&
+                        currentCharacter.appearances.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: AkSpacing.s2),
+                        child: _buildCurrentCharacterShortcut(
+                          context,
+                          currentCharacter,
+                          constraints.maxWidth,
+                        ),
+                      ),
+                    AkListItem(
+                      dense: true,
+                      selected: _isCurrentEmpty,
+                      leading: const Icon(Icons.block),
+                      title: const Text('无素材 / 清除'),
+                      onTap: _clearSelection,
+                    ),
+                    const SizedBox(height: AkSpacing.s2),
+                    if (_usesThumbnailGrid)
+                      Wrap(
+                        spacing: spacing,
+                        runSpacing: spacing,
+                        children: [
+                          for (final item in visible)
+                            SizedBox(
+                              width: cardWidth,
+                              height: 204,
+                              child: EditorMaterialCard(
+                                key: ValueKey(
+                                  '${widget.field.type.name}:${item.key}',
+                                ),
+                                item: item,
+                                type: widget.field.type,
+                                selected:
+                                    _hasCurrent &&
+                                    item.containsKey(_normalizedCurrent),
+                                resources: widget.resources,
+                                onTap: () => _onSelectLevel1Item(item),
+                              ),
+                            ),
+                        ],
+                      )
+                    else
+                      for (final item in visible)
+                        EditorMaterialAudioRow(
+                          key: ValueKey('audio:${item.key}'),
+                          item: item,
+                          selected:
+                              _hasCurrent &&
+                              item.containsKey(_normalizedCurrent),
+                          playing: _playing == item.key,
+                          onTap: () => Navigator.pop(context, (
+                            item.key,
+                            item.localAsset,
+                          )),
+                          onTogglePlay: () => _play(item),
+                        ),
+                    if (results.isEmpty && _error == null)
+                      const AkListItem(dense: true, title: Text('没有匹配素材')),
+                  ],
+                );
+              },
+            ),
+          ),
+        if (!_loading && pageCount > 1)
+          Padding(
+            padding: const EdgeInsets.only(top: AkSpacing.s2),
+            child: Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                AkIconButton(
+                  tooltip: '上一页',
+                  size: AkControlSize.sm,
+                  onPressed: safePage > 0
+                      ? () => setState(() => _page = safePage - 1)
+                      : null,
+                  icon: Icons.chevron_left,
+                ),
+                Tooltip(
+                  message: '选择页数',
+                  child: AkSelect<int>(
+                    value: safePage,
+                    size: AkControlSize.sm,
+                    items: List.generate(
+                      pageCount,
+                      (index) =>
+                          AkMenuEntry<int>(value: index, label: '${index + 1}'),
+                    ),
+                    onChanged: (value) {
+                      if (value != null) setState(() => _page = value);
+                    },
+                  ),
+                ),
+                Text(
+                  '/ $pageCount',
+                  style: AkTypography.tabular.copyWith(
+                    fontSize: AkTypography.sm,
+                    color: c.fgSecondary,
+                  ),
+                ),
+                AkIconButton(
+                  tooltip: '下一页',
+                  size: AkControlSize.sm,
+                  onPressed: safePage + 1 < pageCount
+                      ? () => setState(() => _page = safePage + 1)
+                      : null,
+                  icon: Icons.chevron_right,
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
-    final results = matches;
-    final pageCount = (results.length / _pageSize).ceil();
-    final visible = results.skip(page * _pageSize).take(_pageSize);
+    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final contentHeight = math
+        .min(540.0, viewportHeight - 140)
+        .clamp(240.0, 540.0);
+    final activeCharacter = _activeCharacter;
+
     return AkDialog(
       size: AkDialogSize.lg,
       showCloseButton: true,
@@ -494,144 +710,22 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
         ],
       ),
       content: SizedBox(
-        height: math.min(540, MediaQuery.sizeOf(context).height - 140),
-        child: Column(
-          children: [
-            AkSearch(
-              controller: _searchController,
-              hintText: '搜索素材名称或命令键',
-              compact: true,
-              onChanged: (v) => setState(() {
-                query = v;
-                page = 0;
-              }),
-            ),
-            const SizedBox(height: AkSpacing.s2),
-            SizedBox(
-              height: 32,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  for (final value in EditorMaterialIndex.categories(
-                    widget.field.type,
-                  ))
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: AkChip(
-                        label: value,
-                        selected: category == value,
-                        onTap: () => setState(() {
-                          category = value;
-                          page = 0;
-                        }),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: AkSpacing.s2),
-            if (loading)
-              const Expanded(child: Center(child: AkSpinner(size: 24)))
-            else
-              Expanded(
-                child: ListView(
-                  children: [
-                    if (error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: AkSpacing.s2),
-                        child: AkNotice(
-                          text: 'PRTS 素材目录暂不可用\n$error',
-                          tone: AkNoticeTone.warning,
-                        ),
-                      ),
-                    AkListItem(
-                      dense: true,
-                      selected:
-                          widget.current == '' ||
-                          (widget.field.type == FieldType.character &&
-                              widget.current == 'char_empty'),
-                      leading: const Icon(Icons.block),
-                      title: const Text('无素材 / 清除'),
-                      onTap: () => Navigator.pop(context, (
-                        widget.field.type == FieldType.character
-                            ? 'char_empty'
-                            : '',
-                        null,
-                      )),
-                    ),
-                    const SizedBox(height: AkSpacing.s2),
-                    if (_usesThumbnailGrid)
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final entry in visible)
-                            _materialTile(entry.$1, entry.$2),
-                        ],
-                      )
-                    else
-                      for (final entry in visible)
-                        _materialTile(entry.$1, entry.$2),
-                    if (results.isEmpty && error == null)
-                      const AkListItem(
-                        dense: true,
-                        title: Text('没有匹配素材'),
-                      ),
-                  ],
-                ),
-              ),
-            if (!loading && pageCount > 1)
-              Padding(
-                padding: const EdgeInsets.only(top: AkSpacing.s2),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    AkIconButton(
-                      tooltip: '上一页',
-                      size: AkControlSize.sm,
-                      onPressed: page > 0 ? () => setState(() => page--) : null,
-                      icon: Icons.chevron_left,
-                    ),
-                    const SizedBox(width: 6),
-                    Tooltip(
-                      message: '选择页数',
-                      child: AkSelect<int>(
-                        value: page,
-                        size: AkControlSize.sm,
-                        items: List.generate(
-                          pageCount,
-                          (index) => AkMenuEntry<int>(
-                            value: index,
-                            label: '${index + 1}',
-                          ),
-                        ),
-                        onChanged: (value) {
-                          if (value != null) setState(() => page = value);
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '/ $pageCount',
-                      style: AkTypography.tabular.copyWith(
-                        fontSize: AkTypography.sm,
-                        color: c.fgSecondary,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    AkIconButton(
-                      tooltip: '下一页',
-                      size: AkControlSize.sm,
-                      onPressed: page + 1 < pageCount
-                          ? () => setState(() => page++)
-                          : null,
-                      icon: Icons.chevron_right,
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
+        height: contentHeight,
+        child: activeCharacter != null && activeCharacter.appearances.isNotEmpty
+            ? EditorCharacterDetailView(
+                character: activeCharacter,
+                activeAppearance: _resolveActiveAppearance(activeCharacter),
+                current: _normalizedCurrent,
+                hasCurrent: _hasCurrent,
+                resources: widget.resources,
+                onBack: _exitCharacterDetail,
+                onSelectAppearance: (appearance) =>
+                    setState(() => _activeAppearanceKey = appearance.key),
+                onSelectVariant: (variant) =>
+                    Navigator.pop(context, (variant.key, null)),
+                onClear: _clearSelection,
+              )
+            : _buildLevel1Content(context),
       ),
     );
   }
