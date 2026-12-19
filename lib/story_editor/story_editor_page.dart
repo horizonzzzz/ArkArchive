@@ -1067,12 +1067,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       );
       if (!mounted) return;
       if (!reached) throw StateError('无法从当前分镜开始播放');
-      final warnings = {
-        ...[
-          for (final issue in _validateNow(current)) issue.message,
-          ...stage.engine.warnings,
-        ],
-      };
+      final warningIssues = previewIssues(
+        compiled: compiled,
+        validated: _validateNow(current),
+        warnings: stage.warnings,
+        liveWarnings: stage.engine.warnings,
+      );
       var autoPlay = true;
       var stopped = false;
       final waitDuration = Duration(
@@ -1093,7 +1093,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       }
 
       unawaited(runAutoPlay());
-      await showAkDialog<void>(
+      final exitCursor = await showAkDialog<int>(
         context: context,
         builder: (dialog) => StatefulBuilder(
           builder: (dialog, setDialogState) {
@@ -1118,10 +1118,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                   AnimatedBuilder(
                     animation: stage.engine,
                     builder: (_, _) {
-                      final issues = {
-                        ...warnings,
-                        ...stage.engine.warnings,
-                      }.toList();
+                      final issues = previewIssues(
+                        compiled: compiled,
+                        validated: warningIssues,
+                        warnings: const [],
+                        liveWarnings: stage.engine.warnings,
+                      );
                       return AkTransportBar(
                         child: Row(
                           children: [
@@ -1155,6 +1157,24 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                               },
                               icon: Icons.replay,
                             ),
+                            AkIconButton(
+                              tooltip: '上一句',
+                              size: AkControlSize.sm,
+                              onPressed: stage.engine.cursor <= start
+                                  ? null
+                                  : () async {
+                                      setDialogState(() => autoPlay = false);
+                                      cancelAutoWait();
+                                      await stage.engine.rebuildBefore(
+                                        stage.engine.cursor - 1,
+                                        resumeAudio: true,
+                                      );
+                                      if (!mounted) return;
+                                      setDialogState(() => autoPlay = true);
+                                      unawaited(runAutoPlay());
+                                    },
+                              icon: Icons.skip_previous,
+                            ),
                             const SizedBox(width: 4),
                             AkIconButton(
                               tooltip: '下一步',
@@ -1167,7 +1187,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                stage.engine.finished ? '播放完毕' : '试播',
+                                stage.engine.finished
+                                    ? '播放完毕'
+                                    : '第${_scene + 1}幕 / 第${_beat + 1}镜 · '
+                                          '${(stage.engine.cursor + 1).clamp(start + 1, end)}/$end',
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontFamily: AkTypography.sans,
@@ -1182,10 +1205,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                                 size: AkControlSize.sm,
                                 color: c.warning,
                                 icon: Icons.warning_amber,
-                                onPressed: () => _issues([
-                                  for (final issue in issues)
-                                    EditorIssue(issue),
-                                ]),
+                                onPressed: () => _issues(issues),
                               ),
                               const SizedBox(width: 4),
                             ],
@@ -1195,9 +1215,24 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                               onPressed: () {
                                 stopped = true;
                                 cancelAutoWait();
-                                Navigator.pop(dialog);
+                                Navigator.pop(dialog, null);
                               },
                               icon: Icons.close,
+                            ),
+                            const SizedBox(width: 4),
+                            AkIconButton(
+                              tooltip: '退出并定位到当前指令',
+                              size: AkControlSize.sm,
+                              onPressed: () {
+                                stopped = true;
+                                cancelAutoWait();
+                                final target = stage.engine.cursor - 1;
+                                Navigator.pop(
+                                  dialog,
+                                  target < start ? start : target,
+                                );
+                              },
+                              icon: Icons.my_location,
                             ),
                           ],
                         ),
@@ -1212,7 +1247,17 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       );
       stopped = true;
       cancelAutoWait();
-    } catch (e) {
+      if (exitCursor != null && mounted) {
+        final place = locateCommand(compiled, exitCursor);
+        if (place != null) {
+          _navigateTo(
+            place.sceneIndex,
+            place.beatIndex,
+            commandIndex: place.commandIndex,
+          );
+        }
+      }
+      cancelAutoWait();
       _message('试播失败，请检查脚本和素材后重试');
     } finally {
       cancelAutoWait();
