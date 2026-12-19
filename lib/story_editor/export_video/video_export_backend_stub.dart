@@ -1,6 +1,7 @@
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 
 import 'ffmpeg_installer.dart';
@@ -39,6 +40,39 @@ class DesktopVideoExporter {
     String suggestedTitle,
     VideoExportFormat format,
   ) async => null;
+
+  static Future<String?> pickOutputDirectory(String suggestedTitle) async =>
+      null;
+
+  static Future<VideoExportPreflightReport> preflight({
+    required EditorProject project,
+    required EditorPreviewResources resources,
+    required AssetStore store,
+    required PlaybackSettings settings,
+    required List<VideoExportConfig> configs,
+    required int sceneIndex,
+    required int beatIndex,
+    VideoExportCancelToken? cancelToken,
+    MediaCatalog? catalogOverride,
+  }) async {
+    throw UnsupportedError('视频导出支持 Windows、macOS、Linux 桌面端与 Android 手机端');
+  }
+
+  static Future<VideoExportBatchResult> exportBatch({
+    required EditorProject project,
+    required EditorPreviewResources resources,
+    required AssetStore store,
+    required PlaybackSettings settings,
+    required List<VideoExportPresetTarget> targets,
+    required String outputDirectory,
+    required FfmpegEnvironment ffmpeg,
+    required int sceneIndex,
+    required int beatIndex,
+    required VideoExportCancelToken cancelToken,
+    void Function(VideoExportProgress progress)? onProgress,
+  }) async {
+    throw UnsupportedError('多预设批量导出目前仅支持桌面端');
+  }
 
   static Future<void> revealInFileManager(String filePath) async {}
 

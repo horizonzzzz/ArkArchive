@@ -17,6 +17,7 @@ import 'package:arknights_story_player/story_editor/preview/editor_preview.dart'
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_package.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/runtime/story_audio.dart';
 import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
@@ -213,6 +214,312 @@ class DesktopVideoExporter {
     final path = location.path.trim();
     if (path.isEmpty) return null;
     return path.toLowerCase().endsWith('.$ext') ? path : '$path.$ext';
+  }
+
+  /// 桌面端选择多预设批量导出的目标输出目录。
+  static Future<String?> pickOutputDirectory(String suggestedTitle) async {
+    if (!isDesktopVideoExportSupported) return null;
+    final dir = await getDirectoryPath(confirmButtonText: '选择导出目录');
+    if (dir == null) return null;
+    final trimmed = dir.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  /// 导出前置预检（Preflight Simulation）：纯逻辑步进演练，不渲染像素、不解码音频。
+  ///
+  /// 统计预计成片总时长、总帧数、体积与参考耗时，检查 `[Video]` 跳过清单、
+  /// 缺失/未缓存素材与 1800s 截断上限，并输出当前分支路线摘要。
+  static Future<VideoExportPreflightReport> preflight({
+    required EditorProject project,
+    required EditorPreviewResources resources,
+    required AssetStore store,
+    required PlaybackSettings settings,
+    required List<VideoExportConfig> configs,
+    required int sceneIndex,
+    required int beatIndex,
+    VideoExportCancelToken? cancelToken,
+    MediaCatalog? catalogOverride,
+  }) async {
+    if (configs.isEmpty) {
+      throw const FormatException('请至少选择一个导出预设');
+    }
+    final primaryConfig = configs.first;
+    final compiled = project.compile();
+    final range = resolveExportRange(
+      project,
+      compiled,
+      primaryConfig.scope,
+      sceneIndex: sceneIndex,
+      beatIndex: beatIndex,
+    );
+    if (range.end <= range.start) {
+      throw const FormatException('所选导出范围内没有可演出的剧情指令');
+    }
+
+    void checkCancelled() {
+      if (cancelToken?.isCancelled ?? false) {
+        throw const VideoExportCancelledException();
+      }
+    }
+
+    MediaCatalog baseCatalog;
+    if (catalogOverride != null) {
+      baseCatalog = catalogOverride;
+    } else {
+      try {
+        baseCatalog = await resources.pickerCatalog();
+      } catch (_) {
+        baseCatalog = MediaCatalog(
+          variables: const {},
+          characters: const {},
+          backgroundPpu: const {},
+        );
+      }
+    }
+    final catalog = EditorCatalog(
+      baseCatalog,
+      project.assets,
+      embedded: project.prtsAssets,
+    );
+    checkCancelled();
+
+    final skippedVideos = collectSkippedVideoInstructions(
+      project: project,
+      compiled: compiled,
+      start: range.start,
+      end: range.end,
+    );
+
+    final missingAssets = <VideoExportPreflightMissingAsset>[];
+    final checkedKeys = <String>{};
+    final warnings = <String>[];
+    final commands = compiled.script.commands;
+
+    Future<void> checkUriAsset({
+      required String kind,
+      required String rawKey,
+      required Uri? uri,
+      required int compiledIndex,
+    }) async {
+      final dedup = '$kind::$rawKey';
+      if (!checkedKeys.add(dedup)) return;
+      final loc = locateCompiledCommand(project, compiled, compiledIndex);
+      if (rawKey.startsWith('local_')) {
+        final local = project.assets[rawKey];
+        if (local == null || local.bytes.isEmpty) {
+          missingAssets.add(
+            VideoExportPreflightMissingAsset(
+              kind: kind,
+              resourceKey: rawKey,
+              reason: local == null ? '本地素材已丢失' : '本地素材内容为空',
+              sceneIndex: loc.sceneIndex,
+              beatIndex: loc.beatIndex,
+              commandIndex: loc.commandIndex,
+              locationLabel: loc.label,
+            ),
+          );
+        }
+        return;
+      }
+      if (uri == null) {
+        missingAssets.add(
+          VideoExportPreflightMissingAsset(
+            kind: kind,
+            resourceKey: rawKey,
+            reason: '未在资源目录中找到该$kind',
+            sceneIndex: loc.sceneIndex,
+            beatIndex: loc.beatIndex,
+            commandIndex: loc.commandIndex,
+            locationLabel: loc.label,
+          ),
+        );
+        return;
+      }
+      final embedded = project.prtsAssets[uri];
+      if (embedded != null && (embedded.bytes?.isNotEmpty ?? false)) {
+        return;
+      }
+      final cachedSize = await store.cachedSize(
+        uri,
+        story: project.derivedFrom,
+      );
+      if (cachedSize == null || cachedSize <= 0) {
+        missingAssets.add(
+          VideoExportPreflightMissingAsset(
+            kind: kind,
+            resourceKey: rawKey,
+            reason: cachedSize == 0 ? '缓存文件为空' : '未缓存（离线或拉取失败时会被跳过）',
+            sceneIndex: loc.sceneIndex,
+            beatIndex: loc.beatIndex,
+            commandIndex: loc.commandIndex,
+            locationLabel: loc.label,
+          ),
+        );
+      }
+    }
+
+    for (var i = range.start; i < range.end; i++) {
+      checkCancelled();
+      final cmd = commands[i];
+      switch (cmd.tag) {
+        case 'background':
+        case 'backgroundtween':
+          final key = cmd.value('image').trim();
+          if (key.isNotEmpty) {
+            await checkUriAsset(
+              kind: '背景图',
+              rawKey: key,
+              uri: catalog.image(key),
+              compiledIndex: i,
+            );
+          }
+        case 'image':
+        case 'imagetween':
+          final key = cmd.value('image').trim();
+          if (key.isNotEmpty) {
+            await checkUriAsset(
+              kind: 'CG/插画',
+              rawKey: key,
+              uri: catalog.image(key, cg: true),
+              compiledIndex: i,
+            );
+          }
+        case 'charslot':
+        case 'character':
+          final key = cmd.value('name').trim();
+          if (key.isNotEmpty) {
+            final art = catalog.character(key);
+            await checkUriAsset(
+              kind: '立绘',
+              rawKey: key,
+              uri: art?.body ?? project.assets[key]?.uri,
+              compiledIndex: i,
+            );
+          }
+        case 'playmusic':
+          if (primaryConfig.includeAudio) {
+            final intro = cmd.value('intro').trim();
+            if (intro.isNotEmpty) {
+              await checkUriAsset(
+                kind: 'BGM 前奏',
+                rawKey: intro,
+                uri: catalog.audio(intro),
+                compiledIndex: i,
+              );
+            }
+            final key = cmd.value('key').trim();
+            if (key.isNotEmpty) {
+              await checkUriAsset(
+                kind: 'BGM',
+                rawKey: key,
+                uri: catalog.audio(key),
+                compiledIndex: i,
+              );
+            }
+          }
+        case 'playsound':
+          if (primaryConfig.includeAudio) {
+            final key = cmd.value('key').trim();
+            if (key.isNotEmpty) {
+              await checkUriAsset(
+                kind: '音效',
+                rawKey: key,
+                uri: catalog.audio(key),
+                compiledIndex: i,
+              );
+            }
+          }
+      }
+    }
+
+    final slicedScript = StoryScript(
+      compiled.script.commands.take(range.end).toList(growable: false),
+    );
+    late final StoryEngine simEngine;
+    final recorder = AudioTimelineRecorder(
+      catalog: catalog,
+      nowSeconds: () => simEngine.playbackMicros / 1e6,
+      onWarning: (msg) {
+        if (!warnings.contains(msg)) warnings.add(msg);
+      },
+    );
+    simEngine = StoryEngine(
+      slicedScript,
+      audio: recorder,
+      variables: catalog.variables,
+      typingInterval: Duration(milliseconds: primaryConfig.typingMs.round()),
+      autoWaitSeconds: primaryConfig.autoWaitSeconds,
+      doctorName: settings.effectiveDoctorName,
+      manualClock: true,
+      randomSeed: primaryConfig.randomSeed,
+    );
+    final driver = ExportFrameDriver(
+      engine: simEngine,
+      config: primaryConfig,
+      startCommandIndex: range.start,
+    );
+    final simClock = Stopwatch()..start();
+    var lastYieldMs = 0;
+    try {
+      await driver.initialize();
+      while (await driver.stepNextFrame()) {
+        if (simClock.elapsedMilliseconds - lastYieldMs >= 25) {
+          lastYieldMs = simClock.elapsedMilliseconds;
+          checkCancelled();
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+    } finally {
+      simEngine.dispose();
+    }
+
+    final totalFrames = driver.frameIndex;
+    final durationSeconds = totalFrames / primaryConfig.fps;
+    final estimatedBytesByPreset = <VideoExportPreset, int>{};
+    var totalEstimatedBytes = 0;
+    for (final cfg in configs) {
+      final bytes = estimateVideoExportBytes(cfg, durationSeconds);
+      estimatedBytesByPreset[cfg.preset] = bytes;
+      totalEstimatedBytes += bytes;
+    }
+    final estimatedRenderSeconds = estimateVideoExportRenderSeconds(
+      configs,
+      totalFrames,
+    );
+
+    final decisionSummary = buildDecisionRouteSummary(
+      project: project,
+      compiled: compiled,
+      config: primaryConfig,
+      start: range.start,
+      end: range.end,
+      doctorName: settings.effectiveDoctorName,
+    );
+
+    if (skippedVideos.isNotEmpty) {
+      warnings.add(
+        '导出范围包含 ${skippedVideos.length} 处 [Video] 内嵌视频指令，离线导出将自动跳过。',
+      );
+    }
+    if (driver.truncatedByLimit) {
+      warnings.add(
+        '预计演出时长达到 ${primaryConfig.maxDurationSeconds.round()} 秒上限，后续内容将被截断。',
+      );
+    }
+
+    return VideoExportPreflightReport(
+      durationSeconds: durationSeconds,
+      totalFrames: totalFrames,
+      estimatedBytes: totalEstimatedBytes,
+      estimatedBytesByPreset: estimatedBytesByPreset,
+      estimatedRenderSeconds: estimatedRenderSeconds,
+      truncatedByLimit: driver.truncatedByLimit,
+      maxDurationSeconds: primaryConfig.maxDurationSeconds,
+      skippedVideos: skippedVideos,
+      missingAssets: missingAssets,
+      decisionSummary: decisionSummary,
+      warnings: warnings,
+    );
   }
 
   /// 桌面端在文件管理器中定位导出的视频文件。
@@ -870,6 +1177,8 @@ class DesktopVideoExporter {
             ? 'Android MediaCodec (H.264)'
             : desktopEncoder!,
         warnings: warnings,
+        preset: config.preset,
+        presetTitle: VideoExportPresetSpec.of(config.preset).title,
       );
     } finally {
       if (!outputCompleted) {
@@ -887,6 +1196,594 @@ class DesktopVideoExporter {
             await partial.delete();
           }
         } catch (_) {}
+      }
+      bundleResources?.dispose();
+      prepared.dispose();
+      if (tempDir != null) {
+        try {
+          await tempDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// 桌面端多预设批量导出：复用步骤 1（素材加载）、步骤 2（逻辑预演与音轨记录）与步骤 3（离线混音 WAV）；
+  /// 步骤 4 按 `(layout, width, height, fps)` 分组，同组目标共享一次离屏帧渲染并扇出写入多个 FFmpeg 编码器。
+  ///
+  /// 取消时会一次性终止全部活跃 FFmpeg 子进程并清理所有未完成的半成品文件。
+  static Future<VideoExportBatchResult> exportBatch({
+    required EditorProject project,
+    required EditorPreviewResources resources,
+    required AssetStore store,
+    required PlaybackSettings settings,
+    required List<VideoExportPresetTarget> targets,
+    required String outputDirectory,
+    required FfmpegEnvironment ffmpeg,
+    required int sceneIndex,
+    required int beatIndex,
+    required VideoExportCancelToken cancelToken,
+    void Function(VideoExportProgress progress)? onProgress,
+  }) async {
+    if (!isDesktopVideoExportSupported) {
+      throw UnsupportedError('多预设批量导出目前仅支持桌面端');
+    }
+    if (targets.isEmpty) {
+      throw const FormatException('请至少选择一个导出预设');
+    }
+    if (targets.length == 1) {
+      final only = targets.first;
+      final res = await export(
+        project: project,
+        resources: resources,
+        store: store,
+        settings: settings,
+        config: only.config,
+        ffmpeg: ffmpeg,
+        outputPath: only.outputPath,
+        sceneIndex: sceneIndex,
+        beatIndex: beatIndex,
+        cancelToken: cancelToken,
+        onProgress: onProgress,
+      );
+      return VideoExportBatchResult(
+        outputDirectory: outputDirectory,
+        items: [res],
+        warnings: res.warnings,
+      );
+    }
+
+    // 预校验全部目标所需的编码器，避免跑完半途才发现某格式缺编码器。
+    final encoderByTarget = <int, String>{};
+    for (var i = 0; i < targets.length; i++) {
+      final cfg = targets[i].config;
+      final encoder = ffmpeg.selectVideoEncoder(cfg);
+      if (encoder == null) {
+        final needed = cfg.format == VideoExportFormat.mp4
+            ? 'H.264（libx264）'
+            : 'VP9（libvpx-vp9）';
+        final title = VideoExportPresetSpec.of(targets[i].preset).title;
+        throw FormatException('预设「$title」缺少所需视频编码器：$needed');
+      }
+      encoderByTarget[i] = encoder;
+    }
+
+    void checkCancelled() {
+      if (cancelToken.isCancelled) {
+        throw const VideoExportCancelledException();
+      }
+    }
+
+    final primaryConfig = targets.first.config;
+    final compiled = project.compile();
+    final range = resolveExportRange(
+      project,
+      compiled,
+      primaryConfig.scope,
+      sceneIndex: sceneIndex,
+      beatIndex: beatIndex,
+    );
+    if (range.end <= range.start) {
+      throw const FormatException('所选导出范围内没有可演出的剧情指令');
+    }
+
+    final warnings = <String>[];
+    final activeProcesses = <Process>[];
+    final partialPaths = <String>{for (final t in targets) t.outputPath};
+    final completedPaths = <String>{};
+
+    void killAllProcesses() {
+      for (final proc in activeProcesses.toList()) {
+        try {
+          proc.kill();
+        } catch (_) {}
+      }
+    }
+
+    cancelToken.addListener(killAllProcesses);
+
+    // 步骤 1/4（0% → 10%）：只加载一次素材与内置着色器/贴图/字体。
+    onProgress?.call(
+      VideoExportProgress(
+        phase: VideoExportPhase.preparing,
+        stepIndex: 1,
+        totalSteps: 4,
+        label: '正在加载剧情图片与特效资源（所有预设共享）…',
+        detail: '共 ${targets.length} 个预设目标',
+        fraction: 0.01,
+        presetIndex: 1,
+        totalPresets: targets.length,
+      ),
+    );
+    checkCancelled();
+
+    final prepared = await resources.prepare(
+      project,
+      compiled,
+      end: range.end,
+      audible: false,
+      active: () => !cancelToken.isCancelled,
+      settings: settings,
+      onProgress: (completed, total) {
+        if (cancelToken.isCancelled) return;
+        final ratio = total > 0 ? (completed / total).clamp(0.0, 1.0) : 1.0;
+        onProgress?.call(
+          VideoExportProgress(
+            phase: VideoExportPhase.preparing,
+            stepIndex: 1,
+            totalSteps: 4,
+            label: '正在加载剧情图片与特效资源（所有预设共享）…',
+            detail: total > 0 ? '已加载 $completed / $total 项素材' : '无需额外网络素材',
+            fraction: 0.01 + 0.08 * ratio,
+            presetIndex: 1,
+            totalPresets: targets.length,
+          ),
+        );
+      },
+    );
+
+    StageBundleResources? bundleResources;
+    Directory? tempDir;
+    final results = <VideoExportResult>[];
+
+    try {
+      checkCancelled();
+      warnings.addAll(prepared.engine.warnings);
+
+      bundleResources = await StageBundleResources.load(
+        onWarning: (msg) {
+          if (!warnings.contains(msg)) warnings.add(msg);
+        },
+      );
+      checkCancelled();
+
+      final slicedScript = StoryScript(
+        compiled.script.commands.take(range.end).toList(growable: false),
+      );
+      if (slicedScript.commands.any((c) => c.tag == 'video')) {
+        warnings.add('脚本包含 [Video] 内嵌视频指令，当前离线导出会跳过该过场视频并继续渲染后续剧情。');
+      }
+
+      StoryEngine createOfflineEngine(
+        StoryAudio audio,
+        VideoExportConfig cfg,
+      ) => StoryEngine(
+        slicedScript,
+        audio: audio,
+        variables: prepared.catalog.variables,
+        effectAssets: prepared.engine.effectAssets,
+        typingInterval: Duration(milliseconds: cfg.typingMs.round()),
+        autoWaitSeconds: cfg.autoWaitSeconds,
+        doctorName: settings.effectiveDoctorName,
+        characterArtSize: (key) {
+          final art = prepared.catalog.character(key);
+          return art == null ? null : Offset(art.size.width, art.size.height);
+        },
+        imageNaturalWidth: (key) => prepared
+            .textures[prepared.catalog.image(key, cg: true)]
+            ?.width
+            .toDouble(),
+        manualClock: true,
+        randomSeed: cfg.randomSeed,
+      );
+
+      // 步骤 2/4（10% → 20%）：只执行一次纯逻辑预演与音频时间轴记录。
+      final totalRangeCommands = math.max(1, range.end - range.start);
+      onProgress?.call(
+        VideoExportProgress(
+          phase: VideoExportPhase.simulating,
+          stepIndex: 2,
+          totalSteps: 4,
+          label: '正在模拟剧情演出时间轴（所有预设共享）…',
+          detail: '0 / $totalRangeCommands 条指令',
+          fraction: 0.10,
+          presetIndex: 1,
+          totalPresets: targets.length,
+        ),
+      );
+
+      late final StoryEngine simEngine;
+      final audioRecorder = AudioTimelineRecorder(
+        catalog: prepared.catalog,
+        nowSeconds: () => simEngine.playbackMicros / 1e6,
+        onWarning: (msg) {
+          if (!warnings.contains(msg)) warnings.add(msg);
+        },
+      );
+      simEngine = createOfflineEngine(audioRecorder, primaryConfig);
+      final simDriver = ExportFrameDriver(
+        engine: simEngine,
+        config: primaryConfig,
+        startCommandIndex: range.start,
+      );
+      final simClock = Stopwatch()..start();
+      var lastSimYieldMs = 0;
+      try {
+        await simDriver.initialize();
+        while (await simDriver.stepNextFrame()) {
+          final elapsedMs = simClock.elapsedMilliseconds;
+          if (elapsedMs - lastSimYieldMs >= 30) {
+            lastSimYieldMs = elapsedMs;
+            checkCancelled();
+            final progressedCmds = (simEngine.cursor - range.start).clamp(
+              0,
+              totalRangeCommands,
+            );
+            final cmdRatio = progressedCmds / totalRangeCommands;
+            final virtualSec = simDriver.frameIndex / primaryConfig.fps;
+            onProgress?.call(
+              VideoExportProgress(
+                phase: VideoExportPhase.simulating,
+                stepIndex: 2,
+                totalSteps: 4,
+                label: '正在模拟剧情演出时间轴（所有预设共享）…',
+                detail:
+                    '已模拟 $progressedCmds / $totalRangeCommands 条指令 · 虚拟时长 ${_formatShortSec(virtualSec)}',
+                fraction: 0.10 + 0.10 * cmdRatio,
+                presetIndex: 1,
+                totalPresets: targets.length,
+              ),
+            );
+            await Future<void>.delayed(Duration.zero);
+          }
+        }
+      } finally {
+        simEngine.dispose();
+      }
+
+      checkCancelled();
+      final baseFrames = simDriver.frameIndex;
+      if (baseFrames <= 0) {
+        throw const FormatException('所选范围内未能生成任何演出帧');
+      }
+      if (simDriver.truncatedByLimit) {
+        warnings.add(
+          '演出时长达到 ${primaryConfig.maxDurationSeconds.round()} 秒上限，已自动截断后续内容。',
+        );
+      }
+      final totalDurationSeconds = baseFrames / primaryConfig.fps;
+
+      // 步骤 3/4（20% → 30%）：只执行一次音频解码与离线浮点混音，供所有含音轨目标复用。
+      String? mixedWavPath;
+      tempDir = await Directory.systemTemp.createTemp('arkarchive-video-batch-');
+      final anyNeedsAudio = targets.any((t) => t.config.includeAudio);
+      if (anyNeedsAudio && audioRecorder.events.isNotEmpty) {
+        onProgress?.call(
+          VideoExportProgress(
+            phase: VideoExportPhase.mixingAudio,
+            stepIndex: 3,
+            totalSteps: 4,
+            label: '正在合成共享多轨音轨…',
+            detail: '准备解码 ${audioRecorder.referencedUris.length} 项音频',
+            fraction: 0.20,
+            presetIndex: 1,
+            totalPresets: targets.length,
+          ),
+        );
+        mixedWavPath = await _decodeAndMixAudio(
+          project: project,
+          store: store,
+          config: primaryConfig,
+          useAndroidDecoder: false,
+          ffmpegPath: ffmpeg.executablePath,
+          recorder: audioRecorder,
+          totalDurationSeconds: totalDurationSeconds,
+          tailFadeOutSeconds: math.min(primaryConfig.tailHoldSeconds, 0.8),
+          tempDir: tempDir,
+          cancelToken: cancelToken,
+          onProgress: (fraction, detail) {
+            onProgress?.call(
+              VideoExportProgress(
+                phase: VideoExportPhase.mixingAudio,
+                stepIndex: 3,
+                totalSteps: 4,
+                label: '正在合成共享多轨音轨…',
+                detail: detail,
+                fraction: fraction,
+                presetIndex: 1,
+                totalPresets: targets.length,
+              ),
+            );
+          },
+          onWarning: (msg) {
+            if (!warnings.contains(msg)) warnings.add(msg);
+          },
+        );
+      }
+      checkCancelled();
+
+      // 步骤 4/4（30% → 99%）：按 (layout, width, height, fps) 分组，同组复用离屏渲染帧。
+      final groups = groupPresetTargetsByLayout(targets);
+      final framePainter = StageFramePainter(
+        catalog: prepared.catalog,
+        textures: prepared.textures,
+        slideMask: bundleResources.slideMask,
+        slideMaskShader: bundleResources.slideMaskShader,
+        sprites: bundleResources.sprites,
+        fontFamily: bundleResources.fontFamily,
+      );
+
+      final renderClock = Stopwatch()..start();
+      var completedPresetCount = 0;
+
+      for (var groupIdx = 0; groupIdx < groups.length; groupIdx++) {
+        checkCancelled();
+        final group = groups[groupIdx];
+        final groupCfg = group.first.config;
+        final groupTitles = group
+            .map((t) => VideoExportPresetSpec.of(t.preset).title)
+            .join('、');
+        final groupTotalFrames = math.max(
+          1,
+          (totalDurationSeconds * groupCfg.fps).round(),
+        );
+        final baseProgress = 0.30 + 0.68 * (groupIdx / groups.length);
+        final spanProgress = 0.68 / groups.length;
+
+        final sessions = <({
+          VideoExportPresetTarget target,
+          String encoder,
+          Process process,
+          StringBuffer stderrBuffer,
+          Future<void> stderrDone,
+          Future<void> stdoutDone,
+        })>[];
+        final stdinBrokenFlags = List<bool>.filled(group.length, false);
+
+        for (var i = 0; i < group.length; i++) {
+          final target = group[i];
+          final targetIdx = targets.indexOf(target);
+          final encoder = encoderByTarget[targetIdx] ??
+              ffmpeg.selectVideoEncoder(target.config)!;
+          final args = buildFfmpegEncodeArgs(
+            config: target.config,
+            videoEncoder: encoder,
+            outputPath: target.outputPath,
+            audioWavPath: target.config.includeAudio ? mixedWavPath : null,
+          );
+          final proc = await Process.start(
+            ffmpeg.executablePath,
+            args,
+            runInShell: false,
+          );
+          activeProcesses.add(proc);
+          final errBuf = StringBuffer();
+          final errDone = proc.stderr
+              .transform(const Utf8Decoder(allowMalformed: true))
+              .listen(errBuf.write)
+              .asFuture<void>();
+          final outDone = proc.stdout.drain<void>();
+          final flagIdx = i;
+          unawaited(
+            proc.stdin.done.catchError((Object _) {
+              stdinBrokenFlags[flagIdx] = true;
+            }),
+          );
+          sessions.add((
+            target: target,
+            encoder: encoder,
+            process: proc,
+            stderrBuffer: errBuf,
+            stderrDone: errDone,
+            stdoutDone: outDone,
+          ));
+        }
+
+        final renderEngine = createOfflineEngine(SilentStoryAudio(), groupCfg);
+        final renderDriver = ExportFrameDriver(
+          engine: renderEngine,
+          config: groupCfg,
+          startCommandIndex: range.start,
+        );
+        var renderedFrames = 0;
+        var staticFramesReused = 0;
+        Uint8List? cachedRgba;
+        (int, String?, int)? lastFrameKey;
+        final groupClock = Stopwatch()..start();
+        var lastYieldMs = 0;
+
+        try {
+          await renderDriver.initialize();
+          while (renderedFrames < groupTotalFrames &&
+              await renderDriver.stepNextFrame()) {
+            checkCancelled();
+            final highlight = renderDriver.highlightedChoiceValue;
+            final fadeAlpha = renderDriver.fadeOutAlpha;
+            final fadeBucket = (fadeAlpha * 1000).round();
+            final frameKey = (
+              renderEngine.visualRevision,
+              highlight,
+              fadeBucket,
+            );
+
+            final Uint8List rgba;
+            if (cachedRgba != null && frameKey == lastFrameKey) {
+              rgba = cachedRgba;
+              staticFramesReused++;
+            } else {
+              rgba = await framePainter.renderFrameRgba(
+                state: renderEngine.state,
+                width: groupCfg.width,
+                height: groupCfg.height,
+                layout: groupCfg.layout,
+                showDialogue: true,
+                isTyping: renderEngine.typing,
+                highlightedChoiceValue: highlight,
+                headerTitle: project.title,
+                headerSubtitle: range.subtitle,
+                showFanmadeNotice: groupCfg.showFanmadeNotice,
+                fadeOutAlpha: fadeAlpha,
+              );
+              cachedRgba = rgba;
+              lastFrameKey = frameKey;
+            }
+
+            var aliveSessions = 0;
+            for (var s = 0; s < sessions.length; s++) {
+              if (stdinBrokenFlags[s]) continue;
+              sessions[s].process.stdin.add(rgba);
+              aliveSessions++;
+            }
+            if (aliveSessions == 0) break;
+            renderedFrames++;
+
+            if (renderedFrames % 4 == 0) {
+              for (var s = 0; s < sessions.length; s++) {
+                if (stdinBrokenFlags[s]) continue;
+                try {
+                  await sessions[s].process.stdin.flush();
+                } on SocketException {
+                  stdinBrokenFlags[s] = true;
+                }
+              }
+            }
+
+            final elapsedMs = groupClock.elapsedMilliseconds;
+            if (elapsedMs - lastYieldMs >= 45 || renderedFrames == 1) {
+              lastYieldMs = elapsedMs;
+              final fps = elapsedMs > 0
+                  ? renderedFrames * 1000.0 / elapsedMs
+                  : 0.0;
+              final groupRatio = (renderedFrames / groupTotalFrames).clamp(
+                0.0,
+                1.0,
+              );
+              final totalFraction = baseProgress + spanProgress * groupRatio;
+              final totalElapsed = renderClock.elapsedMilliseconds;
+              final remaining = totalFraction > 0.32 && totalElapsed > 500
+                  ? Duration(
+                      milliseconds: ((1.0 - totalFraction) /
+                              (totalFraction - 0.30) *
+                              totalElapsed)
+                          .round(),
+                    )
+                  : null;
+              onProgress?.call(
+                VideoExportProgress(
+                  phase: VideoExportPhase.renderingFrames,
+                  stepIndex: 4,
+                  totalSteps: 4,
+                  label: group.length > 1
+                      ? '正在并行渲染复用组（${group.length} 个预设）…'
+                      : '正在渲染并编码视频帧…',
+                  detail: '$groupTitles · 第 $renderedFrames / $groupTotalFrames 帧',
+                  fraction: totalFraction,
+                  renderedFrames: renderedFrames,
+                  totalFrames: groupTotalFrames,
+                  staticFramesReused: staticFramesReused,
+                  encodingFps: fps,
+                  estimatedRemaining: remaining,
+                  activePresetTitle: groupTitles,
+                  presetIndex: math.min(
+                    targets.length,
+                    completedPresetCount + 1,
+                  ),
+                  totalPresets: targets.length,
+                ),
+              );
+              await Future<void>.delayed(Duration.zero);
+            } else if (renderedFrames % 8 == 0) {
+              await Future<void>.delayed(Duration.zero);
+            }
+          }
+        } finally {
+          renderEngine.dispose();
+          cachedRgba = null;
+        }
+
+        for (var s = 0; s < sessions.length; s++) {
+          final session = sessions[s];
+          final presetTitle =
+              VideoExportPresetSpec.of(session.target.preset).title;
+          try {
+            await session.process.stdin.flush();
+            await session.process.stdin.close();
+          } catch (_) {}
+          final exitCode = await session.process.exitCode;
+          await Future.wait([session.stderrDone, session.stdoutDone]);
+          activeProcesses.remove(session.process);
+          checkCancelled();
+          if (exitCode != 0) {
+            final detail = session.stderrBuffer.toString().trim();
+            throw FormatException(
+              '预设「$presetTitle」FFmpeg 编码失败（退出码 $exitCode）：${detail.isEmpty ? '未知错误' : detail}',
+            );
+          }
+          if (renderedFrames == 0) {
+            throw FormatException('预设「$presetTitle」未渲染到任何视频帧，导出中止');
+          }
+          final outFile = File(session.target.outputPath);
+          if (!await outFile.exists()) {
+            throw FormatException('预设「$presetTitle」未生成输出视频文件');
+          }
+          final fileBytes = await outFile.length();
+          completedPaths.add(session.target.outputPath);
+          completedPresetCount++;
+          results.add(
+            VideoExportResult(
+              outputPath: session.target.outputPath,
+              durationSeconds: renderedFrames / session.target.config.fps,
+              totalFrames: renderedFrames,
+              staticFramesReused: staticFramesReused,
+              fileBytes: fileBytes,
+              encoderUsed: session.encoder,
+              warnings: List.unmodifiable(warnings),
+              preset: session.target.preset,
+              presetTitle: presetTitle,
+            ),
+          );
+        }
+      }
+
+      onProgress?.call(
+        VideoExportProgress(
+          phase: VideoExportPhase.completed,
+          stepIndex: 4,
+          totalSteps: 4,
+          label: '批量导出完成（共 ${results.length} 个文件）',
+          detail: outputDirectory,
+          fraction: 1.0,
+          presetIndex: results.length,
+          totalPresets: results.length,
+        ),
+      );
+
+      return VideoExportBatchResult(
+        outputDirectory: outputDirectory,
+        items: results,
+        warnings: warnings,
+      );
+    } finally {
+      cancelToken.removeListener(killAllProcesses);
+      killAllProcesses();
+      for (final path in partialPaths) {
+        if (!completedPaths.contains(path)) {
+          try {
+            final partial = File(path);
+            if (await partial.exists()) {
+              await partial.delete();
+            }
+          } catch (_) {}
+        }
       }
       bundleResources?.dispose();
       prepared.dispose();

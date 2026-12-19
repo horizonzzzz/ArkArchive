@@ -12,6 +12,7 @@ import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 import 'package:arknights_story_player/story_editor/export_video/video_export_backend.dart';
+import 'package:arknights_story_player/story_editor/export_video/video_export_config.dart';
 import 'package:arknights_story_player/story_editor/export_video/video_export_dialog.dart';
 import 'package:arknights_story_player/story_editor/workspaces/editor_board.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_import.dart';
@@ -252,6 +253,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   final _scriptKey = GlobalKey<EditorScriptViewState>();
   final _scriptState = ScriptWorkspaceState();
+  VideoExportBackgroundController? _videoExportController;
+  bool _videoExportNotified = false;
   late final _resources = EditorPreviewResources(widget.store);
   EditorProject get project => _project!;
   EditorScene get scene => project.scenes[_scene];
@@ -575,6 +578,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   @override
   void dispose() {
+    _videoExportController?.removeListener(_onVideoExportBackgroundChanged);
+    _videoExportController?.cancelToken.cancel();
     _flush();
     _validationTimer?.cancel();
     _batchSpeakerController.dispose();
@@ -582,6 +587,194 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _scriptState.dispose();
     _resources.dispose();
     super.dispose();
+  }
+
+  void _attachVideoExportController(VideoExportBackgroundController controller) {
+    _videoExportController?.removeListener(_onVideoExportBackgroundChanged);
+    _videoExportController = controller;
+    _videoExportNotified = false;
+    controller.addListener(_onVideoExportBackgroundChanged);
+    if (mounted) setState(() {});
+  }
+
+  void _onVideoExportBackgroundChanged() {
+    final ctrl = _videoExportController;
+    if (ctrl == null || !mounted) return;
+    if (ctrl.minimized && ctrl.hasFinished && !_videoExportNotified) {
+      _videoExportNotified = true;
+      if (ctrl.succeeded) {
+        final msg = ctrl.batchResult != null
+            ? '批量视频导出完成（${ctrl.batchResult!.items.length} 个文件）'
+            : '视频导出完成：「${ctrl.projectTitle}」';
+        AkToast.show(
+          context,
+          msg,
+          tone: AkToastTone.success,
+          actionLabel: '查看结果',
+          onAction: _recallVideoExportDialog,
+          duration: const Duration(seconds: 6),
+        );
+      } else if (ctrl.error != null) {
+        AkToast.show(
+          context,
+          '视频导出失败：${ctrl.error}',
+          tone: AkToastTone.danger,
+          actionLabel: '查看并重试',
+          onAction: _recallVideoExportDialog,
+          duration: const Duration(seconds: 6),
+        );
+      }
+    }
+    setState(() {});
+  }
+
+  void _dismissVideoExportBar() {
+    final ctrl = _videoExportController;
+    if (ctrl == null) return;
+    ctrl.removeListener(_onVideoExportBackgroundChanged);
+    if (ctrl.exporting) {
+      ctrl.requestCancel();
+    }
+    setState(() => _videoExportController = null);
+  }
+
+  Widget _buildBackgroundExportBar() {
+    final ctrl = _videoExportController!;
+    final c = AkControlTheme.colorsOf(context);
+    final p = ctrl.progress;
+    final fraction = (p?.fraction ?? 0.0).clamp(0.0, 1.0);
+    final pct = '${(fraction * 100).round()}%';
+    final remaining = p?.estimatedRemaining;
+    final remainingText = remaining == null
+        ? ''
+        : remaining.inSeconds < 60
+        ? '剩余约 ${remaining.inSeconds} 秒'
+        : '剩余约 ${remaining.inMinutes} 分 ${(remaining.inSeconds % 60).toString().padLeft(2, '0')} 秒';
+
+    final statusColor = ctrl.error != null
+        ? c.danger
+        : ctrl.succeeded
+        ? c.success
+        : c.accent;
+    final headline = ctrl.exporting
+        ? (p?.label ?? '正在后台导出视频…')
+        : ctrl.cancelled
+        ? '已取消视频导出'
+        : ctrl.error != null
+        ? '视频导出失败（点击重试）'
+        : (ctrl.batchResult != null
+              ? '批量导出完成（${ctrl.batchResult!.items.length} 个文件）'
+              : '视频导出完成（点击查看）');
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _recallVideoExportDialog,
+      child: Container(
+        key: const ValueKey('background-video-export-bar'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: c.bgSurface2,
+          border: Border(
+            top: BorderSide(color: statusColor, width: 2),
+          ),
+        ),
+        child: Row(
+          children: [
+            if (ctrl.exporting)
+              const AkSpinner(size: 14)
+            else
+              Icon(
+                ctrl.error != null
+                    ? Icons.error_outline
+                    : ctrl.cancelled
+                    ? Icons.cancel_outlined
+                    : Icons.check_circle_outline,
+                size: 16,
+                color: statusColor,
+              ),
+            const SizedBox(width: 8),
+            if (p != null && p.totalPresets > 1) ...[
+              AkTag(
+                '预设 ${p.presetIndex}/${p.totalPresets}',
+                tone: AkTagTone.subtle,
+              ),
+              const SizedBox(width: 6),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          headline,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AkTypography.sans,
+                            fontSize: AkTypography.xs,
+                            fontWeight: FontWeight.w600,
+                            color: c.fg,
+                          ),
+                        ),
+                      ),
+                      if (ctrl.exporting && remainingText.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          remainingText,
+                          style: AkTypography.tabular.copyWith(
+                            fontSize: AkTypography.overline,
+                            color: c.fgMuted,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (ctrl.exporting) ...[
+                    const SizedBox(height: 4),
+                    AkProgress(value: fraction, height: 3),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (ctrl.exporting) ...[
+              Text(
+                pct,
+                style: AkTypography.tabular.copyWith(
+                  fontSize: AkTypography.xs,
+                  fontWeight: FontWeight.w700,
+                  color: c.accent,
+                ),
+              ),
+              const SizedBox(width: 8),
+              AkButton(
+                size: AkControlSize.xs,
+                variant: AkButtonVariant.ghost,
+                onPressed: ctrl.cancelling ? null : ctrl.requestCancel,
+                label: ctrl.cancelling ? '取消中…' : '取消',
+              ),
+            ] else ...[
+              AkButton(
+                size: AkControlSize.xs,
+                variant: AkButtonVariant.standard,
+                onPressed: _recallVideoExportDialog,
+                label: ctrl.error != null ? '查看/重试' : '查看结果',
+              ),
+              const SizedBox(width: 4),
+              AkIconButton(
+                tooltip: '关闭提示条',
+                size: AkControlSize.xs,
+                icon: Icons.close,
+                onPressed: _dismissVideoExportBar,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   /// 处理拖动前序分镜继承对象时的轻量二选一（P0-4）。
@@ -2431,6 +2624,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                   )
                 : workspaceContent,
           ),
+          if (_videoExportController != null &&
+              _videoExportController!.minimized)
+            _buildBackgroundExportBar(),
         ],
       );
     },
