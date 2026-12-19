@@ -77,6 +77,7 @@ class EditorThumbnailCache {
     bool cg = false,
     bool isCharacter = false,
     String? story,
+    bool refresh = false,
     required Uri Function(String raw, {required bool cg}) resolveScene,
     required Future<CharacterArt?> Function(String raw) resolveCharacter,
   }) async {
@@ -86,7 +87,10 @@ class EditorThumbnailCache {
 
     if (!isCharacter) {
       final cacheKey = _SceneThumbnailKey(cg ? 'cg' : 'bg', normalized);
-      if (_values.containsKey(cacheKey)) {
+      if (refresh) {
+        _values.remove(cacheKey);
+        _pending.remove(cacheKey);
+      } else if (_values.containsKey(cacheKey)) {
         final value = _values.remove(cacheKey);
         _values[cacheKey] = value;
         return value;
@@ -116,7 +120,10 @@ class EditorThumbnailCache {
     if (_closed || art == null) return null;
     final cacheKey = _characterKey(art);
     _recordAlias(normalized, cacheKey);
-    if (_values.containsKey(cacheKey)) {
+    if (refresh) {
+      _values.remove(cacheKey);
+      _pending.remove(cacheKey);
+    } else if (_values.containsKey(cacheKey)) {
       final value = _values.remove(cacheKey);
       _values[cacheKey] = value;
       return value;

@@ -68,28 +68,35 @@ class _EditorMaterialThumbnailState extends State<EditorMaterialThumbnail> {
     }
   }
 
-  void _syncThumbnail() {
+  void _syncThumbnail({bool refresh = false}) {
     _requestToken++;
     if (widget.localAsset != null || !_isImageType) {
       _provider = null;
       _loading = false;
       return;
     }
-    final cached = widget.resources.peekThumbnail(
-      widget.materialKey,
-      cg: _isCg,
-      isCharacter: _isCharacter,
-    );
-    if (cached != null) {
-      _provider = cached;
-      _loading = false;
-      return;
+    if (!refresh) {
+      final cached = widget.resources.peekThumbnail(
+        widget.materialKey,
+        cg: _isCg,
+        isCharacter: _isCharacter,
+      );
+      if (cached != null) {
+        _provider = cached;
+        _loading = false;
+        return;
+      }
     }
     _provider = null;
     _loading = true;
     final token = _requestToken;
     widget.resources
-        .loadThumbnail(widget.materialKey, cg: _isCg, isCharacter: _isCharacter)
+        .loadThumbnail(
+          widget.materialKey,
+          cg: _isCg,
+          isCharacter: _isCharacter,
+          refresh: refresh,
+        )
         .then((provider) {
           if (!mounted || token != _requestToken) return;
           setState(() {
@@ -138,7 +145,7 @@ class _EditorMaterialThumbnailState extends State<EditorMaterialThumbnail> {
     }
     final provider = _provider;
     if (provider == null) {
-      return Center(child: Icon(Icons.broken_image_outlined, color: c.fgMuted));
+      return _ThumbnailRetry(onRetry: () => _syncThumbnail(refresh: true));
     }
     return Image(
       image: provider,
@@ -146,7 +153,44 @@ class _EditorMaterialThumbnailState extends State<EditorMaterialThumbnail> {
       height: double.infinity,
       fit: BoxFit.contain,
       errorBuilder: (_, _, _) =>
-          Center(child: Icon(Icons.broken_image_outlined, color: c.fgMuted)),
+          _ThumbnailRetry(onRetry: () => _syncThumbnail(refresh: true)),
+    );
+  }
+}
+
+/// 缩略图未缓存或加载失败时的点击重试占位块。
+class _ThumbnailRetry extends StatelessWidget {
+  const _ThumbnailRetry({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onRetry,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.broken_image_outlined, color: c.fgMuted),
+          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Text(
+              '未缓存或加载失败\n点击重试',
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.overline,
+                color: c.fgMuted,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -409,6 +453,7 @@ class EditorMaterialAudioRow extends StatelessWidget {
     required this.playing,
     required this.onTap,
     required this.onTogglePlay,
+    this.failed = false,
   });
 
   final EditorMaterialItem item;
@@ -416,6 +461,9 @@ class EditorMaterialAudioRow extends StatelessWidget {
   final bool playing;
   final VoidCallback onTap;
   final VoidCallback onTogglePlay;
+
+  /// 最近一次试听失败；失败后把试听按钮换成重试入口。
+  final bool failed;
 
   bool get _showCategoryTag =>
       item.category.isNotEmpty &&
@@ -466,12 +514,19 @@ class EditorMaterialAudioRow extends StatelessWidget {
       subtitle: subtitleText == null
           ? null
           : Text(subtitleText, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: AkIconButton(
-        tooltip: playing ? '停止试听' : '试听',
-        size: AkControlSize.sm,
-        onPressed: onTogglePlay,
-        icon: playing ? Icons.stop : Icons.play_arrow,
-      ),
+      trailing: failed
+          ? AkButton(
+              label: '重试',
+              size: AkControlSize.sm,
+              variant: AkButtonVariant.outline,
+              onPressed: onTogglePlay,
+            )
+          : AkIconButton(
+              tooltip: playing ? '停止试听' : '试听',
+              size: AkControlSize.sm,
+              onPressed: onTogglePlay,
+              icon: playing ? Icons.stop : Icons.play_arrow,
+            ),
       onTap: onTap,
     );
   }

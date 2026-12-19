@@ -110,19 +110,81 @@ class EditorCatalog extends MediaCatalog {
   }
 }
 
+/// 试播阶段的单条警告，附带产生警告的脚本指令全局索引（-1 表示无法定位）。
+class StageWarning {
+  const StageWarning(this.message, {this.commandIndex = -1});
+
+  final String message;
+  final int commandIndex;
+}
+
+/// 把脚本指令的全局索引定位为（幕, 分镜, 指令）坐标；越界返回 null。
+({int sceneIndex, int beatIndex, int commandIndex})? locateCommand(
+  CompiledProject compiled,
+  int index,
+) {
+  if (index < 0) return null;
+  for (final entry in compiled.ranges.entries) {
+    final (start, stop) = entry.value;
+    if (index >= start && index < stop) {
+      return (
+        sceneIndex: entry.key.$1,
+        beatIndex: entry.key.$2,
+        commandIndex: index - start,
+      );
+    }
+  }
+  return null;
+}
+
+/// 把校验问题与试播警告合并成可跳转的问题列表，只有能定位的警告才带坐标。
+List<EditorIssue> previewIssues({
+  required CompiledProject compiled,
+  required List<EditorIssue> validated,
+  required List<StageWarning> warnings,
+  required Iterable<String> liveWarnings,
+}) {
+  final located = <String, EditorIssue>{
+    for (final issue in validated) issue.message: issue,
+  };
+  for (final warning in warnings) {
+    final place = locateCommand(compiled, warning.commandIndex);
+    if (place == null) continue;
+    located.putIfAbsent(
+      warning.message,
+      () => EditorIssue(
+        warning.message,
+        sceneIndex: place.sceneIndex,
+        beatIndex: place.beatIndex,
+        commandIndex: place.commandIndex,
+      ),
+    );
+  }
+  final messages = <String>{
+    for (final issue in validated) issue.message,
+    for (final warning in warnings) warning.message,
+    ...liveWarnings,
+  };
+  return [
+    for (final message in messages) located[message] ?? EditorIssue(message),
+  ];
+}
+
 class PreparedStage {
   PreparedStage(
     this.engine,
     this.catalog,
     this.textures,
     this.audio,
-    this.audioFiles,
-  );
+    this.audioFiles, {
+    this.warnings = const [],
+  });
   final StoryEngine engine;
   final EditorCatalog catalog;
   final Map<Uri, ui.Image> textures;
   final JustAudioOutput? audio;
   final EditorAudioFiles? audioFiles;
+  final List<StageWarning> warnings;
 
   void dispose() {
     engine.dispose();
@@ -148,7 +210,8 @@ class EditorPreviewResources extends ChangeNotifier {
   final Future<EditorMaterialIndex>? _materialIndexOverride;
   final EditorThumbnailCache _thumbnails;
   late final Future<EditorMaterialIndex> materialIndex =
-      _materialIndexOverride ?? EditorMaterialRepository(bundle: _bundle).load();
+      _materialIndexOverride ??
+      EditorMaterialRepository(bundle: _bundle).load();
   final _textures = <(Uri, String?), Future<ui.Image>>{};
   final _assets = <String, Future<FxAsset>>{};
   static final _defaultCatalog = MediaCatalog(
@@ -252,11 +315,13 @@ class EditorPreviewResources extends ChangeNotifier {
     bool cg = false,
     bool isCharacter = false,
     String? story,
+    bool refresh = false,
   }) => _thumbnails.load(
     key,
     cg: cg,
     isCharacter: isCharacter,
     story: story,
+    refresh: refresh,
     resolveScene: (raw, {required bool cg}) =>
         _defaultCatalog.image(raw, cg: cg),
     resolveCharacter: _resolveCharacterForThumbnail,
@@ -382,9 +447,7 @@ class EditorPreviewResources extends ChangeNotifier {
     final bundled = await _loadBundledCatalog();
     try {
       final online = await prts();
-      final merged = bundled == null
-          ? online
-          : _mergeCatalogs(bundled, online);
+      final merged = bundled == null ? online : _mergeCatalogs(bundled, online);
       _mergedPickerCatalog = merged;
       return merged;
     } catch (_) {
@@ -623,13 +686,21 @@ class EditorPreviewResources extends ChangeNotifier {
       RegExp(r'^第 (\d+) 行'),
       (m) => locations[int.parse(m[1]!)] ?? m[0]!,
     );
+    final indexByLine = {
+      for (final (i, c) in script.commands.indexed) c.line: i,
+    };
+    final warningIndexes = <String, int>{};
+    void warn(String text, [int index = -1]) {
+      warnings.add(text);
+      warningIndexes.putIfAbsent(text, () => index);
+    }
 
     MediaCatalog? base;
     if (script.commands.any(needsPrts)) {
       try {
         base = await prts();
       } catch (e) {
-        warnings.add('PRTS 素材目录暂不可用，请检查资源目录后重试');
+        warn('PRTS 素材目录暂不可用，请检查资源目录后重试');
       }
     }
     if (!active() || _closed) throw StateError('预览已关闭');
@@ -649,6 +720,7 @@ class EditorPreviewResources extends ChangeNotifier {
         await store.loadTransient(u, story: project.derivedFrom);
     final textures = <Uri, ui.Image>{};
     final imageRefs = <Uri, Set<String>>{};
+    final imageIndexes = <Uri, int>{};
     catalog.collect(
       script,
       warnings,
@@ -662,6 +734,7 @@ class EditorPreviewResources extends ChangeNotifier {
         }
         for (final file in ref.files) {
           (imageRefs[file.uri] ??= {}).add(locations[line] ?? '第 $line 行');
+          imageIndexes.putIfAbsent(file.uri, () => indexByLine[line] ?? -1);
         }
       },
     );
@@ -689,8 +762,9 @@ class EditorPreviewResources extends ChangeNotifier {
             if (!_closed && _missingTextures.add(entry.key)) {
               notifyListeners();
             }
-            warnings.add(
+            warn(
               '${entry.value.join('、')}：无法加载图片 ${entry.key.pathSegments.last}',
+              imageIndexes[entry.key] ?? -1,
             );
           } finally {
             completedSteps++;
@@ -721,7 +795,7 @@ class EditorPreviewResources extends ChangeNotifier {
         if (!_closed && _missingEffects.add(key)) {
           notifyListeners();
         }
-        warnings.add('${locations[c.line]}：无法加载特效 $key');
+        warn('${locations[c.line]}：无法加载特效 $key', indexByLine[c.line] ?? -1);
       } finally {
         completedSteps++;
         onProgress?.call(completedSteps, totalSteps);
@@ -767,7 +841,6 @@ class EditorPreviewResources extends ChangeNotifier {
       imageNaturalWidth: (key) =>
           textures[catalog.image(key, cg: true)]?.width.toDouble(),
     );
-    engine.warnings.addAll(warnings.map(locate));
     for (final c in script.commands) {
       if (!engine.handlers.containsKey(c.tag) &&
           !const {
@@ -777,10 +850,28 @@ class EditorPreviewResources extends ChangeNotifier {
             'endtip',
             'multiline',
           }.contains(c.tag)) {
-        engine.warnings.add('${locations[c.line]}：当前播放器不支持 ${c.tag}，原样保留');
+        warn(
+          '${locations[c.line]}：当前播放器不支持 ${c.tag}，原样保留',
+          indexByLine[c.line] ?? -1,
+        );
       }
     }
-    return PreparedStage(engine, catalog, textures, audio, audioFiles);
+    engine.warnings.addAll(warnings.map(locate));
+    final warningEntries = [
+      for (final message in warnings)
+        StageWarning(
+          locate(message),
+          commandIndex: warningIndexes[message] ?? -1,
+        ),
+    ];
+    return PreparedStage(
+      engine,
+      catalog,
+      textures,
+      audio,
+      audioFiles,
+      warnings: warningEntries,
+    );
   }
 
   @override

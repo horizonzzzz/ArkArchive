@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/story_editor/panels/editor_material_cards.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_materials.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
@@ -37,6 +38,8 @@ class _FakePickerResources extends EditorPreviewResources {
   final Future<MediaCatalog>? refreshCatalogFuture;
   final Future<List<String>>? cgImagesFuture;
   bool cgOfflineValue = false;
+  bool thumbnailFails = false;
+  bool Function(FieldType type, String key)? unavailable;
   final List<String> effectNames;
 
   int pickerCatalogCalls = 0;
@@ -83,12 +86,17 @@ class _FakePickerResources extends EditorPreviewResources {
     String key, {
     bool cg = false,
     bool isCharacter = false,
+    bool refresh = false,
     String? story,
   }) async {
     thumbnailRequests.add((key, cg, isCharacter));
+    if (thumbnailFails) throw StateError('thumbnail failed');
     return MemoryImage(_tinyPng);
   }
 
+  @override
+  bool mediaUnavailable(FieldType type, String key) =>
+      unavailable?.call(type, key) ?? super.mediaUnavailable(type, key);
   @override
   void releaseThumbnailBodies() {
     releaseThumbnailBodiesCalls++;
@@ -581,14 +589,14 @@ void main() {
     // 在线 cgImages 尚未返回时，已立即展示 index.data.cgs.keys。
     expect(find.text('静谧星海'), findsOneWidget);
     expect(find.text('cg_static_01'), findsOneWidget);
-    expect(find.text('离线模式：仅显示内置 CG 目录'), findsNothing);
+    expect(find.text('当前处于离线模式：仅可预览和试听已缓存素材'), findsNothing);
 
     // 模拟离线回退完成。
     resources.cgOfflineValue = true;
     cgCompleter.complete(const ['cg_static_01', 'cg_static_02']);
     await tester.pumpAndSettle();
 
-    expect(find.text('离线模式：仅显示内置 CG 目录'), findsOneWidget);
+    expect(find.text('当前处于离线模式：仅可预览和试听已缓存素材'), findsOneWidget);
     expect(find.text('静谧星海'), findsOneWidget);
 
     await tester.tap(find.byTooltip('关闭'));
@@ -619,7 +627,7 @@ void main() {
 
     expect(find.text('online'), findsOneWidget);
     expect(find.text('cg_online_99'), findsOneWidget);
-    expect(find.text('离线模式：仅显示内置 CG 目录'), findsNothing);
+    expect(find.text('当前处于离线模式：仅可预览和试听已缓存素材'), findsNothing);
   });
 
   testWidgets('音频显示出处与试听按钮，FX 隐藏上传且不依赖远端目录', (tester) async {
@@ -756,5 +764,169 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('表情 35').hitTestable(), findsOneWidget);
     expect(find.text('表情 1'), findsNothing);
+  });
+
+  testWidgets('最近使用按类型隔离，连续选择不关闭弹窗并按完成返回最后一次选择', (tester) async {
+    debugResetRecentMaterials();
+    addTearDown(debugResetRecentMaterials);
+    final store = _createStore();
+    addTearDown(store.close);
+    final resources = _FakePickerResources(
+      store,
+      materialIndex: Future.value(_buildIndex()),
+      initialCatalog: _buildCharacterCatalog(extraNpcCount: 0),
+    );
+    addTearDown(resources.dispose);
+
+    (String, EditorAsset?)? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => AkButton(
+              label: 'open',
+              onPressed: () async {
+                selected = await showAkDialog<(String, EditorAsset?)>(
+                  context: context,
+                  builder: (_) => EditorMaterialPicker(
+                    field: const EditorField(
+                      'image',
+                      '背景',
+                      FieldType.background,
+                    ),
+                    current: '',
+                    resources: resources,
+                    assets: const {},
+                    storage: EditorStorageFake(),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('最近使用'), findsNothing);
+
+    // 首次选择后弹窗关闭，该素材进入本类型的最近使用。
+    await tester.tap(find.text('罗德岛走廊'));
+    await tester.pumpAndSettle();
+    expect(selected?.$1, 'bg_corridor');
+
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('最近使用'), findsOneWidget);
+
+    // 开启连续选择后，选中素材不关闭弹窗。
+    await tester.tap(find.text('连续选择'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('bg wild a'));
+    await tester.pumpAndSettle();
+    expect(find.text('连续选择'), findsOneWidget);
+    expect(find.text('完成'), findsOneWidget);
+
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(selected?.$1, 'bg_wild_a');
+  });
+
+  testWidgets('最近使用按素材类型隔离', (tester) async {
+    debugResetRecentMaterials();
+    addTearDown(debugResetRecentMaterials);
+    final store = _createStore();
+    addTearDown(store.close);
+    final resources = _FakePickerResources(
+      store,
+      materialIndex: Future.value(_buildIndex()),
+      initialCatalog: _buildCharacterCatalog(extraNpcCount: 0),
+    );
+    addTearDown(resources.dispose);
+
+    await _openPicker(
+      tester,
+      field: const EditorField('image', '背景', FieldType.background),
+      current: '',
+      resources: resources,
+    );
+    await tester.tap(find.text('罗德岛走廊'));
+    await tester.pumpAndSettle();
+
+    await _openPicker(
+      tester,
+      field: const EditorField('key', '背景音乐', FieldType.music),
+      current: '',
+      resources: resources,
+    );
+    expect(find.text('最近使用'), findsNothing);
+  });
+
+  testWidgets('仅显示已缓存筛选与缩略图点击重试', (tester) async {
+    final store = _createStore();
+    addTearDown(store.close);
+    final resources = _FakePickerResources(
+      store,
+      materialIndex: Future.value(_buildIndex()),
+      initialCatalog: _buildCharacterCatalog(extraNpcCount: 0),
+    )..unavailable = (type, key) => key == 'bg_wild_a';
+    addTearDown(resources.dispose);
+
+    await _openPicker(
+      tester,
+      field: const EditorField('image', '背景', FieldType.background),
+      current: '',
+      resources: resources,
+    );
+    expect(find.text('bg wild a'), findsOneWidget);
+
+    await tester.tap(find.text('仅显示已缓存'));
+    await tester.pumpAndSettle();
+    expect(find.text('bg wild a'), findsNothing);
+    expect(find.text('罗德岛走廊'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+
+    // 缩略图加载失败时给出点击重试，重试会重新请求缩略图。
+    resources.thumbnailFails = true;
+    await _openPicker(
+      tester,
+      field: const EditorField('image', '背景', FieldType.background),
+      current: '',
+      resources: resources,
+    );
+    expect(find.textContaining('点击重试'), findsWidgets);
+    final before = resources.thumbnailRequests.length;
+    resources.thumbnailFails = false;
+    await tester.tap(find.textContaining('点击重试').first);
+    await tester.pumpAndSettle();
+    expect(resources.thumbnailRequests.length, greaterThan(before));
+  });
+
+  testWidgets('音频试听失败后把试听按钮换成重试入口', (tester) async {
+    var retries = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EditorMaterialAudioRow(
+            item: EditorMaterialItem(
+              key: r'$m_sys_title',
+              label: '系统标题',
+              category: '',
+              terms: const [],
+            ),
+            selected: false,
+            playing: false,
+            failed: true,
+            onTap: () {},
+            onTogglePlay: () => retries++,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('重试'));
+    expect(retries, 1);
   });
 }

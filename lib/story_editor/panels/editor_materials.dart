@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -13,6 +14,22 @@ import 'package:arknights_story_player/story_editor/preview/editor_preview.dart'
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+
+/// 会话级「最近使用」记录，按素材类型隔离，跨弹窗实例保留。
+const _recentLimit = 12;
+final _recentByType = <FieldType, List<_PickedMaterial>>{};
+
+/// 清空会话级最近使用记录，避免测试之间互相影响。
+@visibleForTesting
+void debugResetRecentMaterials() => _recentByType.clear();
+
+class _PickedMaterial {
+  const _PickedMaterial(this.key, this.label, this.asset);
+
+  final String key;
+  final String label;
+  final EditorAsset? asset;
+}
 
 class EditorMaterialPicker extends StatefulWidget {
   const EditorMaterialPicker({
@@ -67,6 +84,19 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
   bool _cgOffline = false;
   Object? _error;
   String? _playing;
+  bool _continuous = false;
+  bool _cachedOnly = false;
+  bool _catalogOffline = false;
+  final _failedAudio = <String>{};
+
+  /// 连续选择模式下本次弹窗内已选但尚未提交的素材。
+  String? _pickedKey;
+  EditorAsset? _pickedAsset;
+
+  bool get _isOffline => _cgOffline || _catalogOffline;
+
+  List<_PickedMaterial> get _recent =>
+      _recentByType[widget.field.type] ?? const [];
 
   bool get _isImage => const {
     FieldType.background,
@@ -76,12 +106,13 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
   bool get _usesThumbnailGrid => _isImage || widget.field.type == FieldType.fx;
 
-  String get _normalizedCurrent => widget.current.trim();
+  String get _normalizedCurrent => (_pickedKey ?? widget.current).trim();
 
   bool get _isCurrentEmpty =>
-      _normalizedCurrent.isEmpty ||
-      (widget.field.type == FieldType.character &&
-          _normalizedCurrent.toLowerCase() == 'char_empty');
+      _pickedKey == null &&
+      (_normalizedCurrent.isEmpty ||
+          (widget.field.type == FieldType.character &&
+              _normalizedCurrent.toLowerCase() == 'char_empty'));
 
   bool get _hasCurrent => !_isCurrentEmpty;
 
@@ -186,7 +217,8 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
         _rebuildData(resetPage: false);
       });
     } catch (_) {
-      // 后台刷新失败时静默保留包内目录，不中断用户当前操作。
+      // 后台刷新失败时保留包内目录，只把选择器标记为离线。
+      if (mounted) setState(() => _catalogOffline = true);
     }
   }
 
@@ -260,7 +292,10 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
   void _rebuildFiltered({required bool resetPage}) {
     _filteredItems = [
       for (final item in _allItems)
-        if (_matchesCategory(item, _category) && item.matches(_query)) item,
+        if (_matchesCategory(item, _category) &&
+            (!_cachedOnly || _isCachedItem(item)) &&
+            item.matches(_query))
+          item,
     ];
     if (resetPage) {
       _page = 0;
@@ -281,12 +316,12 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       _enterCharacterDetail(item);
       return;
     }
-    Navigator.pop(context, (item.key, item.localAsset));
+    _choose(item.key, item.label, item.localAsset);
   }
 
   void _enterCharacterDetail(EditorMaterialItem character) {
     if (character.localAsset != null || character.appearances.isEmpty) {
-      Navigator.pop(context, (character.key, character.localAsset));
+      _choose(character.key, character.label, character.localAsset);
       return;
     }
     final query = _query.trim().toLowerCase();
@@ -318,6 +353,37 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
   void _clearSelection() {
     Navigator.pop(context, (_emptyReturnKey, null));
   }
+
+  void _choose(String key, String label, EditorAsset? asset) {
+    _rememberRecent(_PickedMaterial(key, label, asset));
+    if (!_continuous) {
+      Navigator.pop(context, (key, asset));
+      return;
+    }
+    setState(() {
+      _pickedKey = key;
+      _pickedAsset = asset;
+    });
+  }
+
+  void _finish() {
+    final key = _pickedKey;
+    Navigator.pop(context, key == null ? null : (key, _pickedAsset));
+  }
+
+  void _rememberRecent(_PickedMaterial picked) {
+    final recent = _recentByType.putIfAbsent(widget.field.type, () => []);
+    recent.removeWhere((item) => item.key == picked.key);
+    recent.insert(0, picked);
+    if (recent.length > _recentLimit) {
+      recent.removeRange(_recentLimit, recent.length);
+    }
+  }
+
+  /// 已缓存判定：本地素材始终可用，其余以预览资源的缺失记录为准。
+  bool _isCachedItem(EditorMaterialItem item) =>
+      item.localAsset != null ||
+      !widget.resources.mediaUnavailable(widget.field.type, item.key);
 
   EditorAppearance _resolveActiveAppearance(EditorMaterialItem character) {
     final key = _activeAppearanceKey;
@@ -353,7 +419,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
         width: width,
         height: height,
       );
-      if (mounted) Navigator.pop(context, (asset.key, asset));
+      if (mounted) _choose(asset.key, asset.key, asset);
     } catch (_) {
       if (mounted) {
         AkToast.show(context, '素材无法使用，请确认文件格式和大小', tone: AkToastTone.danger);
@@ -363,6 +429,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
   Future<void> _play(EditorMaterialItem item) async {
     final key = item.key;
+    _failedAudio.remove(key);
     if (_playing == key) {
       await _player.stop();
       if (mounted) setState(() => _playing = null);
@@ -390,18 +457,29 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
     } catch (_) {
       if (mounted) {
         AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
+        setState(() => _failedAudio.add(key));
       }
       return;
     }
-    if (uri == null || !mounted) return;
+    if (!mounted) return;
+    if (uri == null) {
+      setState(() => _failedAudio.add(key));
+      return;
+    }
     try {
       await _player.setAudioSource(AudioSource.uri(uri));
-      if (mounted) setState(() => _playing = key);
+      if (mounted) {
+        setState(() {
+          _playing = key;
+          _failedAudio.remove(key);
+        });
+      }
       await _player.play();
       if (mounted && _playing == key) setState(() => _playing = null);
     } catch (_) {
       if (mounted) {
         AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
+        setState(() => _failedAudio.add(key));
       }
     }
   }
@@ -503,23 +581,71 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
           }),
         ),
         const SizedBox(height: AkSpacing.s2),
+        if (_recent.isNotEmpty)
+          SizedBox(
+            height: 32,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                Center(
+                  child: Text(
+                    '最近使用',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.sm,
+                      color: c.fgSecondary,
+                    ),
+                  ),
+                ),
+                for (final recent in _recent) ...[
+                  const SizedBox(width: 6),
+                  AkChip(
+                    label: recent.label,
+                    tooltip: recent.key,
+                    selected:
+                        _hasCurrent &&
+                        recent.key.toLowerCase() ==
+                            _normalizedCurrent.toLowerCase(),
+                    onTap: () =>
+                        _choose(recent.key, recent.label, recent.asset),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        if (_recent.isNotEmpty) const SizedBox(height: AkSpacing.s2),
         SizedBox(
           height: 32,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: _categories.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 6),
-            itemBuilder: (_, index) {
-              final value = _categories[index];
-              return AkChip(
-                label: value,
-                selected: _category == value,
+          child: Row(
+            children: [
+              Expanded(
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _categories.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 6),
+                  itemBuilder: (_, index) {
+                    final value = _categories[index];
+                    return AkChip(
+                      label: value,
+                      selected: _category == value,
+                      onTap: () => setState(() {
+                        _category = value;
+                        _rebuildFiltered(resetPage: true);
+                      }),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(width: 6),
+              AkChip(
+                label: '仅显示已缓存',
+                selected: _cachedOnly,
                 onTap: () => setState(() {
-                  _category = value;
+                  _cachedOnly = !_cachedOnly;
                   _rebuildFiltered(resetPage: true);
                 }),
-              );
-            },
+              ),
+            ],
           ),
         ),
         const SizedBox(height: AkSpacing.s2),
@@ -546,11 +672,11 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
                           tone: AkNoticeTone.warning,
                         ),
                       ),
-                    if (_cgOffline && widget.field.type == FieldType.cg)
+                    if (_isOffline)
                       const Padding(
                         padding: EdgeInsets.only(bottom: AkSpacing.s2),
                         child: AkNotice(
-                          text: '离线模式：仅显示内置 CG 目录',
+                          text: '当前处于离线模式：仅可预览和试听已缓存素材',
                           tone: AkNoticeTone.info,
                         ),
                       ),
@@ -605,10 +731,9 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
                               _hasCurrent &&
                               item.containsKey(_normalizedCurrent),
                           playing: _playing == item.key,
-                          onTap: () => Navigator.pop(context, (
-                            item.key,
-                            item.localAsset,
-                          )),
+                          failed: _failedAudio.contains(item.key),
+                          onTap: () =>
+                              _choose(item.key, item.label, item.localAsset),
                           onTogglePlay: () => _play(item),
                         ),
                     if (results.isEmpty && _error == null)
@@ -683,7 +808,10 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
     return AkDialog(
       size: AkDialogSize.lg,
-      showCloseButton: true,
+      showCloseButton: !_continuous,
+      actions: _continuous
+          ? [AkButton(label: '完成', size: AkControlSize.sm, onPressed: _finish)]
+          : const [],
       contentPadding: const EdgeInsets.all(AkSpacing.s3),
       titleWidget: Row(
         children: [
@@ -707,6 +835,19 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
               onPressed: _upload,
               icon: Icons.upload_file,
             ),
+          AkSwitch(
+            value: _continuous,
+            compact: true,
+            label: '连续选择',
+            semanticLabel: '连续选择：选中素材后不关闭弹窗',
+            onChanged: (value) => setState(() {
+              _continuous = value;
+              if (!value) {
+                _pickedKey = null;
+                _pickedAsset = null;
+              }
+            }),
+          ),
         ],
       ),
       content: SizedBox(
@@ -722,7 +863,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
                 onSelectAppearance: (appearance) =>
                     setState(() => _activeAppearanceKey = appearance.key),
                 onSelectVariant: (variant) =>
-                    Navigator.pop(context, (variant.key, null)),
+                    _choose(variant.key, variant.label, null),
                 onClear: _clearSelection,
               )
             : _buildLevel1Content(context),
