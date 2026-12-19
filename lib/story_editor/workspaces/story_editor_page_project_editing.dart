@@ -502,8 +502,23 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
     final b = s.beats[row.beatIndex];
     if (row.commandIndex >= b.commands.length) return;
     final cmd = b.commands[row.commandIndex];
-    final nextCmd = cmd.withArgs({'name': ?speaker, 'text': ?text});
+    final currentSpeaker = cmd.tag == 'dialogue' ? cmd.value('name') : '';
+    final currentText = cmd.value('text');
+    final speakerChanged =
+        cmd.tag == 'dialogue' && speaker != null && speaker != currentSpeaker;
+    final textChanged = text != null && text != currentText;
+    if (!speakerChanged && !textChanged) return;
+    final nextCmd = cmd.withArgs({
+      if (speakerChanged) 'name': speaker,
+      if (textChanged) 'text': text,
+    });
     final nextCommands = [...b.commands]..[row.commandIndex] = nextCmd;
+    final fieldLabel = speakerChanged && textChanged
+        ? '说话人与台词'
+        : speakerChanged
+        ? '说话人'
+        : '台词';
+    _scriptState.lastUndoHint = '已更新「${b.title}」第 ${row.commandIndex + 1} 条$fieldLabel（已记入撤销）';
     _change(
       _withBeat(
         b.copyWith(commands: nextCommands),
@@ -531,17 +546,52 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
       if (row.sceneIndex >= scenes.length) continue;
       final b = scenes[row.sceneIndex].beats[row.beatIndex];
       if (row.commandIndex >= b.commands.length) continue;
-      b.commands[row.commandIndex] = b.commands[row.commandIndex].withArgs({
-        'name': speaker,
-      });
+      final current = b.commands[row.commandIndex];
+      if (current.value('name') == speaker) continue;
+      b.commands[row.commandIndex] = current.withArgs({'name': speaker});
       changed++;
     }
     if (changed == 0) {
-      _toast('所选行中没有可批量修改说话人的对白');
+      _toast('所选行中没有需要修改说话人的对白');
       return;
     }
+    _scriptState.lastUndoHint = '已批量替换 $changed 条对白的说话人（已合并为单步撤销）';
     _change(project.copyWith(scenes: scenes));
     _toast('已批量替换 $changed 条对白的说话人');
+  }
+
+  void _replaceScriptMatch(ScriptReplaceMatch match, String replacement) {
+    final next = applyScriptReplaceMatch(project, match, replacement);
+    if (identical(next, project)) return;
+    final fieldLabel = match.inSpeaker ? '说话人' : '台词';
+    _scriptState.lastUndoHint = '已替换 1 处$fieldLabel（可撤销）';
+    _change(next);
+  }
+
+  void _replaceAllScriptMatches(
+    String query,
+    String replacement,
+    ScriptReplaceScope scope,
+    ScriptReplaceField field,
+    bool caseSensitive,
+  ) {
+    final result = applyScriptReplaceAll(
+      project,
+      query,
+      replacement,
+      scope: scope,
+      field: field,
+      sceneIndex: _scene,
+      caseSensitive: caseSensitive,
+    );
+    if (result.replacedCount == 0 || identical(result.project, project)) {
+      _toast('没有可替换的匹配项');
+      return;
+    }
+    _scriptState.lastUndoHint =
+        '已批量替换 ${result.replacedCount} 处（涉及 ${result.affectedRows} 行，已合并为单步撤销）';
+    _change(result.project);
+    _toast('已批量替换 ${result.replacedCount} 处');
   }
 
   void _insertDialogueAfterRow(ScriptRowRef row) {
@@ -657,36 +707,80 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
     setState(() => _workspace = _EditorWorkspace.script);
   }
 
-  void _appendDialogues(int sceneIndex, List<(String, String)> dialogues) {
+  void _appendDialogueGroups(
+    int sceneIndex,
+    int beatIndex,
+    List<ScriptPasteBeatGroup> groups,
+    ScriptPasteSplitMode mode,
+  ) {
     if (sceneIndex < 0 || sceneIndex >= project.scenes.length) return;
-    final scene = project.scenes[sceneIndex];
-    var speaker =
-        scene.beats
-            .expand((beat) => beat.commands)
-            .where((command) => command.tag == 'dialogue')
-            .map((command) => command.value('name'))
-            .where((name) => name.isNotEmpty)
-            .lastOrNull ??
-        '';
-    final beats = [...scene.beats];
-    for (final (lineSpeaker, text) in dialogues) {
-      if (lineSpeaker.isNotEmpty) speaker = lineSpeaker;
-      beats.add(
-        StoryBeat('对白', [
-          EditCommand('dialogue', {
-            if (speaker.isNotEmpty) 'name': speaker,
-            if (text.isNotEmpty) 'text': text,
-          }),
-        ]),
+    final nonEmptyGroups = groups.where((g) => g.lines.isNotEmpty).toList();
+    if (nonEmptyGroups.isEmpty) return;
+    final targetScene = project.scenes[sceneIndex];
+    final beats = [...targetScene.beats];
+    var totalLines = 0;
+    final importedBeats = <int>{};
+    var focusBeat = 0;
+    var focusCommand = 0;
+
+    if (mode == ScriptPasteSplitMode.currentBeat &&
+        beatIndex >= 0 &&
+        beatIndex < beats.length) {
+      final targetBeat = beats[beatIndex];
+      final commands = [...targetBeat.commands];
+      focusBeat = beatIndex;
+      focusCommand = commands.length;
+      for (final group in nonEmptyGroups) {
+        for (final line in group.lines) {
+          commands.add(
+            EditCommand('dialogue', {
+              if (line.resolvedSpeaker.isNotEmpty) 'name': line.resolvedSpeaker,
+              if (line.text.isNotEmpty) 'text': line.text,
+            }),
+          );
+          totalLines++;
+        }
+      }
+      beats[beatIndex] = targetBeat.copyWith(commands: commands);
+      importedBeats.add(beatIndex);
+      _scriptState.setImportedBeats(
+        sceneIndex,
+        importedBeats,
+        '已追加 $totalLines 条对白至「${targetBeat.title}」',
+      );
+    } else {
+      focusBeat = beats.length;
+      focusCommand = 0;
+      for (final (gi, group) in nonEmptyGroups.indexed) {
+        final commands = [
+          for (final line in group.lines)
+            EditCommand('dialogue', {
+              if (line.resolvedSpeaker.isNotEmpty) 'name': line.resolvedSpeaker,
+              if (line.text.isNotEmpty) 'text': line.text,
+            }),
+        ];
+        totalLines += commands.length;
+        importedBeats.add(beats.length);
+        final beatTitle = group.title?.trim().isNotEmpty == true
+            ? group.title!.trim()
+            : '导入分镜 ${gi + 1}';
+        beats.add(StoryBeat(beatTitle, commands));
+      }
+      _scriptState.setImportedBeats(
+        sceneIndex,
+        importedBeats,
+        '已导入 $totalLines 条对白（新建 ${nonEmptyGroups.length} 个分镜）',
       );
     }
+
+    _scriptState.lastUndoHint = '已导入 $totalLines 条对白（已合并为单步撤销）';
     final scenes = [...project.scenes]
-      ..[sceneIndex] = scene.copyWith(beats: beats);
+      ..[sceneIndex] = targetScene.copyWith(beats: beats);
     _change(
       project.copyWith(scenes: scenes),
       sceneIndex: sceneIndex,
-      beatIndex: beats.length - dialogues.length,
-      selected: 0,
+      beatIndex: focusBeat,
+      selected: focusCommand,
     );
     setState(() => _workspace = _EditorWorkspace.script);
   }
