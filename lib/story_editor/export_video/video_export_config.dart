@@ -140,6 +140,58 @@ class VideoExportPresetSpec {
       all.firstWhere((spec) => spec.preset == preset);
 }
 
+/// 视频导出节奏快速档位（打字机速度与句末阅读停顿）。
+enum VideoExportPacing {
+  relaxed(label: '舒缓', typingMs: 60, autoWaitSeconds: 2.5),
+  standard(label: '标准', typingMs: 40, autoWaitSeconds: 1.8),
+  compact(label: '紧凑', typingMs: 25, autoWaitSeconds: 1.2);
+
+  const VideoExportPacing({
+    required this.label,
+    required this.typingMs,
+    required this.autoWaitSeconds,
+  });
+
+  final String label;
+  final double typingMs;
+  final double autoWaitSeconds;
+
+  String get detailLabel =>
+      '$label（${typingMs.round()}ms / ${autoWaitSeconds.toStringAsFixed(1)}s）';
+
+  /// 若当前参数与某预设档位近似匹配，返回对应档位；否则返回 null 表示自定义。
+  static VideoExportPacing? match(double typingMs, double autoWaitSeconds) {
+    for (final pacing in values) {
+      if ((typingMs - pacing.typingMs).abs() < 0.5 &&
+          (autoWaitSeconds - pacing.autoWaitSeconds).abs() < 0.05) {
+        return pacing;
+      }
+    }
+    return null;
+  }
+}
+
+/// 返回指定封装格式对应的合理 CRF 区间与推荐默认值。
+({int min, int max, int recommended}) crfBoundsForFormat(
+  VideoExportFormat format,
+) {
+  return format == VideoExportFormat.webm
+      ? (min: 20, max: 38, recommended: 28)
+      : (min: 14, max: 28, recommended: 18);
+}
+
+/// 切换封装格式时计算目标 CRF：仅当当前值明显越出目标编码器合理区间时才调整为推荐值。
+({int crf, bool adjusted}) resolveCrfForFormat(
+  int currentCrf,
+  VideoExportFormat targetFormat,
+) {
+  final bounds = crfBoundsForFormat(targetFormat);
+  if (currentCrf < bounds.min || currentCrf > bounds.max) {
+    return (crf: bounds.recommended, adjusted: true);
+  }
+  return (crf: currentCrf, adjusted: false);
+}
+
 /// 完整的视频导出配置。
 class VideoExportConfig {
   const VideoExportConfig({
@@ -152,6 +204,9 @@ class VideoExportConfig {
     this.fps = 30,
     this.crf = 18,
     this.includeAudio = true,
+    this.masterVolume = 0.8,
+    this.bgmVolume = 0.75,
+    this.sfxVolume = 0.85,
     this.normalizeLoudness = true,
     this.preferHardwareEncoder = false,
     this.showChoicesUi = true,
@@ -176,6 +231,11 @@ class VideoExportConfig {
   /// 视频质量参数：MP4(x264) 推荐 16–23，WebM(VP9) 推荐 24–34，越小画质越高。
   final int crf;
   final bool includeAudio;
+
+  /// 独立导出混音音量（0.0–1.0），初值继承自播放设置，修改不影响全局偏好。
+  final double masterVolume;
+  final double bgmVolume;
+  final double sfxVolume;
 
   /// 是否在封装前对混音轨应用响度归一化（-14 LUFS），贴合 B 站与小红书播放标准。
   final bool normalizeLoudness;
@@ -203,6 +263,9 @@ class VideoExportConfig {
   factory VideoExportConfig.fromPreset(
     VideoExportPreset preset, {
     VideoExportScope scope = VideoExportScope.full,
+    double masterVolume = 0.8,
+    double bgmVolume = 0.75,
+    double sfxVolume = 0.85,
     double typingMs = 40,
     double autoWaitSeconds = 1.8,
     Map<int, String> choiceSelections = const {},
@@ -217,6 +280,9 @@ class VideoExportConfig {
       height: spec.height,
       fps: spec.fps,
       crf: spec.crf,
+      masterVolume: masterVolume,
+      bgmVolume: bgmVolume,
+      sfxVolume: sfxVolume,
       typingMs: typingMs,
       autoWaitSeconds: autoWaitSeconds,
       choiceSelections: choiceSelections,
@@ -233,6 +299,9 @@ class VideoExportConfig {
     int? fps,
     int? crf,
     bool? includeAudio,
+    double? masterVolume,
+    double? bgmVolume,
+    double? sfxVolume,
     bool? normalizeLoudness,
     bool? preferHardwareEncoder,
     bool? showChoicesUi,
@@ -254,6 +323,9 @@ class VideoExportConfig {
     fps: fps ?? this.fps,
     crf: crf ?? this.crf,
     includeAudio: includeAudio ?? this.includeAudio,
+    masterVolume: masterVolume ?? this.masterVolume,
+    bgmVolume: bgmVolume ?? this.bgmVolume,
+    sfxVolume: sfxVolume ?? this.sfxVolume,
     normalizeLoudness: normalizeLoudness ?? this.normalizeLoudness,
     preferHardwareEncoder: preferHardwareEncoder ?? this.preferHardwareEncoder,
     showChoicesUi: showChoicesUi ?? this.showChoicesUi,

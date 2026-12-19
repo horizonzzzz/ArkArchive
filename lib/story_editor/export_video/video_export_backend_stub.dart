@@ -42,6 +42,8 @@ class DesktopVideoExporter {
 
   static Future<void> revealInFileManager(String filePath) async {}
 
+  static Future<void> openInSystemPlayer(String filePath) async {}
+
   static Future<String> saveToGallery(
     String filePath,
     String displayName,

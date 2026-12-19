@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -226,6 +227,51 @@ class DesktopVideoExporter {
     } else if (Platform.isLinux) {
       await Process.start('xdg-open', [file.parent.path]);
     }
+  }
+
+  /// 桌面端调用系统默认播放器打开导出的视频文件。
+  static Future<void> openInSystemPlayer(String filePath) async {
+    if (!isDesktopVideoExportSupported) return;
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw const FormatException('成片文件不存在，可能已被移动或删除');
+    }
+    if (Platform.isWindows) {
+      await Process.start('explorer.exe', [file.path]);
+    } else if (Platform.isMacOS) {
+      await Process.start('open', [file.path]);
+    } else if (Platform.isLinux) {
+      await Process.start('xdg-open', [file.path]);
+    }
+  }
+
+  /// 生成空音频素材警告文案，供导出告警列表展示。
+  @visibleForTesting
+  static String formatEmptyAudioWarning(Uri uri) {
+    final name = uri.pathSegments.isNotEmpty
+        ? uri.pathSegments.last
+        : uri.toString();
+    return '音频素材为空，已跳过 $name';
+  }
+
+  /// 获取待解码音频原始字节；若为空则记录警告并返回 null。
+  @visibleForTesting
+  static Future<Uint8List?> resolveAudioBytesForExport({
+    required Uri uri,
+    required Map<Uri, EditorAsset> localByUri,
+    required EditorProject project,
+    required AssetStore store,
+    required void Function(String warning) onWarning,
+  }) async {
+    final rawBytes =
+        localByUri[uri]?.bytes ??
+        project.prtsAssets[uri]?.bytes ??
+        await store.loadTransient(uri, story: project.derivedFrom);
+    if (rawBytes.isEmpty) {
+      onWarning(formatEmptyAudioWarning(uri));
+      return null;
+    }
+    return rawBytes;
   }
 
   /// Android 端将导出的 MP4 写入系统相册（Movies/方舟档案室），返回保存位置说明。
@@ -474,7 +520,7 @@ class DesktopVideoExporter {
         mixedWavPath = await _decodeAndMixAudio(
           project: project,
           store: store,
-          settings: settings,
+          config: config,
           useAndroidDecoder: useAndroid,
           ffmpegPath: ffmpeg?.executablePath,
           recorder: audioRecorder,
@@ -870,7 +916,7 @@ class DesktopVideoExporter {
   static Future<String?> _decodeAndMixAudio({
     required EditorProject project,
     required AssetStore store,
-    required PlaybackSettings settings,
+    required VideoExportConfig config,
     required bool useAndroidDecoder,
     required String? ffmpegPath,
     required AudioTimelineRecorder recorder,
@@ -892,14 +938,17 @@ class DesktopVideoExporter {
       }
       onProgress(
         0.20 + 0.07 * (idx / math.max(1, uris.length)),
-        '正在解码音频 (${idx + 1} / ${uris.length})：${uri.pathSegments.last}',
+        '正在解码音频 (${idx + 1} / ${uris.length})：${uri.pathSegments.isNotEmpty ? uri.pathSegments.last : uri.toString()}',
       );
       try {
-        final rawBytes =
-            localByUri[uri]?.bytes ??
-            project.prtsAssets[uri]?.bytes ??
-            await store.loadTransient(uri, story: project.derivedFrom);
-        if (rawBytes.isEmpty) {
+        final rawBytes = await resolveAudioBytesForExport(
+          uri: uri,
+          localByUri: localByUri,
+          project: project,
+          store: store,
+          onWarning: onWarning,
+        );
+        if (rawBytes == null) {
           idx++;
           continue;
         }
@@ -975,9 +1024,9 @@ class DesktopVideoExporter {
         events: events,
         decodedStereoPcm: isolatePcm,
         totalDurationSeconds: totalDurationSeconds,
-        masterVolume: settings.master,
-        bgmVolume: settings.bgm,
-        sfxVolume: settings.sfx,
+        masterVolume: config.masterVolume,
+        bgmVolume: config.bgmVolume,
+        sfxVolume: config.sfxVolume,
         tailFadeOutSeconds: tailFadeOutSeconds,
       );
       return TransferableTypedData.fromList([wav]);
