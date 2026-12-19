@@ -7,7 +7,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
-import 'package:arknights_story_player/story_player/data/asset_package.dart';
+import 'package:arknights_story_player/story_editor/platform/editor_export_name.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_file_picker.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
@@ -282,7 +282,7 @@ class EditorStorage {
     String extension,
     Uint8List bytes,
   ) async {
-    final filename = '${sanitizeFileName(title)}.$extension';
+    final filename = editorExportFileName(title, extension, DateTime.now());
     if (Platform.isAndroid || Platform.isIOS) {
       await SharePlus.instance.share(
         ShareParams(

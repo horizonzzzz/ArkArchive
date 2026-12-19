@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:web/web.dart' as web;
 
-import 'package:arknights_story_player/story_player/data/asset_package.dart';
+import 'package:arknights_story_player/story_editor/platform/editor_export_name.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_file_picker.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
@@ -256,7 +256,7 @@ class EditorStorage {
     );
     (web.HTMLAnchorElement()
           ..href = url
-          ..download = '${sanitizeFileName(title)}.$extension')
+          ..download = editorExportFileName(title, extension, DateTime.now()))
         .click();
     await Future<void>.delayed(const Duration(seconds: 1));
     web.URL.revokeObjectURL(url);

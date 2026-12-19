@@ -126,6 +126,8 @@ class StoryEditorPage extends StatefulWidget {
     this.settings = const PlaybackSettings(),
     this.incoming,
     this.onPlayProject,
+    this.onOpenSourceStory,
+    this.sourceStoryTitle,
     this.active = true,
   });
   final EditorStorage storage;
@@ -133,6 +135,12 @@ class StoryEditorPage extends StatefulWidget {
   final PlaybackSettings settings;
   final EditorProject? incoming;
   final Future<void> Function(EditorProject project)? onPlayProject;
+  /// 派生作品跳回剧情馆查看来源剧情的回调（参数为 `derivedFrom` 路径）。
+  final ValueChanged<String>? onOpenSourceStory;
+
+  /// 把 `derivedFrom` 路径解析为来源剧情名；缺失时回退为文件名。
+  final String Function(String path)? sourceStoryTitle;
+
   final bool active;
 
   @override
@@ -156,6 +164,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       EditorPosition(scene: _scene, beat: _beat, command: _command);
   Timer? _validationTimer;
   final _drafts = <String, EditorProject>{};
+
+  /// 只存在内存、尚未落盘的作品（如「体验三镜示例」），返回列表时丢弃。
+  final _transientIds = <String>{};
   final _batchSpeakerController = TextEditingController();
   final _saveGenerations = <String, int>{};
   Timer? _saveTimer;
@@ -201,7 +212,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   void _returnToWorks() {
     _scriptKey.currentState?.commitPendingEdits();
+    final leaving = _project?.id;
     _flush();
+    _rememberProject(leaving);
+    _dropTransientDrafts();
     setState(() {
       _project = null;
       _playing = false;
@@ -209,6 +223,27 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     });
   }
 
+  /// 记住最后打开的作品，供切回底部 Tab 或下次进入时恢复编辑态。
+  void _rememberProject(String? id) {
+    final current = widget.store.playbackSettings;
+    if (current.editorLastProjectId == id) return;
+    unawaited(
+      widget.store.setPlaybackSettings(
+        current.copyWith(
+          editorLastProjectId: id,
+          clearEditorLastProjectId: id == null,
+        ),
+      ),
+    );
+  }
+
+  /// 丢弃从未落盘的临时作品，避免它出现在「本地作品」列表里。
+  void _dropTransientDrafts() {
+    for (final id in _transientIds.toList()) {
+      _drafts.remove(id);
+    }
+    _transientIds.clear();
+  }
   final _scriptKey = GlobalKey<EditorScriptViewState>();
   late final _resources = EditorPreviewResources(widget.store);
   EditorProject get project => _project!;
@@ -250,11 +285,18 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     if (oldWidget.active && !widget.active) {
       _scriptKey.currentState?.commitPendingEdits();
       _flush();
+      _rememberProject(_project?.id);
+      _dropTransientDrafts();
       setState(() {
         _project = null;
         _playing = false;
         _workspace = _EditorWorkspace.stage;
       });
+    }
+    if (!oldWidget.active && widget.active && _project == null) {
+      final lastId = widget.store.playbackSettings.editorLastProjectId;
+      final draft = lastId == null ? null : _drafts[lastId];
+      if (draft != null && draft.deletedAt == null) _open(draft);
     }
     if (oldWidget.settings.editorBoardTimelineRatio !=
         widget.settings.editorBoardTimelineRatio) {
@@ -278,8 +320,19 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     try {
       final list = await widget.storage.list();
       if (!mounted) return;
+      final now = DateTime.now();
+      final kept = <EditorProject>[];
+      for (final draft in list) {
+        final deletedAt = draft.deletedAt;
+        if (deletedAt != null &&
+            now.difference(deletedAt) >= const Duration(days: 30)) {
+          unawaited(widget.storage.delete(draft.id).catchError((Object _) {}));
+        } else {
+          kept.add(draft);
+        }
+      }
       setState(() {
-        _drafts.addEntries(list.map((p) => MapEntry(p.id, p)));
+        _drafts.addEntries(kept.map((p) => MapEntry(p.id, p)));
         _loaded = true;
       });
       if (_project != null) return;
@@ -329,7 +382,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       _validationCache = const [];
       _status = save ? '待保存' : '本地草稿';
     });
-    if (save) _queueSave(next);
+    if (save) {
+      _queueSave(next);
+    } else {
+      _transientIds.add(next.id);
+    }
     _scheduleValidation(next);
   }
 
@@ -405,6 +462,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   void _queueSave(EditorProject next) {
+    _transientIds.remove(next.id);
     _positions[next.id] = _position;
     _drafts[next.id] = next;
     _saveGenerations.update(
@@ -1257,15 +1315,29 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         scenes: original.scenes,
         assets: original.assets,
         prtsAssets: original.prtsAssets,
-        derivedFrom: original.derivedFrom ?? original.id,
+        derivedFrom: original.derivedFrom,
       ),
       save: true,
     );
   }
 
+  String _sourceTitle(String path) {
+    final title = widget.sourceStoryTitle?.call(path).trim();
+    if (title != null && title.isNotEmpty) return title;
+    final file = path.split('/').last;
+    final dot = file.lastIndexOf('.');
+    return dot > 0 ? file.substring(0, dot) : file;
+  }
+
   Widget _worksState() {
-    final drafts = _drafts.values.toList()
+    final drafts = _drafts.values
+        .where((d) => d.deletedAt == null)
+        .toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final deleted = _drafts.values
+        .where((d) => d.deletedAt != null)
+        .toList()
+      ..sort((a, b) => b.deletedAt!.compareTo(a.deletedAt!));
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 760),
@@ -1303,6 +1375,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                       label: '复制',
                       icon: Icons.copy,
                     ),
+                    if (draft.derivedFrom != null)
+                      const AkMenuEntry(
+                        value: 'source',
+                        label: '在剧情馆查看原剧情',
+                        icon: Icons.explore_outlined,
+                      ),
                     const AkMenuEntry.divider(),
                     const AkMenuEntry(
                       value: 'delete',
@@ -1323,6 +1401,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                         await _renameProject(draft);
                       case 'duplicate':
                         await _duplicateProject(draft);
+                      case 'source':
+                        if (draft.derivedFrom != null) {
+                          widget.onOpenSourceStory?.call(draft.derivedFrom!);
+                        }
                       case 'delete':
                         await _deleteProject(draft);
                     }
@@ -1332,8 +1414,34 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                     child: AkListItem(
                       leading: const Icon(Icons.auto_stories_outlined),
                       title: Text(draft.title),
-                      subtitle: Text(
-                        '${draft.scenes.length} 幕 · 最近修改 ${draft.updatedAt.toLocal().toString().split('.').first}',
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${draft.scenes.length} 幕 · 最近修改 ${draft.updatedAt.toLocal().toString().split('.').first}',
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              AkTag(
+                                draft.derivedFrom == null ? '原创' : '派生',
+                                tone: draft.derivedFrom == null
+                                    ? AkTagTone.subtle
+                                    : AkTagTone.accentSoft,
+                              ),
+                              if (draft.derivedFrom != null) ...[
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    '来源：${_sourceTitle(draft.derivedFrom!)}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
                       ),
                       trailing: AkMenuButton<String>(
                         tooltip: '作品操作',
@@ -1348,6 +1456,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                               await _renameProject(draft);
                             case 'duplicate':
                               await _duplicateProject(draft);
+                            case 'source':
+                              if (draft.derivedFrom != null) {
+                                widget.onOpenSourceStory?.call(
+                                  draft.derivedFrom!,
+                                );
+                              }
                             case 'delete':
                               await _deleteProject(draft);
                           }
@@ -1360,6 +1474,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                           ),
                           const AkMenuEntry(value: 'rename', label: '重命名'),
                           const AkMenuEntry(value: 'duplicate', label: '复制'),
+                          if (draft.derivedFrom != null)
+                            const AkMenuEntry(
+                              value: 'source',
+                              label: '在剧情馆查看原剧情',
+                            ),
                           const AkMenuEntry(
                             value: 'delete',
                             danger: true,
@@ -1393,6 +1512,40 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                 ),
               ],
             ),
+            if (deleted.isNotEmpty) ...[
+              const SizedBox(height: 20),
+              AkAccordion(
+                title: '最近删除（保留 30 天）',
+                subtitle: '共 ${deleted.length} 个作品，超期后自动清理',
+                children: [
+                  for (final draft in deleted)
+                    AkListItem(
+                      showBottomBorder: draft != deleted.last,
+                      title: Text(draft.title),
+                      subtitle: Text(
+                        '删除于 ${draft.deletedAt!.toLocal().toString().split('.').first}',
+                      ),
+                      trailing: Wrap(
+                        spacing: 8,
+                        children: [
+                          AkButton(
+                            variant: AkButtonVariant.ghost,
+                            size: AkControlSize.sm,
+                            onPressed: () => _restoreProject(draft),
+                            label: '恢复',
+                          ),
+                          AkButton(
+                            variant: AkButtonVariant.danger,
+                            size: AkControlSize.sm,
+                            onPressed: () => _purgeProject(draft),
+                            label: '彻底删除',
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -1416,7 +1569,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           size: AkControlSize.md,
         ),
         AkButton(
-          onPressed: () => _open(EditorProject.example(), save: true),
+          onPressed: () => _open(EditorProject.example(), save: false),
           icon: Icons.auto_stories_outlined,
           label: '体验三镜示例',
           variant: AkButtonVariant.standard,
@@ -1427,13 +1580,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           icon: Icons.upload_file,
           label: '导入作品',
           variant: AkButtonVariant.standard,
-          size: AkControlSize.md,
-        ),
-        AkButton(
-          onPressed: _projects,
-          icon: Icons.folder_open,
-          label: '查看作品',
-          variant: AkButtonVariant.ghost,
           size: AkControlSize.md,
         ),
       ],

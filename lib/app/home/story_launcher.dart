@@ -512,6 +512,25 @@ class _StoryLauncherState extends State<StoryLauncher> {
     }
   }
 
+  /// 剧情馆内按路径定位条目，供派生作品回跳原剧情。
+  StoryEntry? _entryByPath(String path) {
+    for (final group in _groups ?? const <StoryGroup>[]) {
+      for (final entry in _entries(group)) {
+        if (entry.path == path) return entry;
+      }
+    }
+    return null;
+  }
+
+  void _openEditorSourceStory(String path) {
+    final entry = _entryByPath(path);
+    if (entry == null) {
+      AkToast.show(context, '剧情馆里没有找到这部原剧情', tone: AkToastTone.warning);
+      return;
+    }
+    unawaited(_open(entry));
+  }
+
   Future<void> _playEditorProject(EditorProject project) async {
     PreparedStory? prepared;
     try {
@@ -1971,6 +1990,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                         incoming: _editorIncoming,
                                         active: _page == 4,
                                         onPlayProject: _playEditorProject,
+                                        onOpenSourceStory:
+                                            _openEditorSourceStory,
+                                        sourceStoryTitle: (path) =>
+                                            _entryByPath(path)?.title ?? '',
                                       ),
                                     )
                                   else

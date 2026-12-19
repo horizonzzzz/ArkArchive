@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
+
 import 'package:flutter/services.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -175,8 +177,10 @@ class _EditorStageState extends State<EditorStage> {
   int? _hoveredHandle;
   double _zoom = 1.0;
   Offset _pan = Offset.zero;
-  bool _spaceDown = false;
+  bool _panKeyDown = false;
+  int _panPointers = 0;
   bool _showObjects = false;
+  int? _selectedInherited;
   late final FocusNode _focusNode;
 
   /// 播放推进同步给页面的播放头，避免页面重建被误判为用户 seek。
@@ -940,9 +944,9 @@ class _EditorStageState extends State<EditorStage> {
   String _format(double value) => value.toStringAsFixed(1);
 
   void _nudge(KeyEvent event) {
-    if (event.logicalKey == LogicalKeyboardKey.space) {
+    if (event.logicalKey == LogicalKeyboardKey.keyH) {
       final down = event is KeyDownEvent || event is KeyRepeatEvent;
-      if (_spaceDown != down) setState(() => _spaceDown = down);
+      if (_panKeyDown != down) setState(() => _panKeyDown = down);
       return;
     }
     if (event is! KeyDownEvent || widget.selected < 0) return;
@@ -1123,18 +1127,36 @@ class _EditorStageState extends State<EditorStage> {
         width: w,
         height: h,
         child: IgnorePointer(
-          child: Container(
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: selected
-                    ? hud.accent
-                    : hovered
-                    ? hud.accent.withValues(alpha: 0.65)
-                    : Colors.white.withValues(alpha: 0.18),
-                width: selected ? 2 : 1,
-              ),
-              borderRadius: AkRadius.none,
-            ),
+          child: Stack(
+            fit: StackFit.expand,
+            clipBehavior: Clip.none,
+            children: [
+              if (handle.inherited)
+                CustomPaint(
+                  painter: _DashedOutlinePainter(
+                    color: selected
+                        ? hud.accent
+                        : AkEditorStageTokens.inheritedHighlight,
+                    strokeWidth: selected ? 2 : 1,
+                  ),
+                )
+              else
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: selected
+                          ? hud.accent
+                          : hovered
+                          ? hud.accent.withValues(alpha: 0.65)
+                          : Colors.white.withValues(alpha: 0.18),
+                      width: selected ? 2 : 1,
+                    ),
+                    borderRadius: AkRadius.none,
+                  ),
+                ),
+              if (handle.inherited)
+                Positioned(left: 0, top: -15, child: _inheritedBadge(handle)),
+            ],
           ),
         ),
       );
@@ -1149,24 +1171,58 @@ class _EditorStageState extends State<EditorStage> {
         math.max(0.0, size.height - 60),
       ),
       child: IgnorePointer(
-        child: Container(
+        child: SizedBox(
           width: 60,
           height: 60,
-          decoration: BoxDecoration(
-            border: Border.all(
-              color: selected
-                  ? hud.accent
-                  : hovered
-                  ? hud.accent.withValues(alpha: 0.65)
-                  : Colors.white.withValues(alpha: 0.16),
-              width: selected ? 2 : 1,
-            ),
-            borderRadius: AkRadius.none,
+          child: Stack(
+            fit: StackFit.expand,
+            clipBehavior: Clip.none,
+            children: [
+              if (handle.inherited)
+                CustomPaint(
+                  painter: _DashedOutlinePainter(
+                    color: selected
+                        ? hud.accent
+                        : AkEditorStageTokens.inheritedHighlight,
+                    strokeWidth: selected ? 2 : 1,
+                  ),
+                )
+              else
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: selected
+                          ? hud.accent
+                          : hovered
+                          ? hud.accent.withValues(alpha: 0.65)
+                          : Colors.white.withValues(alpha: 0.16),
+                      width: selected ? 2 : 1,
+                    ),
+                    borderRadius: AkRadius.none,
+                  ),
+                ),
+              if (handle.inherited)
+                Positioned(left: 0, top: -15, child: _inheritedBadge(handle)),
+            ],
           ),
         ),
       ),
     );
   }
+
+  /// 继承对象角标：标出来源幕/镜，提示拖动会触发覆盖或改来源选择。
+  Widget _inheritedBadge(_Handle handle) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+    color: AkEditorStageTokens.inheritedHighlight,
+    child: Text(
+      '继承 · 第${handle.sourceScene + 1}幕/第${handle.sourceBeat + 1}镜',
+      style: TextStyle(
+        fontSize: 9,
+        color: AkSemantic.hudOverlay.accentFg,
+        height: 1.2,
+      ),
+    ),
+  );
 
   /// 仅对选中中的舞台文字（subtitle）提供右边缘调宽、右下角调字号的变换手柄（P0-4）。
   List<Widget> _subtitleTransformHandles(
@@ -1663,34 +1719,15 @@ class _EditorStageState extends State<EditorStage> {
                             InkWell(
                               onTap: () {
                                 if (!h.inherited) {
+                                  setState(() => _selectedInherited = null);
                                   widget.onSelectCommand?.call(h.index);
                                 } else {
-                                  final parts = h.keyName.split(':');
-                                  final slot = h.tag == 'charslot'
-                                      ? parts.first
-                                      : '';
-                                  final keyName =
-                                      h.tag == 'charslot' && parts.length > 1
-                                      ? parts.sublist(1).join(':')
-                                      : h.keyName;
-                                  widget.onInheritedDrag?.call((
-                                    tag: h.tag,
-                                    label: h.label,
-                                    keyName: keyName,
-                                    slot: slot,
-                                    sourceScene: h.sourceScene,
-                                    sourceBeat: h.sourceBeat,
-                                    sourceCommand: h.sourceCommand,
-                                    values: h.tag == 'charslot'
-                                        ? {
-                                            'posto':
-                                                '${_format(h.position.dx)},${_format(h.position.dy)}',
-                                          }
-                                        : {
-                                            'x': _format(h.position.dx),
-                                            'y': _format(h.position.dy),
-                                          },
-                                  ));
+                                  setState(
+                                    () => _selectedInherited =
+                                        _selectedInherited == h.index
+                                        ? null
+                                        : h.index,
+                                  );
                                 }
                               },
                               child: Padding(
@@ -1727,8 +1764,33 @@ class _EditorStageState extends State<EditorStage> {
                                               ? hud.accent
                                               : hud.fg,
                                         ),
-                                      ),
                                     ),
+                                    ),
+                                    if (h.inherited &&
+                                        _selectedInherited == h.index) ...[
+                                      AkIconButton(
+                                        tooltip: '跳转来源指令',
+                                        size: AkControlSize.xs,
+                                        iconSize: 12,
+                                        color: hud.fg,
+                                        icon: Icons.my_location,
+                                        onPressed: () =>
+                                            widget.onGotoInheritedSource?.call(
+                                              h.sourceScene,
+                                              h.sourceBeat,
+                                              h.sourceCommand,
+                                            ),
+                                      ),
+                                      AkIconButton(
+                                        tooltip: '在当前分镜插入覆盖指令',
+                                        size: AkControlSize.xs,
+                                        iconSize: 12,
+                                        color: hud.accent,
+                                        icon: Icons.add_box_outlined,
+                                        onPressed: () => widget.onInheritedDrag
+                                            ?.call(_inheritedRequestFor(h)),
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),
@@ -1752,6 +1814,16 @@ class _EditorStageState extends State<EditorStage> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6, right: 2),
+                    child: Text(
+                      'H/中键拖动平移',
+                      style: AkTypography.tabular.copyWith(
+                        fontSize: 10,
+                        color: hud.fgMuted,
+                      ),
+                    ),
+                  ),
                   AkIconButton(
                     tooltip: '缩小舞台',
                     size: AkControlSize.xs,
@@ -1924,14 +1996,33 @@ class _EditorStageState extends State<EditorStage> {
                             widget.onFullscreenPreview?.call();
                         }
                       },
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _focusNode.requestFocus,
-                        onDoubleTap: _resetViewport,
-                        onPanUpdate: _spaceDown || _zoom > 1.0
-                            ? (d) => setState(() => _pan += d.delta)
-                            : null,
-                        child: const SizedBox.expand(),
+                      child: Listener(
+                        onPointerDown: (e) {
+                          if (e.buttons & kMiddleMouseButton != 0) {
+                            setState(() => _panPointers++);
+                          }
+                        },
+                        onPointerUp: (_) {
+                          if (_panPointers > 0) setState(() => _panPointers--);
+                        },
+                        onPointerCancel: (_) {
+                          if (_panPointers > 0) setState(() => _panPointers--);
+                        },
+                        onPointerMove: (e) {
+                          if (_panPointers > 0) {
+                            setState(() => _pan += e.delta);
+                          }
+                        },
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _focusNode.requestFocus,
+                          onDoubleTap: _resetViewport,
+                          // 空格交给全局播放/暂停；按住 H 或中键拖拽才平移舞台。
+                          onPanUpdate: _panKeyDown || _zoom > 1.0
+                              ? (d) => setState(() => _pan += d.delta)
+                              : null,
+                          child: const SizedBox.expand(),
+                        ),
                       ),
                     ),
                   ),
@@ -2039,4 +2130,33 @@ class _EditorStageState extends State<EditorStage> {
       );
     },
   );
+}
+
+/// 绘制虚线矩形轮廓，用于区分继承对象与本地对象。
+class _DashedOutlinePainter extends CustomPainter {
+  const _DashedOutlinePainter({required this.color, required this.strokeWidth});
+
+  final Color color;
+  final double strokeWidth;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth;
+    final path = Path()..addRect(Offset.zero & size);
+    for (final metric in path.computeMetrics()) {
+      var distance = 0.0;
+      while (distance < metric.length) {
+        final end = math.min(distance + 6, metric.length);
+        canvas.drawPath(metric.extractPath(distance, end), paint);
+        distance += 10;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedOutlinePainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.strokeWidth != strokeWidth;
 }

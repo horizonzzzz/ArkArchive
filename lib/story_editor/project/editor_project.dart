@@ -481,6 +481,7 @@ class EditorProject {
     this.prtsAssets = const {},
     DateTime? updatedAt,
     this.derivedFrom,
+    this.deletedAt,
     this.lastPosition,
   }) : updatedAt = updatedAt ?? DateTime.now();
   factory EditorProject.create(String title) => EditorProject(
@@ -514,6 +515,8 @@ class EditorProject {
   final Map<String, EditorAsset> assets;
   final DateTime updatedAt;
   final String? derivedFrom;
+  /// 软删除时间；null 表示仍在作品列表中，非 null 表示移入「最近删除」。
+  final DateTime? deletedAt;
   final EditorPosition? lastPosition;
 
   late final double estimatedSeconds = scenes.fold(
@@ -531,6 +534,8 @@ class EditorProject {
     Map<Uri, PrtsAsset>? prtsAssets,
     DateTime? updatedAt,
     String? derivedFrom,
+    DateTime? deletedAt,
+    bool clearDeletedAt = false,
     EditorPosition? lastPosition,
   }) => EditorProject(
     id: id ?? this.id,
@@ -540,6 +545,7 @@ class EditorProject {
     prtsAssets: prtsAssets ?? this.prtsAssets,
     updatedAt: updatedAt ?? DateTime.now(),
     derivedFrom: derivedFrom ?? this.derivedFrom,
+    deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
     lastPosition: lastPosition ?? this.lastPosition,
   );
 
@@ -844,6 +850,8 @@ class EditorProject {
     // ignore: use_null_aware_elements
     if (derivedFrom != null) 'derivedFrom': derivedFrom!,
     // ignore: use_null_aware_elements
+    if (deletedAt != null) 'deletedAt': deletedAt!.toIso8601String(),
+    // ignore: use_null_aware_elements
     if (lastPosition != null) 'lastPosition': lastPosition!.toJson(),
   };
 
@@ -1060,6 +1068,7 @@ class EditorProject {
         prtsAssets: prtsAssets,
         updatedAt: DateTime.tryParse(data['updatedAt'] as String? ?? ''),
         derivedFrom: data['derivedFrom'] as String?,
+        deletedAt: DateTime.tryParse(data['deletedAt'] as String? ?? ''),
         lastPosition: EditorPosition.fromJson(data['lastPosition']),
       );
     } on TypeError {
