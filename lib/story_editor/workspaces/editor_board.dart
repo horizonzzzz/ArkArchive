@@ -1152,10 +1152,8 @@ class _EditorBoardViewState extends State<EditorBoardView> {
         active: active,
         selected: selected,
         affected: widget.affectedBeats.contains(ref),
-        onTap: () {
-          _toggleSelect(ref);
-          widget.onPreviewBeat?.call(sceneIndex, beatIndex);
-        },
+        // 桌面单击仅选中，双击进入演出台；预览交给悬停播放按钮与右键菜单。
+        onTap: () => _toggleSelect(ref),
         onDoubleTap: () => widget.onOpenBeat(sceneIndex, beatIndex),
         onToggleSelect: () => _toggleSelect(ref),
       ),
@@ -1329,7 +1327,7 @@ class _EditorBoardViewState extends State<EditorBoardView> {
   }
 }
 
-class _BeatCard extends StatelessWidget {
+class _BeatCard extends StatefulWidget {
   const _BeatCard({
     required this.project,
     required this.resources,
@@ -1359,6 +1357,25 @@ class _BeatCard extends StatelessWidget {
   final VoidCallback? onToggleSelect;
 
   @override
+  State<_BeatCard> createState() => _BeatCardState();
+}
+
+class _BeatCardState extends State<_BeatCard> {
+  EditorProject get project => widget.project;
+  EditorPreviewResources? get resources => widget.resources;
+  _BeatVisualSummary get visual => widget.visual;
+  int get sceneIndex => widget.sceneIndex;
+  int get beatIndex => widget.beatIndex;
+  int get warnings => widget.warnings;
+  bool get active => widget.active;
+  bool get selected => widget.selected;
+  bool get affected => widget.affected;
+  VoidCallback get onTap => widget.onTap;
+  VoidCallback? get onDoubleTap => widget.onDoubleTap;
+  VoidCallback? get onToggleSelect => widget.onToggleSelect;
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final beat = project.scenes[sceneIndex].beats[beatIndex];
     final hasSceneVisual =
@@ -1369,7 +1386,10 @@ class _BeatCard extends StatelessWidget {
     final c = AkControlTheme.colorsOf(context);
     final markerColor = AkMarkerColors.resolve(beat.marker.color, c);
 
-    return Container(
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Container(
       key: ValueKey(('board-card', sceneIndex, beatIndex)),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
@@ -1627,7 +1647,30 @@ class _BeatCard extends StatelessWidget {
               top: 0,
               child: AkCornerMark(size: 10, color: c.accent),
             ),
+          if (_hovered && onDoubleTap != null)
+            Positioned(
+              top: 26,
+              right: 4,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: AkSemantic.hudOverlay.bgCanvas,
+                  borderRadius: AkRadius.none,
+                  border: Border.all(
+                    color: AkSemantic.hudOverlay.borderStrong,
+                  ),
+                ),
+                child: AkIconButton(
+                  tooltip: '进入演出台播放',
+                  size: AkControlSize.xs,
+                  iconSize: 16,
+                  color: AkSemantic.hudOverlay.accent,
+                  icon: Icons.play_arrow,
+                  onPressed: onDoubleTap,
+                ),
+              ),
+            ),
         ],
+      ),
       ),
     );
   }

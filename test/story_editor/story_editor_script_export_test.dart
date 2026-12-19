@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:arknights_story_player/story_editor/platform/editor_export_name.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
 import '../helpers/story_editor_fixtures.dart';
@@ -98,5 +99,14 @@ void main() {
       expect(entries[1].$2 - entries[1].$1, 1580);
       expect(entries[2].$2 - entries[2].$1, 6000);
     });
+  });
+
+  test('导出文件名追加本地时间戳，避免同名覆盖', () {
+    final name = editorExportFileName(
+      '第二期/测试作品',
+      'json',
+      DateTime(2026, 12, 19, 21, 5),
+    );
+    expect(name, '第二期_测试作品_20261219-2105.json');
   });
 }

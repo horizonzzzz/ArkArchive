@@ -19,20 +19,20 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
             content: Text(
               '该对象由「${project.scenes[req.sourceScene].title} / '
               '${project.scenes[req.sourceScene].beats[req.sourceBeat].title}」继承而来。\n'
-              '你可以直接跳到来源指令修改（会影响后续所有继承该状态的分镜），或在当前分镜插入一条覆盖指令。',
+              '拖动只改变当前分镜的落点，请选择如何记录这次调整。',
             ),
             actions: [
               AkButton(
                 variant: AkButtonVariant.ghost,
                 size: AkControlSize.sm,
-                onPressed: () => Navigator.pop(dialog),
-                label: '取消',
+                onPressed: () => Navigator.pop(dialog, 'goto'),
+                label: '仅跳转，放弃拖动',
               ),
               AkButton(
                 variant: AkButtonVariant.standard,
                 size: AkControlSize.sm,
-                onPressed: () => Navigator.pop(dialog, 'goto'),
-                label: '跳转到来源指令',
+                onPressed: () => Navigator.pop(dialog, 'modify'),
+                label: '修改来源（可撤销）',
               ),
               AkButton(
                 variant: AkButtonVariant.primary,
@@ -54,6 +54,10 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
             widget.settings.editorInheritedDragAction ==
             EditorInheritedDragAction.gotoSource,
       );
+      return;
+    }
+    if (choice == 'modify') {
+      _modifyInheritedSource(req);
       return;
     }
     _overrideInheritedStage(req);
@@ -82,8 +86,9 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
   }
 
   Future<void> _overrideInheritedStage(StageInheritedRequest req) async {
+    // 继承拖动的落点来自来源指令的坐标，_command<0 时落在当前轨首条之前（第 0 位）。
     final insertAt = _command < 0
-        ? beat.commands.length
+        ? 0
         : (_command + 1).clamp(0, beat.commands.length);
     final sourceBeatCommands =
         project.scenes[req.sourceScene].beats[req.sourceBeat].commands;
@@ -105,6 +110,43 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
           : null,
     );
     _toast('已在当前分镜插入覆盖指令');
+  }
+
+  /// 把拖动后的新坐标写回继承来源指令；只改一条来源指令，由 _change 记录撤销。
+  void _modifyInheritedSource(StageInheritedRequest req) {
+    if (req.sourceCommand < 0) {
+      _gotoInheritedSource(req.sourceScene, req.sourceBeat, req.sourceCommand);
+      return;
+    }
+    final sourceScene = project.scenes[req.sourceScene];
+    final sourceBeat = sourceScene.beats[req.sourceBeat];
+    if (req.sourceCommand >= sourceBeat.commands.length) {
+      _gotoInheritedSource(req.sourceScene, req.sourceBeat, req.sourceCommand);
+      _toast('来源指令已不存在，仅跳转');
+      return;
+    }
+    final commands = [...sourceBeat.commands];
+    commands[req.sourceCommand] = commands[req.sourceCommand].withArgs(
+      req.values,
+    );
+    final beats = [...sourceScene.beats];
+    beats[req.sourceBeat] = sourceBeat.copyWith(commands: commands);
+    final scenes = [...project.scenes];
+    scenes[req.sourceScene] = sourceScene.copyWith(beats: beats);
+    _change(
+      project.copyWith(scenes: scenes),
+      sceneIndex: req.sourceScene,
+      beatIndex: req.sourceBeat,
+      selected: req.sourceCommand,
+      timelineSource: _workspace == _EditorWorkspace.board
+          ? (
+              scene: req.sourceScene,
+              beat: req.sourceBeat,
+              command: req.sourceCommand,
+            )
+          : null,
+    );
+    _toast('已修改继承来源的坐标，可撤销');
   }
 
   Future<void> _sceneActionAt(int si, String action) async {

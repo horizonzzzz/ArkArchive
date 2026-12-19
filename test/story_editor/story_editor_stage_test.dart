@@ -756,7 +756,7 @@ void main() {
     expect(_engineOf(tester).cursor, 500);
   });
 
-  testWidgets('舞台缩放、变换框、对象列表与继承直编：字幕显示宽高/字号手柄，对象列表展示继承对象并触发二选一弹窗', (
+  testWidgets('舞台缩放、变换框、对象列表与继承直编：字幕显示宽高/字号手柄，对象列表选中继承对象后展示行内操作', (
     tester,
   ) async {
     await pumpStoryEditor(tester, phase2SampleProject());
@@ -783,12 +783,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('继承'), findsWidgets);
 
-    // 点击继承对象弹出「跨分镜继承对象」二选一弹窗并测试「在当前分镜插入覆盖指令」
+    // 点击继承对象先选中，再展示行内「跳转来源 / 插入覆盖」操作
     await tester.tap(find.textContaining('（继承）').first);
     await tester.pumpAndSettle();
+    expect(find.byTooltip('跳转来源指令'), findsOneWidget);
+    expect(find.byTooltip('在当前分镜插入覆盖指令'), findsOneWidget);
+    await tester.tap(find.byTooltip('在当前分镜插入覆盖指令'));
+    await tester.pumpAndSettle();
+    // 行内插入走页面三选一弹窗，确认插入覆盖。
     expect(find.textContaining('继承自前序分镜'), findsOneWidget);
-    expect(find.text('跳转到来源指令'), findsOneWidget);
-    expect(find.text('在当前分镜插入覆盖指令'), findsOneWidget);
     await tester.tap(find.text('在当前分镜插入覆盖指令'));
     await tester.pumpAndSettle();
 

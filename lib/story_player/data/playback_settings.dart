@@ -60,6 +60,7 @@ class PlaybackSettings {
     this.editorTimelinePanelWidth,
     this.editorTimelinePanelCollapsed = false,
     this.editorFfmpegPath = '',
+    this.editorLastProjectId,
   });
 
   final double master, bgm, sfx, autoDelay, typingMs;
@@ -104,6 +105,9 @@ class PlaybackSettings {
   /// 桌面端视频导出自定义 FFmpeg 可执行文件路径（空串表示自动探测系统 PATH）。
   final String editorFfmpegPath;
 
+  /// 上次在编辑器打开的作品 ID，用于底部 Tab 切回时恢复编辑态。
+  final String? editorLastProjectId;
+
   PlaybackSettings copyWith({
     double? master,
     double? bgm,
@@ -127,6 +131,8 @@ class PlaybackSettings {
     bool clearEditorTimelinePanelWidth = false,
     bool? editorTimelinePanelCollapsed,
     String? editorFfmpegPath,
+    String? editorLastProjectId,
+    bool clearEditorLastProjectId = false,
   }) => PlaybackSettings(
     master: master ?? this.master,
     bgm: bgm ?? this.bgm,
@@ -161,6 +167,9 @@ class PlaybackSettings {
     editorFfmpegPath: editorFfmpegPath != null
         ? editorFfmpegPath.trim()
         : this.editorFfmpegPath,
+    editorLastProjectId: clearEditorLastProjectId
+        ? null
+        : (editorLastProjectId ?? this.editorLastProjectId),
   );
 
   Map<String, Object> toJson() => {
@@ -185,6 +194,7 @@ class PlaybackSettings {
     'editorTimelinePanelWidth': ?editorTimelinePanelWidth,
     'editorTimelinePanelCollapsed': editorTimelinePanelCollapsed,
     'editorFfmpegPath': editorFfmpegPath,
+    'editorLastProjectId': ?editorLastProjectId,
   };
 
   factory PlaybackSettings.fromJson(Map<String, dynamic> json) {
@@ -271,6 +281,9 @@ class PlaybackSettings {
       editorFfmpegPath: json['editorFfmpegPath'] is String
           ? (json['editorFfmpegPath'] as String).trim()
           : '',
+      editorLastProjectId: json['editorLastProjectId'] is String
+          ? json['editorLastProjectId'] as String
+          : null,
     );
   }
 }

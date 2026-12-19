@@ -66,6 +66,25 @@ void main() {
     });
   });
 
+    testWidgets('桌面单击仅选中，双击才进入演出台', (tester) async {
+      await pumpStoryEditor(tester, phase2SampleProject());
+      await tester.tap(find.text('编排台'));
+      await tester.pumpAndSettle();
+
+      final card = find.byKey(const ValueKey(('board-card', 0, 0)));
+      await tester.tap(card);
+      await tester.pump(kDoubleTapTimeout);
+      await tester.pumpAndSettle();
+      expect(find.text('已选 1 镜'), findsOneWidget);
+      expect(find.byType(EditorBoardView), findsOneWidget);
+
+      await tester.tap(card);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(find.byType(EditorBoardView), findsNothing);
+    });
+
   group('编排台框选批量与拖拽重排验收', () {
     testWidgets('鼠标空白处框选分镜 → 批量删除可一次撤销，点空白清除选择', (tester) async {
       final storage = await pumpStoryEditor(tester, phase2SampleProject());

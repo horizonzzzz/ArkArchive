@@ -39,103 +39,6 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     );
   }
 
-  Future<void> _projects() async {
-    _scriptKey.currentState?.commitPendingEdits();
-    _flush();
-    final selection = await showAkDialog<String>(
-      context: context,
-      builder: (dialog) => AkDialog(
-        title: '我的作品',
-        size: AkDialogSize.lg,
-        content: _drafts.isEmpty
-            ? const Padding(
-                padding: EdgeInsets.symmetric(vertical: 24),
-                child: Text('还没有本地作品。'),
-              )
-            : ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final draft
-                      in _drafts.values.toList()
-                        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)))
-                    AkListItem(
-                      selected: draft.id == _project?.id,
-                      showBottomBorder: true,
-                      leading: const Icon(Icons.auto_stories_outlined),
-                      title: Text(draft.title),
-                      subtitle: Text(
-                        '${draft.scenes.length} 幕 · 最近修改 ${draft.updatedAt.toLocal().toString().split('.').first}',
-                      ),
-                      onTap: () => Navigator.pop(dialog, draft.id),
-                      trailing: AkMenuButton<String>(
-                        tooltip: '作品操作',
-                        size: AkControlSize.xs,
-                        onSelected: (action) =>
-                            Navigator.pop(dialog, '$action:${draft.id}'),
-                        itemBuilder: (_) => [
-                          AkMenuEntry(
-                            value: 'play',
-                            enabled: widget.onPlayProject != null,
-                            label: '播放',
-                          ),
-                          const AkMenuEntry(value: 'rename', label: '重命名'),
-                          const AkMenuEntry(value: 'duplicate', label: '复制'),
-                          const AkMenuEntry(
-                            value: 'delete',
-                            label: '删除',
-                            danger: true,
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-        actions: [
-          AkButton(
-            variant: AkButtonVariant.standard,
-            size: AkControlSize.sm,
-            onPressed: () => Navigator.pop(dialog, 'import'),
-            label: '导入',
-          ),
-          AkButton(
-            variant: AkButtonVariant.primary,
-            size: AkControlSize.sm,
-            onPressed: () => Navigator.pop(dialog, 'new'),
-            icon: Icons.add,
-            label: '新建作品',
-          ),
-        ],
-      ),
-    );
-    if (!mounted || selection == null) return;
-    if (selection == 'new') {
-      await _newProject();
-    } else if (selection == 'import') {
-      await _import();
-    } else {
-      final separator = selection.indexOf(':');
-      if (separator > 0) {
-        final action = selection.substring(0, separator);
-        final id = selection.substring(separator + 1);
-        final target = _drafts[id];
-        if (target == null) return;
-        switch (action) {
-          case 'play':
-            if (widget.onPlayProject != null) {
-              await widget.onPlayProject!(target);
-            }
-          case 'rename':
-            await _renameProject(target);
-          case 'duplicate':
-            await _duplicateProject(target);
-          case 'delete':
-            await _deleteProject(target);
-        }
-      } else if (selection != _project?.id && _drafts.containsKey(selection)) {
-        _open(_drafts[selection]!);
-      }
-    }
-  }
 
   Future<void> _import() async {
     final kind = await showAkDialog<bool>(
@@ -190,7 +93,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
         title: '删除「${current.title}」？',
         size: AkDialogSize.sm,
         accentColor: AkControlTheme.colorsOf(dialog).danger,
-        content: const Text('本地草稿将被删除，已导出的作品不受影响。'),
+        content: const Text('作品会移入「最近删除」，30 天内可随时恢复；已导出的作品不受影响。'),
         actions: [
           AkButton(
             variant: AkButtonVariant.ghost,
@@ -211,30 +114,76 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     if (!mounted || confirmed != true) return;
     setState(() => _busy = true);
     try {
+      final deleted = current.copyWith(deletedAt: DateTime.now());
+      _drafts[current.id] = deleted;
+      _queueSave(deleted);
       _flush();
       await _writes;
-      await widget.storage.delete(current.id);
       if (!mounted) return;
-      _drafts.remove(current.id);
-      if (current.id != _project?.id) {
-        setState(() {});
-        return;
-      }
-      final other = _drafts.values.lastOrNull;
-      if (other == null) {
+      if (current.id == _project?.id) {
+        _rememberProject(null);
         setState(() {
           _project = null;
+          _playing = false;
           _scene = _beat = 0;
           _command = -1;
           _status = '';
         });
       } else {
-        _open(other);
+        setState(() {});
       }
+      _message('已移入最近删除，30 天内可恢复');
     } catch (e) {
       _message('删除失败，请稍后重试');
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _restoreProject(EditorProject draft) async {
+    final restored = draft.copyWith(clearDeletedAt: true);
+    _drafts[draft.id] = restored;
+    _queueSave(restored);
+    _flush();
+    await _writes;
+    if (!mounted) return;
+    setState(() {});
+    _message('已恢复「${draft.title}」');
+  }
+
+  Future<void> _purgeProject(EditorProject draft) async {
+    final confirmed = await showAkDialog<bool>(
+      context: context,
+      builder: (dialog) => AkDialog(
+        title: '彻底删除「${draft.title}」？',
+        size: AkDialogSize.sm,
+        accentColor: AkControlTheme.colorsOf(dialog).danger,
+        content: const Text('彻底删除后无法恢复，已导出的作品不受影响。'),
+        actions: [
+          AkButton(
+            variant: AkButtonVariant.ghost,
+            size: AkControlSize.sm,
+            onPressed: () => Navigator.pop(dialog, false),
+            label: '取消',
+          ),
+          AkButton(
+            variant: AkButtonVariant.danger,
+            size: AkControlSize.sm,
+            stripes: true,
+            onPressed: () => Navigator.pop(dialog, true),
+            label: '彻底删除',
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    try {
+      await widget.storage.delete(draft.id);
+      if (!mounted) return;
+      setState(() => _drafts.remove(draft.id));
+      _message('已彻底删除');
+    } catch (_) {
+      _message('删除失败，请稍后重试');
     }
   }
 
@@ -250,6 +199,17 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                child: Text(
+                  '发布与分享',
+                  style: TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 1,
+                    color: AkControlTheme.colorsOf(dialog).fgSecondary,
+                  ),
+                ),
+              ),
               AkListItem(
                 showBottomBorder: true,
                 leading: const Icon(Icons.movie_creation_outlined),
@@ -269,11 +229,22 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
                     : null,
               ),
               AkListItem(
-                showBottomBorder: true,
+                showBottomBorder: false,
                 leading: const Icon(Icons.folder_zip_outlined),
                 title: const Text('导出作品（含上传素材）'),
                 subtitle: const Text('完整工程 .json，可跨设备继续编辑或分享'),
                 onTap: () => Navigator.pop(dialog, 'project'),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                child: Text(
+                  '数据与高级格式',
+                  style: TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 1,
+                    color: AkControlTheme.colorsOf(dialog).fgSecondary,
+                  ),
+                ),
               ),
               AkListItem(
                 showBottomBorder: true,
