@@ -1713,6 +1713,28 @@ class ScriptRowRef {
   bool get isDialogue => command.tag == 'dialogue';
 }
 
+/// 按出现频次降序提取作品中最常用的说话人名称（用于检查器快捷芯片）。
+List<String> collectFrequentSpeakers(EditorProject project, {int limit = 6}) {
+  if (limit <= 0) return const [];
+  final counts = <String, int>{};
+  for (final scene in project.scenes) {
+    for (final beat in scene.beats) {
+      for (final command in beat.commands) {
+        if (command.tag != 'dialogue') continue;
+        final name = command.value('name').trim();
+        if (name.isEmpty) continue;
+        counts.update(name, (n) => n + 1, ifAbsent: () => 1);
+      }
+    }
+  }
+  final entries = counts.entries.toList()
+    ..sort((a, b) {
+      final byCount = b.value.compareTo(a.value);
+      return byCount != 0 ? byCount : a.key.compareTo(b.key);
+    });
+  return [for (final entry in entries.take(limit)) entry.key];
+}
+
 /// 收集作品中所有对白与舞台文字行（可按幕过滤）。
 List<ScriptRowRef> collectScriptRows(EditorProject project, {int? sceneIndex}) {
   final rows = <ScriptRowRef>[];

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 import 'package:arknights_story_player/story_editor/export_video/video_export_backend.dart';
@@ -219,6 +220,25 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   _Selection get _selection => (project, _scene, _beat, _command);
 
   List<EditorIssue> _validationCache = const [];
+  Map<(int, int, int), List<EditorIssue>> _validationByAddress = const {};
+  late final Future<MediaCatalog> _mediaCatalog = _resources.pickerCatalog();
+
+  List<EditorIssue> _issuesFor(int sceneIndex, int beatIndex, int cmdIndex) =>
+      _validationByAddress[(sceneIndex, beatIndex, cmdIndex)] ?? const [];
+
+  void _indexValidation(List<EditorIssue> issues) {
+    final map = <(int, int, int), List<EditorIssue>>{};
+    for (final issue in issues) {
+      if (!issue.locatable) continue;
+      map
+          .putIfAbsent(
+            (issue.sceneIndex, issue.beatIndex, issue.commandIndex),
+            () => [],
+          )
+          .add(issue);
+    }
+    _validationByAddress = map;
+  }
 
   void _scheduleValidation(EditorProject current) {
     _validationTimer?.cancel();
@@ -231,7 +251,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   List<EditorIssue> _validateNow(EditorProject current) {
     _validationTimer?.cancel();
-    return _validationCache = current.validateIssues();
+    final next = current.validateIssues();
+    _indexValidation(next);
+    return _validationCache = next;
   }
 
   void _refreshTimelineAvailability() {
@@ -328,6 +350,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       _navForward.clear();
       _workspace = _EditorWorkspace.stage;
       _validationCache = const [];
+      _validationByAddress = const {};
       _status = save ? '待保存' : '本地草稿';
     });
     if (save) _queueSave(next);

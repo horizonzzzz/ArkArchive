@@ -467,12 +467,15 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
         ],
         EditorInspector(
           materialIndex: _resources.materialIndex,
+          mediaCatalog: _mediaCatalog,
           key: ValueKey(address),
           project: project,
           commands: target.commands,
           activeIndex: address.command,
           selectedIndices: {address.command},
           formVersion: _formVersion,
+          issues: _issuesFor(address.scene, address.beat, address.command),
+          frequentSpeakers: collectFrequentSpeakers(project),
           onUpdateCommand: (values, {String? typing}) => _editTimelineSource(
             address,
             current.withArgs(values),
@@ -523,6 +526,13 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
                 for (final field in definition.$2)
                   if (field.initial.isNotEmpty) field.key: field.initial,
               }),
+            );
+            AkToast.show(
+              context,
+              '已重置参数',
+              tone: AkToastTone.info,
+              actionLabel: '撤销',
+              onAction: () => _history(redo: false),
             );
           },
         ),
