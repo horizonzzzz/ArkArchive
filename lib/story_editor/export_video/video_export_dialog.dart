@@ -14,6 +14,44 @@ import 'video_export_args.dart';
 import 'video_export_backend.dart';
 import 'video_export_config.dart';
 
+/// 根据 FFmpeg 安装异常原始文本生成面向用户的中文排障建议。
+String describeFfmpegInstallFailure(String rawError) {
+  final lower = rawError.toLowerCase();
+  final hints = <String>[];
+  if (lower.contains('超时') ||
+      lower.contains('timeout') ||
+      lower.contains('timed out')) {
+    hints.add('下载超时：请检查网络连接或关闭不稳定代理后重试。');
+  } else if (lower.contains('sha-256') || lower.contains('校验')) {
+    hints.add('文件完整性校验失败：下载数据可能被截断或篡改，请切换网络后重试。');
+  } else if (lower.contains('http ') ||
+      lower.contains('socket') ||
+      lower.contains('connection') ||
+      lower.contains('所有下载线路均失败') ||
+      lower.contains('tls') ||
+      lower.contains('handshake')) {
+    hints.add('网络连接失败：请确认可访问下载源（若使用代理请检查端口与证书）。');
+  } else if (lower.contains('权限') ||
+      lower.contains('permission') ||
+      lower.contains('access is denied') ||
+      lower.contains('errno = 5') ||
+      lower.contains('errno = 13')) {
+    hints.add('写入或执行权限不足：请检查应用数据目录权限或更换本机 FFmpeg 路径。');
+  } else if (lower.contains('安全软件') ||
+      lower.contains('无法启动验证') ||
+      lower.contains('quarantine')) {
+    hints.add('组件无法启动：可能被杀毒软件或系统安全策略拦截，请放行后重试。');
+  } else if (lower.contains('space') ||
+      lower.contains('disk full') ||
+      lower.contains('no space')) {
+    hints.add('磁盘空间不足：请释放至少 100 MB 可用空间后重试。');
+  } else {
+    hints.add('请检查网络连接、磁盘空间与系统安全软件拦截情况后重试。');
+  }
+  hints.add('也可点击上方「指定路径」手动选择本机已安装的 FFmpeg。');
+  return 'FFmpeg 组件安装失败。${hints.join()}';
+}
+
 /// 视频导出配置与进度弹窗（桌面端支持 MP4 / WebM，Android 端通过系统硬件编码导出 MP4）。
 class VideoExportDialog extends StatefulWidget {
   const VideoExportDialog({
@@ -24,6 +62,9 @@ class VideoExportDialog extends StatefulWidget {
     required this.settings,
     required this.sceneIndex,
     required this.beatIndex,
+    @visibleForTesting this.initialResult,
+    @visibleForTesting this.initialFfmpegInstallError,
+    @visibleForTesting this.autoDetectFfmpeg = true,
   });
 
   final EditorProject project;
@@ -32,6 +73,9 @@ class VideoExportDialog extends StatefulWidget {
   final PlaybackSettings settings;
   final int sceneIndex;
   final int beatIndex;
+  final VideoExportResult? initialResult;
+  final String? initialFfmpegInstallError;
+  final bool autoDetectFfmpeg;
 
   @override
   State<VideoExportDialog> createState() => _VideoExportDialogState();
@@ -43,6 +87,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   late VideoExportConfig _config;
   late final CompiledProject _compiled;
   List<StoryDecisionPrompt> _decisions = const [];
+  Map<int, StoryDecisionContext> _decisionContexts = const {};
 
   bool _detectingFfmpeg = false;
   FfmpegEnvironment? _ffmpeg;
@@ -53,6 +98,8 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   VideoExportCancelToken? _installCancelToken;
   FfmpegInstallProgress? _installProgress;
   String? _managedFfmpegPath;
+  String? _ffmpegInstallError;
+  String? _ffmpegInstallRawDetail;
 
   bool _exporting = false;
   bool _cancelling = false;
@@ -60,6 +107,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   VideoExportProgress? _progress;
   VideoExportResult? _result;
   String? _error;
+  String? _crfHint;
 
   bool _savingGallery = false;
   String? _savedGalleryLocation;
@@ -72,14 +120,27 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     _config = VideoExportConfig.fromPreset(
       VideoExportPreset.bilibili1080p,
       scope: VideoExportScope.full,
+      masterVolume: widget.settings.master,
+      bgmVolume: widget.settings.bgm,
+      sfxVolume: widget.settings.sfx,
       typingMs: widget.settings.typingMs,
       autoWaitSeconds: widget.settings.autoDelay,
     );
+    _result = widget.initialResult;
+    if (widget.initialFfmpegInstallError != null &&
+        widget.initialFfmpegInstallError!.isNotEmpty) {
+      _ffmpegInstallRawDetail = widget.initialFfmpegInstallError;
+      _ffmpegInstallError = describeFfmpegInstallFailure(
+        widget.initialFfmpegInstallError!,
+      );
+    }
     _refreshDecisions();
     if (!_isAndroid) {
       _installSpec = FfmpegInstaller.currentHostSpec();
-      _detectingFfmpeg = true;
-      unawaited(_detectFfmpeg());
+      if (widget.autoDetectFfmpeg && _result == null) {
+        _detectingFfmpeg = true;
+        unawaited(_detectFfmpeg());
+      }
     }
   }
 
@@ -116,7 +177,23 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
       );
     }
     _decisions = scoped;
+    _decisionContexts = buildDecisionContexts(
+      project: widget.project,
+      compiled: _compiled,
+      decisions: scoped,
+      doctorName: widget.settings.effectiveDoctorName,
+    );
     _config = _config.copyWith(choiceSelections: nextSelections);
+  }
+
+  void _resetDefaultChoices() {
+    final nextSelections = Map<int, String>.from(_config.choiceSelections);
+    for (final prompt in _decisions) {
+      nextSelections[prompt.commandIndex] = prompt.defaultChoiceValue;
+    }
+    setState(
+      () => _config = _config.copyWith(choiceSelections: nextSelections),
+    );
   }
 
   Future<void> _detectFfmpeg({String? pathOverride}) async {
@@ -146,6 +223,8 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
       _cancellingInstall = false;
       _installCancelToken = token;
       _error = null;
+      _ffmpegInstallError = null;
+      _ffmpegInstallRawDetail = null;
       _installProgress = FfmpegInstallProgress(
         phase: FfmpegInstallPhase.downloading,
         label: '正在准备下载 FFmpeg 组件…',
@@ -192,12 +271,13 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
       });
     } catch (e) {
       if (!mounted) return;
+      final raw = e.toString().replaceFirst(RegExp(r'^FormatException:\s*'), '');
       setState(() {
         _installingFfmpeg = false;
         _cancellingInstall = false;
         _installProgress = null;
-        _error =
-            'FFmpeg 组件安装失败：${e.toString().replaceFirst(RegExp(r'^FormatException:\s*'), '')}';
+        _ffmpegInstallRawDetail = raw;
+        _ffmpegInstallError = describeFfmpegInstallFailure(raw);
       });
     } finally {
       _installCancelToken = null;
@@ -227,6 +307,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   void _applyPreset(VideoExportPreset preset) {
     final spec = VideoExportPresetSpec.of(preset);
     setState(() {
+      _crfHint = null;
       _config = _config.copyWith(
         preset: preset,
         format: spec.format,
@@ -239,11 +320,46 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     });
   }
 
+  void _setFormat(VideoExportFormat fmt) {
+    if (fmt == _config.format) return;
+    final previousCrf = _config.crf;
+    final resolved = resolveCrfForFormat(previousCrf, fmt);
+    final bounds = crfBoundsForFormat(fmt);
+    setState(() {
+      _config = _config.copyWith(format: fmt, crf: resolved.crf);
+      _crfHint = resolved.adjusted
+          ? '原 CRF $previousCrf 超出 ${fmt.name.toUpperCase()} 常用区间（${bounds.min}–${bounds.max}），已调整为推荐值 ${resolved.crf}。'
+          : null;
+    });
+  }
+
+  void _applyPacing(VideoExportPacing pacing) {
+    setState(() {
+      _config = _config.copyWith(
+        typingMs: pacing.typingMs,
+        autoWaitSeconds: pacing.autoWaitSeconds,
+      );
+    });
+  }
+
   void _setScope(VideoExportScope scope) {
     setState(() {
       _config = _config.copyWith(scope: scope);
       _refreshDecisions();
     });
+  }
+
+  String _describeScope(
+    ({int start, int end, String subtitle}) range,
+  ) {
+    return switch (_config.scope) {
+      VideoExportScope.full =>
+        '整部作品：${widget.project.title}（共 ${widget.project.scenes.length} 幕）',
+      VideoExportScope.currentScene =>
+        range.subtitle.isNotEmpty ? '当前幕：${range.subtitle}' : '当前幕',
+      VideoExportScope.currentBeat =>
+        range.subtitle.isNotEmpty ? '当前分镜：${range.subtitle}' : '当前分镜',
+    };
   }
 
   Future<void> _startExport() async {
@@ -362,6 +478,19 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     }
   }
 
+  Future<void> _openInSystemPlayer(VideoExportResult res) async {
+    try {
+      await DesktopVideoExporter.openInSystemPlayer(res.outputPath);
+    } catch (e) {
+      if (!mounted) return;
+      final detail = e.toString().replaceFirst(
+        RegExp(r'^FormatException:\s*'),
+        '',
+      );
+      setState(() => _error = '无法打开系统播放器：$detail');
+    }
+  }
+
   String _formatBytes(int bytes) {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
@@ -460,6 +589,13 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
         AkButton(
           variant: AkButtonVariant.standard,
           size: AkControlSize.sm,
+          icon: Icons.play_circle_outline,
+          onPressed: () => _openInSystemPlayer(res),
+          label: '使用系统播放器打开成片',
+        ),
+        AkButton(
+          variant: AkButtonVariant.standard,
+          size: AkControlSize.sm,
           icon: Icons.folder_open_outlined,
           onPressed: () =>
               DesktopVideoExporter.revealInFileManager(res.outputPath),
@@ -505,29 +641,54 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
         _ffmpeg != null &&
         FfmpegEnvironment.hardwareH264Encoders.any(_ffmpeg!.encoders.contains);
 
+    final crfBounds = crfBoundsForFormat(_config.format);
+    final matchedPacing = VideoExportPacing.match(
+      _config.typingMs,
+      _config.autoWaitSeconds,
+    );
+
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
           _buildEncoderStatusBanner(c, ready),
+          if (_ffmpegInstallError != null) ...[
+            const SizedBox(height: AkSpacing.s3),
+            AkNotice(
+              text: _ffmpegInstallError!,
+              tone: AkNoticeTone.danger,
+              trailing: !_installingFfmpeg && _installSpec != null
+                  ? AkButton(
+                      variant: AkButtonVariant.standard,
+                      size: AkControlSize.xs,
+                      icon: Icons.refresh,
+                      onPressed: _installFfmpeg,
+                      label: '重试安装',
+                    )
+                  : null,
+            ),
+            if (_ffmpegInstallRawDetail != null &&
+                _ffmpegInstallRawDetail!.trim().isNotEmpty) ...[
+              const SizedBox(height: AkSpacing.s2),
+              AkAccordion(
+                title: '查看原始错误详情',
+                initiallyExpanded: false,
+                children: [
+                  SelectableText(
+                    _ffmpegInstallRawDetail!,
+                    style: AkTypography.tabular.copyWith(
+                      fontSize: AkTypography.xs,
+                      color: c.fgSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
           if (_error != null) ...[
             const SizedBox(height: AkSpacing.s3),
-            Container(
-              padding: const EdgeInsets.all(AkSpacing.s3),
-              decoration: BoxDecoration(
-                color: c.dangerBg,
-                border: Border.all(color: c.danger),
-              ),
-              child: Text(
-                _error!,
-                style: TextStyle(
-                  fontFamily: AkTypography.sans,
-                  fontSize: AkTypography.sm,
-                  color: c.fg,
-                ),
-              ),
-            ),
+            AkNotice(text: _error!, tone: AkNoticeTone.danger),
           ],
           const SizedBox(height: AkSpacing.s4),
           _sectionLabel(c, '发布平台预设'),
@@ -583,6 +744,17 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
               AkTag('$commandCount 条指令', tone: AkTagTone.subtle),
             ],
           ),
+          const SizedBox(height: AkSpacing.s1),
+          Text(
+            _describeScope(range),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.xs,
+              color: c.fgSecondary,
+            ),
+          ),
           const SizedBox(height: AkSpacing.s3),
           Wrap(
             spacing: AkSpacing.s4,
@@ -604,12 +776,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
                     const SizedBox(width: AkSpacing.s2),
                     AkSegmentedControl<VideoExportFormat>(
                       selected: _config.format,
-                      onChanged: (fmt) => setState(() {
-                        _config = _config.copyWith(
-                          format: fmt,
-                          crf: fmt == VideoExportFormat.webm ? 28 : 18,
-                        );
-                      }),
+                      onChanged: _setFormat,
                       segments: const [
                         AkSegment(value: VideoExportFormat.mp4, label: 'MP4'),
                         AkSegment(value: VideoExportFormat.webm, label: 'WebM'),
@@ -638,10 +805,21 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
                       AkSegment(value: 60, label: '60 fps'),
                     ],
                   ),
+                  const SizedBox(width: AkSpacing.s2),
+                  AkTag(
+                    '60 fps 渲染耗时约 ×2',
+                    tone: _config.fps == 60
+                        ? AkTagTone.warningSoft
+                        : AkTagTone.subtle,
+                  ),
                 ],
               ),
             ],
           ),
+          if (_crfHint != null) ...[
+            const SizedBox(height: AkSpacing.s2),
+            AkNotice(text: _crfHint!, tone: AkNoticeTone.info),
+          ],
           const SizedBox(height: AkSpacing.s3),
           Wrap(
             spacing: AkSpacing.s4,
@@ -687,32 +865,113 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
                 ),
             ],
           ),
+          const SizedBox(height: AkSpacing.s4),
+          _sectionLabel(c, '导出混音音量'),
+          const SizedBox(height: AkSpacing.s1),
+          Text(
+            '初值继承自播放设置，仅影响本次导出成片，不修改全局播放偏好',
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.xs,
+              color: c.fgMuted,
+            ),
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          _sliderRow(
+            c,
+            label: '总音量',
+            value: _config.masterVolume,
+            min: 0.0,
+            max: 1.0,
+            divisions: 20,
+            readout: '${(_config.masterVolume * 100).round()}%',
+            onChanged: _config.includeAudio
+                ? (v) => setState(
+                    () => _config = _config.copyWith(masterVolume: v),
+                  )
+                : null,
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          _sliderRow(
+            c,
+            label: 'BGM 音量',
+            value: _config.bgmVolume,
+            min: 0.0,
+            max: 1.0,
+            divisions: 20,
+            readout: '${(_config.bgmVolume * 100).round()}%',
+            onChanged: _config.includeAudio
+                ? (v) => setState(
+                    () => _config = _config.copyWith(bgmVolume: v),
+                  )
+                : null,
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          _sliderRow(
+            c,
+            label: '音效音量',
+            value: _config.sfxVolume,
+            min: 0.0,
+            max: 1.0,
+            divisions: 20,
+            readout: '${(_config.sfxVolume * 100).round()}%',
+            onChanged: _config.includeAudio
+                ? (v) => setState(
+                    () => _config = _config.copyWith(sfxVolume: v),
+                  )
+                : null,
+          ),
+          const SizedBox(height: AkSpacing.s4),
+          _sectionLabel(c, '演出节奏'),
+          const SizedBox(height: AkSpacing.s2),
+          Wrap(
+            spacing: AkSpacing.s2,
+            runSpacing: AkSpacing.s2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (final pacing in VideoExportPacing.values)
+                AkChip(
+                  label: pacing.detailLabel,
+                  selected: matchedPacing == pacing,
+                  onTap: () => _applyPacing(pacing),
+                ),
+              if (matchedPacing == null)
+                const AkTag('自定义节奏', tone: AkTagTone.subtle),
+            ],
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          _sliderRow(
+            c,
+            label: '打字机速度（每字毫秒）',
+            value: _config.typingMs,
+            min: 10,
+            max: 80,
+            divisions: 14,
+            readout: '${_config.typingMs.round()} ms',
+            onChanged: (v) =>
+                setState(() => _config = _config.copyWith(typingMs: v)),
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          _sliderRow(
+            c,
+            label: '对白句末阅读停顿',
+            value: _config.autoWaitSeconds,
+            min: 0.6,
+            max: 5.0,
+            divisions: 22,
+            readout: '${_config.autoWaitSeconds.toStringAsFixed(1)} s',
+            onChanged: (v) =>
+                setState(() => _config = _config.copyWith(autoWaitSeconds: v)),
+          ),
           if (_decisions.isNotEmpty) ...[
             const SizedBox(height: AkSpacing.s3),
-            AkAccordion(
-              title: '分支路线设置（共 ${_decisions.length} 处）',
-              subtitle: '视频按线性路径导出，请确认每处选项所走分支',
-              initiallyExpanded: true,
-              children: [
-                AkSwitch(
-                  compact: true,
-                  value: _config.showChoicesUi,
-                  onChanged: (v) => setState(
-                    () => _config = _config.copyWith(showChoicesUi: v),
-                  ),
-                  label: '在画面中停留展示选项并高亮所选项',
-                ),
-                const SizedBox(height: AkSpacing.s2),
-                for (var i = 0; i < _decisions.length; i++)
-                  _buildDecisionRow(c, i, _decisions[i]),
-              ],
-            ),
+            _buildDecisionsSection(c),
           ],
           const SizedBox(height: AkSpacing.s3),
           AkAccordion(
-            title: '高级演出与画质参数',
+            title: '高级画质与片尾参数',
             subtitle:
-                '画质档 CRF ${_config.crf} · 打字 ${_config.typingMs.round()} ms · 句末停顿 ${_config.autoWaitSeconds.toStringAsFixed(1)} s',
+                '画质档 CRF ${_config.crf} · 片尾淡出 ${_config.tailHoldSeconds.toStringAsFixed(1)} s',
             children: [
               _sliderRow(
                 c,
@@ -720,37 +979,14 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
                     ? '画质码率档（数值越小码率越高，文件越大）'
                     : '视频质量 CRF（越小画质越高，文件越大）',
                 value: _config.crf.toDouble(),
-                min: _config.format == VideoExportFormat.webm ? 20 : 14,
-                max: _config.format == VideoExportFormat.webm ? 38 : 28,
-                divisions: _config.format == VideoExportFormat.webm ? 18 : 14,
+                min: crfBounds.min.toDouble(),
+                max: crfBounds.max.toDouble(),
+                divisions: crfBounds.max - crfBounds.min,
                 readout: 'CRF ${_config.crf}',
-                onChanged: (v) =>
-                    setState(() => _config = _config.copyWith(crf: v.round())),
-              ),
-              const SizedBox(height: AkSpacing.s2),
-              _sliderRow(
-                c,
-                label: '打字机速度（每字毫秒）',
-                value: _config.typingMs,
-                min: 10,
-                max: 80,
-                divisions: 14,
-                readout: '${_config.typingMs.round()} ms',
-                onChanged: (v) =>
-                    setState(() => _config = _config.copyWith(typingMs: v)),
-              ),
-              const SizedBox(height: AkSpacing.s2),
-              _sliderRow(
-                c,
-                label: '对白句末阅读停顿',
-                value: _config.autoWaitSeconds,
-                min: 0.6,
-                max: 5.0,
-                divisions: 22,
-                readout: '${_config.autoWaitSeconds.toStringAsFixed(1)} s',
-                onChanged: (v) => setState(
-                  () => _config = _config.copyWith(autoWaitSeconds: v),
-                ),
+                onChanged: (v) => setState(() {
+                  _crfHint = null;
+                  _config = _config.copyWith(crf: v.round());
+                }),
               ),
               const SizedBox(height: AkSpacing.s2),
               _sliderRow(
@@ -1005,6 +1241,94 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     );
   }
 
+  Widget _buildDecisionsSection(AkSemantic c) {
+    final groupByScene = _decisions.length > 10;
+    final groups =
+        <({int sceneIndex, String sceneTitle, List<StoryDecisionPrompt> items})>[];
+    if (groupByScene) {
+      final indexMap = <int, int>{};
+      for (final prompt in _decisions) {
+        final ctx = _decisionContexts[prompt.commandIndex];
+        final sceneIdx = ctx?.sceneIndex ?? 0;
+        final sceneTitle = ctx?.sceneTitle ?? '第 ${sceneIdx + 1} 幕';
+        final existing = indexMap[sceneIdx];
+        if (existing == null) {
+          indexMap[sceneIdx] = groups.length;
+          groups.add((
+            sceneIndex: sceneIdx,
+            sceneTitle: sceneTitle,
+            items: [prompt],
+          ));
+        } else {
+          groups[existing].items.add(prompt);
+        }
+      }
+    }
+
+    return AkAccordion(
+      title: '分支路线设置（共 ${_decisions.length} 处）',
+      subtitle: groupByScene
+          ? '分支较多，已按幕分组折叠，请确认每处选项所走分支'
+          : '视频按线性路径导出，请确认每处选项所走分支',
+      initiallyExpanded: true,
+      children: [
+        Wrap(
+          spacing: AkSpacing.s3,
+          runSpacing: AkSpacing.s2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            AkSwitch(
+              compact: true,
+              value: _config.showChoicesUi,
+              onChanged: (v) =>
+                  setState(() => _config = _config.copyWith(showChoicesUi: v)),
+              label: '在画面中停留展示选项并高亮所选项',
+            ),
+            AkButton(
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.xs,
+              icon: Icons.restart_alt,
+              onPressed: _resetDefaultChoices,
+              label: '重置默认路线',
+            ),
+          ],
+        ),
+        const SizedBox(height: AkSpacing.s2),
+        _sliderRow(
+          c,
+          label: '选项停留时长',
+          value: _config.choiceHoldSeconds,
+          min: 0.5,
+          max: 3.0,
+          divisions: 25,
+          readout: '${_config.choiceHoldSeconds.toStringAsFixed(1)} s',
+          onChanged: _config.showChoicesUi
+              ? (v) => setState(
+                  () => _config = _config.copyWith(choiceHoldSeconds: v),
+                )
+              : null,
+        ),
+        const SizedBox(height: AkSpacing.s3),
+        if (groupByScene)
+          for (var g = 0; g < groups.length; g++) ...[
+            if (g > 0) const SizedBox(height: AkSpacing.s2),
+            AkAccordion(
+              key: ValueKey('decision-scene-${groups[g].sceneIndex}'),
+              title: '${groups[g].sceneTitle}（${groups[g].items.length} 处）',
+              initiallyExpanded: g == 0,
+              children: [
+                for (var i = 0; i < groups[g].items.length; i++)
+                  _buildDecisionRow(c, i, groups[g].items[i]),
+              ],
+            ),
+          ]
+        else
+          for (var i = 0; i < _decisions.length; i++)
+            _buildDecisionRow(c, i, _decisions[i]),
+      ],
+    );
+  }
+
   Widget _buildDecisionRow(
     AkSemantic c,
     int index,
@@ -1013,13 +1337,17 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     final selected =
         _config.choiceSelections[prompt.commandIndex] ??
         prompt.defaultChoiceValue;
+    final ctx = _decisionContexts[prompt.commandIndex];
+    final heading = ctx?.label ?? '分支 ${index + 1}';
     return Padding(
       padding: const EdgeInsets.only(bottom: AkSpacing.s2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '分支 ${index + 1}（第 ${prompt.line} 行）',
+            heading,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontFamily: AkTypography.sans,
               fontSize: AkTypography.xs,
@@ -1068,7 +1396,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     required double max,
     required int divisions,
     required String readout,
-    required ValueChanged<double> onChanged,
+    required ValueChanged<double>? onChanged,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1078,7 +1406,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
           style: TextStyle(
             fontFamily: AkTypography.sans,
             fontSize: AkTypography.xs,
-            color: c.fgSecondary,
+            color: onChanged == null ? c.fgMuted : c.fgSecondary,
           ),
         ),
         AkSlider(
@@ -1241,21 +1569,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
           ),
           if (_error != null) ...[
             const SizedBox(height: AkSpacing.s2),
-            Container(
-              padding: const EdgeInsets.all(AkSpacing.s2),
-              decoration: BoxDecoration(
-                color: c.dangerBg,
-                border: Border.all(color: c.danger),
-              ),
-              child: Text(
-                _error!,
-                style: TextStyle(
-                  fontFamily: AkTypography.sans,
-                  fontSize: AkTypography.xs,
-                  color: c.fg,
-                ),
-              ),
-            ),
+            AkNotice(text: _error!, tone: AkNoticeTone.danger),
           ],
           const SizedBox(height: AkSpacing.s3),
           Wrap(

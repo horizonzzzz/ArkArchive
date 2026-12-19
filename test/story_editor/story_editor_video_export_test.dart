@@ -7,19 +7,25 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/story_editor/export_video/audio_timeline_recorder.dart';
 import 'package:arknights_story_player/story_editor/export_video/offline_audio_mixer.dart';
 import 'package:arknights_story_player/story_editor/export_video/video_export_args.dart';
 import 'package:arknights_story_player/story_editor/export_video/video_export_backend.dart';
 import 'package:arknights_story_player/story_editor/export_video/video_export_config.dart';
+import 'package:arknights_story_player/story_editor/export_video/video_export_dialog.dart';
+import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_player/stage_state.dart';
 import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart';
+
+import '../helpers/memory_cache.dart';
 
 void main() {
   group('StoryEngine 确定性手动步进', () {
@@ -911,4 +917,435 @@ void main() {
       });
     });
   });
+
+  group('S-13 视频导出配置体验与告警', () {
+    test('buildDecisionContexts 正确提取所属幕名与 ≤20 字台词摘要', () {
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '分支语境测试',
+        scenes: const [
+          EditorScene('序幕 · 唤醒', [
+            StoryBeat('开场', [
+              EditCommand('decision', {
+                'options': '立即出发;再等片刻',
+                'values': '1;2',
+              }),
+              EditCommand('dialogue', {
+                'name': '阿米娅',
+                'text': '<color=#ffffff>{@nickname}</color>，我们必须立刻前往切尔诺伯格核心区营救同伴。',
+              }),
+              EditCommand('decision', {
+                'options': '支援左翼;支援右翼',
+                'values': '1;2',
+              }),
+            ]),
+          ]),
+          EditorScene('第 2 幕 · 切尔诺伯格', [
+            StoryBeat('交锋', [
+              EditCommand('dialogue', {'name': '凯尔希', 'text': '准备好了吗？'}),
+              EditCommand('decision', {'options': '开始行动;撤退', 'values': '1;2'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+      final compiled = project.compile();
+      final decisions = collectStoryDecisions(compiled.script, doctorName: '陈');
+      final contexts = buildDecisionContexts(
+        project: project,
+        compiled: compiled,
+        decisions: decisions,
+        doctorName: '陈',
+      );
+
+      expect(decisions.length, 3);
+      final first = contexts[decisions[0].commandIndex]!;
+      expect(first.sceneTitle, '序幕 · 唤醒');
+      expect(first.precedingDialogue, isNull);
+      expect(first.label, '序幕 · 唤醒 · 开场分支');
+
+      final second = contexts[decisions[1].commandIndex]!;
+      expect(second.sceneTitle, '序幕 · 唤醒');
+      expect(second.precedingDialogue, isNotNull);
+      expect(second.precedingDialogue!, startsWith('陈，'));
+      expect(second.precedingDialogue!.contains('<color'), isFalse);
+      expect(second.precedingDialogue!.runes.length, lessThanOrEqualTo(20));
+      expect(second.precedingDialogue!, endsWith('…'));
+
+      final third = contexts[decisions[2].commandIndex]!;
+      expect(third.sceneTitle, '第 2 幕 · 切尔诺伯格');
+      expect(third.precedingDialogue, '准备好了吗？');
+      expect(third.label, '第 2 幕 · 切尔诺伯格 · 准备好了吗？');
+    });
+
+    test('resolveCrfForFormat 保留区间内定制值，仅越界时调整并标记', () {
+      // MP4 -> WebM：定制 22 在 WebM [20, 38] 内，保留不覆盖。
+      final keepWebm = resolveCrfForFormat(22, VideoExportFormat.webm);
+      expect(keepWebm.crf, 22);
+      expect(keepWebm.adjusted, isFalse);
+
+      // MP4 -> WebM：18 低于 WebM 下限 20，调整为推荐值 28。
+      final adjustWebm = resolveCrfForFormat(18, VideoExportFormat.webm);
+      expect(adjustWebm.crf, 28);
+      expect(adjustWebm.adjusted, isTrue);
+
+      // WebM -> MP4：定制 25 在 MP4 [14, 28] 内，保留不覆盖。
+      final keepMp4 = resolveCrfForFormat(25, VideoExportFormat.mp4);
+      expect(keepMp4.crf, 25);
+      expect(keepMp4.adjusted, isFalse);
+
+      // WebM -> MP4：32 高于 MP4 上限 28，调整为推荐值 18。
+      final adjustMp4 = resolveCrfForFormat(32, VideoExportFormat.mp4);
+      expect(adjustMp4.crf, 18);
+      expect(adjustMp4.adjusted, isTrue);
+    });
+
+    test('VideoExportPacing 三档匹配与 VideoExportConfig 独立音量透传', () {
+      expect(VideoExportPacing.match(60, 2.5), VideoExportPacing.relaxed);
+      expect(VideoExportPacing.match(40, 1.8), VideoExportPacing.standard);
+      expect(VideoExportPacing.match(25, 1.2), VideoExportPacing.compact);
+      expect(VideoExportPacing.match(35, 2.0), isNull);
+
+      final cfg = VideoExportConfig.fromPreset(
+        VideoExportPreset.bilibili1080p,
+        masterVolume: 0.5,
+        bgmVolume: 0.3,
+        sfxVolume: 0.9,
+      );
+      expect(cfg.masterVolume, 0.5);
+      expect(cfg.bgmVolume, 0.3);
+      expect(cfg.sfxVolume, 0.9);
+      final copied = cfg.copyWith(bgmVolume: 0.65);
+      expect(copied.masterVolume, 0.5);
+      expect(copied.bgmVolume, 0.65);
+      expect(copied.sfxVolume, 0.9);
+    });
+
+    test('空音频字节会写入 warnings 并跳过解码', () async {
+      final store = _EmptyAudioAssetStore(
+        cache: MemoryCache(),
+        client: MockClient(
+          (_) async => http.Response.bytes(Uint8List(0), 200),
+        ),
+      );
+      addTearDown(store.close);
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '空音频告警测试',
+        scenes: const [],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+      final warnings = <String>[];
+      final uri = Uri.parse('https://example.invalid/empty_bgm.mp3');
+      final bytes = await DesktopVideoExporter.resolveAudioBytesForExport(
+        uri: uri,
+        localByUri: const {},
+        project: project,
+        store: store,
+        onWarning: warnings.add,
+      );
+      expect(bytes, isNull);
+      expect(warnings.length, 1);
+      expect(warnings.first, contains('音频素材为空'));
+      expect(warnings.first, contains('empty_bgm.mp3'));
+    });
+
+    test('describeFfmpegInstallFailure 按错误特征给出中文排障建议', () {
+      expect(
+        describeFfmpegInstallFailure('下载连接超时'),
+        contains('下载超时'),
+      );
+      expect(
+        describeFfmpegInstallFailure('SHA-256 校验不一致'),
+        contains('完整性校验失败'),
+      );
+      expect(
+        describeFfmpegInstallFailure('HTTP 502 Bad Gateway'),
+        contains('网络连接失败'),
+      );
+      expect(
+        describeFfmpegInstallFailure('Permission denied'),
+        contains('权限不足'),
+      );
+    });
+
+    testWidgets(
+      'VideoExportDialog 展示范围名、60fps提示、独立音量、节奏档位、CRF保留、分支语境与折叠',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final store = AssetStore(
+          cache: MemoryCache(),
+          client: MockClient(
+            (_) async => http.Response.bytes(Uint8List(0), 200),
+          ),
+        );
+        addTearDown(store.close);
+        const initialSettings = PlaybackSettings(
+          master: 0.6,
+          bgm: 0.4,
+          sfx: 0.9,
+          typingMs: 40,
+          autoDelay: 1.8,
+        );
+        await store.setPlaybackSettings(initialSettings);
+
+        final resources = EditorPreviewResources(store);
+
+        // 构造 12 处分支跨 2 幕，验证 >10 处时按幕分组折叠。
+        final scene1Commands = <EditCommand>[];
+        for (var i = 0; i < 6; i++) {
+          scene1Commands.add(
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '第一幕分支前对白$i'}),
+          );
+          scene1Commands.add(
+            EditCommand('decision', {
+              'options': '路线A$i;路线B$i',
+              'values': '1;2',
+            }),
+          );
+        }
+        final scene2Commands = <EditCommand>[];
+        for (var i = 0; i < 6; i++) {
+          scene2Commands.add(
+            EditCommand('dialogue', {'name': '凯尔希', 'text': '第二幕分支前对白$i'}),
+          );
+          scene2Commands.add(
+            EditCommand('decision', {
+              'options': '方案X$i;方案Y$i',
+              'values': '1;2',
+            }),
+          );
+        }
+
+        final project = EditorProject(
+          id: '0123456789abcdef0123456789abcdef',
+          title: '多分支导出测试',
+          scenes: [
+            EditorScene('第 1 幕 · 黎明', [
+              StoryBeat('分镜甲', scene1Commands),
+            ]),
+            EditorScene('第 2 幕 · 切尔诺伯格', [
+              StoryBeat('分镜乙', scene2Commands),
+            ]),
+          ],
+          updatedAt: DateTime.utc(2026, 1, 1),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: VideoExportDialog(
+                project: project,
+                resources: resources,
+                store: store,
+                settings: initialSettings,
+                sceneIndex: 1,
+                beatIndex: 0,
+                autoDetectFfmpeg: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 范围与 60fps 标注透明化。
+        expect(find.text('整部作品：多分支导出测试（共 2 幕）'), findsOneWidget);
+        expect(find.text('60 fps 渲染耗时约 ×2'), findsOneWidget);
+
+        await tester.tap(find.text('当前幕'));
+        await tester.pumpAndSettle();
+        expect(find.text('当前幕：第 2 幕 · 切尔诺伯格'), findsOneWidget);
+
+        await tester.tap(find.text('当前分镜'));
+        await tester.pumpAndSettle();
+        expect(find.text('当前分镜：第 2 幕 · 切尔诺伯格 · 分镜乙'), findsOneWidget);
+
+        await tester.tap(find.text('整部作品'));
+        await tester.pumpAndSettle();
+
+        // 切换格式 MP4 -> WebM：默认 CRF 18 越出 WebM 区间，调整为 28 并提示。
+        await tester.tap(find.text('WebM'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('原 CRF 18 超出 WEBM 常用区间'), findsOneWidget);
+
+        // 独立导出音量初值继承 PlaybackSettings，修改不影响全局偏好。
+        expect(find.text('60%'), findsOneWidget);
+        expect(find.text('40%'), findsOneWidget);
+        expect(find.text('90%'), findsOneWidget);
+        expect(store.playbackSettings.master, 0.6);
+
+        // 一级节奏档位快速切换。
+        expect(find.text('舒缓（60ms / 2.5s）'), findsOneWidget);
+        expect(find.text('标准（40ms / 1.8s）'), findsOneWidget);
+        expect(find.text('紧凑（25ms / 1.2s）'), findsOneWidget);
+        await tester.tap(find.text('紧凑（25ms / 1.2s）'));
+        await tester.pumpAndSettle();
+        expect(find.text('25 ms'), findsOneWidget);
+        expect(find.text('1.2 s'), findsOneWidget);
+
+        // 分支 > 10 处时按幕分组折叠，展示台词摘要且不出现行号。
+        expect(find.text('重置默认路线'), findsOneWidget);
+        expect(find.text('选项停留时长'), findsOneWidget);
+        expect(find.text('第 1 幕 · 黎明（6 处）'), findsOneWidget);
+        expect(find.text('第 2 幕 · 切尔诺伯格（6 处）'), findsOneWidget);
+        expect(find.text('第 1 幕 · 黎明 · 第一幕分支前对白0'), findsOneWidget);
+        expect(find.textContaining('（第 '), findsNothing);
+        // 第二幕默认折叠，滚动至可见后展开即可看到子行。
+        expect(find.text('第 2 幕 · 切尔诺伯格 · 第二幕分支前对白0'), findsNothing);
+        final scene2Header = find.text('第 2 幕 · 切尔诺伯格（6 处）');
+        await tester.ensureVisible(scene2Header);
+        await tester.pumpAndSettle();
+        await tester.tap(scene2Header);
+        await tester.pumpAndSettle();
+        expect(find.text('第 2 幕 · 切尔诺伯格 · 第二幕分支前对白0'), findsOneWidget);
+
+        // 点击「重置默认路线」可将已改动分支恢复为默认首选项。
+        final altChoice = find.text('路线B0');
+        await tester.ensureVisible(altChoice);
+        await tester.pumpAndSettle();
+        await tester.tap(altChoice);
+        await tester.pumpAndSettle();
+        final resetBtn = find.text('重置默认路线');
+        await tester.ensureVisible(resetBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(resetBtn);
+        await tester.pumpAndSettle();
+
+        // 验证未污染全局播放偏好。
+        expect(store.playbackSettings.typingMs, 40);
+        expect(store.playbackSettings.autoDelay, 1.8);
+      },
+    );
+
+    testWidgets('FFmpeg 安装失败折叠原始 stderr 并展示中文排障建议与重试按钮', (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient(
+          (_) async => http.Response.bytes(Uint8List(0), 200),
+        ),
+      );
+      addTearDown(store.close);
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '安装失败测试',
+        scenes: const [
+          EditorScene('第一幕', [
+            StoryBeat('分镜', [
+              EditCommand('dialogue', {'name': '甲', 'text': '一'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+
+      const rawErr = 'SocketException: HTTP 502 Bad Gateway from mirror';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VideoExportDialog(
+              project: project,
+              resources: EditorPreviewResources(store),
+              store: store,
+              settings: const PlaybackSettings(),
+              sceneIndex: 0,
+              beatIndex: 0,
+              autoDetectFfmpeg: false,
+              initialFfmpegInstallError: rawErr,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('网络连接失败'), findsOneWidget);
+      expect(find.text('重试安装'), findsOneWidget);
+      expect(find.text('查看原始错误详情'), findsOneWidget);
+      // 原始 stderr 默认折叠不可见。
+      expect(find.text(rawErr), findsNothing);
+      await tester.tap(find.text('查看原始错误详情'));
+      await tester.pumpAndSettle();
+      expect(find.text(rawErr), findsOneWidget);
+    });
+
+    testWidgets('桌面完成态展示「使用系统播放器打开成片」按钮', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient(
+          (_) async => http.Response.bytes(Uint8List(0), 200),
+        ),
+      );
+      addTearDown(store.close);
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '完成态测试',
+        scenes: const [
+          EditorScene('第一幕', [
+            StoryBeat('分镜', [
+              EditCommand('dialogue', {'name': '甲', 'text': '一'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VideoExportDialog(
+              project: project,
+              resources: EditorPreviewResources(store),
+              store: store,
+              settings: const PlaybackSettings(),
+              sceneIndex: 0,
+              beatIndex: 0,
+              autoDetectFfmpeg: false,
+              initialResult: const VideoExportResult(
+                outputPath: 'C:/temp/output.mp4',
+                durationSeconds: 12.0,
+                totalFrames: 360,
+                staticFramesReused: 120,
+                fileBytes: 1024 * 1024 * 5,
+                encoderUsed: 'libx264',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('使用系统播放器打开成片'), findsOneWidget);
+      expect(find.text('打开所在文件夹'), findsOneWidget);
+    });
+  });
+}
+
+class _EmptyAudioAssetStore extends AssetStore {
+  _EmptyAudioAssetStore({required super.cache, required super.client});
+
+  @override
+  Future<Uint8List> loadTransient(
+    Uri uri, {
+    String? story,
+    List<Uri> alternates = const [],
+  }) async => Uint8List(0);
 }

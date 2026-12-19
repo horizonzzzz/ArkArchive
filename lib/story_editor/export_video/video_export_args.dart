@@ -4,8 +4,91 @@ import 'dart:math' as math;
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
 import 'package:arknights_story_player/story_player/stage_state.dart';
+import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart';
 
 import 'video_export_config.dart';
+
+/// 单个分支在导出弹窗中的语境摘要。
+class StoryDecisionContext {
+  const StoryDecisionContext({
+    required this.sceneIndex,
+    required this.sceneTitle,
+    required this.precedingDialogue,
+  });
+
+  final int sceneIndex;
+  final String sceneTitle;
+
+  /// 分支前最后一句台词摘要（已剥离富文本并截断至 ≤20 字）；无前置台词时为 null。
+  final String? precedingDialogue;
+
+  /// 供界面展示的完整语境标题：「所属幕名 · 台词摘要」。
+  String get label => precedingDialogue == null
+      ? '$sceneTitle · 开场分支'
+      : '$sceneTitle · $precedingDialogue';
+}
+
+/// 为每处分支计算所属幕名与分支前最后一句台词摘要（≤20 字）。
+Map<int, StoryDecisionContext> buildDecisionContexts({
+  required EditorProject project,
+  required CompiledProject compiled,
+  required List<StoryDecisionPrompt> decisions,
+  String doctorName = '博士',
+}) {
+  final result = <int, StoryDecisionContext>{};
+  final commands = compiled.script.commands;
+
+  for (final prompt in decisions) {
+    final idx = prompt.commandIndex;
+    var sceneIndex = 0;
+    for (final entry in compiled.ranges.entries) {
+      final (start, end) = entry.value;
+      if (idx >= start && idx < end) {
+        sceneIndex = entry.key.$1;
+        break;
+      }
+    }
+    final safeScene = project.scenes.isEmpty
+        ? 0
+        : sceneIndex.clamp(0, project.scenes.length - 1);
+    final rawSceneTitle = project.scenes.isEmpty
+        ? ''
+        : project.scenes[safeScene].title.trim();
+    final sceneTitle = rawSceneTitle.isEmpty
+        ? '第 ${safeScene + 1} 幕'
+        : rawSceneTitle;
+
+    String? snippet;
+    for (var i = idx - 1; i >= 0 && i < commands.length; i--) {
+      final cmd = commands[i];
+      if (cmd.tag == 'dialogue' || cmd.text.trim().isNotEmpty) {
+        final replaced = StoryEngine.replaceNickname(cmd.text, doctorName);
+        final cleaned = replaced
+            .replaceAll(RegExp(r'<[^>]*>'), '')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        if (cleaned.isNotEmpty) {
+          snippet = _truncateRunes(cleaned, 20);
+          break;
+        }
+      }
+    }
+
+    result[idx] = StoryDecisionContext(
+      sceneIndex: safeScene,
+      sceneTitle: sceneTitle,
+      precedingDialogue: snippet,
+    );
+  }
+  return result;
+}
+
+String _truncateRunes(String text, int maxRunes) {
+  final runes = text.runes.toList(growable: false);
+  if (runes.length <= maxRunes) return text;
+  if (maxRunes <= 1) return '…';
+  return '${String.fromCharCodes(runes.take(maxRunes - 1))}…';
+}
 
 /// 根据导出范围计算编译后指令流的 `[start, end)` 区间，以及竖屏顶部展示的副标题。
 ({int start, int end, String subtitle}) resolveExportRange(
