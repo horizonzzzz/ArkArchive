@@ -38,6 +38,7 @@ import 'package:arknights_story_player/app/story_index/story_search_hub.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/update/app_update.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
 import 'package:arknights_story_player/story_player/data/asset_package.dart';
@@ -129,6 +130,11 @@ class _StoryLauncherState extends State<StoryLauncher> {
   bool _loadingCached = true;
   String? _cacheMessage;
   final Map<String, CacheJob> _cacheJobs = {};
+  String? _activeDerivePath;
+  StoryEntry? _readyDeriveEntry;
+  ({StoryEntry entry, String message})? _deriveFailure;
+  EditorMaterialIndex? _editorMaterialIndex;
+  Future<EditorMaterialIndex?>? _editorMaterialIndexFuture;
   bool _networkPaused = false;
   bool _mobileApproved = false;
   bool _networkStopped = false;
@@ -825,7 +831,11 @@ class _StoryLauncherState extends State<StoryLauncher> {
     }
   }
 
-  void _retryCacheJob(CacheJob job) => _cacheEntry(job.entry);
+  void _retryCacheJob(CacheJob job) => _cacheEntry(
+    job.entry,
+    deriveOnComplete: job.deriveOnComplete,
+    autoOpenOnDerive: job.autoOpenOnDerive,
+  );
 
   Future<void> _cacheGroup(StoryGroup group) async {
     if (_busy || _deletingCache || _movingDirectory) return;
@@ -941,11 +951,25 @@ class _StoryLauncherState extends State<StoryLauncher> {
 
   /// 把一段剧情加入下载队列并立即开始执行；已有任务在下载时同样可以继续添加。
   /// 完成与否由每个任务自行上报，全部结束后在 [_checkCacheSettled] 收尾。
-  Future<void> _cacheEntry(StoryEntry entry) async {
+  Future<void> _cacheEntry(
+    StoryEntry entry, {
+    bool deriveOnComplete = false,
+    bool autoOpenOnDerive = false,
+  }) async {
     if (_busy || _deletingCache || _movingDirectory) return;
     if (_cached.contains(entry.path)) return;
     final existing = _cacheJobs[entry.path];
-    if (existing != null && _isJobActive(existing)) return;
+    if (existing != null && _isJobActive(existing)) {
+      if (deriveOnComplete) {
+        setState(() {
+          existing.deriveOnComplete = true;
+          if (autoOpenOnDerive) existing.autoOpenOnDerive = true;
+          _activeDerivePath = entry.path;
+          _deriveFailure = null;
+        });
+      }
+      return;
+    }
     if (!_hasActiveJobs) {
       // 新一轮下载会话：移动数据批准与停止状态重新确认。
       _mobileApproved = false;
@@ -959,10 +983,19 @@ class _StoryLauncherState extends State<StoryLauncher> {
       return;
     }
     if (!mounted) return;
-    final job = CacheJob(entry);
+    final job = CacheJob(
+      entry,
+      deriveOnComplete: deriveOnComplete,
+      autoOpenOnDerive: autoOpenOnDerive,
+    );
     setState(() {
       _cacheJobs[entry.path] = job;
       _cacheMessage = null;
+      if (deriveOnComplete) {
+        _activeDerivePath = entry.path;
+        _readyDeriveEntry = null;
+        _deriveFailure = null;
+      }
       _syncCacheJobs();
     });
     _ensureCacheNetworkSubscription();
@@ -1011,9 +1044,22 @@ class _StoryLauncherState extends State<StoryLauncher> {
       if (errors.isEmpty) {
         job.status = CacheJobStatus.completed;
         _recordCachedStory(job.entry, group);
+        if (job.deriveOnComplete && mounted) {
+          _onDeriveCacheCompleted(job);
+        }
       } else {
         job.status = CacheJobStatus.failed;
-        job.error = errors.join('；');
+        job.error = job.deriveOnComplete
+            ? _describeDeriveErrors(errors)
+            : errors.join('；');
+        if (job.deriveOnComplete && mounted) {
+          setState(() {
+            _deriveFailure = (
+              entry: job.entry,
+              message: job.error!,
+            );
+          });
+        }
       }
     } on CacheCancelled {
       job.status = CacheJobStatus.cancelled;
@@ -1025,9 +1071,22 @@ class _StoryLauncherState extends State<StoryLauncher> {
           job.status = CacheJobStatus.failed;
         }
       }
+      if (_activeDerivePath == job.entry.path) {
+        _activeDerivePath = null;
+      }
     } catch (error) {
       job.status = CacheJobStatus.failed;
-      job.error = '$error';
+      job.error = job.deriveOnComplete
+          ? _describeDeriveError(error)
+          : '$error';
+      if (job.deriveOnComplete && mounted) {
+        setState(() {
+          _deriveFailure = (
+            entry: job.entry,
+            message: job.error!,
+          );
+        });
+      }
     } finally {
       _syncCacheJobs();
       if (mounted) setState(() {});
@@ -1086,11 +1145,28 @@ class _StoryLauncherState extends State<StoryLauncher> {
     });
   }
 
+  void _toggleCacheJobDerive(CacheJob job) {
+    setState(() {
+      if (job.deriveOnComplete && job.autoOpenOnDerive) {
+        job.autoOpenOnDerive = false;
+      } else {
+        job.deriveOnComplete = true;
+        job.autoOpenOnDerive = true;
+      }
+    });
+  }
+
   void _removeCacheJob(CacheJob job) {
     setState(() {
       job.control.cancel();
       job.status = CacheJobStatus.cancelled;
       _cacheJobs.remove(job.entry.path);
+      if (_activeDerivePath == job.entry.path) {
+        _activeDerivePath = null;
+      }
+      if (_deriveFailure?.entry.path == job.entry.path) {
+        _deriveFailure = null;
+      }
       _syncCacheJobs();
     });
     _checkCacheSettled();
@@ -1513,68 +1589,388 @@ class _StoryLauncherState extends State<StoryLauncher> {
     });
   }
 
-  Future<void> _deriveEntry(StoryEntry entry) async {
-    if (_busy || _deletingCache || _movingDirectory) return;
-    final activeJob = _cacheJobs[entry.path];
-    if (!_cached.contains(entry.path) &&
-        activeJob != null &&
-        _isJobActive(activeJob)) {
+  String _describeDeriveError(Object error) {
+    if (error is FormatException) {
+      final msg = error.message.toString().trim();
+      return msg.isEmpty ? '脚本解析失败，无法派生此剧情' : '脚本解析失败：$msg';
+    }
+    final typeName = error.runtimeType.toString().toLowerCase();
+    final text = error.toString();
+    final lower = text.toLowerCase();
+    if (error is TimeoutException ||
+        typeName.contains('socketexception') ||
+        typeName.contains('httpexception') ||
+        typeName.contains('handshakeexception') ||
+        typeName.contains('clientexception') ||
+        lower.contains('socketexception') ||
+        lower.contains('httpexception') ||
+        lower.contains('timeout') ||
+        lower.contains('connection') ||
+        lower.contains('network') ||
+        lower.contains('网络')) {
+      return '网络异常：无法下载剧情资源，请检查连接后重试';
+    }
+    if (typeName.contains('filesystemexception') ||
+        typeName.contains('pathaccessexception') ||
+        typeName.contains('pathnotfoundexception') ||
+        lower.contains('filesystemexception') ||
+        lower.contains('no space') ||
+        lower.contains('enospc') ||
+        lower.contains('permission denied') ||
+        lower.contains('disk') ||
+        lower.contains('磁盘') ||
+        lower.contains('写入失败')) {
+      return '磁盘写入异常：请检查存储空间或目录权限后重试';
+    }
+    if (lower.contains('format') || lower.contains('parse') || lower.contains('解析')) {
+      return '脚本解析失败：$text';
+    }
+    return '派生失败：$text';
+  }
+
+  String _describeDeriveErrors(List<String> errors) {
+    final joined = errors.join('；');
+    final lower = joined.toLowerCase();
+    if (lower.contains('socketexception') ||
+        lower.contains('http') ||
+        lower.contains('timeout') ||
+        lower.contains('connection') ||
+        lower.contains('network') ||
+        lower.contains('网络')) {
+      return '网络异常：$joined';
+    }
+    if (lower.contains('filesystemexception') ||
+        lower.contains('no space') ||
+        lower.contains('enospc') ||
+        lower.contains('permission denied') ||
+        lower.contains('disk') ||
+        lower.contains('磁盘') ||
+        lower.contains('写入失败')) {
+      return '磁盘写入异常：$joined';
+    }
+    if (lower.contains('formatexception') ||
+        lower.contains('解析') ||
+        lower.contains('脚本')) {
+      return '脚本解析失败：$joined';
+    }
+    return '派生缓存失败：$joined';
+  }
+
+  Future<void> _ensureEditorMaterialIndex() {
+    if (_editorMaterialIndex != null) return Future.value();
+    return _editorMaterialIndexFuture ??= EditorMaterialRepository()
+        .load()
+        .then<EditorMaterialIndex?>((index) {
+          _editorMaterialIndex = index;
+          return index;
+        })
+        .catchError((Object _) => null);
+  }
+
+  void _onDeriveCacheCompleted(CacheJob job) {
+    if (job.autoOpenOnDerive) {
+      unawaited(_openDerivedProject(job.entry));
       return;
     }
     setState(() {
-      _busy = true;
-      _busyHeading = '正在派生剧情';
-      _busyEntry = entry;
-      _done = 0;
-      _total = 0;
-    });
-    try {
-      if (!_cached.contains(entry.path)) {
-        final group = (_groups ?? const <StoryGroup>[])
-            .where(
-              (group) => group.entries.any((item) => item.path == entry.path),
-            )
-            .firstOrNull;
-        final errors = await _repository.cacheEntry(
-          entry,
-          group: group,
-          onProgress: (done, total) {
-            if (mounted) {
-              setState(() {
-                _done = done;
-                _total = total;
-              });
-            }
-          },
-        );
-        if (errors.isNotEmpty) throw StateError(errors.join('；'));
-        _recordCachedStory(entry, group);
+      _deriveFailure = null;
+      _readyDeriveEntry = job.entry;
+      if (_activeDerivePath == job.entry.path) {
+        _activeDerivePath = null;
       }
+    });
+  }
+
+  Future<void> _openDerivedProject(StoryEntry entry) async {
+    try {
       final document = await _repository.loadEntry(entry);
       final derived = EditorProject.fromScript(
         entry.title,
         document.script,
+        splitMode: ScriptSplitMode.paragraph,
+        materialIndex: _editorMaterialIndex,
       ).copyWith(derivedFrom: entry.path);
       if (!mounted) return;
       setState(() {
+        _readyDeriveEntry = null;
+        _deriveFailure = null;
+        if (_activeDerivePath == entry.path) {
+          _activeDerivePath = null;
+        }
         _editorIncoming = derived;
         _editorOpened = true;
         _page = 4;
       });
-    } catch (_) {
-      if (mounted) {
-        AkToast.show(context, '无法派生此剧情，请稍后重试', tone: AkToastTone.danger);
-      }
-    } finally {
-      if (mounted) {
+    } catch (error) {
+      if (!mounted) return;
+      final message = _describeDeriveError(error);
+      setState(() {
+        _readyDeriveEntry = null;
+        if (_activeDerivePath == entry.path) {
+          _activeDerivePath = null;
+        }
+        _deriveFailure = (entry: entry, message: message);
+      });
+      AkToast.show(
+        context,
+        message,
+        tone: AkToastTone.danger,
+        actionLabel: '重试',
+        onAction: () => unawaited(_deriveEntry(entry)),
+      );
+    }
+  }
+
+  Future<void> _deriveEntry(StoryEntry entry) async {
+    if (_busy || _deletingCache || _movingDirectory) return;
+    unawaited(_ensureEditorMaterialIndex());
+    if (_cached.contains(entry.path)) {
+      await _openDerivedProject(entry);
+      return;
+    }
+    final activeJob = _cacheJobs[entry.path];
+    if (activeJob != null && _isJobActive(activeJob)) {
+      final percent = activeJob.total == 0
+          ? 0
+          : ((activeJob.done / activeJob.total) * 100).round().clamp(0, 100);
+      var autoOpen = activeJob.autoOpenOnDerive;
+      final confirmed = await showAkDialog<bool>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) => AkDialog(
+            size: AkDialogSize.sm,
+            title: '正在缓存此剧情',
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('该剧情正在缓存（已完成 $percent%），完成后可派生'),
+                const SizedBox(height: 10),
+                AkListItem.checkboxTile(
+                  key: const ValueKey('derive-auto-open-checkbox'),
+                  padding: EdgeInsets.zero,
+                  value: autoOpen,
+                  title: '完成后自动打开派生',
+                  onChanged: (value) =>
+                      setDialogState(() => autoOpen = value ?? false),
+                ),
+              ],
+            ),
+            actions: [
+              AkButton(
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.sm,
+                onPressed: () => Navigator.pop(dialogContext, false),
+                label: '取消',
+              ),
+              AkButton(
+                variant: AkButtonVariant.primary,
+                size: AkControlSize.sm,
+                onPressed: () => Navigator.pop(dialogContext, true),
+                label: '确定',
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirmed == true && mounted) {
         setState(() {
-          _busy = false;
-          _busyEntry = null;
-          _done = 0;
-          _total = 0;
+          activeJob.deriveOnComplete = true;
+          activeJob.autoOpenOnDerive = autoOpen;
+          _activeDerivePath = entry.path;
+          _deriveFailure = null;
         });
       }
+      return;
     }
+    await _cacheEntry(entry, deriveOnComplete: true);
+  }
+
+  Widget? _buildDeriveStatusBar({required bool bottomSafeArea}) {
+    Widget wrap(Widget bar) => bottomSafeArea
+        ? SafeArea(top: false, left: false, right: false, child: bar)
+        : bar;
+    final c = AkControlTheme.colorsOf(context);
+    final activePath = _activeDerivePath;
+    final activeJob = activePath != null ? _cacheJobs[activePath] : null;
+    if (activeJob != null && _isJobActive(activeJob)) {
+      final ratio = activeJob.total == 0
+          ? null
+          : (activeJob.done / activeJob.total).clamp(0.0, 1.0);
+      final percent = ratio == null ? null : (ratio * 100).round();
+      final detail = activeJob.status == CacheJobStatus.paused
+          ? '已暂停，等待恢复'
+          : activeJob.total == 0
+          ? '正在后台缓存，完成后可打开编辑…'
+          : '正在后台缓存 ${activeJob.done} / ${activeJob.total}（$percent%）';
+      return wrap(
+        Container(
+          key: const Key('derive-status-bar'),
+          decoration: BoxDecoration(
+            color: c.bgSurface,
+            border: Border(
+              top: BorderSide(color: c.borderStrong),
+              left: BorderSide(color: c.accent, width: AkSpacing.barW),
+            ),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const AkSpinner(size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '派生《${activeJob.entry.title}》',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: AkTypography.sm,
+                            fontWeight: FontWeight.w600,
+                            color: c.fg,
+                          ),
+                        ),
+                        Text(
+                          detail,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: AkTypography.xs,
+                            color: c.fgMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  AkButton(
+                    key: const Key('derive-open-queue-btn'),
+                    variant: AkButtonVariant.ghost,
+                    size: AkControlSize.xs,
+                    onPressed: _openCache,
+                    label: '队列',
+                  ),
+                  const SizedBox(width: 4),
+                  AkButton(
+                    key: const Key('derive-cancel-btn'),
+                    variant: AkButtonVariant.outline,
+                    size: AkControlSize.xs,
+                    onPressed: () => _removeCacheJob(activeJob),
+                    label: '取消',
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              AkProgress(value: ratio, semanticsLabel: '派生缓存进度'),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final failure = _deriveFailure;
+    if (failure != null) {
+      return wrap(
+        Container(
+          key: const Key('derive-status-bar'),
+          decoration: BoxDecoration(
+            color: c.bgSurface,
+            border: Border(
+              top: BorderSide(color: c.borderStrong),
+              left: BorderSide(color: c.danger, width: AkSpacing.barW),
+            ),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Row(
+            children: [
+              Icon(Icons.error_outline, size: 16, color: c.danger),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '《${failure.entry.title}》${failure.message}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: AkTypography.sm, color: c.danger),
+                ),
+              ),
+              const SizedBox(width: 8),
+              AkButton(
+                key: const Key('derive-retry-btn'),
+                variant: AkButtonVariant.outline,
+                size: AkControlSize.xs,
+                onPressed: () => unawaited(_deriveEntry(failure.entry)),
+                label: '重试',
+              ),
+              const SizedBox(width: 4),
+              AkIconButton(
+                size: AkControlSize.xs,
+                tooltip: '关闭派生提示',
+                onPressed: () => setState(() => _deriveFailure = null),
+                icon: Icons.close,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final ready = _readyDeriveEntry;
+    if (ready != null) {
+      return wrap(
+        Container(
+          key: const Key('derive-status-bar'),
+          decoration: BoxDecoration(
+            color: c.bgSurface,
+            border: Border(
+              top: BorderSide(color: c.borderStrong),
+              left: BorderSide(color: c.success, width: AkSpacing.barW),
+            ),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Row(
+            children: [
+              Icon(Icons.check_circle_outline, size: 16, color: c.success),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '《${ready.title}》已就绪',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: AkTypography.sm,
+                    fontWeight: FontWeight.w600,
+                    color: c.fg,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              AkButton(
+                key: const Key('derive-open-ready-btn'),
+                variant: AkButtonVariant.primary,
+                size: AkControlSize.xs,
+                onPressed: () => unawaited(_openDerivedProject(ready)),
+                label: '立即打开编辑',
+              ),
+              const SizedBox(width: 4),
+              AkIconButton(
+                size: AkControlSize.xs,
+                tooltip: '关闭就绪提示',
+                onPressed: () => setState(() => _readyDeriveEntry = null),
+                icon: Icons.close,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return null;
   }
 
   Future<void> _openScriptReader(
@@ -1928,6 +2324,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     jobs: _cacheJobs,
                                     onToggleJob: _toggleCacheJob,
                                     onRemoveJob: _removeCacheJob,
+                                    onToggleDerive: _toggleCacheJobDerive,
                                     onToggleAllJobs: _toggleAllCacheJobs,
                                     onCancelAllJobs: _cancelAllCacheJobs,
                                     onDeleteCached: _deleteCached,
@@ -2023,6 +2420,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                               ),
                             ),
                           ),
+                          ?_buildDeriveStatusBar(bottomSafeArea: glassNavigation),
                         ],
                       ),
                     ),
@@ -2816,9 +3214,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
       const AkMenuEntry.divider(),
       AkMenuEntry(
         value: 'derive',
-        label: '派生到创作',
+        label: activeJob ? '派生到创作（缓存中…）' : '派生到创作',
         icon: Icons.edit_note,
-        enabled: !activeJob && !_busy && !_deletingCache && !_movingDirectory,
+        enabled: !_busy && !_deletingCache && !_movingDirectory,
       ),
       if (isCached)
         AkMenuEntry(

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'package:arknights_story_player/story_player/script.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
 
 const maxAssetBytes = 32 * 1024 * 1024;
@@ -470,6 +471,15 @@ class EditorScene {
   double get estimatedSeconds => (_durations[this] ??= _Duration(
     beats.fold(0.0, (sum, b) => sum + b.estimatedSeconds),
   )).value;
+}
+
+/// 剧本文本导入或官方派生时的分镜拆分策略。
+enum ScriptSplitMode {
+  /// 按段合并（默认推荐）：仅在场景切换、黑幕转场、分支节点或连续对白达到阈值时切分。
+  paragraph,
+
+  /// 按句精细：保留原有每句一镜逻辑，单幕上限 30 镜，适合精细对轨。
+  sentence,
 }
 
 class EditorProject {
@@ -1076,17 +1086,64 @@ class EditorProject {
     }
   }
 
-  static EditorProject fromScript(String title, StoryScript script) {
+  static const int _paragraphDialogueThreshold = 6;
+  static const int _paragraphSceneBeatLimit = 60;
+  static const int _sentenceSceneBeatLimit = 30;
+
+  static bool _isDialogueBreak(StoryCommand command) =>
+      const {'dialogue', 'aside', 'subtitle'}.contains(command.tag) ||
+      (command.tag == 'dialog' &&
+          (command.text.trim().isNotEmpty ||
+              command.value('name').trim().isNotEmpty));
+
+  static bool _isFullBlackBlocker(String tag, Map<String, String> args) {
+    if (tag != 'blocker') return false;
+    final a = double.tryParse(args['a'] ?? '');
+    if (a == null || a < 1) return false;
+    bool isZeroOrEmpty(String? raw) {
+      if (raw == null || raw.trim().isEmpty) return true;
+      final value = double.tryParse(raw);
+      return value != null && value == 0;
+    }
+
+    return isZeroOrEmpty(args['r']) &&
+        isZeroOrEmpty(args['g']) &&
+        isZeroOrEmpty(args['b']);
+  }
+
+  static EditorProject fromScript(
+    String title,
+    StoryScript script, {
+    ScriptSplitMode splitMode = ScriptSplitMode.paragraph,
+    EditorMaterialIndex? materialIndex,
+  }) {
+    final isParagraph = splitMode == ScriptSplitMode.paragraph;
+    final maxBeatsPerScene = isParagraph
+        ? _paragraphSceneBeatLimit
+        : _sentenceSceneBeatLimit;
     final beats = <StoryBeat>[];
     final scenes = <EditorScene>[];
     var commands = <EditCommand>[];
+    var dialogueCount = 0;
     String? background;
+    String? activeImage;
     String? sceneSubtitle;
 
     String short(String value, [int length = 14]) =>
         value.length <= length ? value : '${value.substring(0, length)}…';
     String clampTitle(String value) =>
         value.length <= 120 ? value : '${value.substring(0, 119)}…';
+    String describeVisualKey(FieldType type, String key) {
+      if (materialIndex != null && key.trim().isNotEmpty) {
+        final label = materialIndex
+            .describe(type: type, key: key)
+            .label
+            .trim();
+        if (label.isNotEmpty) return label;
+      }
+      return key;
+    }
+
     String beatTitle(List<EditCommand> items) {
       final option = items.where((c) => c.tag == 'decision').firstOrNull;
       if (option != null) {
@@ -1127,7 +1184,12 @@ class EditorProject {
           .where((c) => c.tag == 'background' || c.tag == 'image')
           .firstOrNull;
       if (scene != null) {
-        return clampTitle('场景 · ${scene.args['image'] ?? ''}');
+        final imageKey = scene.args['image'] ?? '';
+        final label = describeVisualKey(
+          scene.tag == 'image' ? FieldType.cg : FieldType.background,
+          imageKey,
+        );
+        return clampTitle('场景 · $label');
       }
       final first = items.first;
       return clampTitle(
@@ -1152,20 +1214,29 @@ class EditorProject {
       if (commands.isEmpty) return;
       beats.add(StoryBeat(beatTitle(commands), commands));
       commands = [];
-      if (beats.length >= 30) flushScene();
+      dialogueCount = 0;
+      if (beats.length >= maxBeatsPerScene) flushScene();
     }
 
     for (final command in script.commands) {
       final nextBackground = command.tag == 'background'
-          ? command.value('image')
+          ? command.value('image').trim()
           : '';
       final changedBackground =
           nextBackground.isNotEmpty &&
           background != null &&
           nextBackground != background;
+      final isImage = command.tag == 'image';
+      final nextImage = isImage ? command.value('image').trim() : '';
+      final changedImage =
+          isImage &&
+          nextImage.isNotEmpty &&
+          nextImage != activeImage;
       final blackTransition = commands.any(
-        (c) => c.tag == 'blocker' && c.args['a'] == '1',
+        (c) => _isFullBlackBlocker(c.tag, c.args),
       );
+      final incomingBlack = _isFullBlackBlocker(command.tag, command.args);
+
       if (command.tag == 'label' && command.value('name').trim().isNotEmpty) {
         flush();
         flushScene();
@@ -1173,22 +1244,52 @@ class EditorProject {
       } else if (changedBackground && blackTransition && commands.isNotEmpty) {
         flush();
         flushScene();
+      } else if (isParagraph) {
+        if (changedBackground) {
+          flush();
+        } else if (changedImage && commands.isNotEmpty) {
+          flush();
+        } else if (incomingBlack && dialogueCount > 0) {
+          flush();
+        } else if (command.tag == 'decision' && dialogueCount > 0) {
+          flush();
+        }
       } else if (changedBackground && beats.length >= 8 && commands.isEmpty) {
         flushScene();
       }
+
       if (nextBackground.isNotEmpty) {
         background = nextBackground;
-        sceneSubtitle ??= nextBackground;
+        sceneSubtitle ??= describeVisualKey(
+          FieldType.background,
+          nextBackground,
+        );
       }
+      if (isImage) {
+        activeImage = nextImage.isEmpty ? null : nextImage;
+      }
+
       commands.add(EditCommand.fromScript(command));
-      if (const [
-        'dialogue',
-        'dialog',
-        'aside',
-        'subtitle',
-        'decision',
-      ].contains(command.tag)) {
-        flush();
+
+      if (isParagraph) {
+        if (command.tag == 'decision') {
+          flush();
+        } else if (_isDialogueBreak(command)) {
+          dialogueCount++;
+          if (dialogueCount >= _paragraphDialogueThreshold) {
+            flush();
+          }
+        }
+      } else {
+        if (const [
+          'dialogue',
+          'dialog',
+          'aside',
+          'subtitle',
+          'decision',
+        ].contains(command.tag)) {
+          flush();
+        }
       }
     }
     flush();

@@ -69,6 +69,7 @@ class _Repository extends StoryRepository {
   bool failIndex = false;
   bool cacheIndex = false;
   bool failCache = false;
+  Object? cacheError;
 
   /// 允许 prepare 返回可播放的 PreparedStory，用于需要进入播放器的用例。
   bool allowPrepare = false;
@@ -127,6 +128,7 @@ class _Repository extends StoryRepository {
     void Function(int, int)? onProgress,
   }) async {
     entryCalls++;
+    if (cacheError != null) throw cacheError!;
     if (holdCacheEntry) {
       cacheEntryProgress = onProgress;
       return (pendingCacheEntry = Completer<List<String>>()).future;
@@ -1082,15 +1084,14 @@ void main() {
     await tester.tap(find.byTooltip('${_main.title}的更多操作'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('派生到创作'));
-    await tester.pump();
-    repo.pending!.complete(
-      StoryDocument(title: _main.title, script: StoryScript.parse('正文')),
-    );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('剧情馆').last);
-    await tester.pumpAndSettle();
+    // 后台缓存完成后不阻塞浏览，状态条提示就绪并支持立即打开编辑。
+    expect(find.byKey(const Key('derive-status-bar')), findsOneWidget);
+    expect(find.text('《${_main.title}》已就绪'), findsOneWidget);
+    expect(find.byKey(const Key('derive-open-ready-btn')), findsOneWidget);
     expect(find.byTooltip('已缓存'), findsOneWidget);
+
     await tester.tap(find.byTooltip('离线与缓存'));
     await tester.pumpAndSettle();
     final chapter = find.byKey(const ValueKey('offline-慈悲灯塔'));
@@ -1098,6 +1099,16 @@ void main() {
     await tester.tap(chapter);
     await tester.pumpAndSettle();
     expect(find.text(_main.title), findsOneWidget);
+
+    // 点击「立即打开编辑」后加载脚本并进入编辑器。
+    await tester.tap(find.byKey(const Key('derive-open-ready-btn')));
+    await tester.pump();
+    repo.pending!.complete(
+      StoryDocument(title: _main.title, script: StoryScript.parse('正文')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('derive-status-bar')), findsNothing);
+    expect(find.byTooltip('本地作品'), findsOneWidget);
   });
 
   testWidgets('剧情菜单只缓存对应剧情，失败后可重试', (tester) async {
@@ -1241,7 +1252,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('播放完成后派生其他剧情时重置并展示派生进度与目标名称', (tester) async {
+  testWidgets('异步派生使用非阻塞状态条，展示进度与目标名称且可取消或就绪打开', (tester) async {
     final repo = _Repository()
       ..allowPrepare = true
       ..prepareTotal = 3
@@ -1250,51 +1261,66 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(ValueKey(_main.path)));
-    await tester.pump();
-    expect(find.text('正在准备演出'), findsOneWidget);
-    repo.pending!.complete(
-      StoryDocument(title: _main.title, script: StoryScript.parse('第一幕正文')),
-    );
-    await tester.runAsync(() async {
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (find.byType(StoryPlayer).evaluate().isEmpty &&
-          DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        await tester.pump();
-      }
-    });
-    expect(find.byType(StoryPlayer), findsOneWidget);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    expect(find.byType(StoryPlayer), findsNothing);
-
     await tester.tap(find.byTooltip('${_after.title}的更多操作'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('派生到创作'));
     await tester.pump();
 
-    final overlay = find.byType(AkPanel);
+    // 不再在 StoryLauncher 内挂载全屏 ModalBarrier 锁死应用，而是展示可取消的底部状态条。
     expect(
-      find.descendant(of: overlay, matching: find.text('正在派生剧情')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: overlay, matching: find.text(_after.title)),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: overlay, matching: find.text(_main.title)),
+      find.descendant(
+        of: find.byType(Scaffold),
+        matching: find.byType(ModalBarrier),
+      ),
       findsNothing,
     );
-    expect(find.text('正在读取脚本与资源配置…'), findsOneWidget);
-    expect(find.text('已处理 3 / 3 个资源'), findsNothing);
-    expect(tester.widget<AkProgress>(find.byType(AkProgress)).value, isNull);
+    final bar = find.byKey(const Key('derive-status-bar'));
+    expect(bar, findsOneWidget);
+    expect(
+      find.descendant(of: bar, matching: find.text('派生《${_after.title}》')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: bar, matching: find.text('正在后台缓存，完成后可打开编辑…')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<AkProgress>(
+            find.descendant(of: bar, matching: find.byType(AkProgress)),
+          )
+          .value,
+      isNull,
+    );
 
     repo.cacheEntryProgress?.call(1, 4);
     await tester.pump();
-    expect(find.text('已处理 1 / 4 个资源'), findsOneWidget);
-    expect(tester.widget<AkProgress>(find.byType(AkProgress)).value, 0.25);
+    expect(
+      find.descendant(of: bar, matching: find.text('正在后台缓存 1 / 4（25%）')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<AkProgress>(
+            find.descendant(of: bar, matching: find.byType(AkProgress)),
+          )
+          .value,
+      0.25,
+    );
+
+    // 下载期间仍可点击队列中同一剧情，提示进度并可勾选自动打开。
+    await tester.tap(find.byTooltip('${_after.title}的更多操作'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('派生到创作（缓存中…）'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('该剧情正在缓存（已完成 25%），完成后可派生'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('derive-auto-open-checkbox')));
+    await tester.pump();
+    await tester.tap(find.text('确定'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
 
     repo.pendingCacheEntry!.complete(const []);
     await tester.pump();
@@ -1302,9 +1328,57 @@ void main() {
       StoryDocument(title: _after.title, script: StoryScript.parse('派生正文')),
     );
     await tester.pumpAndSettle();
-    expect(find.text('正在派生剧情'), findsNothing);
+    expect(find.byKey(const Key('derive-status-bar')), findsNothing);
     expect(find.byTooltip('本地作品'), findsOneWidget);
     expect(find.text('演出'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('异步派生支持取消且显式区分网络、磁盘与解析异常并提供重试', (tester) async {
+    final repo = _Repository()..holdCacheEntry = true;
+    await _mount(tester, repository: repo, editorStorage: EditorStorageFake());
+    await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
+    await tester.pumpAndSettle();
+
+    // 1. 取消进行中的派生任务。
+    await tester.tap(find.byTooltip('${_main.title}的更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('派生到创作'));
+    await tester.pump();
+    expect(find.byKey(const Key('derive-cancel-btn')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('derive-cancel-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('derive-status-bar')), findsNothing);
+
+    // 2. 网络异常。
+    repo
+      ..holdCacheEntry = false
+      ..cacheError = const SocketException('unreachable');
+    await tester.tap(find.byTooltip('${_main.title}的更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('派生到创作'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('网络异常'), findsOneWidget);
+    expect(find.byKey(const Key('derive-retry-btn')), findsOneWidget);
+
+    // 3. 磁盘写入异常（点击重试验证）。
+    repo.cacheError = const FileSystemException('No space left on device');
+    await tester.tap(find.byKey(const Key('derive-retry-btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('磁盘写入异常'), findsOneWidget);
+
+    // 4. 脚本解析异常。
+    repo.cacheError = null;
+    await tester.tap(find.byKey(const Key('derive-retry-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('《${_main.title}》已就绪'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('derive-open-ready-btn')));
+    await tester.pump();
+    repo.pending!.completeError(const FormatException('括号未闭合'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('脚本解析失败：括号未闭合'), findsWidgets);
+    AkToast.hide();
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
