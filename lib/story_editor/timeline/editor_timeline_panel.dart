@@ -212,7 +212,16 @@ class EditorTimelineInspectorPanel extends StatelessWidget {
   final ValueChanged<TrackAddress> onOpenSource;
   final void Function(TrackSpan span) onSplit;
   final void Function(TrackSpan span) onTrim;
-  final VoidCallback onFreeze;
+  final void Function(List<EditCommand>) onFreeze;
+
+  Future<void> _freezeCurrent(BuildContext context) async {
+    final picked = await showTimelineFreezeDialog(
+      context: context,
+      timeline: timeline,
+      column: playhead,
+    );
+    if (picked != null && picked.isNotEmpty) onFreeze(picked);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -228,7 +237,10 @@ class EditorTimelineInspectorPanel extends StatelessWidget {
       color: c.bgSurface,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final maxMonitorHeight = math.max(150.0, constraints.maxHeight * 0.42);
+          final maxMonitorHeight = math.max(
+            150.0,
+            constraints.maxHeight * 0.42,
+          );
           final span = selectedSpan;
           final canSplit = span != null && playhead + 1 < span.end;
           final canTrim =
@@ -373,7 +385,7 @@ class EditorTimelineInspectorPanel extends StatelessWidget {
                         sceneIndex: sceneIndex,
                         beatIndex: beatIndex,
                         onSelectSource: onSelectSource,
-                        onFreeze: onFreeze,
+                        onFreeze: () => _freezeCurrent(context),
                       )
                     : _SourceInspectorBody(
                         project: project,
@@ -385,7 +397,7 @@ class EditorTimelineInspectorPanel extends StatelessWidget {
                         onOpenSource: () => onOpenSource(source!),
                         onSplit: span == null ? null : () => onSplit(span),
                         onTrim: span == null ? null : () => onTrim(span),
-                        onFreeze: onFreeze,
+                        onFreeze: () => _freezeCurrent(context),
                       ),
               ),
             ],
@@ -730,3 +742,171 @@ class EditorTimelineCollapsedStrip extends StatelessWidget {
     );
   }
 }
+
+/// 固化前预览将被写入的指令，按清除与重建分组，返回勾选后的指令列表。
+Future<List<EditCommand>?> showTimelineFreezeDialog({
+  required BuildContext context,
+  required EditorTimeline timeline,
+  required int column,
+}) {
+  final commands = timeline.freeze(column);
+  final selected = <int>{for (var i = 0; i < commands.length; i++) i};
+  return showAkDialog<Set<int>>(
+    context: context,
+    builder: (dialog) => StatefulBuilder(
+      builder: (context, setDialogState) {
+        final c = AkControlTheme.colorsOf(context);
+        final clears = <int>[];
+        final rebuilds = <int>[];
+        for (var i = 0; i < commands.length; i++) {
+          (_freezeIsClear(commands[i]) ? clears : rebuilds).add(i);
+        }
+        Widget row(int index) {
+          final command = commands[index];
+          final args = command.args.entries
+              .map((e) => '${e.key}=${e.value}')
+              .join(', ');
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AkCheckbox(
+                  value: selected.contains(index),
+                  onChanged: (value) => setDialogState(() {
+                    if (value ?? false) {
+                      selected.add(index);
+                    } else {
+                      selected.remove(index);
+                    }
+                  }),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '${_freezeLabel(command.tag)}${args.isEmpty ? '' : '（$args）'}',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: 11,
+                        color: c.fg,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        Widget section(String title, List<int> indices) => indices.isEmpty
+            ? const SizedBox.shrink()
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8, bottom: 2),
+                    child: Text(
+                      '$title（${indices.length}）',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: c.fgSecondary,
+                      ),
+                    ),
+                  ),
+                  for (final index in indices) row(index),
+                ],
+              );
+
+        return AkDialog(
+          title: '固化状态 · 第 ${column + 1} 列',
+          size: AkDialogSize.sm,
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 360),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    '将在此列写入以下指令以固化当前舞台状态。注意：固化后循环音效与 BGM 会重新起播，素材和立绘会重新入场。',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: 11,
+                      color: c.fgSecondary,
+                    ),
+                  ),
+                  section('清除指令', clears),
+                  section('重建指令', rebuilds),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            AkButton(
+              onPressed: () => Navigator.pop(dialog),
+              label: '取消',
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.sm,
+            ),
+            AkButton(
+              onPressed: () => Navigator.pop(dialog, selected),
+              label: '固化 ${selected.length} 项',
+              variant: AkButtonVariant.primary,
+              size: AkControlSize.sm,
+            ),
+          ],
+        );
+      },
+    ),
+  ).then((picked) {
+    if (picked == null || picked.isEmpty) return null;
+    return [
+      for (var i = 0; i < commands.length; i++)
+        if (picked.contains(i)) commands[i],
+    ];
+  });
+}
+
+bool _freezeIsClear(EditCommand command) => switch (command.tag) {
+  'background' ||
+  'image' ||
+  'subtitle' ||
+  'stopmusic' ||
+  'stopsound' ||
+  'bgeffect' ||
+  'blocker' => command.args.values.every((v) => v.isEmpty || v == '0'),
+  'charslot' => command.args['slot'] == null,
+  'curtain' =>
+    !command.args.containsKey('fillto') || command.args['fillto'] == '0',
+  'charactercutin' || 'cameraeffect' || 'camerashake' || 'focusout' =>
+    command.args['name'] == null &&
+        command.args['key'] == null &&
+        command.args['widgetid'] == null,
+  _ => false,
+};
+
+String _freezeLabel(String tag) => switch (tag) {
+  'background' => '清空背景',
+  'image' => '清空 CG',
+  'subtitle' => '清空舞台文字',
+  'stopmusic' => '停止音乐',
+  'stopsound' => '停止音效',
+  'bgeffect' => '关闭特效',
+  'blocker' => '撤回遮罩',
+  'charslot' => '收起立绘',
+  'curtain' => '收幕',
+  'charactercutin' => '关闭切入',
+  'playmusic' => '播放音乐',
+  'music' => '音乐',
+  'character' => '立绘',
+  'camera' => '镜头',
+  'cameraeffect' => '镜头效果',
+  'camerashake' => '镜头震动',
+  'focusout' => '景深',
+  'cutin' => '切入',
+  _ => tag,
+};

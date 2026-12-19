@@ -9,6 +9,7 @@ import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline_materials.dart';
+import 'package:arknights_story_player/story_editor/timeline/editor_timeline_panel.dart';
 
 class _ResizeSession {
   const _ResizeSession({
@@ -90,7 +91,7 @@ class EditorTimelineView extends StatefulWidget {
     TimelineMaterial material,
   )
   onReplace;
-  final VoidCallback onFreeze;
+  final void Function(List<EditCommand>) onFreeze;
 
   /// 右键菜单删除指定来源或刻度指令。
   final ValueChanged<TrackAddress>? onDeleteCommand;
@@ -117,6 +118,12 @@ class EditorTimelineView extends StatefulWidget {
 class _EditorTimelineViewState extends State<EditorTimelineView> {
   static const double _unit = 38, _row = 32;
   final _horizontal = ScrollController();
+  final _horizontalRuler = ScrollController();
+  final _vertical = ScrollController();
+  final _verticalHeaders = ScrollController();
+  bool _syncingScroll = false;
+  int? _dropColumn;
+  bool _onlyActiveTracks = false;
   final _boardKey = GlobalKey();
   final _viewportKey = GlobalKey();
   TrackKind? _filter;
@@ -133,6 +140,8 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   @override
   void initState() {
     super.initState();
+    _horizontal.addListener(() => _syncScroll(_horizontal, _horizontalRuler));
+    _vertical.addListener(() => _syncScroll(_vertical, _verticalHeaders));
     _reveal();
   }
 
@@ -169,7 +178,19 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   void dispose() {
     _stopResizeCleanup();
     _horizontal.dispose();
+    _horizontalRuler.dispose();
+    _vertical.dispose();
+    _verticalHeaders.dispose();
     super.dispose();
+  }
+
+  void _syncScroll(ScrollController from, ScrollController to) {
+    if (_syncingScroll || !from.hasClients || !to.hasClients) return;
+    final target = from.offset.clamp(0.0, to.position.maxScrollExtent);
+    if ((to.offset - target).abs() < 0.5) return;
+    _syncingScroll = true;
+    to.jumpTo(target);
+    _syncingScroll = false;
   }
 
   String _label(TrackValue value) =>
@@ -226,6 +247,11 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
         );
     for (final slot in [...fixed, ...dynamicRows]) {
       if (_filter != null && _filter != slot.kind) continue;
+      if (_onlyActiveTracks &&
+          (_timeline.tracks[slot]?.isEmpty ?? true) &&
+          (_timeline.events[slot]?.isEmpty ?? true)) {
+        continue;
+      }
       if (_role != null &&
           slot.kind == TrackKind.character &&
           !(_timeline.tracks[slot] ?? []).any(_matchesRole)) {
@@ -255,6 +281,11 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     return raw.clamp(lo, hi);
   }
 
+  /// 拖放落点位于列边界：写入该列之前，即上一列之后。
+  TrackAddress _addressBefore(int column) => column <= 0
+      ? _timeline.columns.first.address
+      : _timeline.insertAfter(column - 1);
+
   TrackSpan? get _selectedSpan {
     final source = widget.source;
     if (source == null) return null;
@@ -271,18 +302,89 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
   }
 
   void _trimAt(TrackSpan span, int column) {
-    final plan = _timeline.planResize(
-      span,
-      TimelineResizeEdge.end,
-      column + 1,
-    );
+    final plan = _timeline.planResize(span, TimelineResizeEdge.end, column + 1);
     if (plan != null) widget.onResize(plan);
   }
 
-  void _freezeAt(int column) => widget.onInsert(
-    _timeline.insertAfter(column),
-    _timeline.freeze(column),
-  );
+  Future<void> _freezeAt(int column) async {
+    final picked = await showTimelineFreezeDialog(
+      context: context,
+      timeline: _timeline,
+      column: column,
+    );
+    if (!mounted || picked == null || picked.isEmpty) return;
+    widget.onInsert(_timeline.insertAfter(column), picked);
+  }
+
+  Set<int> get _freezeColumns {
+    final result = <int>{};
+    for (var beat = 0; beat < _timeline.beats.length; beat++) {
+      final scene = widget.project.scenes[_timeline.scene];
+      if (beat >= scene.beats.length) continue;
+      final commands = scene.beats[beat].commands;
+      final hasStop = commands.any((c) => c.tag == 'stopsound');
+      final hasEffect = commands.any((c) => c.tag == 'bgeffect');
+      if (!hasStop || !hasEffect) continue;
+      for (var i = 0; i < commands.length; i++) {
+        final command = commands[i];
+        if (command.tag == 'charslot' &&
+            (command.args['slot'] == null || command.args['slot']!.isEmpty)) {
+          result.add(_timeline.columnOf(beat, i));
+        }
+      }
+    }
+    return result;
+  }
+
+  Future<void> _showDropContextMenu(
+    TrackSlot slot,
+    TrackSpan span,
+    int column,
+    TimelineMaterial material,
+    EditCommand command,
+    Offset anchor,
+  ) async {
+    final origin = span.at(column).mediaOrigin ?? span.initial.mediaOrigin;
+    final field = switch (slot.kind) {
+      TrackKind.background || TrackKind.cg => 'image',
+      TrackKind.character || TrackKind.cutin => 'name',
+      TrackKind.music => 'key',
+      _ => null,
+    };
+    final canReplace = origin != null && field != null;
+    final picked = await showAkMenu<String>(
+      context: context,
+      anchorOffset: anchor,
+      entries: [
+        AkMenuEntry.header('${trackSlotLabel(slot)} · 第 ${column + 1} 列'),
+        if (canReplace)
+          const AkMenuEntry(
+            value: 'replace',
+            label: '替换该片段素材（保留原位置与过渡）',
+            icon: Icons.swap_horiz,
+          ),
+        const AkMenuEntry(value: 'insert', label: '在此列插入状态更新', icon: Icons.add),
+        const AkMenuEntry(
+          value: 'append',
+          label: '追加至当前片段之后',
+          icon: Icons.skip_next,
+        ),
+      ],
+    );
+    if (!mounted || picked == null || origin == null) return;
+    switch (picked) {
+      case 'replace':
+        widget.onReplace(origin.$1, field!, material);
+      case 'insert':
+        widget.onInsert(_timeline.columns[column].address, [
+          command,
+        ], material.asset);
+      case 'append':
+        widget.onInsert(_timeline.insertAfter(span.end - 1), [
+          command,
+        ], material.asset);
+    }
+  }
 
   void _split(TrackSpan span) => _splitAt(span, widget.playhead);
 
@@ -493,9 +595,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: showInternalOrGrid(showInspector, rows),
-                  ),
+                  Expanded(child: showInternalOrGrid(showInspector, rows)),
                   if (showSideColumn) ...[
                     const AkDivider(vertical: true),
                     SizedBox(
@@ -609,6 +709,28 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                 ),
               ),
             ),
+          Center(
+            child: AkIconButton(
+              key: const ValueKey('timeline-only-active'),
+              size: AkControlSize.sm,
+              selected: _onlyActiveTracks,
+              tooltip: _onlyActiveTracks ? '显示全部轨道' : '仅显示本幕有内容的轨道',
+              onPressed: () =>
+                  setState(() => _onlyActiveTracks = !_onlyActiveTracks),
+              icon: _onlyActiveTracks
+                  ? Icons.filter_alt
+                  : Icons.filter_alt_outlined,
+            ),
+          ),
+          Center(
+            child: AkIconButton(
+              key: const ValueKey('timeline-legend'),
+              size: AkControlSize.sm,
+              tooltip: '图例说明',
+              onPressed: _showLegend,
+              icon: Icons.info_outline,
+            ),
+          ),
           if (useExternalPanel) ...[
             if (widget.onToggleBoardCollapsed != null)
               Center(
@@ -684,7 +806,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
               child: AkIconButton(
                 size: AkControlSize.sm,
                 tooltip: '在此固化状态',
-                onPressed: widget.onFreeze,
+                onPressed: () => _freezeAt(widget.playhead),
                 icon: Icons.push_pin_outlined,
               ),
             ),
@@ -703,97 +825,132 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
           _timeline.columns.length * _unit,
           box.maxWidth - headWidth,
         );
-        final height = (rows.length + 1) * _row;
-        return SingleChildScrollView(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: headWidth,
-                child: Column(
-                  children: [
-                    _header(
+        final height = rows.length * _row;
+        return Column(
+          children: [
+            SizedBox(
+              height: _row,
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: headWidth,
+                    child: _header(
                       '分镜 / 指令',
                       '播放头 ${_timeline.columns[widget.playhead].globalEnd}',
                     ),
-                    for (final slot in rows)
-                      _header(
-                        trackSlotLabel(slot),
-                        switch (_timeline
-                            .spanAt(slot, widget.playhead)
-                            ?.at(widget.playhead)) {
-                          final value? => _label(value),
-                          _ => '—',
-                        },
-                        slot: slot,
-                      ),
-                  ],
-                ),
+                  ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      controller: _horizontalRuler,
+                      scrollDirection: Axis.horizontal,
+                      physics: const NeverScrollableScrollPhysics(),
+                      child: _ruler(width),
+                    ),
+                  ),
+                ],
               ),
-              Expanded(
-                child: Scrollbar(
-                  controller: _horizontal,
-                  thumbVisibility: true,
-                  child: SingleChildScrollView(
-                    key: _viewportKey,
-                    controller: _horizontal,
-                    scrollDirection: Axis.horizontal,
-                    child: SizedBox(
-                      key: _boardKey,
-                      width: width,
-                      height: height,
-                      child: Stack(
-                        clipBehavior: Clip.hardEdge,
+            ),
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: headWidth,
+                    child: SingleChildScrollView(
+                      controller: _verticalHeaders,
+                      physics: const NeverScrollableScrollPhysics(),
+                      child: Column(
                         children: [
-                          for (final (i, range) in _timeline.beats.indexed)
-                            Positioned(
-                              left: range.$1 * _unit,
-                              width: (range.$2 - range.$1) * _unit,
-                              top: 0,
-                              bottom: 0,
-                              child: IgnorePointer(
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: i.isEven
-                                        ? c.bgSurface2
-                                        : c.bgSurface,
-                                    border: Border(
-                                      left: BorderSide(color: c.borderSubtle),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          _ruler(width),
-                          for (final (i, slot) in rows.indexed)
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              top: (i + 1) * _row,
-                              height: _row,
-                              child: _track(slot),
-                            ),
-                          Positioned(
-                            left: (widget.playhead + .5) * _unit,
-                            top: 0,
-                            bottom: 0,
-                            child: IgnorePointer(
-                              child: ColoredBox(
-                                color: c.accent,
-                                child: const SizedBox(width: 2),
-                              ),
-                            ),
-                          ),
-                          if (_resize case final session?)
-                            ..._resizeOverlay(session, rows, width, height),
+                          for (final slot in rows)
+                            _header(trackSlotLabel(slot), switch (_timeline
+                                .spanAt(slot, widget.playhead)
+                                ?.at(widget.playhead)) {
+                              final value? => _label(value),
+                              _ => '—',
+                            }, slot: slot),
                         ],
                       ),
                     ),
                   ),
-                ),
+                  Expanded(
+                    child: Scrollbar(
+                      controller: _horizontal,
+                      thumbVisibility: true,
+                      child: SingleChildScrollView(
+                        key: _viewportKey,
+                        controller: _horizontal,
+                        scrollDirection: Axis.horizontal,
+                        child: SizedBox(
+                          key: _boardKey,
+                          width: width,
+                          child: SingleChildScrollView(
+                            controller: _vertical,
+                            child: SizedBox(
+                              width: width,
+                              height: height,
+                              child: Stack(
+                                clipBehavior: Clip.hardEdge,
+                                children: [
+                                  for (final (i, range)
+                                      in _timeline.beats.indexed)
+                                    Positioned(
+                                      left: range.$1 * _unit,
+                                      width: (range.$2 - range.$1) * _unit,
+                                      top: 0,
+                                      bottom: 0,
+                                      child: IgnorePointer(
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: i.isEven
+                                                ? c.bgSurface2
+                                                : c.bgSurface,
+                                            border: Border(
+                                              left: BorderSide(
+                                                color: c.borderSubtle,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  for (final (i, slot) in rows.indexed)
+                                    Positioned(
+                                      left: 0,
+                                      right: 0,
+                                      top: i * _row,
+                                      height: _row,
+                                      child: _track(slot),
+                                    ),
+                                  Positioned(
+                                    left: (widget.playhead + .5) * _unit,
+                                    top: 0,
+                                    bottom: 0,
+                                    child: IgnorePointer(
+                                      child: ColoredBox(
+                                        color: c.accent,
+                                        child: const SizedBox(width: 2),
+                                      ),
+                                    ),
+                                  ),
+                                  if (_resize case final session?)
+                                    ..._resizeOverlay(
+                                      session,
+                                      rows,
+                                      width,
+                                      height,
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     );
@@ -889,12 +1046,57 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     );
   }
 
+  Future<void> _showLegend() => showAkDialog<void>(
+    context: context,
+    builder: (context) => AkDialog(
+      title: '轨道图例',
+      size: AkDialogSize.sm,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _legendRow(Icons.content_copy, '斜纹：状态从上一幕继承而来，本幕没有重新入场。'),
+          _legendRow(Icons.change_circle_outlined, '圆点：片段内的状态更新点，点击可定位到对应指令。'),
+          _legendRow(Icons.push_pin, '图钉：固化状态的写入位置，音乐与循环音效会从这里重新起播。'),
+        ],
+      ),
+      actions: [
+        AkButton(
+          label: '知道了',
+          variant: AkButtonVariant.primary,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+      ],
+    ),
+  );
+
+  Widget _legendRow(IconData icon, String text) {
+    final c = AkControlTheme.colorsOf(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 16, color: c.accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.sm,
+                color: c.fgSecondary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _ruler(double width) {
     final c = AkControlTheme.colorsOf(context);
     var contextColumn = widget.playhead;
-    return Positioned(
-      left: 0,
-      top: 0,
+    return SizedBox(
       width: width,
       height: _row,
       child: AkContextMenuRegion<String>(
@@ -952,7 +1154,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                   child: Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      '${index + 1} · ${widget.project.scenes[_timeline.scene].beats[index].title}',
+                      '${index + 1} · ${widget.project.scenes[_timeline.scene].beats[index].title} · 约${(_timeline.secondsAt(range.$2) - _timeline.secondsAt(range.$1)).toStringAsFixed(1)}s',
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontFamily: AkTypography.sans,
@@ -960,6 +1162,17 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                         color: c.fgSecondary,
                       ),
                     ),
+                  ),
+                ),
+              ),
+            for (final column in _freezeColumns)
+              Positioned(
+                left: column * _unit,
+                top: 1,
+                child: IgnorePointer(
+                  child: Tooltip(
+                    message: '固化点',
+                    child: Icon(Icons.push_pin, size: 12, color: c.accent),
                   ),
                 ),
               ),
@@ -1057,20 +1270,60 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
       child: Stack(
         children: [
           Positioned.fill(child: _seekSurface(slot: slot)),
+          if (slot.kind == TrackKind.dialogue)
+            for (final tick in _timeline.ticks)
+              _tick(tick.column, tick.label, tick.speaker),
+          for (final (column, event)
+              in _timeline.events[slot] ?? const <(int, TrackValue)>[])
+            _tick(
+              column,
+              _label(event),
+              '',
+              tooltip: _tooltip(event, slot.kind),
+              source: event.source,
+              missing:
+                  event.mediaOrigin != null && widget.missing(event, slot.kind),
+            ),
+          for (final span in _timeline.tracks[slot] ?? const <TrackSpan>[])
+            if (_matchesRole(span)) _clip(span),
           if (slot.kind.media case final type?)
             Positioned.fill(
               child: DragTarget<TimelineMaterial>(
                 key: ValueKey(('timeline-drop', slot)),
                 onWillAcceptWithDetails: (details) =>
-                    details.data.type == type &&
-                    _timeline.spanAt(slot, widget.playhead) == null,
+                    details.data.type == type && _resize == null,
+                onMove: (details) {
+                  final column = _columnFromGlobal(details.offset);
+                  if (_dropColumn != column) {
+                    setState(() => _dropColumn = column);
+                  }
+                },
+                onLeave: (_) {
+                  if (_dropColumn != null) setState(() => _dropColumn = null);
+                },
                 onAcceptWithDetails: (details) {
-                  if (_timeline.spanAt(slot, widget.playhead) != null) return;
+                  final column = _columnFromGlobal(details.offset);
+                  setState(() => _dropColumn = null);
                   final material = details.data;
-                  final command = trackMaterialCommand(slot, material.key)!;
-                  widget.onInsert(_timeline.insertAfter(widget.playhead), [
-                    command,
-                  ], material.asset);
+                  final command = trackMaterialCommand(slot, material.key);
+                  if (command == null) return;
+                  final span = _timeline.spanAt(slot, column);
+                  if (span == null) {
+                    widget.onInsert(_addressBefore(column), [
+                      command,
+                    ], material.asset);
+                    return;
+                  }
+                  unawaited(
+                    _showDropContextMenu(
+                      slot,
+                      span,
+                      column,
+                      material,
+                      command,
+                      details.offset,
+                    ),
+                  );
                 },
                 builder: (context, candidates, rejected) {
                   final active =
@@ -1078,9 +1331,9 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                       rejected.whereType<TimelineMaterial>().any(
                         (m) => m.type == type,
                       );
-                  final occupied =
-                      _timeline.spanAt(slot, widget.playhead) != null;
-                  final color = occupied ? c.danger : c.accent;
+                  final column = _dropColumn ?? widget.playhead;
+                  final occupied = _timeline.spanAt(slot, column) != null;
+                  final color = occupied ? c.warning : c.accent;
                   return IgnorePointer(
                     child: Stack(
                       fit: StackFit.expand,
@@ -1088,7 +1341,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                         if (active) ...[
                           ColoredBox(color: color.withValues(alpha: .18)),
                           Positioned(
-                            left: (widget.playhead + 1) * _unit - 2,
+                            left: column * _unit,
                             top: 0,
                             bottom: 0,
                             width: 2,
@@ -1108,22 +1361,6 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                 },
               ),
             ),
-          if (slot.kind == TrackKind.dialogue)
-            for (final tick in _timeline.ticks)
-              _tick(tick.column, tick.label, tick.speaker),
-          for (final (column, event)
-              in _timeline.events[slot] ?? const <(int, TrackValue)>[])
-            _tick(
-              column,
-              _label(event),
-              '',
-              tooltip: _tooltip(event, slot.kind),
-              source: event.source,
-              missing:
-                  event.mediaOrigin != null && widget.missing(event, slot.kind),
-            ),
-          for (final span in _timeline.tracks[slot] ?? const <TrackSpan>[])
-            if (_matchesRole(span)) _clip(span),
         ],
       ),
     );
@@ -1142,7 +1379,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     final color = speaker.isEmpty
         ? c.bgSurface2
         : AkTrackPalette.speakerColor(speaker, isLight: c.isLight);
-    final targetAddress = source ?? _timeline.columns[column].address;
+    final targetAddress = source ?? _addressBefore(column);
     final canDelete =
         widget.onDeleteCommand != null && targetAddress.command >= 0;
     return Positioned(
@@ -1211,7 +1448,11 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                   widget.onOpen(_timeline.columns[column].address),
               child: CustomPaint(
                 painter: missing
-                    ? AkHatchPainter(color: c.danger, stripeWidth: 1.5, gap: 6.5)
+                    ? AkHatchPainter(
+                        color: c.danger,
+                        stripeWidth: 1.5,
+                        gap: 6.5,
+                      )
                     : null,
                 child: Center(
                   child: Text(
@@ -1254,7 +1495,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
 
     final overlays = <Widget>[];
     if (rowIndex >= 0) {
-      final rowTop = (rowIndex + 1) * _row + 3;
+      final rowTop = rowIndex * _row + 3;
       const boxHeight = _row - 6;
 
       if (plan != null &&
@@ -1319,7 +1560,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     overlays.add(
       Positioned(
         left: lineX,
-        top: _row,
+        top: 0,
         bottom: 0,
         child: IgnorePointer(
           child: ColoredBox(
@@ -1335,8 +1576,8 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
       (final reason?, _) => reason,
       (_, final activePlan?) =>
         activePlan.crossesBranch
-            ? '${activePlan.summary} · ⚠ 跨越分支/跳转'
-            : activePlan.summary,
+            ? '${activePlan.summary} · 覆盖 ${activePlan.previewEnd - activePlan.previewStart} 列 · 约${(_timeline.secondsAt(activePlan.previewEnd) - _timeline.secondsAt(activePlan.previewStart)).toStringAsFixed(1)}s · ⚠ 跨越分支/跳转'
+            : '${activePlan.summary} · 覆盖 ${activePlan.previewEnd - activePlan.previewStart} 列 · 约${(_timeline.secondsAt(activePlan.previewEnd) - _timeline.secondsAt(activePlan.previewStart)).toStringAsFixed(1)}s',
       _ => null,
     };
     if (badgeText != null) {
@@ -1348,14 +1589,14 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
           : preferredLeft;
       final preferredTop = rowIndex >= 1
           ? rowIndex * _row + 4
-          : math.min(
-              boardHeight - badgeHeight - 4,
-              (rowIndex + 2) * _row + 4,
-            );
+          : math.min(boardHeight - badgeHeight - 4, (rowIndex + 2) * _row + 4);
       overlays.add(
         Positioned(
           left: badgeLeft,
-          top: math.max(_row + 2, preferredTop),
+          top: math.max(
+            2.0,
+            math.min(preferredTop, boardHeight - badgeHeight - 4),
+          ),
           child: IgnorePointer(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: badgeMaxWidth),
@@ -1425,8 +1666,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     final canResizeStart = startBounds.canResize;
     final canResizeEnd = endBounds.canResize;
     final handleWidth = width <= _unit ? 8.0 : 10.0;
-    final resizingThis =
-        _resize != null && identical(_resize!.span, span);
+    final resizingThis = _resize != null && identical(_resize!.span, span);
     final content = Material(
       color: color,
       child: CustomPaint(
@@ -1516,6 +1756,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
       itemBuilder: (_, _) {
         final canSplitHere = clipContextColumn + 1 < span.end;
         final canTrimHere = canSplitHere && clearTrack(span.slot) != null;
+        final mergeAddress = _timeline.mergeAfterAddress(span);
         return [
           AkMenuEntry.header(clipLabel),
           const AkMenuEntry(
@@ -1540,6 +1781,12 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
             label: '在此处裁尾',
             icon: Icons.content_cut,
             enabled: canTrimHere,
+          ),
+          AkMenuEntry(
+            value: 'merge_after',
+            label: '移除中间退场并合并区间',
+            icon: Icons.merge,
+            enabled: mergeAddress != null,
           ),
           if (type != null && canReplace && widget.onPickReplaceMedia != null)
             const AkMenuEntry(
@@ -1573,9 +1820,16 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
             _splitAt(span, clipContextColumn);
           case 'trim':
             _trimAt(span, clipContextColumn);
+          case 'merge_after':
+            final mergeAddress = _timeline.mergeAfterAddress(span);
+            if (mergeAddress != null) {
+              widget.onDeleteCommand?.call(mergeAddress);
+            }
           case 'replace_media':
             if (media != null && type != null) {
-              unawaited(widget.onPickReplaceMedia?.call(media.$1, media.$2, type));
+              unawaited(
+                widget.onPickReplaceMedia?.call(media.$1, media.$2, type),
+              );
             }
           case 'freeze':
             _freezeAt(clipContextColumn);
@@ -1708,8 +1962,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                   width: handleWidth,
                   fg: fg,
                   active:
-                      resizingThis &&
-                      _resize!.edge == TimelineResizeEdge.start,
+                      resizingThis && _resize!.edge == TimelineResizeEdge.start,
                 ),
               if (canResizeEnd)
                 _resizeHandle(

@@ -136,6 +136,7 @@ class StoryEditorPage extends StatefulWidget {
   final PlaybackSettings settings;
   final EditorProject? incoming;
   final Future<void> Function(EditorProject project)? onPlayProject;
+
   /// 派生作品跳回剧情馆查看来源剧情的回调（参数为 `derivedFrom` 路径）。
   final ValueChanged<String>? onOpenSourceStory;
 
@@ -245,6 +246,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     }
     _transientIds.clear();
   }
+
   final _scriptKey = GlobalKey<EditorScriptViewState>();
   late final _resources = EditorPreviewResources(widget.store);
   EditorProject get project => _project!;
@@ -265,10 +267,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     for (final issue in issues) {
       if (!issue.locatable) continue;
       map
-          .putIfAbsent(
-            (issue.sceneIndex, issue.beatIndex, issue.commandIndex),
-            () => [],
-          )
+          .putIfAbsent((
+            issue.sceneIndex,
+            issue.beatIndex,
+            issue.commandIndex,
+          ), () => [])
           .add(issue);
     }
     _validationByAddress = map;
@@ -661,12 +664,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             enabled: _workspace != _EditorWorkspace.script,
             run: () => _selectWorkspace(_EditorWorkspace.script),
           ),
-          (
-            label: '全局搜索',
-            hint: '导航',
-            enabled: true,
-            run: _openGlobalSearch,
-          ),
+          (label: '全局搜索', hint: '导航', enabled: true, run: _openGlobalSearch),
           (
             label: '添加演出指令',
             hint: '编辑',
@@ -1188,8 +1186,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                         liveWarnings: stage.engine.warnings,
                       );
                       final maxIndex = math.max(start, end - 1);
-                      final activeCursor = (stage.engine.cursor - 1)
-                          .clamp(start, maxIndex);
+                      final activeCursor = (stage.engine.cursor - 1).clamp(
+                        start,
+                        maxIndex,
+                      );
                       final loc = locateCommand(compiled, activeCursor);
                       final displayScene = (loc?.sceneIndex ?? _scene) + 1;
                       final displayBeat = (loc?.beatIndex ?? _beat) + 1;
@@ -1275,9 +1275,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                             AkIconButton(
                               tooltip: muted ? '取消静音' : '静音',
                               size: AkControlSize.sm,
-                              icon: muted
-                                  ? Icons.volume_off
-                                  : Icons.volume_up,
+                              icon: muted ? Icons.volume_off : Icons.volume_up,
                               onPressed: () {
                                 setDialogState(() => muted = !muted);
                                 unawaited(stage.engine.audio.setMuted(muted));
@@ -1416,13 +1414,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   Widget _worksState() {
-    final drafts = _drafts.values
-        .where((d) => d.deletedAt == null)
-        .toList()
+    final drafts = _drafts.values.where((d) => d.deletedAt == null).toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    final deleted = _drafts.values
-        .where((d) => d.deletedAt != null)
-        .toList()
+    final deleted = _drafts.values.where((d) => d.deletedAt != null).toList()
       ..sort((a, b) => b.deletedAt!.compareTo(a.deletedAt!));
     return Center(
       child: ConstrainedBox(
@@ -2065,10 +2059,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           },
           onResize: _applyTimelineResize,
           onReplace: _replaceTimelineMedia,
-          onFreeze: () => _insertTimelineCommands(
-            timeline.insertAfter(playhead),
-            timeline.freeze(playhead),
-          ),
+          onFreeze: (commands) =>
+              _insertTimelineCommands(timeline.insertAfter(playhead), commands),
           onDeleteCommand: _deleteTimelineCommand,
           onPickReplaceMedia: _pickReplaceTimelineMedia,
           onPickInsertMedia: _pickInsertTimelineMedia,
@@ -2175,9 +2167,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                               _applyTimelineResize(plan);
                             }
                           },
-                          onFreeze: () => _insertTimelineCommands(
+                          onFreeze: (commands) => _insertTimelineCommands(
                             timeline.insertAfter(playhead),
-                            timeline.freeze(playhead),
+                            commands,
                           ),
                         );
 
@@ -2488,7 +2480,10 @@ class _CommandChooserDialogState extends State<_CommandChooserDialog> {
     return c.isValid && !c.isCollapsed;
   }
 
-  (Map<String, List<MapEntry<String, (String, List<EditorField>)>>>, List<String>)
+  (
+    Map<String, List<MapEntry<String, (String, List<EditorField>)>>>,
+    List<String>,
+  )
   _filteredGroups(String raw) {
     final q = raw.trim().toLowerCase();
     final groups =
@@ -2576,7 +2571,9 @@ class _CommandChooserDialogState extends State<_CommandChooserDialog> {
     final c = AkControlTheme.colorsOf(context);
     final query = _controller.text.trim();
     final (groups, flat) = _filteredGroups(_controller.text);
-    final activeIndex = flat.isEmpty ? -1 : _highlightIndex.clamp(0, flat.length - 1);
+    final activeIndex = flat.isEmpty
+        ? -1
+        : _highlightIndex.clamp(0, flat.length - 1);
     final activeTag = activeIndex >= 0 ? flat[activeIndex] : null;
     final showRecent = query.isEmpty && widget.recentTags.isNotEmpty;
 

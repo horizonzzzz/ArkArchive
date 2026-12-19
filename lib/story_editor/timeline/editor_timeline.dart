@@ -477,6 +477,55 @@ class EditorTimeline {
     ];
   }
 
+  /// 估算第 [column] 列指令的演出耗时（秒），用于编排台时长提示。
+  double secondsAt(int column) {
+    final command = column >= 0 && column < _commands.length
+        ? _commands[column]
+        : null;
+    return command == null
+        ? 0.4
+        : math.max(0.2, estimateCommandSeconds(command));
+  }
+
+  /// 返回合并 [span] 右侧区间需要移除的指令地址。
+  ///
+  /// 专属退场指令会先截断本段；同槽位且同素材的下一段则通过删掉重复入场指令来衔接。
+  TrackAddress? mergeAfterAddress(TrackSpan span) {
+    if (span.endInfo.kind == SpanEndKind.dedicatedClear) {
+      return span.endInfo.address;
+    }
+    if (span.endInfo.kind != SpanEndKind.nextSpan) return null;
+    TrackSpan? next;
+    for (final other in tracks[span.slot] ?? const <TrackSpan>[]) {
+      if (other.start == span.end) {
+        next = other;
+        break;
+      }
+    }
+    if (next == null) return null;
+    final tail = span.at(span.end - 1);
+    if (next.initial.command.tag != tail.command.tag ||
+        next.initial.label != tail.label) {
+      return null;
+    }
+    return next.initial.source;
+  }
+
+  String _friendlyCommandName(String? tag) => switch (tag) {
+    'stopmusic' => '停止音乐',
+    'background' => '清空背景',
+    'image' => '清空 CG',
+    'charslot' => '立绘退场',
+    'subtitle' => '清空舞台文字',
+    'stopsound' => '停止音效',
+    'bgeffect' => '关闭特效',
+    'blocker' => '撤回遮罩',
+    'curtain' => '收幕',
+    'charactercutin' => '关闭切入',
+    'cameraeffect' || 'camerashake' || 'focusout' => '关闭镜头效果',
+    _ => tag ?? '退场指令',
+  };
+
   /// 生成在 [column] 后分割 [span] 所需的插入地址与指令。
   (TrackAddress, EditCommand) splitOperation(TrackSpan span, int column) {
     final command = settledTrackCommand(span.at(column).command);
@@ -629,18 +678,19 @@ class EditorTimeline {
         }
       }
       blockedAfterReason = switch (barrierKind) {
-        SpanEndKind.nextSpan => '已衔接同轨下一段，不可继续覆盖',
-        SpanEndKind.trackEvent => '已到达同轨瞬时事件，不可继续越过',
-        _ => '已到达本幕末尾',
+        SpanEndKind.nextSpan => '右侧已衔接同轨下一段，可拖到同轨退场指令上移除它，或点击『移除中间退场并合并区间』',
+        SpanEndKind.trackEvent => '右侧遇到同轨瞬时事件，可先删除该事件或裁短片段后再延长',
+        _ => '已到达本幕末尾，向左缩短或先延长本幕的分镜数量',
       };
     } else {
       blockedAfterReason = switch (span.endInfo.kind) {
-        SpanEndKind.sceneEnd => '已到达本幕末尾',
+        SpanEndKind.sceneEnd => '已到达本幕末尾，向左缩短或先延长本幕的分镜数量',
         SpanEndKind.sharedClear =>
-          '前方为全轨清除指令 [${span.endInfo.tag ?? ''}]，不可单轨越过',
-        SpanEndKind.nextSpan => '前方为同轨下一段，不可覆盖',
-        SpanEndKind.trackEvent => '前方为同轨瞬时事件，不可越过',
-        SpanEndKind.dedicatedClear => '已到达可调上限',
+          '右侧遇到全轨清除指令「${_friendlyCommandName(span.endInfo.tag)}」，只能整轨一起延长',
+        SpanEndKind.nextSpan => '右侧紧接同轨下一段，可点击『移除中间退场并合并区间』衔接两段',
+        SpanEndKind.trackEvent =>
+          '右侧遇到同轨瞬时事件「${_friendlyCommandName(span.endInfo.tag)}」，可先删除该事件',
+        SpanEndKind.dedicatedClear => '已到达该退场指令能移动的最远位置',
       };
     }
 
@@ -793,11 +843,11 @@ class EditorTimeline {
         minBoundary: span.start,
         maxBoundary: span.start,
         blockedBeforeReason: src.scene != scene
-            ? '跨幕继承片段不可直接调整本幕起点'
-            : '旧版双人立绘指令不可单轨移动起点',
+            ? '这段继承自上一幕，不能在本幕直接改起点；请到上一幕调整，或先在此处重新入场'
+            : '这是旧版双人立绘指令，只能整条移动；请改为单人立绘后再调整',
         blockedAfterReason: src.scene != scene
-            ? '跨幕继承片段不可直接调整本幕起点'
-            : '旧版双人立绘指令不可单轨移动起点',
+            ? '这段继承自上一幕，不能在本幕直接改起点；请到上一幕调整，或先在此处重新入场'
+            : '这是旧版双人立绘指令，只能整条移动；请改为单人立绘后再调整',
       );
     }
 
@@ -819,7 +869,7 @@ class EditorTimeline {
         }
         minLeft = math.min(minLeft, span.start);
       }
-      blockedBeforeReason = '不可早于所依赖的前序素材';
+      blockedBeforeReason = '不能再向左：这段依赖前一个素材，需要给它至少留 1 列';
     } else if (prevSpan != null && prevSpan.end == span.start) {
       minLeft = prevSpan.start + 1;
       if (prevSpan.markers.isNotEmpty) {
@@ -829,25 +879,21 @@ class EditorTimeline {
         minLeft = math.max(minLeft, prevEventCol + 1);
       }
       minLeft = math.min(minLeft, span.start);
-      blockedBeforeReason = '不可越过前一段起点或状态标记';
+      blockedBeforeReason = '不能再向左：会越过前一段的起点或立绘状态更新';
     } else if (prevSpan != null) {
       minLeft = prevSpan.end + 1;
       if (prevEventCol != null) {
         minLeft = math.max(minLeft, prevEventCol + 1);
       }
       minLeft = math.min(minLeft, span.start);
-      blockedBeforeReason = '前方为上一段退场指令，不可越过';
+      blockedBeforeReason = '不能再向左：左侧是上一段的退场指令';
     } else {
       minLeft = prevEventCol == null ? 0 : prevEventCol + 1;
       minLeft = math.min(minLeft, span.start);
-      blockedBeforeReason = prevEventCol == null
-          ? '已到达本幕开头'
-          : '前方为同轨事件，不可越过';
+      blockedBeforeReason = prevEventCol == null ? '已到达本幕开头' : '前方为同轨事件，不可越过';
     }
 
-    final valid = <int>[
-      for (var b = minLeft; b < span.start; b++) b,
-    ];
+    final valid = <int>[for (var b = minLeft; b < span.start; b++) b];
 
     final effectiveEnd = span.markers.isEmpty
         ? span.end
@@ -1239,10 +1285,10 @@ class EditorTimeline {
             } else if (c.flag('loop')) {
               set(TrackKind.sound, key, id: channel, field: 'key');
             } else {
-              close(
-                (kind: TrackKind.sound, id: channel),
-                endInfo(SpanEndKind.trackEvent),
-              );
+              close((
+                kind: TrackKind.sound,
+                id: channel,
+              ), endInfo(SpanEndKind.trackEvent));
               events
                   .putIfAbsent((kind: TrackKind.sound, id: channel), () => [])
                   .add((column, value(key, 'key')));
@@ -1323,9 +1369,9 @@ class EditorTimeline {
             final rawDir = c.value('direction').trim();
             final dir = rawDir.isEmpty ? -1 : (int.tryParse(rawDir) ?? -1);
             if (dir < 0) {
-              events.putIfAbsent((kind: TrackKind.curtain, id: ''), () => []).add(
-                (column, value('清除全部幕布')),
-              );
+              events
+                  .putIfAbsent((kind: TrackKind.curtain, id: ''), () => [])
+                  .add((column, value('清除全部幕布')));
               clearKind(TrackKind.curtain, endInfo(SpanEndKind.sharedClear));
             } else if (dir <= 7) {
               final fillTo = c.number('fillto', 0).clamp(0, 1);
@@ -1377,11 +1423,13 @@ class EditorTimeline {
     for (final span in active.values) {
       _outgoing[span.slot] = span.at(column);
       if (span.start < column) {
-        tracks.putIfAbsent(span.slot, () => []).add(
-          span
-            ..end = column
-            ..endInfo = const SpanEndInfo.sceneEnd(),
-        );
+        tracks
+            .putIfAbsent(span.slot, () => [])
+            .add(
+              span
+                ..end = column
+                ..endInfo = const SpanEndInfo.sceneEnd(),
+            );
       }
     }
     _globalEnd = global;
