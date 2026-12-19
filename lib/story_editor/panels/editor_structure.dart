@@ -22,16 +22,79 @@ class EditorSearchHit {
   final String kind;
 }
 
-/// 检索作品中的幕标题、分镜标题、台词、说话人、素材键名与标记备注（P1-4）。
-List<EditorSearchHit> searchProjectContent(EditorProject project, String raw) {
-  final q = raw.trim().toLowerCase();
-  if (q.isEmpty) return const [];
+/// 全局搜索结果（S-09：返回命中列表、总匹配数与截断标志）。
+class EditorSearchResult {
+  const EditorSearchResult({
+    required this.hits,
+    required this.totalCount,
+    required this.truncated,
+  });
+
+  final List<EditorSearchHit> hits;
+  final int totalCount;
+  final bool truncated;
+}
+
+/// 检索作品中的幕标题、分镜标题、台词、说话人、素材键名与标记备注（S-09 / P1-4）。
+/// 支持前缀过滤：`说话人:`（或 `speaker:`）、`tag:`（或 `指令:`）、`备注:`（或 `note:`）。
+EditorSearchResult searchProjectContent(
+  EditorProject project,
+  String raw, {
+  int limit = 200,
+}) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    return const EditorSearchResult(
+      hits: [],
+      totalCount: 0,
+      truncated: false,
+    );
+  }
+  String? mode;
+  var query = trimmed;
+  final prefixMatch = RegExp(
+    r'^(说话人|speaker|tag|指令|备注|note)[:：]\s*(.*)$',
+    caseSensitive: false,
+  ).firstMatch(trimmed);
+  if (prefixMatch != null) {
+    final rawPrefix = prefixMatch.group(1)!.toLowerCase();
+    mode = switch (rawPrefix) {
+      '说话人' || 'speaker' => 'speaker',
+      'tag' || '指令' => 'tag',
+      '备注' || 'note' => 'note',
+      _ => null,
+    };
+    query = prefixMatch.group(2)!.trim();
+    if (query.isEmpty) {
+      return const EditorSearchResult(
+        hits: [],
+        totalCount: 0,
+        truncated: false,
+      );
+    }
+  }
+  final q = query.toLowerCase();
   final hits = <EditorSearchHit>[];
+  var totalCount = 0;
+
+  void record(EditorSearchHit hit) {
+    totalCount++;
+    if (hits.length < limit) {
+      hits.add(hit);
+    }
+  }
+
   for (var si = 0; si < project.scenes.length; si++) {
     final scene = project.scenes[si];
-    if (scene.title.toLowerCase().contains(q) ||
-        scene.marker.note.toLowerCase().contains(q)) {
-      hits.add(
+    final sceneMatched = switch (mode) {
+      'note' => scene.marker.note.toLowerCase().contains(q),
+      'speaker' || 'tag' => false,
+      _ =>
+        scene.title.toLowerCase().contains(q) ||
+            scene.marker.note.toLowerCase().contains(q),
+    };
+    if (sceneMatched) {
+      record(
         EditorSearchHit(
           sceneIndex: si,
           beatIndex: 0,
@@ -45,9 +108,15 @@ List<EditorSearchHit> searchProjectContent(EditorProject project, String raw) {
     }
     for (var bi = 0; bi < scene.beats.length; bi++) {
       final beat = scene.beats[bi];
-      if (beat.title.toLowerCase().contains(q) ||
-          beat.marker.note.toLowerCase().contains(q)) {
-        hits.add(
+      final beatMatched = switch (mode) {
+        'note' => beat.marker.note.toLowerCase().contains(q),
+        'speaker' || 'tag' => false,
+        _ =>
+          beat.title.toLowerCase().contains(q) ||
+              beat.marker.note.toLowerCase().contains(q),
+      };
+      if (beatMatched) {
+        record(
           EditorSearchHit(
             sceneIndex: si,
             beatIndex: bi,
@@ -59,14 +128,25 @@ List<EditorSearchHit> searchProjectContent(EditorProject project, String raw) {
           ),
         );
       }
+      if (mode == 'note') continue;
       for (var ci = 0; ci < beat.commands.length; ci++) {
         final cmd = beat.commands[ci];
-        final matched =
-            (cmd.raw != null && cmd.raw!.toLowerCase().contains(q)) ||
+        final label =
+            rawTagNames[cmd.tag] ?? editorFields[cmd.tag]?.$1 ?? cmd.tag;
+        final matched = switch (mode) {
+          'speaker' =>
+            (cmd.tag == 'dialogue' || cmd.tag == 'dialog') &&
+                cmd.value('name').toLowerCase().contains(q),
+          'tag' =>
             cmd.tag.toLowerCase().contains(q) ||
-            cmd.args.values.any((v) => v.toLowerCase().contains(q));
+                label.toLowerCase().contains(q),
+          _ =>
+            (cmd.raw != null && cmd.raw!.toLowerCase().contains(q)) ||
+                cmd.tag.toLowerCase().contains(q) ||
+                label.toLowerCase().contains(q) ||
+                cmd.args.values.any((v) => v.toLowerCase().contains(q)),
+        };
         if (matched) {
-          final label = editorFields[cmd.tag]?.$1 ?? cmd.tag;
           final preview =
               cmd.raw ??
               (cmd.value('text').isNotEmpty
@@ -90,7 +170,7 @@ List<EditorSearchHit> searchProjectContent(EditorProject project, String raw) {
                   : cmd.value('channel').isNotEmpty
                   ? cmd.value('channel')
                   : cmd.value('direction'));
-          hits.add(
+          record(
             EditorSearchHit(
               sceneIndex: si,
               beatIndex: bi,
@@ -100,12 +180,15 @@ List<EditorSearchHit> searchProjectContent(EditorProject project, String raw) {
               kind: '指令',
             ),
           );
-          if (hits.length >= 80) return hits;
         }
       }
     }
   }
-  return hits;
+  return EditorSearchResult(
+    hits: hits,
+    totalCount: totalCount,
+    truncated: totalCount > hits.length,
+  );
 }
 
 /// 左栏常驻三级折叠结构树（P1-4：作品 → 幕 → 分镜，含指令数/警告数/标记色/估算时长/拖拽重排/右键菜单）。
@@ -156,9 +239,12 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
   @override
   void didUpdateWidget(EditorStructureTree oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.project.id != widget.project.id ||
-        oldWidget.activeScene != widget.activeScene) {
+    if (oldWidget.project.id != widget.project.id) {
       _expansion.clear();
+    } else if (oldWidget.activeScene != widget.activeScene) {
+      // 保留其余幕的折叠状态，仅确保新激活幕展开（S-09 / P1-4）。
+      _expansion.putIfAbsent(oldWidget.activeScene, () => true);
+      _expansion[widget.activeScene] = true;
     }
   }
 
@@ -403,11 +489,24 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
             widget.onSceneAction(si, action);
         }
       },
-      child: DragTarget<({int scene, int beat})>(
-        onAcceptWithDetails: (d) =>
-            widget.onMoveBeat(d.data, si, scene.beats.length),
-        builder: (context, candidate, _) => Container(
-          color: candidate.isNotEmpty ? c.accentSubtle : null,
+      child: _SceneDropTarget(
+        beatCount: scene.beats.length,
+        onAcceptBeat: (from, beatIndex) =>
+            widget.onMoveBeat(from, si, beatIndex),
+        builder: (context, hovered, dropAtTop) => Container(
+          decoration: BoxDecoration(
+            color: hovered ? c.accentSubtle : null,
+            border: hovered
+                ? Border(
+                    top: dropAtTop
+                        ? BorderSide(color: c.accent, width: 2)
+                        : BorderSide.none,
+                    bottom: !dropAtTop
+                        ? BorderSide(color: c.accent, width: 2)
+                        : BorderSide.none,
+                  )
+                : null,
+          ),
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
           child: Row(
             children: [
@@ -532,6 +631,17 @@ class _EditorStructureTreeState extends State<EditorStructureTree> {
                         color: warnings > 0 ? c.danger : c.fgMuted,
                       ),
                     ),
+                    if (beat.marker.note.trim().isNotEmpty)
+                      Text(
+                        beat.marker.note.trim().characters.take(200).toString(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: 10,
+                          color: markerColor,
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -675,8 +785,8 @@ Future<({bool clear, EditorMarker? marker})?> showMarkerDialog(
                 labelText: '备注（可选）',
                 hintText: '例如：待补配音 / 需复查台词',
                 onChanged: (value) {
-                  if (value.length > 80) {
-                    noteController.text = value.substring(0, 80);
+                  if (value.length > 200) {
+                    noteController.text = value.substring(0, 200);
                     noteController.selection = TextSelection.collapsed(
                       offset: noteController.text.length,
                     );
@@ -780,6 +890,54 @@ class _MarkerColorChip extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 幕节点拖拽接收器：按垂直落点区分插入到幕首（beatIndex=0）或幕尾（beatIndex=beatCount）（S-09）。
+class _SceneDropTarget extends StatefulWidget {
+  const _SceneDropTarget({
+    required this.beatCount,
+    required this.onAcceptBeat,
+    required this.builder,
+  });
+
+  final int beatCount;
+  final void Function(({int scene, int beat}) from, int beatIndex) onAcceptBeat;
+  final Widget Function(BuildContext context, bool hovered, bool dropAtTop)
+  builder;
+
+  @override
+  State<_SceneDropTarget> createState() => _SceneDropTargetState();
+}
+
+class _SceneDropTargetState extends State<_SceneDropTarget> {
+  bool _dropAtTop = false;
+
+  void _updateDropEdge(Offset globalOffset) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || box.size.height <= 0) return;
+    final local = box.globalToLocal(globalOffset);
+    final atTop = local.dy < box.size.height / 2;
+    if (atTop != _dropAtTop) {
+      setState(() => _dropAtTop = atTop);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DragTarget<({int scene, int beat})>(
+      onMove: (details) => _updateDropEdge(details.offset),
+      onLeave: (_) {
+        if (_dropAtTop) setState(() => _dropAtTop = false);
+      },
+      onAcceptWithDetails: (details) {
+        _updateDropEdge(details.offset);
+        final targetIndex = _dropAtTop ? 0 : widget.beatCount;
+        widget.onAcceptBeat(details.data, targetIndex);
+      },
+      builder: (context, candidate, _) =>
+          widget.builder(context, candidate.isNotEmpty, _dropAtTop),
     );
   }
 }

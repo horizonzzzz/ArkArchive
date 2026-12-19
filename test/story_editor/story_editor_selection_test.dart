@@ -39,13 +39,27 @@ void main() {
       // 多选状态下检查器进入多选编辑模式
       expect(find.textContaining('批量属性'), findsOneWidget);
 
-      // 桌面宽屏批量条仅保留批量修改说话人，复制/副本/删除归口至右键菜单。
+      // 桌面宽屏批量条补全复制、创建副本、删除、取消多选与剧本台跳转引导（S-05）。
+      final batchBar = find.byKey(const ValueKey('editor-batch-bar'));
       expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('editor-batch-bar')),
-          matching: find.text('复制'),
-        ),
-        findsNothing,
+        find.descendant(of: batchBar, matching: find.text('复制')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: batchBar, matching: find.text('创建副本')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: batchBar, matching: find.text('删除')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: batchBar, matching: find.text('取消多选')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: batchBar, matching: find.text('前往剧本台')),
+        findsOneWidget,
       );
 
       // 右键已选指令行复制所选，切换到分镜二并粘贴
@@ -91,6 +105,59 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('已选 0 / 6 条'), findsOneWidget);
+    });
+
+    testWidgets('纯鼠标悬停勾选多选、非连续创建副本按各自位置插入与批量条删除/取消（S-05）', (tester) async {
+      final storage = await pumpStoryEditor(tester, phase2SampleProject());
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+
+      // 悬停第 0 行并勾选左侧 AkCheckbox
+      await mouse.moveTo(tester.getCenter(find.byKey(const ValueKey('command-0'))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('command-checkbox-0')));
+      await tester.pumpAndSettle();
+
+      // 悬停第 2 行并勾选，纯鼠标进入多选态
+      await mouse.moveTo(tester.getCenter(find.byKey(const ValueKey('command-2'))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('command-checkbox-2')));
+      await tester.pumpAndSettle();
+
+      final batchBar = find.byKey(const ValueKey('editor-batch-bar'));
+      expect(batchBar, findsOneWidget);
+      expect(find.text('已选 2 条'), findsWidgets);
+
+      final beforeTags = storage.projects.values.single.scenes[0].beats[0].commands
+          .map((c) => c.tag)
+          .toList();
+
+      // 非连续多选创建副本：各副本紧跟原项插入
+      await tester.tap(
+        find.descendant(of: batchBar, matching: find.text('创建副本')),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      final afterDup = storage.projects.values.single.scenes[0].beats[0].commands;
+      expect(afterDup, hasLength(beforeTags.length + 2));
+      expect(afterDup[0].tag, beforeTags[0]);
+      expect(afterDup[1].tag, beforeTags[0]);
+      expect(afterDup[2].tag, beforeTags[1]);
+      expect(afterDup[3].tag, beforeTags[2]);
+      expect(afterDup[4].tag, beforeTags[2]);
+
+      // 点击批量条删除按钮移除刚选中的 2 条副本
+      await tester.tap(
+        find.descendant(of: batchBar, matching: find.text('删除')),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(
+        storage.projects.values.single.scenes[0].beats[0].commands,
+        hasLength(beforeTags.length),
+      );
     });
   });
 }

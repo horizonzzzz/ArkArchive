@@ -189,16 +189,45 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
   void _duplicateSelectedCommands() {
     final indices = _effectiveSelectedSorted();
     if (indices.isEmpty) return;
-    final copies = [for (final i in indices) beat.commands[i]];
-    final insertAt = indices.last + 1;
-    final next = [...beat.commands]..insertAll(insertAt, copies);
-    final dupSet = {for (var i = 0; i < copies.length; i++) insertAt + i};
+    var contiguous = true;
+    for (var k = 1; k < indices.length; k++) {
+      if (indices[k] != indices[k - 1] + 1) {
+        contiguous = false;
+        break;
+      }
+    }
+    if (contiguous) {
+      final copies = [for (final i in indices) beat.commands[i]];
+      final insertAt = indices.last + 1;
+      final next = [...beat.commands]..insertAll(insertAt, copies);
+      final dupSet = {for (var i = 0; i < copies.length; i++) insertAt + i};
+      _change(
+        _withCommands(next),
+        selected: insertAt + copies.length - 1,
+        selectedSet: dupSet,
+      );
+      _toast('已复制 ${copies.length} 条指令');
+      return;
+    }
+    // 非连续多选时，在每条选中项各自之后插入副本，保持原有上下文顺序（S-05 / P1-3）。
+    final selectedSet = indices.toSet();
+    final next = <EditCommand>[];
+    final dupSet = <int>{};
+    for (var i = 0; i < beat.commands.length; i++) {
+      final cmd = beat.commands[i];
+      next.add(cmd);
+      if (selectedSet.contains(i)) {
+        dupSet.add(next.length);
+        next.add(cmd);
+      }
+    }
+    final lastDup = dupSet.isEmpty ? -1 : dupSet.last;
     _change(
       _withCommands(next),
-      selected: insertAt + copies.length - 1,
+      selected: lastDup,
       selectedSet: dupSet,
     );
-    _toast('已复制 ${copies.length} 条指令');
+    _toast('已复制 ${indices.length} 条指令');
   }
 
   void _deleteSelectedCommands() {

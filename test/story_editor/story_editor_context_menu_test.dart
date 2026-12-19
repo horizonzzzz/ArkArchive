@@ -343,5 +343,38 @@ void main() {
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
     });
+
+    testWidgets('宽屏指令行悬停显现 + 插入与 ⋯ 菜单入口（S-05）', (tester) async {
+      await pumpStoryEditor(tester, phase2SampleProject());
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+
+      // 未悬停未选中时不显现行尾操作按钮
+      expect(find.byKey(const ValueKey('command-insert-1')), findsNothing);
+      expect(find.byKey(const ValueKey('command-more-1')), findsNothing);
+
+      // 悬停第 1 行显现 + 与 ⋯ 按钮
+      await mouse.moveTo(tester.getCenter(find.byKey(const ValueKey('command-1'))));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('command-insert-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('command-more-1')), findsOneWidget);
+
+      // 点击 + 打开在此之后插入弹窗
+      await tester.tap(find.byKey(const ValueKey('command-insert-1')));
+      await tester.pumpAndSettle();
+      expect(find.text('在此之后插入'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      // 点击 ⋯ 打开与右键一致的菜单
+      await mouse.moveTo(tester.getCenter(find.byKey(const ValueKey('command-1'))));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('command-more-1')));
+      await tester.pumpAndSettle();
+      expect(find.text('在此之前插入指令…'), findsOneWidget);
+      expect(find.text('创建副本'), findsOneWidget);
+    });
   });
 }
