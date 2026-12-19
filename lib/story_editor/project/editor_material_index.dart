@@ -338,8 +338,8 @@ class EditorMaterialIndex {
     }
     final minimum = switch (type) {
       FieldType.background =>
-        data.thresholds['commonBackgroundMinScripts'] ?? 8,
-      FieldType.cg => data.thresholds['commonCgMinScripts'] ?? 2,
+        data.thresholds['commonBackgroundMinScripts'] ?? 20,
+      FieldType.cg => data.thresholds['commonCgMinScripts'] ?? 3,
       _ => null,
     };
     final items =
@@ -355,7 +355,11 @@ class EditorMaterialIndex {
             ].join(' · '),
             terms: [...d.aliases, ...d.stories, e.value],
             scriptCount: d.scriptCount,
-            common: minimum != null && d.scriptCount >= minimum,
+            // 纯色/光效背景多用于黑场、白闪等转场，单独保留在分类栏，不挤占「常用」前排。
+            common:
+                minimum != null &&
+                d.scriptCount >= minimum &&
+                !(type == FieldType.background && d.category == '纯色·光效'),
             named: d.category != '其他' || d.label != readableKey(e.key),
           );
         }).toList()..sort(
@@ -385,7 +389,15 @@ class EditorMaterialIndex {
     return [
       '全部',
       if (items.any((e) => e.common)) '常用',
-      for (final name in ['干员', 'NPC·敌人', '基地·室内', '城邦·街景', '荒野·废墟'])
+      for (final name in [
+        '干员',
+        'NPC·敌人',
+        '室内·建筑',
+        '城邦·街景',
+        '自然·野外',
+        '废墟·战场',
+        '纯色·光效',
+      ])
         if (present.remove(name)) name,
       ...present.where((k) => k != '其他' && k != '本地上传'),
       if (present.contains('本地上传')) '本地上传',

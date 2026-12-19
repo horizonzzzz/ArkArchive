@@ -60,10 +60,10 @@ void main() {
       backgrounds: {
         'bg_corridor': MaterialMetadata(
           label: '罗德岛走廊',
-          category: '基地·室内',
+          category: '室内·建筑',
           aliases: ['通道'],
           stories: ['序章'],
-          scriptCount: 8,
+          scriptCount: 20,
         ),
       },
       audio: {
@@ -80,7 +80,7 @@ void main() {
         ),
         'avg_002_amiya_ignored': MaterialMetadata(),
       },
-      thresholds: {'commonCharacterTopN': 0},
+      thresholds: {'commonCharacterTopN': 0, 'commonCharacterMinScripts': 6},
     ),
   );
   test('背景别名、篇章和原键可搜索，未复核名称不猜测且隐藏空分类', () {
@@ -95,13 +95,41 @@ void main() {
     expect(index.categories(FieldType.background, items), [
       '全部',
       '常用',
-      '基地·室内',
+      '室内·建筑',
       '其他',
     ]);
     expect(
       index.describe(type: FieldType.cg, key: 'bg_corridor').category,
       '其他',
     );
+  });
+  test('纯色·光效背景不计入常用，仍保留在对应分类中', () {
+    final solidIndex = EditorMaterialIndex(
+      characters: _people,
+      data: const EditorMaterialIndexData(
+        backgrounds: {
+          'bg_black': MaterialMetadata(
+            category: '纯色·光效',
+            scriptCount: 600,
+          ),
+        },
+      ),
+    );
+    final items = solidIndex.buildFlatItems(
+      FieldType.background,
+      MediaCatalog(
+        variables: const {},
+        characters: const {},
+        backgroundPpu: const {'bg_black': 1},
+      ),
+      {},
+    );
+    expect(items.single.category, '纯色·光效');
+    expect(items.single.common, isFalse);
+    expect(solidIndex.categories(FieldType.background, items), [
+      '全部',
+      '纯色·光效',
+    ]);
   });
   test('CG 联合去重，音频大小写、路径与篇章可检索，音乐和音效独立', () {
     final cg = index.buildFlatItems(

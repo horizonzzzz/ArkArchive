@@ -288,7 +288,7 @@ void main() {
       final a = {
         'schema': 1,
         'characterArchiveVersion': 'v1',
-        'thresholds': {'commonCgMinScripts': 2, 'commonCharacterTopN': 40},
+        'thresholds': {'commonCgMinScripts': 3, 'commonCharacterTopN': 40},
         'characterArt': {'b': {'kind': 'npc'}, 'a': {'kind': 'operator'}},
         'backgrounds': <String, dynamic>{},
         'cgs': <String, dynamic>{},
@@ -299,7 +299,7 @@ void main() {
         'cgs': <String, dynamic>{},
         'backgrounds': <String, dynamic>{},
         'characterArt': {'a': {'kind': 'operator'}, 'b': {'kind': 'npc'}},
-        'thresholds': {'commonCharacterTopN': 40, 'commonCgMinScripts': 2},
+        'thresholds': {'commonCharacterTopN': 40, 'commonCgMinScripts': 3},
         'characterArchiveVersion': 'v1',
         'schema': 1,
       };
@@ -371,7 +371,7 @@ void main() {
           'backgrounds': {
             'bg_corridor': {
               'label': '罗德岛走廊',
-              'category': '基地·室内',
+              'category': '室内·建筑',
               'aliases': ['走廊'],
             },
           },

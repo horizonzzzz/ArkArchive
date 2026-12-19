@@ -243,7 +243,7 @@ EditorMaterialIndex _buildIndex() => EditorMaterialIndex(
     backgrounds: {
       'bg_corridor': MaterialMetadata(
         label: '罗德岛走廊',
-        category: '基地·室内',
+        category: '室内·建筑',
         aliases: ['走廊', '罗德岛'],
         stories: ['序章', '孤星'],
         scriptCount: 300,
@@ -253,7 +253,7 @@ EditorMaterialIndex _buildIndex() => EditorMaterialIndex(
     cgs: {
       'cg_static_01': MaterialMetadata(
         label: '静谧星海',
-        category: '荒野·废墟',
+        category: '废墟·战场',
         stories: ['孤星'],
         scriptCount: 5,
       ),
@@ -525,10 +525,12 @@ void main() {
       resources: resources,
     );
 
-    // 有条目的「基地·室内」显示，空分类「城邦·街景」「荒野·废墟」自动隐藏。
-    expect(find.text('基地·室内'), findsWidgets);
+    // 有条目的「室内·建筑」显示，空分类「城邦·街景」「自然·野外」「废墟·战场」「纯色·光效」自动隐藏。
+    expect(find.text('室内·建筑'), findsWidgets);
     expect(find.text('城邦·街景'), findsNothing);
-    expect(find.text('荒野·废墟'), findsNothing);
+    expect(find.text('自然·野外'), findsNothing);
+    expect(find.text('废墟·战场'), findsNothing);
+    expect(find.text('纯色·光效'), findsNothing);
     expect(find.text('罗德岛走廊'), findsOneWidget);
     expect(find.textContaining('出自：序章、孤星'), findsOneWidget);
     expect(resources.refreshPickerCatalogCalls, 1);

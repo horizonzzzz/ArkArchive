@@ -141,7 +141,7 @@ void main() {
             backgrounds: {
               'bg_corridor': MaterialMetadata(
                 label: '罗德岛走廊',
-                category: '基地·室内',
+                category: '室内·建筑',
               ),
               'bg_lungmen_n': MaterialMetadata(
                 label: '龙门夜景街角',

@@ -162,10 +162,10 @@ dart run tool/editor_materials/build.dart --export-candidates
   "version": "a1b2c3d4e5f60718",
   "characterArchiveVersion": "61810f2b61809cc1",
   "thresholds": {
-    "commonCharacterMinScripts": 5,
+    "commonCharacterMinScripts": 30,
     "commonCharacterTopN": 40,
-    "commonBackgroundMinScripts": 8,
-    "commonCgMinScripts": 2
+    "commonBackgroundMinScripts": 20,
+    "commonCgMinScripts": 3
   },
   "characterArt": {
     "avg_003_kalts_1": {
@@ -191,7 +191,7 @@ dart run tool/editor_materials/build.dart --export-candidates
       "scriptCount": 312,
       "stories": ["序章", "第十四章", "孤星"],
       "label": "罗德岛走廊",
-      "category": "基地·室内",
+      "category": "室内·建筑",
       "aliases": ["走廊", "罗德岛", "corridor", "rhodes island"]
     },
     "bg_wild_a": {
@@ -289,7 +289,7 @@ dart run tool/editor_materials/build.dart --export-candidates
 - **顶部工具区**：
   - 搜索框（`AkSearch`）：提示文案「搜索人物名、别名、阵营、活动或资源键」。
   - 分类胶囊栏（`AkChip`）：`全部 / 常用 / 干员 / NPC·敌人 / 本地上传 / 其他`。
-    - 「常用」判定：`group.totalScriptCount >= thresholds.commonCharacterMinScripts` 或处于按频次排名的前 `commonCharacterTopN`（默认 40）位。
+    - 「常用」判定：`group.totalScriptCount >= thresholds.commonCharacterMinScripts`（默认 30）或处于按频次排名的前 `commonCharacterTopN`（默认 40）位。
     - 「干员」：`person.isOperator == true`（覆盖全阵营，不再局限于罗德岛）。
     - 「NPC·敌人」：`person.kind == 'npc' || person.kind == 'enemy'`，或未归属但 `kind == 'npc'` 且已收拢的条目归「其他」（未归属全部归「其他」，避免「NPC·敌人」混入大量无名条目）。
 - **条目聚合与排序**：
@@ -326,10 +326,10 @@ dart run tool/editor_materials/build.dart --export-candidates
 ### 6.2 背景 / CG / BGM / 音效 / FX 选择器
 - **排序**：
   - 背景、CG、BGM、音效默认按构建期 `scriptCount` 降序排列；同频次时有人工场景名者优先，再按名称字典序排列。
-  - 「常用」分类由 `thresholds` 动态判定（例如背景 `scriptCount >= 8`、CG `scriptCount >= 2`），移除硬编码 `_commonScenes`。
+  - 「常用」分类由 `thresholds` 动态判定（背景 `scriptCount >= 20` 且排除 `纯色·光效`；CG `scriptCount >= 3`），移除硬编码 `_commonScenes`。
 - **动态分类与空分类隐藏**：
-  - 背景/CG 预设分类：`['全部', '常用', '基地·室内', '城邦·街景', '荒野·废墟', '本地上传', '其他']`。
-  - 渲染分类胶囊前统计各分类在当前完整数据集中的条目数：对人工细分场景分类（`基地·室内`、`城邦·街景`、`荒野·废墟` 等），**仅当条目数 > 0 时显示**，避免初期出现大量空标签。
+  - 背景/CG 预设分类：`['全部', '常用', '室内·建筑', '城邦·街景', '自然·野外', '废墟·战场', '纯色·光效', '本地上传', '其他']`。
+  - 渲染分类胶囊前统计各分类在当前完整数据集中的条目数：对细分场景分类（`室内·建筑`、`城邦·街景`、`自然·野外`、`废墟·战场`、`纯色·光效` 等），**仅当条目数 > 0 时显示**，避免初期出现大量空标签。随包全量背景（1,108 条）的 `category` 由离线视觉复核填入 `tool/data/editor_scenes.json`，未核实中文场景名仍留空不猜测。
 - **卡片与列表展示**：
   - **背景 / CG 卡片**：
     - 主标题：有人工 `label` 显示中文场景名，否则显示 `readableKey(key)`。

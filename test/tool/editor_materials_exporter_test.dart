@@ -92,7 +92,7 @@ void main() {
           'scriptCount': 120,
           'stories': ['序章', '第十四章', '孤星', '多余篇章'],
           'label': '罗德岛走廊',
-          'category': '基地·室内',
+          'category': '室内·建筑',
         },
         'bg_wild_a': {
           'scriptCount': 10,
@@ -144,7 +144,7 @@ void main() {
       '序章;第十四章;孤星',
       'https://torappu.prts.wiki/assets/avg/background/bg_corridor.png',
       '罗德岛走廊',
-      '基地·室内',
+      '室内·建筑',
     ]);
     // 2. 同 scriptCount=10 时 background 排在 cg 前
     expect(rows[2], [

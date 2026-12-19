@@ -1,25 +1,3343 @@
 {
   "backgrounds": {
+    "21_g1_interrogat_room": {
+      "category": "室内·建筑"
+    },
+    "21_g2_opera_room": {
+      "category": "室内·建筑"
+    },
+    "21_g3_victoria_street_d": {
+      "category": "城邦·街景"
+    },
+    "21_g4_victoria_street_d_ruins": {
+      "category": "废墟·战场"
+    },
+    "21_g5_victoria_street_n_ruins": {
+      "category": "废墟·战场"
+    },
+    "21_g6_decisivebattlealley_n": {
+      "category": "城邦·街景"
+    },
+    "21_g7_decisivebattlealley_d": {
+      "category": "城邦·街景"
+    },
+    "21_g8_cammunibase": {
+      "category": "废墟·战场"
+    },
+    "21_g9_rhodes_xqoffice": {
+      "category": "室内·建筑"
+    },
+    "23_ex_telephonebooth": {
+      "category": "室内·建筑"
+    },
+    "24_g10_manorhouse": {
+      "category": "室内·建筑"
+    },
+    "24_g11_snowylane": {
+      "category": "城邦·街景"
+    },
+    "24_g12_mountpath": {
+      "category": "自然·野外"
+    },
+    "24_g13_mountpath_s": {
+      "category": "自然·野外"
+    },
+    "24_g1_snowyforest": {
+      "category": "自然·野外"
+    },
+    "24_g2_temple_indoor": {
+      "category": "城邦·街景"
+    },
+    "24_g3_mainhall": {
+      "category": "室内·建筑"
+    },
+    "24_g4_boudoir": {
+      "category": "室内·建筑"
+    },
+    "24_g5_guestroom": {
+      "category": "室内·建筑"
+    },
+    "24_g6_square": {
+      "category": "城邦·街景"
+    },
+    "24_g7_thoroughfare": {
+      "category": "城邦·街景"
+    },
+    "24_g8_nobleroom": {
+      "category": "室内·建筑"
+    },
+    "24_g9_manoravenue": {
+      "category": "城邦·街景"
+    },
+    "24_rl_castlehall": {
+      "category": "废墟·战场"
+    },
+    "25_g01_yanstreet_d": {
+      "category": "城邦·街景"
+    },
+    "25_g02_yanalley_n": {
+      "category": "城邦·街景"
+    },
+    "25_g03_yandowntown_n": {
+      "category": "城邦·街景"
+    },
+    "25_g04_yaninn": {
+      "category": "室内·建筑"
+    },
+    "25_g05_mountaincity_d": {
+      "category": "城邦·街景"
+    },
+    "25_g06_mountainroad_d": {
+      "category": "自然·野外"
+    },
+    "25_g07_fairyland_1": {
+      "category": "自然·野外"
+    },
+    "25_g07_fairyland_2": {
+      "category": "自然·野外"
+    },
+    "25_g08_pavilion": {
+      "category": "自然·野外"
+    },
+    "25_g09_teahouse": {
+      "category": "城邦·街景"
+    },
+    "25_g10_lianghouse": {
+      "category": "城邦·街景"
+    },
+    "25_g11_yanroom": {
+      "category": "室内·建筑"
+    },
+    "25_mini01_naturalspark": {
+      "category": "室内·建筑"
+    },
+    "25_mini02_victoria_street_n": {
+      "category": "城邦·街景"
+    },
+    "26_g10_laterano_roof": {
+      "category": "城邦·街景"
+    },
+    "26_g11_laterano_alley": {
+      "category": "室内·建筑"
+    },
+    "26_g12_laterano_office": {
+      "category": "室内·建筑"
+    },
+    "26_g1_laterano_cathedralfront": {
+      "category": "城邦·街景"
+    },
+    "26_g2_laterano_cathedralhall": {
+      "category": "室内·建筑"
+    },
+    "26_g3_laterano_cathedralballroom": {
+      "category": "室内·建筑"
+    },
+    "26_g4_laterano_cathedralliving": {
+      "category": "室内·建筑"
+    },
+    "26_g5_laterano_chapelout": {
+      "category": "自然·野外"
+    },
+    "26_g6_laterano_chapelin": {
+      "category": "室内·建筑"
+    },
+    "26_g7_laterano_ward": {
+      "category": "室内·建筑"
+    },
+    "26_g8_laterano_dwelling": {
+      "category": "室内·建筑"
+    },
+    "26_g9_laterano_street": {
+      "category": "城邦·街景"
+    },
+    "27_g10_lightinduarea_street_n": {
+      "category": "城邦·街景"
+    },
+    "27_g11_lentinobleroom_indoor": {
+      "category": "室内·建筑"
+    },
+    "27_g12_satellite": {
+      "category": "城邦·街景"
+    },
+    "27_g13_lightinduarea_indoor": {
+      "category": "室内·建筑"
+    },
+    "27_g14_lightinduarea_railway": {
+      "category": "城邦·街景"
+    },
+    "27_g15_customs": {
+      "category": "城邦·街景"
+    },
+    "27_g16_lighthouse_street": {
+      "category": "城邦·街景"
+    },
+    "27_g17_lighthouse_alley": {
+      "category": "城邦·街景"
+    },
+    "27_g18_lighthouse_square": {
+      "category": "城邦·街景"
+    },
+    "27_g19_lighthouse_front": {
+      "category": "废墟·战场"
+    },
+    "27_g1_shard_indoor": {
+      "category": "室内·建筑"
+    },
+    "27_g20_lighthouse_core": {
+      "category": "城邦·街景"
+    },
+    "27_g21_goldenboat_deck": {
+      "category": "城邦·街景"
+    },
+    "27_g22_goldenboat_hall": {
+      "category": "室内·建筑"
+    },
+    "27_g23_goldenboat_pass": {
+      "category": "室内·建筑"
+    },
+    "27_g24_cloudy_sea": {
+      "category": "自然·野外"
+    },
+    "27_g25_goldenboat_core": {
+      "category": "室内·建筑"
+    },
+    "27_g26_dusk_wild": {
+      "category": "自然·野外"
+    },
+    "27_g2_inexport": {
+      "category": "城邦·街景"
+    },
+    "27_g3_minearea_abandoned": {
+      "category": "其他"
+    },
+    "27_g4_giantwall": {
+      "category": "城邦·街景"
+    },
+    "27_g5_giantwall_indoor": {
+      "category": "室内·建筑"
+    },
+    "27_g6_hideout": {
+      "category": "室内·建筑"
+    },
+    "27_g7_subway": {
+      "category": "室内·建筑"
+    },
+    "27_g8_jail": {
+      "category": "城邦·街景"
+    },
+    "27_g9_lightinduarea_street_d": {
+      "category": "城邦·街景"
+    },
+    "28_g10_stage": {
+      "category": "室内·建筑"
+    },
+    "28_g11_lounge": {
+      "category": "室内·建筑"
+    },
+    "28_g12_sewer": {
+      "category": "室内·建筑"
+    },
+    "28_g1_gorgeousstreets": {
+      "category": "城邦·街景"
+    },
+    "28_g2_slumstreets": {
+      "category": "城邦·街景"
+    },
+    "28_g3_slumstreets_night": {
+      "category": "城邦·街景"
+    },
+    "28_g4_embassy": {
+      "category": "室内·建筑"
+    },
+    "28_g5_czernyhome": {
+      "category": "室内·建筑"
+    },
+    "28_g6_whitehome": {
+      "category": "室内·建筑"
+    },
+    "28_g7_concerthall_outside": {
+      "category": "城邦·街景"
+    },
+    "28_g8_concerthall_outside_n": {
+      "category": "城邦·街景"
+    },
+    "28_g9_auditorium": {
+      "category": "室内·建筑"
+    },
+    "29_g10_senioroffice": {
+      "category": "室内·建筑"
+    },
+    "29_g11_monitoringroom": {
+      "category": "室内·建筑"
+    },
+    "29_g1_outdoorbase": {
+      "category": "城邦·街景"
+    },
+    "29_g2_edgeofbase": {
+      "category": "城邦·街景"
+    },
+    "29_g3_cottage": {
+      "category": "室内·建筑"
+    },
+    "29_g4_corridor": {
+      "category": "室内·建筑"
+    },
+    "29_g5_laboratory": {
+      "category": "室内·建筑"
+    },
+    "29_g6_mainstreet": {
+      "category": "城邦·街景"
+    },
+    "29_g7_mainstreet_n": {
+      "category": "城邦·街景"
+    },
+    "29_g8_alley_n": {
+      "category": "城邦·街景"
+    },
+    "29_g9_headquarter": {
+      "category": "室内·建筑"
+    },
+    "30_ex1_snowmount": {
+      "category": "自然·野外"
+    },
+    "30_ex1_snowmount_s": {
+      "category": "自然·野外"
+    },
+    "30_g10_lakegarden": {
+      "category": "城邦·街景"
+    },
+    "30_g11_malistgarden": {
+      "category": "城邦·街景"
+    },
+    "30_g1_durinstreet": {
+      "category": "城邦·街景"
+    },
+    "30_g2_fountainlake": {
+      "category": "自然·野外"
+    },
+    "30_g3_fountainlake_ruins": {
+      "category": "自然·野外"
+    },
+    "30_g4_durinsquare": {
+      "category": "城邦·街景"
+    },
+    "30_g5_library_indoor": {
+      "category": "室内·建筑"
+    },
+    "30_g6_reception": {
+      "category": "室内·建筑"
+    },
+    "30_g7_durinhall": {
+      "category": "城邦·街景"
+    },
+    "30_g8_malistroom": {
+      "category": "室内·建筑"
+    },
+    "30_g9_collapsedtunnel": {
+      "category": "废墟·战场"
+    },
+    "31_g1_luo_park": {
+      "category": "城邦·街景"
+    },
+    "31_g2_luo_reception": {
+      "category": "室内·建筑"
+    },
+    "31_g3_mini12_farmland": {
+      "category": "自然·野外"
+    },
+    "31_g4_mini12_village": {
+      "category": "城邦·街景"
+    },
+    "31_g5_mini12_village_n": {
+      "category": "城邦·街景"
+    },
+    "32_g10_kingrestcore": {
+      "category": "室内·建筑"
+    },
+    "32_g11_victoriaroom_n": {
+      "category": "室内·建筑"
+    },
+    "32_g1_lentiavenue": {
+      "category": "城邦·街景"
+    },
+    "32_g2_dukegarden": {
+      "category": "城邦·街景"
+    },
+    "32_g3_school_indoor": {
+      "category": "室内·建筑"
+    },
+    "32_g4_ordnancefactory": {
+      "category": "室内·建筑"
+    },
+    "32_g5_ordnancefactory_ex": {
+      "category": "室内·建筑"
+    },
+    "32_g6_controltower_street": {
+      "category": "城邦·街景"
+    },
+    "32_g7_controltower": {
+      "category": "城邦·街景"
+    },
+    "32_g8_kingrestpath": {
+      "category": "室内·建筑"
+    },
+    "32_g9_kingrest": {
+      "category": "室内·建筑"
+    },
+    "32_rl2_cliffday": {
+      "category": "自然·野外"
+    },
+    "32_rl2_cliffnight": {
+      "category": "自然·野外"
+    },
+    "33_g10_smallrestaurant": {
+      "category": "室内·建筑"
+    },
+    "33_g11_mansionhall": {
+      "category": "室内·建筑"
+    },
+    "33_g1_srcstreet": {
+      "category": "城邦·街景"
+    },
+    "33_g2_srcalley": {
+      "category": "城邦·街景"
+    },
+    "33_g3_srccourt": {
+      "category": "室内·建筑"
+    },
+    "33_g4_srctheater": {
+      "category": "室内·建筑"
+    },
+    "33_g5_srcpark": {
+      "category": "城邦·街景"
+    },
+    "33_g6_newtown_street": {
+      "category": "城邦·街景"
+    },
+    "33_g7_reception": {
+      "category": "室内·建筑"
+    },
+    "33_g8_srcroom": {
+      "category": "室内·建筑"
+    },
+    "33_g9_conferencehall": {
+      "category": "室内·建筑"
+    },
+    "34_g10_tent_inside": {
+      "category": "室内·建筑"
+    },
+    "34_g11_hispdwarshipdeck": {
+      "category": "城邦·街景"
+    },
+    "34_g1_victoriavillage": {
+      "category": "城邦·街景"
+    },
+    "34_g2_reedmarshes": {
+      "category": "自然·野外"
+    },
+    "34_g3_swamp_d": {
+      "category": "自然·野外"
+    },
+    "34_g4_swamp_n": {
+      "category": "自然·野外"
+    },
+    "34_g5_noblehall": {
+      "category": "室内·建筑"
+    },
+    "34_g6_noblelivingroom": {
+      "category": "室内·建筑"
+    },
+    "34_g7_galekingruins": {
+      "category": "自然·野外"
+    },
+    "34_g8_galekingruins_inside": {
+      "category": "废墟·战场"
+    },
+    "34_g9_tent": {
+      "category": "自然·野外"
+    },
+    "35_g10_yumenfair": {
+      "category": "城邦·街景"
+    },
+    "35_g11_yumendesert": {
+      "category": "自然·野外"
+    },
+    "35_g12_huanjing": {
+      "category": "自然·野外"
+    },
+    "35_g13_yanlivingroom": {
+      "category": "室内·建筑"
+    },
+    "35_g14_arena": {
+      "category": "城邦·街景"
+    },
+    "35_g15_supermarket": {
+      "category": "室内·建筑"
+    },
+    "35_g16_desertoasis": {
+      "category": "自然·野外"
+    },
+    "35_g17_deserttown_d": {
+      "category": "城邦·街景"
+    },
+    "35_g18_deserttown_n": {
+      "category": "室内·建筑"
+    },
+    "35_g19_deserttown_ruins": {
+      "category": "废墟·战场"
+    },
+    "35_g1_yumenstreet_d": {
+      "category": "城邦·街景"
+    },
+    "35_g2_yumenstreet_n": {
+      "category": "城邦·街景"
+    },
+    "35_g3_yumenobservationtower_d": {
+      "category": "城邦·街景"
+    },
+    "35_g3_yumenobservationtower_n": {
+      "category": "城邦·街景"
+    },
+    "35_g5_swordcastingworkshop": {
+      "category": "城邦·街景"
+    },
+    "35_g6_yumengate": {
+      "category": "城邦·街景"
+    },
+    "35_g7_zuosroom": {
+      "category": "室内·建筑"
+    },
+    "35_g8_yumenarena": {
+      "category": "城邦·街景"
+    },
+    "35_g9_yumensuburb": {
+      "category": "城邦·街景"
+    },
+    "35_mini01_villagevacancy": {
+      "category": "城邦·街景"
+    },
+    "35_mini02_wanedtemple": {
+      "category": "室内·建筑"
+    },
+    "36_g10_easternhouse": {
+      "category": "室内·建筑"
+    },
+    "36_g1_easternvillaged": {
+      "category": "城邦·街景"
+    },
+    "36_g2_easternvillageb": {
+      "category": "废墟·战场"
+    },
+    "36_g3_redleafforest": {
+      "category": "自然·野外"
+    },
+    "36_g4_redleafcliff": {
+      "category": "自然·野外"
+    },
+    "36_g5_redleaflake": {
+      "category": "自然·野外"
+    },
+    "36_g6_redleafforestb": {
+      "category": "废墟·战场"
+    },
+    "36_g7_lakecamp": {
+      "category": "自然·野外"
+    },
+    "36_g8_minecavity": {
+      "category": "自然·野外"
+    },
+    "36_g9_huntercabin": {
+      "category": "室内·建筑"
+    },
+    "36_ulkroom": {
+      "category": "室内·建筑"
+    },
+    "37_g10_wildbattlefield": {
+      "category": "废墟·战场"
+    },
+    "37_g11_wsafehouse": {
+      "category": "室内·建筑"
+    },
+    "37_g1_glasgowboxinggym": {
+      "category": "室内·建筑"
+    },
+    "37_g2_glasgowoldroom": {
+      "category": "室内·建筑"
+    },
+    "37_g3_fogblockadestreet_d": {
+      "category": "废墟·战场"
+    },
+    "37_g4_fogblockadestreet_n": {
+      "category": "废墟·战场"
+    },
+    "37_g5_blockadewall": {
+      "category": "城邦·街景"
+    },
+    "37_g6_hotellobby": {
+      "category": "室内·建筑"
+    },
+    "37_g7_airshipdock": {
+      "category": "室内·建筑"
+    },
+    "37_g8_airshipdock_ex": {
+      "category": "室内·建筑"
+    },
+    "37_g9_airshipdockcorridor": {
+      "category": "室内·建筑"
+    },
+    "38_g10_ecolab": {
+      "category": "室内·建筑"
+    },
+    "38_g11_ecolab_waterlogging": {
+      "category": "室内·建筑"
+    },
+    "38_g12_trimountrestarea": {
+      "category": "室内·建筑"
+    },
+    "38_g13_trimountlivingroom": {
+      "category": "室内·建筑"
+    },
+    "38_g14_energywell": {
+      "category": "室内·建筑"
+    },
+    "38_g15_energywell_glowed": {
+      "category": "室内·建筑"
+    },
+    "38_g16_hugebone": {
+      "category": "其他"
+    },
+    "38_g17_1": {
+      "category": "其他"
+    },
+    "38_g17_2": {
+      "category": "其他"
+    },
+    "38_g17_corridor_symmetry": {
+      "category": "室内·建筑"
+    },
+    "38_g18_1": {
+      "category": "自然·野外"
+    },
+    "38_g18_2": {
+      "category": "纯色·光效"
+    },
+    "38_g19_1": {
+      "category": "其他"
+    },
+    "38_g19_2": {
+      "category": "其他"
+    },
+    "38_g1_rhinemeetingroom": {
+      "category": "室内·建筑"
+    },
+    "38_g20_skyblue_l1": {
+      "category": "自然·野外"
+    },
+    "38_g20_skyblue_l2": {
+      "category": "自然·野外"
+    },
+    "38_g20_skyblue_r1": {
+      "category": "自然·野外"
+    },
+    "38_g20_skyblue_r2": {
+      "category": "自然·野外"
+    },
+    "38_g21_skystarry_l1": {
+      "category": "自然·野外"
+    },
+    "38_g21_skystarry_l2": {
+      "category": "自然·野外"
+    },
+    "38_g21_skystarry_r1": {
+      "category": "自然·野外"
+    },
+    "38_g21_skystarry_r2": {
+      "category": "自然·野外"
+    },
+    "38_g2_colombiaoffice": {
+      "category": "室内·建筑"
+    },
+    "38_g3_rhinelab_corridor": {
+      "category": "室内·建筑"
+    },
+    "38_g4_rhinelab_corridor_rised": {
+      "category": "室内·建筑"
+    },
+    "38_g5_rhinelab_indoor": {
+      "category": "室内·建筑"
+    },
+    "38_g6_arc": {
+      "category": "室内·建筑"
+    },
+    "38_g7_arc_on": {
+      "category": "室内·建筑"
+    },
+    "38_g8_storage": {
+      "category": "室内·建筑"
+    },
+    "38_g9_storage_activated": {
+      "category": "室内·建筑"
+    },
+    "39_g10_monasterycorridor_d": {
+      "category": "室内·建筑"
+    },
+    "39_g11_monasterycorridor_n": {
+      "category": "废墟·战场"
+    },
+    "39_g12_anbandonspace": {
+      "category": "室内·建筑"
+    },
+    "39_g1_monasteryentrance": {
+      "category": "室内·建筑"
+    },
+    "39_g2_abandonsancturay": {
+      "category": "室内·建筑"
+    },
+    "39_g3_abandonsancturay_ex": {
+      "category": "废墟·战场"
+    },
+    "39_g4_gatheringplace_d": {
+      "category": "城邦·街景"
+    },
+    "39_g5_gatheringplace_n": {
+      "category": "城邦·街景"
+    },
+    "39_g6_villagestreet": {
+      "category": "城邦·街景"
+    },
+    "39_g7_chapel": {
+      "category": "室内·建筑"
+    },
+    "39_g8_outsidepath": {
+      "category": "城邦·街景"
+    },
+    "39_g9_monasteryroom": {
+      "category": "室内·建筑"
+    },
+    "40_g1_blackforest": {
+      "category": "自然·野外"
+    },
+    "40_g2_glacier": {
+      "category": "自然·野外"
+    },
+    "40_g3_stargate": {
+      "category": "其他"
+    },
+    "40_g4_stargate_on": {
+      "category": "其他"
+    },
+    "40_g5_samitribe": {
+      "category": "城邦·街景"
+    },
+    "40_g6_mountaincave": {
+      "category": "自然·野外"
+    },
+    "40_g7_samiresort": {
+      "category": "城邦·街景"
+    },
+    "41_g10_siestapremiumhotel": {
+      "category": "城邦·街景"
+    },
+    "41_g11_volcanomountainside": {
+      "category": "自然·野外"
+    },
+    "41_g12_obsidianhotspringshotel": {
+      "category": "室内·建筑"
+    },
+    "41_g13_siestafirstimpression": {
+      "category": "城邦·街景"
+    },
+    "41_g1_siestacommercialstreet_d": {
+      "category": "城邦·街景"
+    },
+    "41_g2_siestacommercialstreet_n": {
+      "category": "城邦·街景"
+    },
+    "41_g3_siestanewstreet_d": {
+      "category": "城邦·街景"
+    },
+    "41_g4_siestanewstreet_n": {
+      "category": "城邦·街景"
+    },
+    "41_g5_siestaunbuiltland_d": {
+      "category": "城邦·街景"
+    },
+    "41_g6_siestaunbuiltland_n": {
+      "category": "城邦·街景"
+    },
+    "41_g7_siestahightechtouristzone": {
+      "category": "城邦·街景"
+    },
+    "41_g8_siestavolcanomuseum_inside": {
+      "category": "室内·建筑"
+    },
+    "41_g9_purewhitevolcano_inside": {
+      "category": "室内·建筑"
+    },
+    "42_g10_blacksteelarmory": {
+      "category": "室内·建筑"
+    },
+    "42_g11_blacksteelplatform": {
+      "category": "城邦·街景"
+    },
+    "42_g12_snowfield": {
+      "category": "自然·野外"
+    },
+    "42_g1_mine": {
+      "category": "城邦·街景"
+    },
+    "42_g2_mine_ruined": {
+      "category": "城邦·街景"
+    },
+    "42_g3_diner": {
+      "category": "室内·建筑"
+    },
+    "42_g4_bank": {
+      "category": "室内·建筑"
+    },
+    "42_g5_banktreasury": {
+      "category": "室内·建筑"
+    },
+    "42_g6_sonwydowntown_d": {
+      "category": "城邦·街景"
+    },
+    "42_g7_sonwydowntown_n": {
+      "category": "城邦·街景"
+    },
+    "42_g8_abandonedblock": {
+      "category": "城邦·街景"
+    },
+    "42_g9_modernoffice": {
+      "category": "室内·建筑"
+    },
+    "43_g10_breweryinforest": {
+      "category": "城邦·街景"
+    },
+    "43_g11_breweryinforest_b": {
+      "category": "废墟·战场"
+    },
+    "43_g12_breweryinforest_inside": {
+      "category": "室内·建筑"
+    },
+    "43_g13_hispdwarshipdeck_ex": {
+      "category": "城邦·街景"
+    },
+    "43_g1_giantmonstercockpit": {
+      "category": "废墟·战场"
+    },
+    "43_g2_giantmonsterspine": {
+      "category": "废墟·战场"
+    },
+    "43_g3_giantmonsterspinetop": {
+      "category": "其他"
+    },
+    "43_g4_spinestops_ex": {
+      "category": "室内·建筑"
+    },
+    "43_g5_spinestops": {
+      "category": "城邦·街景"
+    },
+    "43_g6_townbuildingsite": {
+      "category": "城邦·街景"
+    },
+    "43_g7_towngreenhouse": {
+      "category": "室内·建筑"
+    },
+    "43_g8_wildernesswarcircle": {
+      "category": "废墟·战场"
+    },
+    "43_g9_campedchariot": {
+      "category": "城邦·街景"
+    },
+    "44_g10_endlessspiral": {
+      "category": "室内·建筑"
+    },
+    "44_g11_thronesworld": {
+      "category": "废墟·战场"
+    },
+    "44_g12_multispace": {
+      "category": "其他"
+    },
+    "44_g13_afterglow_l1": {
+      "category": "自然·野外"
+    },
+    "44_g13_afterglow_l2": {
+      "category": "自然·野外"
+    },
+    "44_g13_afterglow_r1": {
+      "category": "自然·野外"
+    },
+    "44_g13_afterglow_r2": {
+      "category": "自然·野外"
+    },
+    "44_g14_1": {
+      "category": "纯色·光效"
+    },
+    "44_g14_2": {
+      "category": "纯色·光效"
+    },
+    "44_g14_3": {
+      "category": "纯色·光效"
+    },
+    "44_g14_4": {
+      "category": "纯色·光效"
+    },
+    "44_g15_kingsthrone": {
+      "category": "室内·建筑"
+    },
+    "44_g1_marigold": {
+      "category": "城邦·街景"
+    },
+    "44_g2_marigold_n": {
+      "category": "城邦·街景"
+    },
+    "44_g3_ludwigsuniv_outside": {
+      "category": "城邦·街景"
+    },
+    "44_g4_towerroom": {
+      "category": "室内·建筑"
+    },
+    "44_g5_spiralstairs": {
+      "category": "室内·建筑"
+    },
+    "44_g6_towerterrace": {
+      "category": "室内·建筑"
+    },
+    "44_g7_ludwigsuniv_inside": {
+      "category": "室内·建筑"
+    },
+    "44_g8_towersquare": {
+      "category": "城邦·街景"
+    },
+    "44_g9_towersquare_arrived": {
+      "category": "城邦·街景"
+    },
+    "45_g10_iceonlake": {
+      "category": "自然·野外"
+    },
+    "45_g11_karlanheadquarters": {
+      "category": "室内·建筑"
+    },
+    "45_g1_kjeragtrainstation": {
+      "category": "室内·建筑"
+    },
+    "45_g2_trainwalkway": {
+      "category": "室内·建筑"
+    },
+    "45_g3_traincarriage": {
+      "category": "室内·建筑"
+    },
+    "45_g4_luxurywarminterior": {
+      "category": "室内·建筑"
+    },
+    "45_g5_victoriabarracks_c": {
+      "category": "室内·建筑"
+    },
+    "45_g5_victoriabarracks_o": {
+      "category": "室内·建筑"
+    },
+    "45_g6_lakescenery_d": {
+      "category": "城邦·街景"
+    },
+    "45_g7_lakescenery_n": {
+      "category": "城邦·街景"
+    },
+    "45_g8_kjeragstreet": {
+      "category": "城邦·街景"
+    },
+    "45_g9_underkjerastastue": {
+      "category": "城邦·街景"
+    },
+    "45_i13r1": {
+      "category": "自然·野外"
+    },
+    "45_i13r2": {
+      "category": "其他"
+    },
+    "46_g1_transporter": {
+      "category": "室内·建筑"
+    },
+    "46_g2_rmbttransporter": {
+      "category": "室内·建筑"
+    },
+    "46_g3_rmbttown": {
+      "category": "城邦·街景"
+    },
+    "46_g4_rmbtwild_d": {
+      "category": "废墟·战场"
+    },
+    "46_g5_rmbtwild_n": {
+      "category": "自然·野外"
+    },
+    "46_g6_rmbtmine": {
+      "category": "室内·建筑"
+    },
+    "47_g10_fairyfarmland_ex": {
+      "category": "其他"
+    },
+    "47_g11_shuresearchoffice": {
+      "category": "室内·建筑"
+    },
+    "47_g12_cityoperastage": {
+      "category": "城邦·街景"
+    },
+    "47_g13_pollutedfield": {
+      "category": "城邦·街景"
+    },
+    "47_g14_skyovercast_l1": {
+      "category": "自然·野外"
+    },
+    "47_g14_skyovercast_l2": {
+      "category": "自然·野外"
+    },
+    "47_g14_skyovercast_r1": {
+      "category": "自然·野外"
+    },
+    "47_g14_skyovercast_r2": {
+      "category": "自然·野外"
+    },
+    "47_g15_eveningglow_l1": {
+      "category": "自然·野外"
+    },
+    "47_g15_eveningglow_l2": {
+      "category": "自然·野外"
+    },
+    "47_g15_eveningglow_r1": {
+      "category": "自然·野外"
+    },
+    "47_g15_eveningglow_r2": {
+      "category": "自然·野外"
+    },
+    "47_g16_beautifulland": {
+      "category": "室内·建筑"
+    },
+    "47_g1_desertedcityfield_d": {
+      "category": "城邦·街景"
+    },
+    "47_g2_desertedcityfield_n": {
+      "category": "城邦·街景"
+    },
+    "47_g30_oasis2": {
+      "category": "城邦·街景"
+    },
+    "47_g31_temple": {
+      "category": "室内·建筑"
+    },
+    "47_g3_fieldpath": {
+      "category": "城邦·街景"
+    },
+    "47_g4_factory_outside": {
+      "category": "城邦·街景"
+    },
+    "47_g5_factory_inside": {
+      "category": "城邦·街景"
+    },
+    "47_g6_civilengineermasteroffice": {
+      "category": "室内·建筑"
+    },
+    "47_g7_fieldhouse": {
+      "category": "城邦·街景"
+    },
+    "47_g8_crestofweir": {
+      "category": "城邦·街景"
+    },
+    "47_g9_fairyfarmland": {
+      "category": "其他"
+    },
+    "48_g10_deluxeroom": {
+      "category": "城邦·街景"
+    },
+    "48_g11_deluxeroom_n": {
+      "category": "城邦·街景"
+    },
+    "48_g12_privatebeach": {
+      "category": "城邦·街景"
+    },
+    "48_g1_dossolesstreet_n": {
+      "category": "城邦·街景"
+    },
+    "48_g2_galleriessquare": {
+      "category": "城邦·街景"
+    },
+    "48_g3_galleriessquare_n": {
+      "category": "城邦·街景"
+    },
+    "48_g4_galleriessquare_b": {
+      "category": "城邦·街景"
+    },
+    "48_g5_galleries": {
+      "category": "室内·建筑"
+    },
+    "48_g6_galleries_b": {
+      "category": "室内·建筑"
+    },
+    "48_g7_galleriesstaircase": {
+      "category": "室内·建筑"
+    },
+    "48_g8_slums": {
+      "category": "废墟·战场"
+    },
+    "48_g9_gangsters": {
+      "category": "室内·建筑"
+    },
+    "48_i08l": {
+      "category": "废墟·战场"
+    },
+    "48_i08r": {
+      "category": "其他"
+    },
+    "49_g10_theresaoffice": {
+      "category": "室内·建筑"
+    },
+    "49_g11_rhodesdeck_bc": {
+      "category": "城邦·街景"
+    },
+    "49_g12_diving": {
+      "category": "纯色·光效"
+    },
+    "49_g12_sandstorm": {
+      "category": "纯色·光效"
+    },
+    "49_g13_smallroom": {
+      "category": "室内·建筑"
+    },
+    "49_g14_rhodesdeck_d": {
+      "category": "城邦·街景"
+    },
+    "49_g15_rhodesdeck_n": {
+      "category": "城邦·街景"
+    },
+    "49_g1_kazdelroom": {
+      "category": "室内·建筑"
+    },
+    "49_g2_kazdelstreet_d": {
+      "category": "城邦·街景"
+    },
+    "49_g3_kazdelstreet_n": {
+      "category": "城邦·街景"
+    },
+    "49_g4_kazdelstreet_shabby": {
+      "category": "城邦·街景"
+    },
+    "49_g5_furnaceplatform": {
+      "category": "废墟·战场"
+    },
+    "49_g6_babeloffice": {
+      "category": "室内·建筑"
+    },
+    "49_g7_councilchamber": {
+      "category": "室内·建筑"
+    },
+    "49_g8_scarmarketcamp": {
+      "category": "废墟·战场"
+    },
+    "49_g9_cyclopsroom": {
+      "category": "室内·建筑"
+    },
+    "50_g10_airshipwitchcraftcore": {
+      "category": "室内·建筑"
+    },
+    "50_g11_rhodesdeck_ex": {
+      "category": "其他"
+    },
+    "50_g12_babeltop_ex": {
+      "category": "其他"
+    },
+    "50_g13_warshipcommandroom": {
+      "category": "室内·建筑"
+    },
+    "50_g14_rhodescorridor_ex": {
+      "category": "室内·建筑"
+    },
+    "50_g15_origindecisivebattlefield": {
+      "category": "废墟·战场"
+    },
+    "50_g16_scourgeswamp": {
+      "category": "自然·野外"
+    },
+    "50_g17_wunderpass": {
+      "category": "室内·建筑"
+    },
+    "50_g18_originiumcave": {
+      "category": "室内·建筑"
+    },
+    "50_g19_babeltop_ex2": {
+      "category": "纯色·光效"
+    },
+    "50_g1_originiumcanyon": {
+      "category": "废墟·战场"
+    },
+    "50_g20_babeltop_ex3": {
+      "category": "其他"
+    },
+    "50_g21_1": {
+      "category": "废墟·战场"
+    },
+    "50_g21_2": {
+      "category": "废墟·战场"
+    },
+    "50_g22_1": {
+      "category": "其他"
+    },
+    "50_g22_2": {
+      "category": "其他"
+    },
+    "50_g23_1": {
+      "category": "纯色·光效"
+    },
+    "50_g23_2": {
+      "category": "纯色·光效"
+    },
+    "50_g24_wildernesswarcircle_ex": {
+      "category": "废墟·战场"
+    },
+    "50_g25_wildbattlefield_ex": {
+      "category": "其他"
+    },
+    "50_g2_mainbattlefield": {
+      "category": "废墟·战场"
+    },
+    "50_g3_mainbattlefield_ex": {
+      "category": "废墟·战场"
+    },
+    "50_g4_warshipandswrdpedestal": {
+      "category": "城邦·街景"
+    },
+    "50_g5_crackedhispdwarship": {
+      "category": "废墟·战场"
+    },
+    "50_g6_sarkazancientruins": {
+      "category": "室内·建筑"
+    },
+    "50_g7_confessariusaltar_on": {
+      "category": "废墟·战场"
+    },
+    "50_g8_altarcoreandblood": {
+      "category": "废墟·战场"
+    },
+    "50_g9_airshipdeck": {
+      "category": "其他"
+    },
+    "51_g10_shipinterior": {
+      "category": "室内·建筑"
+    },
+    "51_g11_aegirroom": {
+      "category": "室内·建筑"
+    },
+    "51_g12_seabed": {
+      "category": "自然·野外"
+    },
+    "51_g13_seabornnest": {
+      "category": "其他"
+    },
+    "51_g1_beaconsquare": {
+      "category": "室内·建筑"
+    },
+    "51_g2_beaconsquare_nest": {
+      "category": "其他"
+    },
+    "51_g3_beaconctrlroom": {
+      "category": "室内·建筑"
+    },
+    "51_g4_aegirstreet_1": {
+      "category": "城邦·街景"
+    },
+    "51_g5_aegirstreet_2": {
+      "category": "城邦·街景"
+    },
+    "51_g6_aegirarena": {
+      "category": "城邦·街景"
+    },
+    "51_g7_consuloffice": {
+      "category": "室内·建筑"
+    },
+    "51_g8_oldinstitute": {
+      "category": "室内·建筑"
+    },
+    "51_g9_shipport": {
+      "category": "城邦·街景"
+    },
+    "52_mini01_katzdalesquare_d": {
+      "category": "城邦·街景"
+    },
+    "52_mini02_katzdalesquare_n": {
+      "category": "城邦·街景"
+    },
+    "52_mini03_sarkazfurnace": {
+      "category": "室内·建筑"
+    },
+    "53_g10_grandbazaar_d": {
+      "category": "城邦·街景"
+    },
+    "53_g11_grandbazaar_n": {
+      "category": "城邦·街景"
+    },
+    "53_g12_gemexchange": {
+      "category": "室内·建筑"
+    },
+    "53_g13_invertedpyramid": {
+      "category": "室内·建筑"
+    },
+    "53_g14_kaleidoscope": {
+      "category": "纯色·光效"
+    },
+    "53_g15_invertedpyramid_ruin": {
+      "category": "废墟·战场"
+    },
+    "53_g16_sunnyday_l1": {
+      "category": "自然·野外"
+    },
+    "53_g16_sunnyday_l2": {
+      "category": "自然·野外"
+    },
+    "53_g16_sunnyday_r1": {
+      "category": "自然·野外"
+    },
+    "53_g16_sunnyday_r2": {
+      "category": "自然·野外"
+    },
+    "53_g1_menatmainstreet_d": {
+      "category": "城邦·街景"
+    },
+    "53_g2_menatmainstreet_n": {
+      "category": "城邦·街景"
+    },
+    "53_g3_menatmainstreet_river": {
+      "category": "城邦·街景"
+    },
+    "53_g4_ctizengarden": {
+      "category": "城邦·街景"
+    },
+    "53_g5_museum": {
+      "category": "室内·建筑"
+    },
+    "53_g6_museum_core": {
+      "category": "室内·建筑"
+    },
+    "53_g7_oldtown_indoor": {
+      "category": "室内·建筑"
+    },
+    "53_g8_sargondeluxeroom": {
+      "category": "室内·建筑"
+    },
+    "53_g9_sewer02": {
+      "category": "室内·建筑"
+    },
+    "54_g1_bobfarm": {
+      "category": "自然·野外"
+    },
+    "54_g2_cavekitchen": {
+      "category": "室内·建筑"
+    },
+    "55_g1_battlefieldoutside": {
+      "category": "废墟·战场"
+    },
+    "55_g2_westlobbyhall": {
+      "category": "室内·建筑"
+    },
+    "55_g3_westlobbythroneroom": {
+      "category": "室内·建筑"
+    },
+    "55_g4_victoriaconferencehall": {
+      "category": "室内·建筑"
+    },
+    "55_g5_victoriaspeakeasy": {
+      "category": "室内·建筑"
+    },
+    "55_g6_dusklentiavenue": {
+      "category": "城邦·街景"
+    },
+    "55_g7_repairedlentiavenue": {
+      "category": "城邦·街景"
+    },
+    "55_g8_siegeoffice": {
+      "category": "室内·建筑"
+    },
+    "55_g9_dusklentiavenue_ex": {
+      "category": "城邦·街景"
+    },
+    "56_g10_landshipdeck": {
+      "category": "城邦·街景"
+    },
+    "56_g11_newvolsiniipier": {
+      "category": "城邦·街景"
+    },
+    "56_g12_saluzzowinery": {
+      "category": "室内·建筑"
+    },
+    "56_g13_cutin_char_20": {
+      "category": "其他"
+    },
+    "56_g14_governmentoffice_n": {
+      "category": "室内·建筑"
+    },
+    "56_g1_newvolsiniistreet_d": {
+      "category": "城邦·街景"
+    },
+    "56_g2_newvolsiniistreet_n": {
+      "category": "城邦·街景"
+    },
+    "56_g3_newvolsiniialley_d": {
+      "category": "城邦·街景"
+    },
+    "56_g4_newvolsiniialley_n": {
+      "category": "城邦·街景"
+    },
+    "56_g5_courtsquare_d": {
+      "category": "城邦·街景"
+    },
+    "56_g6_courtsquare_n": {
+      "category": "城邦·街景"
+    },
+    "56_g7_tailorshop": {
+      "category": "室内·建筑"
+    },
+    "56_g8_governmentoffice_d": {
+      "category": "室内·建筑"
+    },
+    "56_g9_truckcamp": {
+      "category": "城邦·街景"
+    },
+    "57_g10_community_n": {
+      "category": "室内·建筑"
+    },
+    "57_g11_meetingroom": {
+      "category": "室内·建筑"
+    },
+    "57_g12_alchemyworkshop": {
+      "category": "室内·建筑"
+    },
+    "57_g13_ibtown_d": {
+      "category": "城邦·街景"
+    },
+    "57_g14_ibtown_n": {
+      "category": "城邦·街景"
+    },
+    "57_g1_saltdesert_d": {
+      "category": "自然·野外"
+    },
+    "57_g2_saltdesert_n": {
+      "category": "自然·野外"
+    },
+    "57_g3_newdeck_1": {
+      "category": "城邦·街景"
+    },
+    "57_g4_newdeck_2": {
+      "category": "城邦·街景"
+    },
+    "57_g5_newcabin": {
+      "category": "室内·建筑"
+    },
+    "57_g6_olddeck_1": {
+      "category": "废墟·战场"
+    },
+    "57_g7_olddeck_2": {
+      "category": "废墟·战场"
+    },
+    "57_g8_oldcabin": {
+      "category": "室内·建筑"
+    },
+    "57_g9_community_d": {
+      "category": "室内·建筑"
+    },
+    "58_g10_restaurantkitchen": {
+      "category": "室内·建筑"
+    },
+    "58_g11_suilingentrance": {
+      "category": "室内·建筑"
+    },
+    "58_g12_ningfucourtyard": {
+      "category": "城邦·街景"
+    },
+    "58_g13_yuskitchen": {
+      "category": "室内·建筑"
+    },
+    "58_g14_yanprison": {
+      "category": "室内·建筑"
+    },
+    "58_g15_restaurantlobby": {
+      "category": "室内·建筑"
+    },
+    "58_g1_yusrestaurant": {
+      "category": "室内·建筑"
+    },
+    "58_g2_downtownarea": {
+      "category": "城邦·街景"
+    },
+    "58_g3_baizaomainstreet_d": {
+      "category": "城邦·街景"
+    },
+    "58_g4_baizaomainstreet_n": {
+      "category": "城邦·街景"
+    },
+    "58_g5_dragonpalace": {
+      "category": "室内·建筑"
+    },
+    "58_g6_baizhenbanquet": {
+      "category": "城邦·街景"
+    },
+    "58_g7_forbiddencity": {
+      "category": "城邦·街景"
+    },
+    "58_g8_baizaoacademy": {
+      "category": "城邦·街景"
+    },
+    "58_g9_dalitemple": {
+      "category": "室内·建筑"
+    },
+    "58_i10_1": {
+      "category": "自然·野外"
+    },
+    "58_i10_2": {
+      "category": "城邦·街景"
+    },
+    "58_i10_3": {
+      "category": "城邦·街景"
+    },
+    "58_i10_4": {
+      "category": "城邦·街景"
+    },
+    "58_mini01_westlobbysquare": {
+      "category": "废墟·战场"
+    },
+    "59_g10_indoor": {
+      "category": "室内·建筑"
+    },
+    "59_g11_castlecorridor_d": {
+      "category": "室内·建筑"
+    },
+    "59_g12_castlecorridor_n": {
+      "category": "室内·建筑"
+    },
+    "59_g13_castlebalcony": {
+      "category": "城邦·街景"
+    },
+    "59_g14_galekingruins_n": {
+      "category": "室内·建筑"
+    },
+    "59_g15_castlebalcony_n": {
+      "category": "城邦·街景"
+    },
+    "59_g1_citystreets_d": {
+      "category": "城邦·街景"
+    },
+    "59_g2_citystreets_n": {
+      "category": "城邦·街景"
+    },
+    "59_g3_dragonsquare_d": {
+      "category": "城邦·街景"
+    },
+    "59_g4_dragonsquare_n": {
+      "category": "城邦·街景"
+    },
+    "59_g5_remains_outside": {
+      "category": "废墟·战场"
+    },
+    "59_g6_remains_inside": {
+      "category": "城邦·街景"
+    },
+    "59_g7_blackforest_d": {
+      "category": "自然·野外"
+    },
+    "59_g8_blackforest_n": {
+      "category": "自然·野外"
+    },
+    "59_g9_blackforest_inside": {
+      "category": "自然·野外"
+    },
+    "60_g10_rhodescorridor_origin": {
+      "category": "室内·建筑"
+    },
+    "60_g11_rhodescanteen_origin": {
+      "category": "废墟·战场"
+    },
+    "60_g12_rhodesdeck_cloudy": {
+      "category": "城邦·街景"
+    },
+    "60_g13_rhodesdeck_origin": {
+      "category": "废墟·战场"
+    },
+    "60_g14_rhodesdeck_glow": {
+      "category": "废墟·战场"
+    },
+    "60_g15_rhodesabyss_off": {
+      "category": "室内·建筑"
+    },
+    "60_g1_rhodescorridor_bc": {
+      "category": "室内·建筑"
+    },
+    "60_g2_rhodeslivingroom_bc": {
+      "category": "室内·建筑"
+    },
+    "60_g3_cvilizationtombstone": {
+      "category": "其他"
+    },
+    "60_g4_rhodesabyss_w": {
+      "category": "室内·建筑"
+    },
+    "60_g5_rhodesabyss_c": {
+      "category": "室内·建筑"
+    },
+    "60_g6_crownboundary": {
+      "category": "室内·建筑"
+    },
+    "60_g7_westlobbyundergroundthrone": {
+      "category": "室内·建筑"
+    },
+    "60_g8_rhodeslowerdeck_origin": {
+      "category": "室内·建筑"
+    },
+    "60_g9_seasurface_ex": {
+      "category": "其他"
+    },
+    "60_i11_1l": {
+      "category": "其他"
+    },
+    "60_i11_1m": {
+      "category": "其他"
+    },
+    "60_i11_1r": {
+      "category": "其他"
+    },
+    "60_i11_2l": {
+      "category": "其他"
+    },
+    "60_i11_2m": {
+      "category": "其他"
+    },
+    "60_i11_2r": {
+      "category": "其他"
+    },
+    "60_i12_1_l1": {
+      "category": "自然·野外"
+    },
+    "60_i12_1_l2": {
+      "category": "废墟·战场"
+    },
+    "60_i12_1_r1": {
+      "category": "自然·野外"
+    },
+    "60_i12_1_r2": {
+      "category": "废墟·战场"
+    },
+    "61_g10_fadedbalcony": {
+      "category": "城邦·街景"
+    },
+    "61_g11_fadedstreet": {
+      "category": "城邦·街景"
+    },
+    "61_g12_firearmsworkshop": {
+      "category": "室内·建筑"
+    },
+    "61_g13_pcsdoor": {
+      "category": "室内·建筑"
+    },
+    "61_g1_nurserytemplesquare": {
+      "category": "城邦·街景"
+    },
+    "61_g2_baptismlobby": {
+      "category": "室内·建筑"
+    },
+    "61_g3_nurserytemplecorridor": {
+      "category": "室内·建筑"
+    },
+    "61_g4_nurseryindoor": {
+      "category": "室内·建筑"
+    },
+    "61_g5_undergroundcorridor": {
+      "category": "废墟·战场"
+    },
+    "61_g6_pcsderivativemaze": {
+      "category": "其他"
+    },
+    "61_g7_pcsserverroom": {
+      "category": "室内·建筑"
+    },
+    "61_g8_catastrophicsquare": {
+      "category": "城邦·街景"
+    },
+    "61_g9_catastrophicalley": {
+      "category": "城邦·街景"
+    },
+    "62_g10_dormitory": {
+      "category": "室内·建筑"
+    },
+    "62_g11_dormitory_corridor": {
+      "category": "室内·建筑"
+    },
+    "62_g12_dressingroom": {
+      "category": "室内·建筑"
+    },
+    "62_g13_directorstudio": {
+      "category": "室内·建筑"
+    },
+    "62_g1_setting_lobby": {
+      "category": "室内·建筑"
+    },
+    "62_g2_setting_rooftop": {
+      "category": "室内·建筑"
+    },
+    "62_g3_filmset": {
+      "category": "室内·建筑"
+    },
+    "62_g4_filmset_ruined": {
+      "category": "废墟·战场"
+    },
+    "62_g5_duelscene": {
+      "category": "城邦·街景"
+    },
+    "62_g6_proproom": {
+      "category": "室内·建筑"
+    },
+    "62_g7_mobileplotstreet_d": {
+      "category": "城邦·街景"
+    },
+    "62_g8_mobileplotstreet_ruined": {
+      "category": "废墟·战场"
+    },
+    "62_g9_outsidestudio_d": {
+      "category": "城邦·街景"
+    },
+    "62_i10_1": {
+      "category": "自然·野外"
+    },
+    "62_i10_2": {
+      "category": "室内·建筑"
+    },
+    "62_i10_3": {
+      "category": "其他"
+    },
+    "62_i10_4": {
+      "category": "其他"
+    },
+    "63_mini01_market": {
+      "category": "城邦·街景"
+    },
+    "63_mini02_marketn": {
+      "category": "城邦·街景"
+    },
+    "63_mini03_privateschool": {
+      "category": "室内·建筑"
+    },
+    "63_mini04_mountaintop": {
+      "category": "废墟·战场"
+    },
+    "64_g10_higashigarden_r": {
+      "category": "室内·建筑"
+    },
+    "64_g11_odenstall": {
+      "category": "城邦·街景"
+    },
+    "64_g12_stage": {
+      "category": "其他"
+    },
+    "64_g13_rooftop": {
+      "category": "城邦·街景"
+    },
+    "64_g14_mifuneoffice": {
+      "category": "室内·建筑"
+    },
+    "64_g15_higashiroom": {
+      "category": "室内·建筑"
+    },
+    "64_g16_jindadike": {
+      "category": "自然·野外"
+    },
+    "64_g16_jindadike_l": {
+      "category": "自然·野外"
+    },
+    "64_g16_jindadike_r": {
+      "category": "废墟·战场"
+    },
+    "64_g17_jindaalley_n": {
+      "category": "城邦·街景"
+    },
+    "64_g18_kajistreet_n": {
+      "category": "城邦·街景"
+    },
+    "64_g1_jindastreet_d": {
+      "category": "城邦·街景"
+    },
+    "64_g2_jindastreet_n": {
+      "category": "城邦·街景"
+    },
+    "64_g3_jindaalley": {
+      "category": "城邦·街景"
+    },
+    "64_g4_kajistreet_dusk": {
+      "category": "城邦·街景"
+    },
+    "64_g5_kajistreet_d": {
+      "category": "城邦·街景"
+    },
+    "64_g6_gokudouoffice": {
+      "category": "室内·建筑"
+    },
+    "64_g7_jinja_indoor": {
+      "category": "城邦·街景"
+    },
+    "64_g8_tessaihome": {
+      "category": "室内·建筑"
+    },
+    "64_g9_higashigarden_d": {
+      "category": "城邦·街景"
+    },
+    "65_g10_dreamcastlestage": {
+      "category": "室内·建筑"
+    },
+    "65_g1_rainystreet": {
+      "category": "城邦·街景"
+    },
+    "65_g2_dreamcastlehall": {
+      "category": "室内·建筑"
+    },
+    "65_g3_islandharbor": {
+      "category": "城邦·街景"
+    },
+    "65_g4_islandharbor_n": {
+      "category": "城邦·街景"
+    },
+    "65_g5_sakikodininghall": {
+      "category": "室内·建筑"
+    },
+    "65_g6_sakikopianoroom": {
+      "category": "室内·建筑"
+    },
+    "65_g7_filmandtvstudio": {
+      "category": "室内·建筑"
+    },
+    "65_g8_interviewstage": {
+      "category": "室内·建筑"
+    },
+    "65_g9_warmrabbitnest": {
+      "category": "室内·建筑"
+    },
+    "66_g10_instituteinterior": {
+      "category": "室内·建筑"
+    },
+    "66_g11_abandonedsentry": {
+      "category": "自然·野外"
+    },
+    "66_g12_deitygrypherburgmeeting": {
+      "category": "室内·建筑"
+    },
+    "66_g13_reunionfarm": {
+      "category": "城邦·街景"
+    },
+    "66_g14_ursusvillage": {
+      "category": "城邦·街景"
+    },
+    "66_g15_ursusvillage_ruins": {
+      "category": "废墟·战场"
+    },
+    "66_g16_smokeonblackgroud": {
+      "category": "自然·野外"
+    },
+    "66_g1_bleskstreet": {
+      "category": "城邦·街景"
+    },
+    "66_g2_farnorthgovernment": {
+      "category": "室内·建筑"
+    },
+    "66_g3_miningarea": {
+      "category": "城邦·街景"
+    },
+    "66_g4_miningarea_polluted": {
+      "category": "城邦·街景"
+    },
+    "66_g5_deepmine": {
+      "category": "室内·建筑"
+    },
+    "66_g6_magnetofluidwaterfall": {
+      "category": "自然·野外"
+    },
+    "66_g7_farnorthtundra": {
+      "category": "自然·野外"
+    },
+    "66_g8_farnorthtundra_aurora": {
+      "category": "自然·野外"
+    },
+    "66_g9_institutecorridor": {
+      "category": "室内·建筑"
+    },
+    "66_i15_1": {
+      "category": "纯色·光效"
+    },
+    "66_i15_2": {
+      "category": "自然·野外"
+    },
+    "66_i15_3": {
+      "category": "自然·野外"
+    },
+    "66_i15_4": {
+      "category": "其他"
+    },
+    "66_i16_1": {
+      "category": "纯色·光效"
+    },
+    "66_i16_2": {
+      "category": "其他"
+    },
+    "66_i16_3": {
+      "category": "自然·野外"
+    },
+    "66_i16_4": {
+      "category": "其他"
+    },
+    "66_i17_1": {
+      "category": "纯色·光效"
+    },
+    "66_i17_2": {
+      "category": "废墟·战场"
+    },
+    "66_i17_3": {
+      "category": "自然·野外"
+    },
+    "66_i17_4": {
+      "category": "城邦·街景"
+    },
+    "66_i18_1": {
+      "category": "其他"
+    },
+    "66_i18_2": {
+      "category": "其他"
+    },
+    "66_i18_3": {
+      "category": "自然·野外"
+    },
+    "66_i18_4": {
+      "category": "城邦·街景"
+    },
+    "67_g10_kjeragwilde_n": {
+      "category": "自然·野外"
+    },
+    "67_g11_kjeragvillage_n": {
+      "category": "城邦·街景"
+    },
+    "67_g12_deck": {
+      "category": "城邦·街景"
+    },
+    "67_g13_observationpoint": {
+      "category": "其他"
+    },
+    "67_g14_miningarea": {
+      "category": "城邦·街景"
+    },
+    "67_g1_stationruins": {
+      "category": "废墟·战场"
+    },
+    "67_g2_rhineobservatory_o": {
+      "category": "城邦·街景"
+    },
+    "67_g3_rhineobservatory_i": {
+      "category": "室内·建筑"
+    },
+    "67_g4_kjeragstreet": {
+      "category": "城邦·街景"
+    },
+    "67_g5_statueworkshop": {
+      "category": "城邦·街景"
+    },
+    "67_g6_karlanlake": {
+      "category": "自然·野外"
+    },
+    "67_g7_cave": {
+      "category": "自然·野外"
+    },
+    "67_g8_kjeraremains": {
+      "category": "室内·建筑"
+    },
+    "67_g9_kjeragarsenal": {
+      "category": "室内·建筑"
+    },
+    "68_g10_treeplatform_n": {
+      "category": "其他"
+    },
+    "68_g11_treeinside": {
+      "category": "室内·建筑"
+    },
+    "68_g12_valleytree": {
+      "category": "自然·野外"
+    },
+    "68_g13_ecolabwithered": {
+      "category": "室内·建筑"
+    },
+    "68_g14_corridor": {
+      "category": "室内·建筑"
+    },
+    "68_g15_skyblue": {
+      "category": "自然·野外"
+    },
+    "68_g16_sunnyday": {
+      "category": "自然·野外"
+    },
+    "68_g17_cgi04": {
+      "category": "室内·建筑"
+    },
+    "68_g1_groundparkstreet_d": {
+      "category": "城邦·街景"
+    },
+    "68_g2_groundparkstreet_n": {
+      "category": "城邦·街景"
+    },
+    "68_g3_highelevatorplaza": {
+      "category": "城邦·街景"
+    },
+    "68_g4_floatingplatform": {
+      "category": "其他"
+    },
+    "68_g5_floatingstation": {
+      "category": "城邦·街景"
+    },
+    "68_g6_floatinglabmodule": {
+      "category": "室内·建筑"
+    },
+    "68_g7_airrestaurant": {
+      "category": "室内·建筑"
+    },
+    "68_g8_gordoncollection": {
+      "category": "室内·建筑"
+    },
+    "68_g9_treeplatform_d": {
+      "category": "其他"
+    },
+    "69_g10_templegarden": {
+      "category": "城邦·街景"
+    },
+    "69_g11_firsttemple_indoor": {
+      "category": "室内·建筑"
+    },
+    "69_g12_generalroom": {
+      "category": "室内·建筑"
+    },
+    "69_g13_generalroom_n": {
+      "category": "室内·建筑"
+    },
+    "69_g14_luxuriousroom": {
+      "category": "室内·建筑"
+    },
+    "69_g1_rivercrossing": {
+      "category": "城邦·街景"
+    },
+    "69_g2_pasture": {
+      "category": "城邦·街景"
+    },
+    "69_g3_pasture_n": {
+      "category": "城邦·街景"
+    },
+    "69_g4_athenusstreet": {
+      "category": "城邦·街景"
+    },
+    "69_g5_athenusalley": {
+      "category": "城邦·街景"
+    },
+    "69_g6_athenusalley_n": {
+      "category": "城邦·街景"
+    },
+    "69_g7_firsttemple": {
+      "category": "城邦·街景"
+    },
+    "69_g8_templetheater": {
+      "category": "城邦·街景"
+    },
+    "69_g9_templetheater_n": {
+      "category": "室内·建筑"
+    },
+    "70_g10_wardowntown": {
+      "category": "城邦·街景"
+    },
+    "70_g11_oldpavilion": {
+      "category": "自然·野外"
+    },
+    "70_g12_oldyanroom": {
+      "category": "室内·建筑"
+    },
+    "70_g13_oldyanstreet": {
+      "category": "城邦·街景"
+    },
+    "70_g14_originctrlroom": {
+      "category": "室内·建筑"
+    },
+    "70_g1_tjoutside": {
+      "category": "城邦·街景"
+    },
+    "70_g2_tjlibrary": {
+      "category": "室内·建筑"
+    },
+    "70_g3_tjbookshelf": {
+      "category": "室内·建筑"
+    },
+    "70_g4_tjdiscussionroom": {
+      "category": "室内·建筑"
+    },
+    "70_g5_tjtopfloor": {
+      "category": "室内·建筑"
+    },
+    "70_g6_suilingcorridor": {
+      "category": "室内·建筑"
+    },
+    "70_g7_suilingcore": {
+      "category": "室内·建筑"
+    },
+    "70_g8_suilingcoreruins": {
+      "category": "废墟·战场"
+    },
+    "70_g9_oldbattlefield": {
+      "category": "自然·野外"
+    },
+    "71_g10_bottomruins": {
+      "category": "废墟·战场"
+    },
+    "71_g11_invertedaltar_closed": {
+      "category": "废墟·战场"
+    },
+    "71_g12_invertedaltar_dawn": {
+      "category": "废墟·战场"
+    },
+    "71_g1_impermanence_street": {
+      "category": "城邦·街景"
+    },
+    "71_g2_impermanence_room": {
+      "category": "室内·建筑"
+    },
+    "71_g3_impermanence_palace": {
+      "category": "室内·建筑"
+    },
+    "71_g4_bambooforest": {
+      "category": "自然·野外"
+    },
+    "71_g5_snowymountpath": {
+      "category": "自然·野外"
+    },
+    "71_g6_lavacaverns": {
+      "category": "自然·野外"
+    },
+    "71_g7_undergroundriver": {
+      "category": "室内·建筑"
+    },
+    "71_g8_undergroundwaterfall": {
+      "category": "自然·野外"
+    },
+    "71_g9_undergroundbamboo": {
+      "category": "自然·野外"
+    },
+    "72_g10_hallway": {
+      "category": "室内·建筑"
+    },
+    "72_g11_schoolway": {
+      "category": "室内·建筑"
+    },
+    "72_g12_ursusroom": {
+      "category": "室内·建筑"
+    },
+    "72_g13_nobleroom": {
+      "category": "室内·建筑"
+    },
+    "72_g14_dimunder": {
+      "category": "室内·建筑"
+    },
+    "72_g15_wideunder": {
+      "category": "室内·建筑"
+    },
+    "72_g16_conutryinside": {
+      "category": "室内·建筑"
+    },
+    "72_g1_sjbstreet_d": {
+      "category": "城邦·街景"
+    },
+    "72_g2_sjbstreet_n": {
+      "category": "城邦·街景"
+    },
+    "72_g3_podium": {
+      "category": "室内·建筑"
+    },
+    "72_g4_blockst": {
+      "category": "城邦·街景"
+    },
+    "72_g4_blockst_n": {
+      "category": "城邦·街景"
+    },
+    "72_g5_blockalley": {
+      "category": "城邦·街景"
+    },
+    "72_g6_blockcamp": {
+      "category": "城邦·街景"
+    },
+    "72_g7_ballroom": {
+      "category": "室内·建筑"
+    },
+    "72_g8_saferoom_e": {
+      "category": "室内·建筑"
+    },
+    "72_g8_saferoom_h": {
+      "category": "室内·建筑"
+    },
+    "72_g9_topwall": {
+      "category": "城邦·街景"
+    },
+    "73_g10_protocolsetnet": {
+      "category": "室内·建筑"
+    },
+    "73_g11_ursuswarshipdeck_d": {
+      "category": "城邦·街景"
+    },
+    "73_g12_ursuswarshipdeck_a": {
+      "category": "城邦·街景"
+    },
+    "73_g13_ursuswscommandroom": {
+      "category": "室内·建筑"
+    },
+    "73_g14_prolocutoroffice": {
+      "category": "室内·建筑"
+    },
+    "73_g15_exurbforest": {
+      "category": "自然·野外"
+    },
+    "73_g16_illegalclinics": {
+      "category": "室内·建筑"
+    },
+    "73_g17_exurbforest_in": {
+      "category": "自然·野外"
+    },
+    "73_g18_ursuswarshipdeck_n": {
+      "category": "城邦·街景"
+    },
+    "73_g19_exurbstonewallstreet_n": {
+      "category": "城邦·街景"
+    },
+    "73_g1_exurbstreet_d": {
+      "category": "城邦·街景"
+    },
+    "73_g2_exurbstreet_n": {
+      "category": "城邦·街景"
+    },
+    "73_g3_exurbroom": {
+      "category": "室内·建筑"
+    },
+    "73_g4_exurbstonewallstreet_d": {
+      "category": "城邦·街景"
+    },
+    "73_g5_megastructure": {
+      "category": "城邦·街景"
+    },
+    "73_g6_newundergroundcorridor": {
+      "category": "室内·建筑"
+    },
+    "73_g7_newinstitutelaboratory": {
+      "category": "室内·建筑"
+    },
+    "73_g8_reactor": {
+      "category": "室内·建筑"
+    },
+    "73_g9_reactor_s": {
+      "category": "室内·建筑"
+    },
+    "74_g10_underseacorr": {
+      "category": "室内·建筑"
+    },
+    "74_g11_clmsoffice": {
+      "category": "室内·建筑"
+    },
+    "74_g12_underseahall_d": {
+      "category": "室内·建筑"
+    },
+    "74_g13_underseahall_n": {
+      "category": "室内·建筑"
+    },
+    "74_g14_ibchurch_2": {
+      "category": "室内·建筑"
+    },
+    "74_g1_cmoffice": {
+      "category": "室内·建筑"
+    },
+    "74_g2_courtprison": {
+      "category": "室内·建筑"
+    },
+    "74_g3_seasidest_d": {
+      "category": "废墟·战场"
+    },
+    "74_g4_seasidest_n": {
+      "category": "废墟·战场"
+    },
+    "74_g5_gdsquare_d": {
+      "category": "城邦·街景"
+    },
+    "74_g6_gdsquare_n": {
+      "category": "城邦·街景"
+    },
+    "74_g7_alsatelier": {
+      "category": "室内·建筑"
+    },
+    "74_g8_shipatelier": {
+      "category": "室内·建筑"
+    },
+    "74_g9_gdsentry": {
+      "category": "城邦·街景"
+    },
+    "75_mini01_plantation": {
+      "category": "自然·野外"
+    },
+    "75_mini02_street": {
+      "category": "城邦·街景"
+    },
+    "75_mini03_highland": {
+      "category": "自然·野外"
+    },
+    "75_mini04_treedeep": {
+      "category": "自然·野外"
+    },
+    "75_mini05_provingground": {
+      "category": "废墟·战场"
+    },
+    "76_g10_dtttowertop": {
+      "category": "城邦·街景"
+    },
+    "76_g11_dtttowerfoot": {
+      "category": "城邦·街景"
+    },
+    "76_g12_skymirror": {
+      "category": "自然·野外"
+    },
+    "76_g13_worldend": {
+      "category": "自然·野外"
+    },
+    "76_g14_worldenddawn": {
+      "category": "自然·野外"
+    },
+    "76_g15_dttsuburb_d": {
+      "category": "其他"
+    },
+    "76_g16_dttsuburb_n": {
+      "category": "城邦·街景"
+    },
+    "76_g1_wildhighway_d": {
+      "category": "自然·野外"
+    },
+    "76_g2_wildhighway_n": {
+      "category": "废墟·战场"
+    },
+    "76_g3_bathhouse": {
+      "category": "城邦·街景"
+    },
+    "76_g4_dailytown": {
+      "category": "城邦·街景"
+    },
+    "76_g5_sunvalleycom": {
+      "category": "室内·建筑"
+    },
+    "76_g6_deckdark": {
+      "category": "自然·野外"
+    },
+    "76_g7_deckbright": {
+      "category": "城邦·街景"
+    },
+    "76_g8_dtturban_d": {
+      "category": "城邦·街景"
+    },
+    "76_g9_dtturban_n": {
+      "category": "城邦·街景"
+    },
+    "77_g10_gate_night": {
+      "category": "城邦·街景"
+    },
+    "77_g11_dessert": {
+      "category": "室内·建筑"
+    },
+    "77_g12_street_night": {
+      "category": "城邦·街景"
+    },
+    "77_g13_street_dark": {
+      "category": "城邦·街景"
+    },
+    "77_g14_alley_night": {
+      "category": "室内·建筑"
+    },
+    "77_g15_lateranorooftop_night": {
+      "category": "城邦·街景"
+    },
+    "77_g16_square_night": {
+      "category": "城邦·街景"
+    },
+    "77_g17_square_dark": {
+      "category": "城邦·街景"
+    },
+    "77_g18_firingrange": {
+      "category": "室内·建筑"
+    },
+    "77_g19_firingrange_night": {
+      "category": "城邦·街景"
+    },
+    "77_g1_dorm": {
+      "category": "室内·建筑"
+    },
+    "77_g20_firingrange_dark": {
+      "category": "室内·建筑"
+    },
+    "77_g2_dormroom": {
+      "category": "室内·建筑"
+    },
+    "77_g3_schoolgate": {
+      "category": "城邦·街景"
+    },
+    "77_g4_classroom": {
+      "category": "室内·建筑"
+    },
+    "77_g5_corridor": {
+      "category": "室内·建筑"
+    },
+    "77_g6_funeralhome": {
+      "category": "室内·建筑"
+    },
+    "77_g7_rooftop": {
+      "category": "城邦·街景"
+    },
+    "77_g8_rooftop_dark": {
+      "category": "城邦·街景"
+    },
+    "77_g9_gate": {
+      "category": "城邦·街景"
+    },
+    "79_g10_gardensqu_n": {
+      "category": "城邦·街景"
+    },
+    "79_g11_gardensqu_ruins": {
+      "category": "城邦·街景"
+    },
+    "79_g12_sjbbattlefield_d": {
+      "category": "城邦·街景"
+    },
+    "79_g13_sjbbattlefield_n": {
+      "category": "废墟·战场"
+    },
+    "79_g14_citybattlefield": {
+      "category": "废墟·战场"
+    },
+    "79_g15_mskoutside": {
+      "category": "城邦·街景"
+    },
+    "79_g16_sjbstreet_lightn": {
+      "category": "城邦·街景"
+    },
+    "79_g17_road_d": {
+      "category": "城邦·街景"
+    },
+    "79_g18_road_n": {
+      "category": "城邦·街景"
+    },
+    "79_g19_wildbattlefield": {
+      "category": "废墟·战场"
+    },
+    "79_g1_amberhall": {
+      "category": "室内·建筑"
+    },
+    "79_g20_snowbattlefield": {
+      "category": "废墟·战场"
+    },
+    "79_g21_snowbase_d": {
+      "category": "城邦·街景"
+    },
+    "79_g22_snowbase_n": {
+      "category": "城邦·街景"
+    },
+    "79_g23_gardensqu_path": {
+      "category": "城邦·街景"
+    },
+    "79_g24_sjbstreet_s": {
+      "category": "废墟·战场"
+    },
+    "79_g25_gardensqu_s": {
+      "category": "废墟·战场"
+    },
+    "79_g26_blockst_n": {
+      "category": "城邦·街景"
+    },
+    "79_g27_blockst_d": {
+      "category": "城邦·街景"
+    },
+    "79_g28_cleaninterrogate": {
+      "category": "室内·建筑"
+    },
+    "79_g2_burninghall": {
+      "category": "室内·建筑"
+    },
+    "79_g3_portraithall": {
+      "category": "室内·建筑"
+    },
+    "79_g4_interrogate": {
+      "category": "室内·建筑"
+    },
+    "79_g5_smeltingfac": {
+      "category": "室内·建筑"
+    },
+    "79_g6_basement": {
+      "category": "室内·建筑"
+    },
+    "79_g7_blockroad_d": {
+      "category": "废墟·战场"
+    },
+    "79_g8_blockroad_n": {
+      "category": "废墟·战场"
+    },
+    "79_g9_gardensqu_d": {
+      "category": "城邦·街景"
+    },
+    "80_g10_newstreet_n": {
+      "category": "城邦·街景"
+    },
+    "80_g11_mainstreet_n": {
+      "category": "城邦·街景"
+    },
+    "80_g11_mainstreet_nex": {
+      "category": "城邦·街景"
+    },
+    "80_g12_londiniumport_n": {
+      "category": "城邦·街景"
+    },
+    "80_g13_rebuildingarea": {
+      "category": "废墟·战场"
+    },
+    "80_g14_skywindow": {
+      "category": "室内·建筑"
+    },
+    "80_g1_resettlementhouse": {
+      "category": "室内·建筑"
+    },
+    "80_g2_dreamworldwilderness": {
+      "category": "城邦·街景"
+    },
+    "80_g3_dreamworlddoor": {
+      "category": "其他"
+    },
+    "80_g4_dreamworlddeepness": {
+      "category": "自然·野外"
+    },
+    "80_g5_teaparty": {
+      "category": "室内·建筑"
+    },
+    "80_g6_bookstore": {
+      "category": "室内·建筑"
+    },
+    "80_g7_secretunderpass": {
+      "category": "室内·建筑"
+    },
+    "80_g8_underzoo": {
+      "category": "室内·建筑"
+    },
+    "80_g9_newstreet_d": {
+      "category": "城邦·街景"
+    },
+    "ac5_2_on": {
+      "category": "室内·建筑"
+    },
+    "ac5_4_back": {
+      "category": "城邦·街景"
+    },
+    "ac5_5_back": {
+      "category": "城邦·街景"
+    },
+    "ac5_7_back": {
+      "category": "城邦·街景"
+    },
+    "avg_5_5_fall_back": {
+      "category": "纯色·光效"
+    },
+    "avg_6d5_1": {
+      "category": "室内·建筑"
+    },
+    "bg_0_rhodes3": {
+      "category": "其他"
+    },
+    "bg_20_g01": {
+      "category": "城邦·街景"
+    },
+    "bg_20_g02": {
+      "category": "城邦·街景"
+    },
+    "bg_20_g03": {
+      "category": "城邦·街景"
+    },
+    "bg_20_g04_1": {
+      "category": "自然·野外"
+    },
+    "bg_20_g04_2": {
+      "category": "城邦·街景"
+    },
+    "bg_20_g05_1": {
+      "category": "自然·野外"
+    },
+    "bg_20_g06": {
+      "category": "室内·建筑"
+    },
+    "bg_20_g07": {
+      "category": "城邦·街景"
+    },
+    "bg_20_g08": {
+      "category": "室内·建筑"
+    },
+    "bg_20_g09": {
+      "category": "自然·野外"
+    },
+    "bg_23_g01": {
+      "category": "室内·建筑"
+    },
+    "bg_23_g02": {
+      "category": "室内·建筑"
+    },
+    "bg_23_g03": {
+      "category": "室内·建筑"
+    },
+    "bg_23_g04": {
+      "category": "城邦·街景"
+    },
+    "bg_23_g05": {
+      "category": "城邦·街景"
+    },
+    "bg_23_g06": {
+      "category": "城邦·街景"
+    },
+    "bg_23_g07": {
+      "category": "城邦·街景"
+    },
+    "bg_23_g08": {
+      "category": "室内·建筑"
+    },
+    "bg_23_g09": {
+      "category": "室内·建筑"
+    },
+    "bg_23_g10": {
+      "category": "城邦·街景"
+    },
+    "bg_abyss_1": {
+      "category": "室内·建筑"
+    },
+    "bg_aerialview": {
+      "category": "自然·野外"
+    },
+    "bg_aircraft": {
+      "category": "室内·建筑"
+    },
+    "bg_aircraft_2": {
+      "category": "室内·建筑"
+    },
+    "bg_arena_1": {
+      "category": "城邦·街景"
+    },
+    "bg_arena_2": {
+      "category": "室内·建筑"
+    },
+    "bg_bar_1": {
+      "category": "室内·建筑"
+    },
+    "bg_barracks": {
+      "category": "废墟·战场"
+    },
+    "bg_battlefield": {
+      "category": "废墟·战场"
+    },
+    "bg_beach_1": {
+      "category": "自然·野外"
+    },
+    "bg_beach_2": {
+      "category": "自然·野外"
+    },
+    "bg_beach_3": {
+      "category": "自然·野外"
+    },
+    "bg_black": {
+      "category": "纯色·光效"
+    },
+    "bg_bridge": {
+      "category": "室内·建筑"
+    },
+    "bg_bridge_2": {
+      "category": "室内·建筑"
+    },
+    "bg_building_1": {
+      "category": "城邦·街景"
+    },
+    "bg_building_2": {
+      "category": "城邦·街景"
+    },
+    "bg_building_3": {
+      "category": "废墟·战场"
+    },
+    "bg_campsite_d": {
+      "category": "废墟·战场"
+    },
+    "bg_campsite_n": {
+      "category": "城邦·街景"
+    },
+    "bg_canteen": {
+      "category": "室内·建筑"
+    },
+    "bg_cave_2": {
+      "category": "自然·野外"
+    },
+    "bg_cave_3": {
+      "category": "自然·野外"
+    },
+    "bg_cave_4": {
+      "category": "自然·野外"
+    },
+    "bg_cave_5": {
+      "category": "自然·野外"
+    },
+    "bg_caveentrance": {
+      "category": "自然·野外"
+    },
+    "bg_caveentrance2_d": {
+      "category": "自然·野外"
+    },
+    "bg_caveentrance2_n": {
+      "category": "自然·野外"
+    },
+    "bg_cellroom_1": {
+      "category": "室内·建筑"
+    },
+    "bg_cellrooma": {
+      "category": "室内·建筑"
+    },
+    "bg_cellroomb": {
+      "category": "室内·建筑"
+    },
+    "bg_cellroomc": {
+      "category": "室内·建筑"
+    },
+    "bg_cenbri": {
+      "category": "城邦·街景"
+    },
+    "bg_cenmetery": {
+      "category": "城邦·街景"
+    },
+    "bg_ceo": {
+      "category": "室内·建筑"
+    },
+    "bg_cher_0": {
+      "category": "城邦·街景"
+    },
+    "bg_cher_1": {
+      "category": "废墟·战场"
+    },
+    "bg_cher_10": {
+      "category": "废墟·战场"
+    },
+    "bg_cher_11": {
+      "category": "废墟·战场"
+    },
+    "bg_cher_2": {
+      "category": "废墟·战场"
+    },
+    "bg_cher_3": {
+      "category": "废墟·战场"
+    },
+    "bg_cher_4": {
+      "category": "废墟·战场"
+    },
+    "bg_cher_5": {
+      "category": "废墟·战场"
+    },
+    "bg_cher_6": {
+      "category": "废墟·战场"
+    },
+    "bg_cher_7": {
+      "category": "废墟·战场"
+    },
+    "bg_cher_8": {
+      "category": "废墟·战场"
+    },
+    "bg_cher_9": {
+      "category": "废墟·战场"
+    },
+    "bg_cherbefore_1": {
+      "category": "城邦·街景"
+    },
+    "bg_chercen_1": {
+      "category": "城邦·街景"
+    },
+    "bg_chercen_2": {
+      "category": "废墟·战场"
+    },
+    "bg_cherunder": {
+      "category": "室内·建筑"
+    },
+    "bg_cherunder_2": {
+      "category": "室内·建筑"
+    },
+    "bg_churchmeadow": {
+      "category": "城邦·街景"
+    },
+    "bg_coldforest": {
+      "category": "自然·野外"
+    },
     "bg_corridor": {
       "label": "罗德岛走廊",
-      "category": "基地·室内",
       "aliases": [
         "走廊",
         "罗德岛",
         "corridor",
         "rhodes island"
-      ]
+      ],
+      "category": "室内·建筑"
+    },
+    "bg_corridor_2": {
+      "category": "室内·建筑"
+    },
+    "bg_corridor_3": {
+      "category": "室内·建筑"
+    },
+    "bg_corridor_4": {
+      "category": "室内·建筑"
+    },
+    "bg_cottage": {
+      "category": "城邦·街景"
+    },
+    "bg_cottage_2": {
+      "category": "自然·野外"
+    },
+    "bg_county_1": {
+      "category": "城邦·街景"
+    },
+    "bg_courtyard": {
+      "category": "城邦·街景"
+    },
+    "bg_deluxeroom": {
+      "category": "室内·建筑"
+    },
+    "bg_desert03_d": {
+      "category": "自然·野外"
+    },
+    "bg_desert03_n": {
+      "category": "自然·野外"
+    },
+    "bg_desert_1": {
+      "category": "自然·野外"
+    },
+    "bg_desert_2": {
+      "category": "废墟·战场"
+    },
+    "bg_desert_3": {
+      "category": "自然·野外"
+    },
+    "bg_desert_4": {
+      "category": "自然·野外"
+    },
+    "bg_deserttownd": {
+      "category": "城邦·街景"
+    },
+    "bg_deserttownn": {
+      "category": "城邦·街景"
+    },
+    "bg_emporium": {
+      "category": "室内·建筑"
+    },
+    "bg_falls_1": {
+      "category": "自然·野外"
+    },
+    "bg_falls_2": {
+      "category": "自然·野外"
+    },
+    "bg_festival_1": {
+      "category": "其他"
+    },
+    "bg_festival_2": {
+      "category": "其他"
+    },
+    "bg_fogwoods": {
+      "category": "自然·野外"
+    },
+    "bg_forest": {
+      "category": "自然·野外"
+    },
+    "bg_graduate": {
+      "category": "室内·建筑"
+    },
+    "bg_graduatecore": {
+      "category": "室内·建筑"
+    },
+    "bg_hall_1": {
+      "category": "室内·建筑"
+    },
+    "bg_hall_2": {
+      "category": "室内·建筑"
+    },
+    "bg_home": {
+      "category": "室内·建筑"
+    },
+    "bg_hotel": {
+      "category": "室内·建筑"
+    },
+    "bg_ibbar": {
+      "category": "室内·建筑"
+    },
+    "bg_ibcave": {
+      "category": "室内·建筑"
+    },
+    "bg_ibchurch": {
+      "category": "室内·建筑"
+    },
+    "bg_ibcoastd": {
+      "category": "废墟·战场"
+    },
+    "bg_ibcoastn": {
+      "category": "室内·建筑"
+    },
+    "bg_ibindoor": {
+      "category": "室内·建筑"
+    },
+    "bg_ibtownd": {
+      "category": "城邦·街景"
+    },
+    "bg_ibtownn": {
+      "category": "城邦·街景"
+    },
+    "bg_iceforest_1": {
+      "category": "自然·野外"
+    },
+    "bg_iceforest_2": {
+      "category": "自然·野外"
+    },
+    "bg_indoor": {
+      "category": "室内·建筑"
+    },
+    "bg_indoor4": {
+      "category": "室内·建筑"
+    },
+    "bg_indoor_1": {
+      "category": "室内·建筑"
+    },
+    "bg_indoor_2": {
+      "category": "废墟·战场"
+    },
+    "bg_indoor_3": {
+      "category": "室内·建筑"
+    },
+    "bg_indoor_f": {
+      "category": "室内·建筑"
+    },
+    "bg_indoor_n": {
+      "category": "室内·建筑"
+    },
+    "bg_indoor_u": {
+      "category": "室内·建筑"
+    },
+    "bg_infirmary": {
+      "category": "室内·建筑"
+    },
+    "bg_jungle_1": {
+      "category": "自然·野外"
+    },
+    "bg_jungleentrance": {
+      "category": "自然·野外"
+    },
+    "bg_kxstreet": {
+      "category": "城邦·街景"
+    },
+    "bg_lab": {
+      "category": "室内·建筑"
+    },
+    "bg_labcorridor": {
+      "category": "室内·建筑"
+    },
+    "bg_labentrance": {
+      "category": "自然·野外"
+    },
+    "bg_laccolith": {
+      "category": "自然·野外"
+    },
+    "bg_landscape": {
+      "category": "城邦·街景"
+    },
+    "bg_leithanienroom": {
+      "category": "室内·建筑"
+    },
+    "bg_letter": {
+      "category": "纯色·光效"
+    },
+    "bg_light": {
+      "category": "纯色·光效"
+    },
+    "bg_lmstreet_1": {
+      "category": "城邦·街景"
+    },
+    "bg_lmstreet_2": {
+      "category": "城邦·街景"
+    },
+    "bg_lock_1": {
+      "category": "室内·建筑"
+    },
+    "bg_ltalley": {
+      "category": "城邦·街景"
+    },
+    "bg_ltroom": {
+      "category": "室内·建筑"
+    },
+    "bg_ltruins": {
+      "category": "废墟·战场"
+    },
+    "bg_ltstreet1": {
+      "category": "城邦·街景"
+    },
+    "bg_ltstreet2": {
+      "category": "废墟·战场"
+    },
+    "bg_ltstrongpoint": {
+      "category": "城邦·街景"
+    },
+    "bg_lungmen_b": {
+      "category": "城邦·街景"
+    },
+    "bg_lungmen_d": {
+      "category": "城邦·街景"
+    },
+    "bg_lungmen_m": {
+      "category": "城邦·街景"
     },
     "bg_lungmen_n": {
       "label": "龙门夜景街角",
-      "category": "城邦·街景",
       "aliases": [
         "龙门",
         "夜景",
         "街角",
         "lungmen",
         "night street"
-      ]
+      ],
+      "category": "城邦·街景"
+    },
+    "bg_lungmen_o": {
+      "category": "室内·建筑"
+    },
+    "bg_lungmen_r": {
+      "category": "城邦·街景"
+    },
+    "bg_lungmen_station": {
+      "category": "城邦·街景"
+    },
+    "bg_lungmenbridge": {
+      "category": "城邦·街景"
+    },
+    "bg_lungmencommand": {
+      "category": "室内·建筑"
+    },
+    "bg_manorgarden": {
+      "category": "城邦·街景"
+    },
+    "bg_manorgate": {
+      "category": "城邦·街景"
+    },
+    "bg_manorindoor": {
+      "category": "室内·建筑"
+    },
+    "bg_med": {
+      "category": "城邦·街景"
+    },
+    "bg_morgue": {
+      "category": "室内·建筑"
+    },
+    "bg_motorroom": {
+      "category": "室内·建筑"
+    },
+    "bg_motorway": {
+      "category": "城邦·街景"
+    },
+    "bg_nearllivingroom": {
+      "category": "室内·建筑"
+    },
+    "bg_newiceforest_1": {
+      "category": "自然·野外"
+    },
+    "bg_newiceforest_2": {
+      "category": "自然·野外"
+    },
+    "bg_newiceforest_3": {
+      "category": "自然·野外"
+    },
+    "bg_newiceforest_4": {
+      "category": "自然·野外"
+    },
+    "bg_nobled": {
+      "category": "城邦·街景"
+    },
+    "bg_noblen": {
+      "category": "城邦·街景"
+    },
+    "bg_offce": {
+      "category": "室内·建筑"
+    },
+    "bg_oldwarehouse_d": {
+      "category": "室内·建筑"
+    },
+    "bg_oldwarehouse_n": {
+      "category": "室内·建筑"
+    },
+    "bg_outcity_1": {
+      "category": "城邦·街景"
+    },
+    "bg_outcounty": {
+      "category": "自然·野外"
+    },
+    "bg_park": {
+      "category": "城邦·街景"
+    },
+    "bg_park_2": {
+      "category": "城邦·街景"
+    },
+    "bg_pawnshop": {
+      "category": "室内·建筑"
+    },
+    "bg_perimeter": {
+      "category": "废墟·战场"
+    },
+    "bg_pgbase_1": {
+      "category": "室内·建筑"
+    },
+    "bg_plankroad": {
+      "category": "城邦·街景"
+    },
+    "bg_prison_commandroom": {
+      "category": "室内·建筑"
+    },
+    "bg_prison_corridor": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodesbedroom": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodescom": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodescorner": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodesengineeringroom": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodesgreenhouse": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodesgrocery": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodesinpatientcenter": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodeslounge": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodeslounge_2": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodeslowerdeck": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodesmeetingroom": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodesroom": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodesupperdeck": {
+      "category": "室内·建筑"
+    },
+    "bg_rhodesward": {
+      "category": "室内·建筑"
+    },
+    "bg_ri_1": {
+      "category": "室内·建筑"
+    },
+    "bg_rooftop": {
+      "category": "城邦·街景"
+    },
+    "bg_rooftop_2": {
+      "category": "城邦·街景"
+    },
+    "bg_room_2": {
+      "category": "室内·建筑"
+    },
+    "bg_ruins_1": {
+      "category": "废墟·战场"
+    },
+    "bg_ruins_2": {
+      "category": "废墟·战场"
+    },
+    "bg_ruinsinterior": {
+      "category": "室内·建筑"
+    },
+    "bg_safehouseindoor": {
+      "category": "室内·建筑"
+    },
+    "bg_safehouseoutdoord": {
+      "category": "城邦·街景"
+    },
+    "bg_safehouseoutdoorn": {
+      "category": "城邦·街景"
+    },
+    "bg_sanatorium_balcony": {
+      "category": "城邦·街景"
+    },
+    "bg_sanatorium_corridor": {
+      "category": "室内·建筑"
+    },
+    "bg_sanatorium_dining": {
+      "category": "室内·建筑"
+    },
+    "bg_school": {
+      "category": "室内·建筑"
+    },
+    "bg_schoolyard": {
+      "category": "城邦·街景"
+    },
+    "bg_snow_2": {
+      "category": "自然·野外"
+    },
+    "bg_snowconutry_1": {
+      "category": "城邦·街景"
+    },
+    "bg_snowconutry_2": {
+      "category": "城邦·街景"
+    },
+    "bg_snowconutry_3": {
+      "category": "废墟·战场"
+    },
+    "bg_snowconutry_4": {
+      "category": "城邦·街景"
+    },
+    "bg_snowconutryinside": {
+      "category": "室内·建筑"
+    },
+    "bg_snowfield_1": {
+      "category": "自然·野外"
+    },
+    "bg_snowfield_gd": {
+      "category": "自然·野外"
+    },
+    "bg_sportsbar": {
+      "category": "室内·建筑"
+    },
+    "bg_srgmarket": {
+      "category": "室内·建筑"
+    },
+    "bg_stage": {
+      "category": "室内·建筑"
+    },
+    "bg_storehouse": {
+      "category": "废墟·战场"
+    },
+    "bg_sunnytown_1": {
+      "category": "城邦·街景"
+    },
+    "bg_sunnytown_2": {
+      "category": "城邦·街景"
+    },
+    "bg_temple_1": {
+      "category": "其他"
+    },
+    "bg_temple_2": {
+      "category": "其他"
+    },
+    "bg_thundercloud": {
+      "category": "自然·野外"
+    },
+    "bg_top": {
+      "category": "城邦·街景"
+    },
+    "bg_topburning": {
+      "category": "废墟·战场"
+    },
+    "bg_topout": {
+      "category": "城邦·街景"
+    },
+    "bg_topruins": {
+      "category": "废墟·战场"
+    },
+    "bg_towerinside": {
+      "category": "室内·建筑"
+    },
+    "bg_town": {
+      "category": "城邦·街景"
+    },
+    "bg_trainingcom": {
+      "category": "室内·建筑"
+    },
+    "bg_turf": {
+      "category": "城邦·街景"
+    },
+    "bg_undergroud_f": {
+      "category": "室内·建筑"
+    },
+    "bg_undergroud_n": {
+      "category": "室内·建筑"
+    },
+    "bg_undergroud_u_2": {
+      "category": "室内·建筑"
+    },
+    "bg_undergroundf": {
+      "category": "室内·建筑"
+    },
+    "bg_uptown_1": {
+      "category": "城邦·街景"
+    },
+    "bg_uptown_2": {
+      "category": "城邦·街景"
+    },
+    "bg_uptown_3": {
+      "category": "城邦·街景"
+    },
+    "bg_victoria": {
+      "category": "室内·建筑"
+    },
+    "bg_village": {
+      "category": "城邦·街景"
+    },
+    "bg_village_2": {
+      "category": "城邦·街景"
+    },
+    "bg_vipward": {
+      "category": "室内·建筑"
+    },
+    "bg_warehouse": {
+      "category": "室内·建筑"
+    },
+    "bg_warehouse_2": {
+      "category": "室内·建筑"
+    },
+    "bg_white": {
+      "category": "纯色·光效"
+    },
+    "bg_wild_a": {
+      "category": "自然·野外"
+    },
+    "bg_wild_m": {
+      "category": "自然·野外"
+    },
+    "bg_wilderness_1": {
+      "category": "自然·野外"
+    },
+    "bg_wilderness_d": {
+      "category": "自然·野外"
+    },
+    "bg_wilderness_m": {
+      "category": "自然·野外"
+    },
+    "bg_wilderness_n": {
+      "category": "自然·野外"
+    },
+    "bg_wilderness_y": {
+      "category": "自然·野外"
+    },
+    "bg_wildernessroad": {
+      "category": "自然·野外"
+    },
+    "bg_windows": {
+      "category": "室内·建筑"
+    },
+    "bg_woods": {
+      "category": "自然·野外"
+    },
+    "bg_yanreception": {
+      "category": "室内·建筑"
+    },
+    "bg_yanshabbyroom": {
+      "category": "废墟·战场"
     }
   },
   "cgs": {}

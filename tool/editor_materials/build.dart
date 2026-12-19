@@ -26,10 +26,10 @@ dart run tool/editor_materials/build.dart [选项]
 ''';
 
 const defaultMaterialThresholds = <String, int>{
-  'commonCharacterMinScripts': 5,
+  'commonCharacterMinScripts': 30,
   'commonCharacterTopN': 40,
-  'commonBackgroundMinScripts': 8,
-  'commonCgMinScripts': 2,
+  'commonBackgroundMinScripts': 20,
+  'commonCgMinScripts': 3,
 };
 
 class EditorMaterialsBuildOptions {

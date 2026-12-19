@@ -77,7 +77,7 @@ List<EditorMaterialItem> _buildGroups(
       b.key,
     ),
   );
-  final minimum = index.data.thresholds['commonCharacterMinScripts'] ?? 5;
+  final minimum = index.data.thresholds['commonCharacterMinScripts'] ?? 30;
   final top = index.data.thresholds['commonCharacterTopN'] ?? 40;
   return [
     for (final (rank, g) in groups.indexed)
