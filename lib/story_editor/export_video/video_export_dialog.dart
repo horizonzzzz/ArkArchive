@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
@@ -7,8 +9,14 @@ import 'package:arknights_story_player/story_editor/preview/editor_preview.dart'
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_package.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
+import 'package:arknights_story_player/story_player/runtime/story_audio.dart';
+import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
+import 'package:arknights_story_player/story_player/script.dart';
+import 'package:arknights_story_player/story_player/stage_state.dart';
 import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart';
+import 'package:arknights_story_player/story_player/ui/story_text.dart';
 
 import 'video_export_args.dart';
 import 'video_export_backend.dart';
@@ -52,7 +60,7 @@ String describeFfmpegInstallFailure(String rawError) {
   return 'FFmpeg 组件安装失败。${hints.join()}';
 }
 
-/// 视频导出配置与进度弹窗（桌面端支持 MP4 / WebM，Android 端通过系统硬件编码导出 MP4）。
+/// 视频导出配置与进度弹窗（桌面端支持 MP4 / WebM 与多预设批量导出，Android 端通过系统硬件编码导出 MP4）。
 class VideoExportDialog extends StatefulWidget {
   const VideoExportDialog({
     super.key,
@@ -62,9 +70,26 @@ class VideoExportDialog extends StatefulWidget {
     required this.settings,
     required this.sceneIndex,
     required this.beatIndex,
+    this.onLocateIssue,
+    this.onBackgroundStarted,
+    this.onMinimizeToBackground,
+    this.activeBackgroundController,
     @visibleForTesting this.initialResult,
+    @visibleForTesting this.initialBatchResult,
     @visibleForTesting this.initialFfmpegInstallError,
+    @visibleForTesting this.initialPreflightReport,
+    @visibleForTesting this.initialError,
+    @visibleForTesting this.initialOutputPath,
+    @visibleForTesting this.initialOutputDirectory,
+    @visibleForTesting this.initialSelectedPresets,
     @visibleForTesting this.autoDetectFfmpeg = true,
+    @visibleForTesting this.isAndroidOverride,
+    @visibleForTesting this.ffmpegOverride,
+    @visibleForTesting this.preflightRunner,
+    @visibleForTesting this.exportRunner,
+    @visibleForTesting this.batchExportRunner,
+    @visibleForTesting this.pickOutputPathOverride,
+    @visibleForTesting this.pickOutputDirectoryOverride,
   });
 
   final EditorProject project;
@@ -73,21 +98,79 @@ class VideoExportDialog extends StatefulWidget {
   final PlaybackSettings settings;
   final int sceneIndex;
   final int beatIndex;
+
+  /// 预检面板点击「去定位修复」时回调（弹窗关闭后由编辑器跳转到对应指令）。
+  final void Function(int sceneIndex, int beatIndex, int commandIndex)?
+  onLocateIssue;
+
+  /// 创建后台化导出控制器时回调，交由页面持有并在最小化后驱动底部悬浮进度条。
+  final ValueChanged<VideoExportBackgroundController>? onBackgroundStarted;
+
+  /// 导出进行中点击「最小化到后台」时回调（通常负责收起当前模态弹窗）。
+  final VoidCallback? onMinimizeToBackground;
+
+  /// 若是从底部悬浮条召回进行中/已完成/已失败的导出任务，传入对应控制器。
+  final VideoExportBackgroundController? activeBackgroundController;
+
   final VideoExportResult? initialResult;
+  final VideoExportBatchResult? initialBatchResult;
   final String? initialFfmpegInstallError;
+  final VideoExportPreflightReport? initialPreflightReport;
+  final String? initialError;
+  final String? initialOutputPath;
+  final String? initialOutputDirectory;
+  final Set<VideoExportPreset>? initialSelectedPresets;
   final bool autoDetectFfmpeg;
+  final bool? isAndroidOverride;
+  final FfmpegEnvironment? ffmpegOverride;
+  final Future<VideoExportPreflightReport> Function(
+    List<VideoExportConfig> configs,
+  )?
+  preflightRunner;
+  final Future<VideoExportResult> Function(
+    VideoExportConfig config,
+    String outputPath,
+    VideoExportCancelToken cancelToken,
+    void Function(VideoExportProgress progress) onProgress,
+  )?
+  exportRunner;
+  final Future<VideoExportBatchResult> Function(
+    List<VideoExportPresetTarget> targets,
+    String outputDirectory,
+    VideoExportCancelToken cancelToken,
+    void Function(VideoExportProgress progress) onProgress,
+  )?
+  batchExportRunner;
+  final Future<String?> Function(String title, VideoExportFormat format)?
+  pickOutputPathOverride;
+  final Future<String?> Function(String title)? pickOutputDirectoryOverride;
 
   @override
   State<VideoExportDialog> createState() => _VideoExportDialogState();
 }
 
+enum _ExportDialogView { config, preflighting, preflight, exporting, completed }
+
 class _VideoExportDialogState extends State<VideoExportDialog> {
-  final bool _isAndroid = isAndroidVideoExportSupported;
+  late final bool _isAndroid =
+      widget.isAndroidOverride ?? isAndroidVideoExportSupported;
 
   late VideoExportConfig _config;
   late final CompiledProject _compiled;
+  late Set<VideoExportPreset> _selectedPresets;
   List<StoryDecisionPrompt> _decisions = const [];
   Map<int, StoryDecisionContext> _decisionContexts = const {};
+
+  // 实时构图预览的代表帧状态（1–2 帧：首个对白/立绘帧、首个分支选项帧）。
+  List<VideoExportPreviewFrameTarget> _previewTargets = const [];
+  int _activePreviewIndex = 0;
+  final Map<int, StageState> _previewStates = {};
+  final MediaCatalog _previewCatalog = MediaCatalog(
+    variables: const {},
+    characters: const {},
+    backgroundPpu: const {},
+  );
+  bool _loadingPreview = false;
 
   bool _detectingFfmpeg = false;
   FfmpegEnvironment? _ffmpeg;
@@ -101,32 +184,99 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   String? _ffmpegInstallError;
   String? _ffmpegInstallRawDetail;
 
-  bool _exporting = false;
+  _ExportDialogView _view = _ExportDialogView.config;
+  VideoExportPreflightReport? _preflightReport;
+  VideoExportCancelToken? _preflightCancelToken;
+
   bool _cancelling = false;
   VideoExportCancelToken? _cancelToken;
+  VideoExportBackgroundController? _bgController;
+  bool _minimizedToBackground = false;
   VideoExportProgress? _progress;
   VideoExportResult? _result;
+  VideoExportBatchResult? _batchResult;
   String? _error;
   String? _crfHint;
+  String? _lastOutputPath;
+  String? _lastOutputDirectory;
 
   bool _savingGallery = false;
   String? _savedGalleryLocation;
+
+  bool get _isBatchMode => !_isAndroid && _selectedPresets.length > 1;
+
+  bool get _canRetryInPlace =>
+      _error != null &&
+      ((_isBatchMode &&
+              _lastOutputDirectory != null &&
+              _lastOutputDirectory!.isNotEmpty) ||
+          (!_isBatchMode &&
+              _lastOutputPath != null &&
+              _lastOutputPath!.isNotEmpty));
 
   @override
   void initState() {
     super.initState();
     _compiled = widget.project.compile();
     _customFfmpegPath = widget.settings.editorFfmpegPath;
-    _config = VideoExportConfig.fromPreset(
-      VideoExportPreset.bilibili1080p,
-      scope: VideoExportScope.full,
-      masterVolume: widget.settings.master,
-      bgmVolume: widget.settings.bgm,
-      sfxVolume: widget.settings.sfx,
-      typingMs: widget.settings.typingMs,
-      autoWaitSeconds: widget.settings.autoDelay,
-    );
-    _result = widget.initialResult;
+    _ffmpeg = widget.ffmpegOverride;
+
+    final restored = widget.activeBackgroundController;
+    if (restored != null) {
+      _bgController = restored;
+      _config = restored.baseConfig;
+      _selectedPresets = restored.selectedPresets.toSet();
+      if (restored.isBatch) {
+        _lastOutputDirectory = restored.outputTarget;
+      } else {
+        _lastOutputPath = restored.outputTarget;
+      }
+      _progress = restored.progress;
+      _result = restored.result;
+      _batchResult = restored.batchResult;
+      _error = restored.error;
+      _cancelling = restored.cancelling;
+      _cancelToken = restored.cancelToken;
+      if (restored.exporting) {
+        _view = _ExportDialogView.exporting;
+      } else if (restored.batchResult != null || restored.result != null) {
+        _view = _ExportDialogView.completed;
+      } else {
+        _view = _ExportDialogView.config;
+      }
+      restored.addListener(_syncFromBackgroundController);
+    } else {
+      final initialPresets = widget.initialSelectedPresets;
+      _selectedPresets =
+          (initialPresets != null && initialPresets.isNotEmpty)
+          ? Set<VideoExportPreset>.from(initialPresets)
+          : {VideoExportPreset.bilibili1080p};
+      if (_isAndroid && _selectedPresets.length > 1) {
+        _selectedPresets = {_selectedPresets.first};
+      }
+      final primaryPreset = _selectedPresets.first;
+      _config = VideoExportConfig.fromPreset(
+        primaryPreset,
+        scope: VideoExportScope.full,
+        masterVolume: widget.settings.master,
+        bgmVolume: widget.settings.bgm,
+        sfxVolume: widget.settings.sfx,
+        typingMs: widget.settings.typingMs,
+        autoWaitSeconds: widget.settings.autoDelay,
+      );
+      _result = widget.initialResult;
+      _batchResult = widget.initialBatchResult;
+      _error = widget.initialError;
+      _lastOutputPath = widget.initialOutputPath;
+      _lastOutputDirectory = widget.initialOutputDirectory;
+      if (widget.initialBatchResult != null || widget.initialResult != null) {
+        _view = _ExportDialogView.completed;
+      } else if (widget.initialPreflightReport != null) {
+        _preflightReport = widget.initialPreflightReport;
+        _view = _ExportDialogView.preflight;
+      }
+    }
+
     if (widget.initialFfmpegInstallError != null &&
         widget.initialFfmpegInstallError!.isNotEmpty) {
       _ffmpegInstallRawDetail = widget.initialFfmpegInstallError;
@@ -135,20 +285,109 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
       );
     }
     _refreshDecisions();
+    _refreshPreviewTargets();
     if (!_isAndroid) {
       _installSpec = FfmpegInstaller.currentHostSpec();
-      if (widget.autoDetectFfmpeg && _result == null) {
+      if (widget.autoDetectFfmpeg &&
+          _ffmpeg == null &&
+          _view == _ExportDialogView.config) {
         _detectingFfmpeg = true;
         unawaited(_detectFfmpeg());
       }
     }
   }
 
+  void _syncFromBackgroundController() {
+    final ctrl = _bgController;
+    if (ctrl == null || !mounted) return;
+    setState(() {
+      _progress = ctrl.progress;
+      _cancelling = ctrl.cancelling;
+      if (ctrl.exporting) {
+        _view = _ExportDialogView.exporting;
+      } else if (ctrl.cancelled) {
+        _view = _ExportDialogView.config;
+      } else if (ctrl.error != null) {
+        _error = ctrl.error;
+        _view = _ExportDialogView.config;
+      } else if (ctrl.batchResult != null || ctrl.result != null) {
+        _batchResult = ctrl.batchResult;
+        _result = ctrl.result;
+        _view = _ExportDialogView.completed;
+      }
+    });
+  }
+
   @override
   void dispose() {
-    _cancelToken?.cancel();
+    _bgController?.removeListener(_syncFromBackgroundController);
+    if (!_minimizedToBackground) {
+      _cancelToken?.cancel();
+    }
+    _preflightCancelToken?.cancel();
     _installCancelToken?.cancel();
     super.dispose();
+  }
+
+  void _refreshPreviewTargets() {
+    final range = resolveExportRange(
+      widget.project,
+      _compiled,
+      _config.scope,
+      sceneIndex: widget.sceneIndex,
+      beatIndex: widget.beatIndex,
+    );
+    _previewTargets = extractRepresentativePreviewTargets(
+      _compiled,
+      start: range.start,
+      end: range.end,
+    );
+    if (_activePreviewIndex >= _previewTargets.length) {
+      _activePreviewIndex = 0;
+    }
+    _previewStates.clear();
+    if (_previewTargets.isNotEmpty) {
+      unawaited(_loadPreviewFrame(_activePreviewIndex));
+    }
+  }
+
+  Future<void> _loadPreviewFrame(int index) async {
+    if (index < 0 || index >= _previewTargets.length) return;
+    if (_previewStates.containsKey(index)) return;
+    final target = _previewTargets[index];
+    setState(() => _loadingPreview = true);
+    try {
+      final commands = _compiled.script.commands;
+      final end = math.min(commands.length, target.commandIndex + 1);
+      final sliced = StoryScript(commands.take(end).toList(growable: false));
+      final engine = StoryEngine(
+        sliced,
+        audio: SilentStoryAudio(),
+        doctorName: widget.settings.effectiveDoctorName,
+        manualClock: true,
+        randomSeed: _config.randomSeed,
+      );
+      try {
+        await engine.rebuildBefore(target.commandIndex, revealText: true);
+        unawaited(engine.advance());
+        await engine.drainMicrotasks();
+        // 完整显示对白文本，便于评估构图与字数安全区。
+        final snap = engine.state;
+        if (snap.dialogueVisible && snap.text.isNotEmpty) {
+          snap.revealed = snap.text.length;
+        }
+        if (!mounted) return;
+        setState(() {
+          _previewStates[index] = snap;
+          _loadingPreview = false;
+        });
+      } finally {
+        engine.dispose();
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingPreview = false);
+    }
   }
 
   void _refreshDecisions() {
@@ -304,10 +543,57 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     await _detectFfmpeg(pathOverride: trimmed);
   }
 
+  bool get _exporting => _view == _ExportDialogView.exporting;
+
+  List<VideoExportConfig> _buildSelectedConfigs() {
+    if (_isAndroid || _selectedPresets.length <= 1) {
+      return [_config];
+    }
+    return [
+      for (final spec in VideoExportPresetSpec.all)
+        if (_selectedPresets.contains(spec.preset))
+          spec.preset == _config.preset
+              ? _config
+              : _config.copyWith(
+                  preset: spec.preset,
+                  format: spec.format,
+                  layout: spec.layout,
+                  width: spec.width,
+                  height: spec.height,
+                  fps: spec.fps,
+                  crf: spec.crf,
+                ),
+    ];
+  }
+
+  List<VideoExportPresetTarget> _buildBatchTargets(String outputDirectory) {
+    final sep = defaultTargetPlatform == TargetPlatform.windows ? '\\' : '/';
+    final cleanDir = outputDirectory.endsWith('/') ||
+            outputDirectory.endsWith('\\')
+        ? outputDirectory.substring(0, outputDirectory.length - 1)
+        : outputDirectory;
+    final safeTitle = sanitizeFileName(widget.project.title);
+    final now = DateTime.now();
+    return [
+      for (final cfg in _buildSelectedConfigs())
+        VideoExportPresetTarget(
+          preset: cfg.preset,
+          config: cfg,
+          outputPath:
+              '$cleanDir$sep${formatPresetBatchFileName(safeTitle, VideoExportPresetSpec.of(cfg.preset), now)}',
+        ),
+    ];
+  }
+
   void _applyPreset(VideoExportPreset preset) {
     final spec = VideoExportPresetSpec.of(preset);
     setState(() {
       _crfHint = null;
+      if (_isAndroid) {
+        _selectedPresets = {preset};
+      } else {
+        _selectedPresets.add(preset);
+      }
       _config = _config.copyWith(
         preset: preset,
         format: spec.format,
@@ -317,6 +603,43 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
         fps: spec.fps,
         crf: spec.crf,
       );
+    });
+  }
+
+  void _togglePresetSelection(VideoExportPreset preset, bool selected) {
+    if (_isAndroid) {
+      _applyPreset(preset);
+      return;
+    }
+    setState(() {
+      if (selected) {
+        _selectedPresets.add(preset);
+        final spec = VideoExportPresetSpec.of(preset);
+        _config = _config.copyWith(
+          preset: preset,
+          format: spec.format,
+          layout: spec.layout,
+          width: spec.width,
+          height: spec.height,
+          fps: spec.fps,
+          crf: spec.crf,
+        );
+      } else if (_selectedPresets.length > 1) {
+        _selectedPresets.remove(preset);
+        if (_config.preset == preset) {
+          final fallback = _selectedPresets.first;
+          final spec = VideoExportPresetSpec.of(fallback);
+          _config = _config.copyWith(
+            preset: fallback,
+            format: spec.format,
+            layout: spec.layout,
+            width: spec.width,
+            height: spec.height,
+            fps: spec.fps,
+            crf: spec.crf,
+          );
+        }
+      }
     });
   }
 
@@ -346,6 +669,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     setState(() {
       _config = _config.copyWith(scope: scope);
       _refreshDecisions();
+      _refreshPreviewTargets();
     });
   }
 
@@ -362,84 +686,241 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     };
   }
 
-  Future<void> _startExport() async {
-    if (_exporting) return;
-    if (!_isAndroid && _ffmpeg == null) return;
-
-    final outputPath = await DesktopVideoExporter.pickOutputPath(
-      widget.project.title,
-      _config.format,
-    );
-    if (outputPath == null || !mounted) return;
+  Future<void> _startPreflight() async {
+    if (_view != _ExportDialogView.config) return;
+    if (!_isAndroid && _ffmpeg == null && widget.exportRunner == null && widget.batchExportRunner == null) {
+      return;
+    }
 
     final token = VideoExportCancelToken();
     setState(() {
-      _exporting = true;
-      _cancelling = false;
-      _cancelToken = token;
-      _result = null;
-      _savedGalleryLocation = null;
+      _view = _ExportDialogView.preflighting;
+      _preflightCancelToken = token;
+      _preflightReport = null;
       _error = null;
-      _progress = const VideoExportProgress(
-        phase: VideoExportPhase.preparing,
-        stepIndex: 1,
-        totalSteps: 4,
-        label: '正在准备导出环境…',
-        detail: '初始化舞台与素材队列',
-        fraction: 0.01,
-      );
     });
 
     try {
-      final res = await DesktopVideoExporter.export(
-        project: widget.project,
-        resources: widget.resources,
-        store: widget.store,
-        settings: widget.settings,
-        config: _config,
-        ffmpeg: _ffmpeg,
-        outputPath: outputPath,
-        sceneIndex: widget.sceneIndex,
-        beatIndex: widget.beatIndex,
-        cancelToken: token,
-        onProgress: (progress) {
-          if (!mounted) return;
-          setState(() => _progress = progress);
-        },
-      );
+      final configs = _buildSelectedConfigs();
+      final report = widget.preflightRunner != null
+          ? await widget.preflightRunner!(configs)
+          : await DesktopVideoExporter.preflight(
+              project: widget.project,
+              resources: widget.resources,
+              store: widget.store,
+              settings: widget.settings,
+              configs: configs,
+              sceneIndex: widget.sceneIndex,
+              beatIndex: widget.beatIndex,
+              cancelToken: token,
+            );
       if (!mounted) return;
+      if (token.isCancelled) {
+        setState(() => _view = _ExportDialogView.config);
+        return;
+      }
       setState(() {
-        _exporting = false;
-        _cancelling = false;
-        _result = res;
+        _preflightReport = report;
+        _view = _ExportDialogView.preflight;
       });
     } on VideoExportCancelledException {
       if (!mounted) return;
-      setState(() {
-        _exporting = false;
-        _cancelling = false;
-        _progress = const VideoExportProgress(
-          phase: VideoExportPhase.cancelled,
-          label: '已取消导出并清理临时文件',
-          fraction: 0,
-        );
-      });
+      setState(() => _view = _ExportDialogView.config);
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _exporting = false;
-        _cancelling = false;
-        _error = e.toString().replaceFirst(RegExp(r'^FormatException:\s*'), '');
+        _view = _ExportDialogView.config;
+        _error =
+            '预检失败：${e.toString().replaceFirst(RegExp(r'^FormatException:\s*'), '')}';
       });
     } finally {
-      _cancelToken = null;
+      _preflightCancelToken = null;
+    }
+  }
+
+  void _cancelPreflight() {
+    _preflightCancelToken?.cancel();
+    setState(() => _view = _ExportDialogView.config);
+  }
+
+  void _locatePreflightIssue() {
+    final loc = _preflightReport?.firstLocatableIssue;
+    if (loc == null) return;
+    Navigator.pop(context);
+    widget.onLocateIssue?.call(
+      loc.sceneIndex,
+      loc.beatIndex,
+      loc.commandIndex,
+    );
+  }
+
+  Future<void> _confirmExportAfterPreflight() async {
+    if (!_isAndroid &&
+        _ffmpeg == null &&
+        widget.exportRunner == null &&
+        widget.batchExportRunner == null) {
+      return;
+    }
+
+    if (_isBatchMode) {
+      final dir = widget.pickOutputDirectoryOverride != null
+          ? await widget.pickOutputDirectoryOverride!(widget.project.title)
+          : await DesktopVideoExporter.pickOutputDirectory(
+              widget.project.title,
+            );
+      if (dir == null || dir.trim().isEmpty || !mounted) return;
+      await _runExportWithTarget(outputDirectory: dir.trim());
+    } else {
+      final outputPath = widget.pickOutputPathOverride != null
+          ? await widget.pickOutputPathOverride!(
+              widget.project.title,
+              _config.format,
+            )
+          : await DesktopVideoExporter.pickOutputPath(
+              widget.project.title,
+              _config.format,
+            );
+      if (outputPath == null || outputPath.trim().isEmpty || !mounted) return;
+      await _runExportWithTarget(outputPath: outputPath.trim());
+    }
+  }
+
+  Future<void> _retryInPlace() async {
+    if (!_canRetryInPlace) return;
+    if (_isBatchMode) {
+      await _runExportWithTarget(outputDirectory: _lastOutputDirectory);
+    } else {
+      await _runExportWithTarget(outputPath: _lastOutputPath);
+    }
+  }
+
+  Future<void> _runExportWithTarget({
+    String? outputPath,
+    String? outputDirectory,
+  }) async {
+    final isBatch = _isBatchMode && outputDirectory != null;
+    final target = isBatch ? outputDirectory : outputPath;
+    if (target == null || target.isEmpty) return;
+
+    final controller = VideoExportBackgroundController(
+      projectTitle: widget.project.title,
+      selectedPresets: _selectedPresets.toList(growable: false),
+      baseConfig: _config,
+      outputTarget: target,
+      isBatch: isBatch,
+    );
+    _bgController?.removeListener(_syncFromBackgroundController);
+    _bgController = controller;
+    controller.addListener(_syncFromBackgroundController);
+    widget.onBackgroundStarted?.call(controller);
+
+    final token = controller.cancelToken;
+    setState(() {
+      if (isBatch) {
+        _lastOutputDirectory = target;
+      } else {
+        _lastOutputPath = target;
+      }
+      _view = _ExportDialogView.exporting;
+      _cancelling = false;
+      _cancelToken = token;
+      _result = null;
+      _batchResult = null;
+      _savedGalleryLocation = null;
+      _error = null;
+      _progress = VideoExportProgress(
+        phase: VideoExportPhase.preparing,
+        stepIndex: 1,
+        totalSteps: 4,
+        label: isBatch
+            ? '正在准备批量导出（${_selectedPresets.length} 个预设）…'
+            : '正在准备导出环境…',
+        detail: '初始化舞台与素材队列',
+        fraction: 0.01,
+        presetIndex: 1,
+        totalPresets: isBatch ? _selectedPresets.length : 1,
+      );
+    });
+    controller.updateProgress(_progress!);
+
+    try {
+      if (isBatch) {
+        final targets = _buildBatchTargets(target);
+        final batch = widget.batchExportRunner != null
+            ? await widget.batchExportRunner!(
+                targets,
+                target,
+                token,
+                controller.updateProgress,
+              )
+            : await DesktopVideoExporter.exportBatch(
+                project: widget.project,
+                resources: widget.resources,
+                store: widget.store,
+                settings: widget.settings,
+                targets: targets,
+                outputDirectory: target,
+                ffmpeg: _ffmpeg!,
+                sceneIndex: widget.sceneIndex,
+                beatIndex: widget.beatIndex,
+                cancelToken: token,
+                onProgress: controller.updateProgress,
+              );
+        controller.completeBatch(batch);
+      } else {
+        final res = widget.exportRunner != null
+            ? await widget.exportRunner!(
+                _config,
+                target,
+                token,
+                controller.updateProgress,
+              )
+            : await DesktopVideoExporter.export(
+                project: widget.project,
+                resources: widget.resources,
+                store: widget.store,
+                settings: widget.settings,
+                config: _config,
+                ffmpeg: _ffmpeg,
+                outputPath: target,
+                sceneIndex: widget.sceneIndex,
+                beatIndex: widget.beatIndex,
+                cancelToken: token,
+                onProgress: controller.updateProgress,
+              );
+        controller.completeSingle(res);
+      }
+    } on VideoExportCancelledException {
+      controller.markCancelled();
+    } catch (e) {
+      final msg = e.toString().replaceFirst(RegExp(r'^FormatException:\s*'), '');
+      controller.fail(msg);
+    } finally {
+      if (_cancelToken == token) {
+        _cancelToken = null;
+      }
+    }
+  }
+
+  void _minimizeToBackground() {
+    final ctrl = _bgController;
+    if (ctrl == null || !_exporting) return;
+    _minimizedToBackground = true;
+    ctrl.minimize();
+    widget.onMinimizeToBackground?.call();
+    if (mounted) {
+      Navigator.pop(context);
     }
   }
 
   void _cancelExport() {
     if (_cancelling) return;
     setState(() => _cancelling = true);
-    _cancelToken?.cancel();
+    if (_bgController != null) {
+      _bgController!.requestCancel();
+    } else {
+      _cancelToken?.cancel();
+    }
   }
 
   Future<void> _saveToAndroidGallery(VideoExportResult res) async {
@@ -514,34 +995,111 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   Widget build(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
     final ffmpeg = _ffmpeg;
+    final hasRunnerOverride =
+        widget.exportRunner != null || widget.batchExportRunner != null;
     final ready =
         _isAndroid ||
+        hasRunnerOverride ||
         (!_detectingFfmpeg &&
             !_installingFfmpeg &&
             ffmpeg != null &&
-            (_config.format == VideoExportFormat.mp4
-                ? ffmpeg.supportsMp4
-                : ffmpeg.supportsWebm));
+            _buildSelectedConfigs().every(
+              (cfg) => cfg.format == VideoExportFormat.mp4
+                  ? ffmpeg.supportsMp4
+                  : ffmpeg.supportsWebm,
+            ));
+
+    final dialogTitle = switch (_view) {
+      _ExportDialogView.preflighting => '正在进行导出前预检',
+      _ExportDialogView.preflight => '导出预检确认',
+      _ExportDialogView.completed when _batchResult != null =>
+        '批量导出完成（${_batchResult!.items.length} 个文件）',
+      _ => _isAndroid ? '导出视频（MP4）' : '导出视频（MP4 / WebM）',
+    };
+
+    final dialogSize = _view == _ExportDialogView.config
+        ? AkDialogSize.xl
+        : AkDialogSize.lg;
 
     return AkDialog(
-      title: _isAndroid ? '导出视频（MP4）' : '导出视频（MP4 / WebM）',
+      title: dialogTitle,
       subtitle: _isAndroid
-          ? '系统硬件加速渲染与多轨混音 · 导出后可存相册或直发 B 站 / 小红书'
+          ? '系统硬件加速渲染与多轨混音 · 导出期间请保持应用在前台'
+          : _isBatchMode
+          ? '多预设批量导出 · 自动复用素材加载、预演与混音管线'
           : '离屏逐帧渲染与多轨混音 · 适配 B 站与小红书直接发布',
-      size: AkDialogSize.lg,
-      showCloseButton: !_exporting && !_installingFfmpeg,
-      content: _exporting
-          ? _buildProgressBody(c)
-          : _result != null
-          ? _buildCompletedBody(c, _result!)
-          : _buildConfigBody(c, ready),
+      size: dialogSize,
+      showCloseButton:
+          !_exporting &&
+          !_installingFfmpeg &&
+          _view != _ExportDialogView.preflighting,
+      content: switch (_view) {
+        _ExportDialogView.preflighting => _buildPreflightLoadingBody(c),
+        _ExportDialogView.preflight => _buildPreflightBody(c),
+        _ExportDialogView.exporting => _buildProgressBody(c),
+        _ExportDialogView.completed =>
+          _batchResult != null
+              ? _buildBatchCompletedBody(c, _batchResult!)
+              : _buildCompletedBody(c, _result!),
+        _ExportDialogView.config => _buildConfigBody(c, ready),
+      },
       actions: _buildActions(ready),
     );
   }
 
   List<Widget> _buildActions(bool ready) {
+    if (_view == _ExportDialogView.preflighting) {
+      return [
+        AkButton(
+          variant: AkButtonVariant.ghost,
+          size: AkControlSize.sm,
+          onPressed: _cancelPreflight,
+          label: '取消预检',
+        ),
+      ];
+    }
+    if (_view == _ExportDialogView.preflight) {
+      final report = _preflightReport;
+      final canLocate =
+          widget.onLocateIssue != null && report?.firstLocatableIssue != null;
+      return [
+        AkButton(
+          variant: AkButtonVariant.ghost,
+          size: AkControlSize.sm,
+          onPressed: () => setState(() => _view = _ExportDialogView.config),
+          label: '返回修改配置',
+        ),
+        if (canLocate)
+          AkButton(
+            variant: AkButtonVariant.standard,
+            size: AkControlSize.sm,
+            icon: Icons.my_location_outlined,
+            onPressed: _locatePreflightIssue,
+            label: '去定位修复',
+          ),
+        AkButton(
+          variant: AkButtonVariant.primary,
+          size: AkControlSize.sm,
+          icon: Icons.movie_creation_outlined,
+          onPressed: _confirmExportAfterPreflight,
+          label: report != null && report.hasMissingAssets
+              ? '忽略并继续导出'
+              : (_isBatchMode
+                    ? '选择输出目录并导出（${_selectedPresets.length}）'
+                    : (_isAndroid ? '开始导出 MP4' : '选择保存位置并导出')),
+        ),
+      ];
+    }
     if (_exporting) {
       return [
+        if (!_isAndroid && widget.onMinimizeToBackground != null)
+          AkButton(
+            variant: AkButtonVariant.standard,
+            size: AkControlSize.sm,
+            icon: Icons.minimize,
+            onPressed: _cancelling ? null : _minimizeToBackground,
+            label: '最小化到后台',
+          ),
         AkButton(
           variant: AkButtonVariant.danger,
           size: AkControlSize.sm,
@@ -552,14 +1110,49 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
         ),
       ];
     }
-    if (_result != null) {
+    if (_view == _ExportDialogView.completed && _batchResult != null) {
+      final batch = _batchResult!;
+      return [
+        AkButton(
+          variant: AkButtonVariant.ghost,
+          size: AkControlSize.sm,
+          onPressed: () => setState(() {
+            _batchResult = null;
+            _result = null;
+            _view = _ExportDialogView.config;
+          }),
+          label: '返回调整参数',
+        ),
+        AkButton(
+          variant: AkButtonVariant.standard,
+          size: AkControlSize.sm,
+          icon: Icons.folder_open_outlined,
+          onPressed: batch.items.isEmpty
+              ? null
+              : () => DesktopVideoExporter.revealInFileManager(
+                  batch.items.first.outputPath,
+                ),
+          label: '打开输出目录',
+        ),
+        AkButton(
+          variant: AkButtonVariant.primary,
+          size: AkControlSize.sm,
+          onPressed: () => Navigator.pop(context),
+          label: '完成',
+        ),
+      ];
+    }
+    if (_view == _ExportDialogView.completed && _result != null) {
       final res = _result!;
       if (_isAndroid) {
         return [
           AkButton(
             variant: AkButtonVariant.ghost,
             size: AkControlSize.sm,
-            onPressed: () => setState(() => _result = null),
+            onPressed: () => setState(() {
+              _result = null;
+              _view = _ExportDialogView.config;
+            }),
             label: '重新配置',
           ),
           AkButton(
@@ -583,7 +1176,10 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
         AkButton(
           variant: AkButtonVariant.ghost,
           size: AkControlSize.sm,
-          onPressed: () => setState(() => _result = null),
+          onPressed: () => setState(() {
+            _result = null;
+            _view = _ExportDialogView.config;
+          }),
           label: '返回调整参数',
         ),
         AkButton(
@@ -616,12 +1212,22 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
         onPressed: _installingFfmpeg ? null : () => Navigator.pop(context),
         label: '取消',
       ),
+      if (_canRetryInPlace && ready)
+        AkButton(
+          variant: AkButtonVariant.standard,
+          size: AkControlSize.sm,
+          icon: Icons.refresh,
+          onPressed: _retryInPlace,
+          label: '原地重试',
+        ),
       AkButton(
         variant: AkButtonVariant.primary,
         size: AkControlSize.sm,
         icon: Icons.movie_creation_outlined,
-        onPressed: ready ? _startExport : null,
-        label: _isAndroid ? '开始导出 MP4' : '选择保存位置并导出',
+        onPressed: ready ? _startPreflight : null,
+        label: _isBatchMode
+            ? '预检并批量导出（${_selectedPresets.length} 个预设）'
+            : (_isAndroid ? '预检并开始导出' : '开始导出'),
       ),
     ];
   }
@@ -653,6 +1259,13 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
         mainAxisSize: MainAxisSize.min,
         children: [
           _buildEncoderStatusBanner(c, ready),
+          if (_isAndroid) ...[
+            const SizedBox(height: AkSpacing.s2),
+            const AkNotice(
+              text: '前台导出约束：导出期间请保持应用在前台且避免锁屏，切后台可能导致系统终止硬件编码并中断导出。',
+              tone: AkNoticeTone.warning,
+            ),
+          ],
           if (_ffmpegInstallError != null) ...[
             const SizedBox(height: AkSpacing.s3),
             AkNotice(
@@ -688,31 +1301,109 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
           ],
           if (_error != null) ...[
             const SizedBox(height: AkSpacing.s3),
-            AkNotice(text: _error!, tone: AkNoticeTone.danger),
+            AkNotice(
+              text: _canRetryInPlace
+                  ? '$_error（已保留上次配置与输出位置：${_isBatchMode ? _lastOutputDirectory : _lastOutputPath}）'
+                  : _error!,
+              tone: AkNoticeTone.danger,
+              trailing: _canRetryInPlace && ready
+                  ? AkButton(
+                      variant: AkButtonVariant.standard,
+                      size: AkControlSize.xs,
+                      icon: Icons.refresh,
+                      onPressed: _retryInPlace,
+                      label: '原地重试',
+                    )
+                  : null,
+            ),
           ],
           const SizedBox(height: AkSpacing.s4),
-          _sectionLabel(c, '发布平台预设'),
+          Row(
+            children: [
+              _sectionLabel(c, '发布平台预设'),
+              const SizedBox(width: AkSpacing.s2),
+              if (!_isAndroid)
+                AkTag(
+                  _isBatchMode
+                      ? '已勾选 ${_selectedPresets.length} 项 · 批量输出到目录'
+                      : '可勾选多项批量导出',
+                  tone: _isBatchMode ? AkTagTone.accentSoft : AkTagTone.subtle,
+                ),
+            ],
+          ),
           const SizedBox(height: AkSpacing.s2),
           LayoutBuilder(
             builder: (context, constraints) {
               const spacing = AkSpacing.s2;
               final available = constraints.maxWidth.isFinite
                   ? constraints.maxWidth
-                  : 600.0;
-              final cardWidth = available < 440
-                  ? (available - spacing) / 2
-                  : 204.0;
-              return Wrap(
-                spacing: spacing,
-                runSpacing: spacing,
+                  : 760.0;
+              final isWide = available >= 620;
+
+              final presetGrid = LayoutBuilder(
+                builder: (context, innerConstraints) {
+                  final gridWidth = innerConstraints.maxWidth.isFinite
+                      ? innerConstraints.maxWidth
+                      : available;
+                  final cardWidth = gridWidth < 440
+                      ? (gridWidth - spacing) / 2
+                      : math.max(196.0, (gridWidth - spacing) / 2);
+                  return Wrap(
+                    spacing: spacing,
+                    runSpacing: spacing,
+                    children: [
+                      for (final spec in presets)
+                        _PresetCard(
+                          width: cardWidth,
+                          spec: spec,
+                          isPrimary: _config.preset == spec.preset,
+                          checked: _selectedPresets.contains(spec.preset),
+                          multiSelect: !_isAndroid,
+                          onTap: () => _applyPreset(spec.preset),
+                          onToggleChecked: _isAndroid
+                              ? null
+                              : (checked) => _togglePresetSelection(
+                                  spec.preset,
+                                  checked,
+                                ),
+                        ),
+                    ],
+                  );
+                },
+              );
+
+              final previewCard = _CompositionPreviewCard(
+                projectTitle: widget.project.title,
+                headerSubtitle: range.subtitle,
+                layout: _config.layout,
+                showFanmadeNotice: _config.showFanmadeNotice,
+                targets: _previewTargets,
+                activeIndex: _activePreviewIndex,
+                previewState: _previewStates[_activePreviewIndex],
+                catalog: _previewCatalog,
+                loading: _loadingPreview,
+                onSelectTarget: (idx) {
+                  setState(() => _activePreviewIndex = idx);
+                  unawaited(_loadPreviewFrame(idx));
+                },
+              );
+
+              if (isWide) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 6, child: presetGrid),
+                    const SizedBox(width: AkSpacing.s3),
+                    SizedBox(width: 268, child: previewCard),
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final spec in presets)
-                    _PresetCard(
-                      width: cardWidth,
-                      spec: spec,
-                      selected: _config.preset == spec.preset,
-                      onTap: () => _applyPreset(spec.preset),
-                    ),
+                  presetGrid,
+                  const SizedBox(height: AkSpacing.s3),
+                  previewCard,
                 ],
               );
             },
@@ -1421,6 +2112,333 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     );
   }
 
+  Widget _buildPreflightLoadingBody(AkSemantic c) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const AkSpinner(size: 18),
+            const SizedBox(width: AkSpacing.s3),
+            Expanded(
+              child: Text(
+                '正在执行纯逻辑预演（不渲染像素、不解码音频）…',
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.md,
+                  fontWeight: FontWeight.w600,
+                  color: c.fg,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AkSpacing.s3),
+        const AkProgress(value: null, height: 4),
+        const SizedBox(height: AkSpacing.s2),
+        Text(
+          '正在统计预计成片时长、总帧数、体积、参考耗时，并扫描 [Video] 跳过指令与未缓存素材。',
+          style: TextStyle(
+            fontFamily: AkTypography.sans,
+            fontSize: AkTypography.xs,
+            color: c.fgMuted,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPreflightBody(AkSemantic c) {
+    final report = _preflightReport;
+    if (report == null) return const SizedBox.shrink();
+    final selectedSpecs = _buildSelectedConfigs()
+        .map((cfg) => VideoExportPresetSpec.of(cfg.preset))
+        .toList(growable: false);
+
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_isAndroid) ...[
+            const AkNotice(
+              text: 'Android 前台约束：编码期间请勿切到后台或锁屏，否则可能被系统终止。',
+              tone: AkNoticeTone.warning,
+            ),
+            const SizedBox(height: AkSpacing.s3),
+          ],
+          if (report.truncatedByLimit) ...[
+            AkNotice(
+              text:
+                  '触发时长截断上限：预计演出达到 ${report.maxDurationSeconds.round()} 秒（${(report.maxDurationSeconds / 60).round()} 分钟），超出部分将被自动截断。',
+              tone: AkNoticeTone.danger,
+            ),
+            const SizedBox(height: AkSpacing.s3),
+          ],
+          if (report.hasMissingAssets) ...[
+            AkNotice(
+              text:
+                  '检测到 ${report.missingAssets.length} 项缺失或未缓存素材。离线导出时这些素材会被跳过，建议先定位修复或联网缓存。',
+              tone: AkNoticeTone.warning,
+            ),
+            const SizedBox(height: AkSpacing.s3),
+          ] else if (!report.hasRisks) ...[
+            const AkNotice(
+              text: '前置预检通过：未发现缺失素材、[Video] 跳过指令或时长截断风险。',
+              tone: AkNoticeTone.success,
+            ),
+            const SizedBox(height: AkSpacing.s3),
+          ],
+          _sectionLabel(c, '预估成片指标'),
+          const SizedBox(height: AkSpacing.s2),
+          Wrap(
+            spacing: AkSpacing.s2,
+            runSpacing: AkSpacing.s2,
+            children: [
+              _MetricBox(
+                label: '预计总时长',
+                value: _formatDuration(report.durationSeconds),
+              ),
+              _MetricBox(label: '预计总帧数', value: '${report.totalFrames} 帧'),
+              _MetricBox(
+                label: selectedSpecs.length > 1 ? '合计预估体积' : '粗略预估体积',
+                value: _formatBytes(report.estimatedBytes),
+              ),
+              _MetricBox(
+                label: '参考耗时',
+                value: _formatDuration(report.estimatedRenderSeconds),
+              ),
+            ],
+          ),
+          if (selectedSpecs.length > 1) ...[
+            const SizedBox(height: AkSpacing.s2),
+            Wrap(
+              spacing: AkSpacing.s2,
+              runSpacing: AkSpacing.s2,
+              children: [
+                for (final spec in selectedSpecs)
+                  AkTag(
+                    '${spec.title} · 约 ${_formatBytes(report.estimatedBytesByPreset[spec.preset] ?? 0)}',
+                    tone: AkTagTone.subtle,
+                  ),
+              ],
+            ),
+          ],
+          if (report.skippedVideos.isNotEmpty) ...[
+            const SizedBox(height: AkSpacing.s3),
+            AkAccordion(
+              title: '将被跳过的 [Video] 指令（${report.skippedVideos.length} 处）',
+              subtitle: '离线导出暂不支持内嵌视频播放，将跳过后继续渲染',
+              initiallyExpanded: true,
+              children: [
+                for (final item in report.skippedVideos)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '• ${item.locationLabel}（第 ${item.line} 行）：${item.resourceKey}',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.xs,
+                        color: c.fgSecondary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (report.missingAssets.isNotEmpty) ...[
+            const SizedBox(height: AkSpacing.s3),
+            AkAccordion(
+              title: '未缓存或缺失素材（${report.missingAssets.length} 项）',
+              subtitle: '可点击下方「去定位修复」跳转到首个问题指令',
+              initiallyExpanded: true,
+              children: [
+                for (final asset in report.missingAssets)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '• [${asset.kind}] ${asset.resourceKey} · ${asset.reason}（${asset.locationLabel}）',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.xs,
+                        color: c.fgSecondary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (report.decisionSummary.isNotEmpty) ...[
+            const SizedBox(height: AkSpacing.s3),
+            AkAccordion(
+              title: '已选分支路线摘要（${report.decisionSummary.length} 处）',
+              initiallyExpanded: report.decisionSummary.length <= 6,
+              children: [
+                for (final line in report.decisionSummary)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '• $line',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.xs,
+                        color: c.fgSecondary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (report.warnings.isNotEmpty) ...[
+            const SizedBox(height: AkSpacing.s3),
+            AkAccordion(
+              title: '其他提示（${report.warnings.length} 条）',
+              initiallyExpanded: false,
+              children: [
+                for (final w in report.warnings)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '• $w',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.xs,
+                        color: c.fgSecondary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBatchCompletedBody(
+    AkSemantic c,
+    VideoExportBatchResult batch,
+  ) {
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(AkSpacing.s3),
+            decoration: BoxDecoration(
+              color: c.successBg,
+              border: Border.all(color: c.success),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.check_circle_outline, color: c.success, size: 22),
+                const SizedBox(width: AkSpacing.s2),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '已批量导出 ${batch.items.length} 个视频文件',
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.md,
+                          fontWeight: FontWeight.w700,
+                          color: c.fg,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '输出目录：${batch.outputDirectory}（合计 ${_formatBytes(batch.totalBytes)}）',
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.xs,
+                          color: c.fgSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AkSpacing.s3),
+          for (final item in batch.items)
+            Container(
+              margin: const EdgeInsets.only(bottom: AkSpacing.s2),
+              padding: const EdgeInsets.all(AkSpacing.s2),
+              decoration: BoxDecoration(
+                color: c.bgSurface2,
+                border: Border.all(color: c.border),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.presetTitle.isNotEmpty
+                              ? item.presetTitle
+                              : item.outputPath,
+                          style: TextStyle(
+                            fontFamily: AkTypography.sans,
+                            fontSize: AkTypography.sm,
+                            fontWeight: FontWeight.w700,
+                            color: c.fg,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${item.outputPath} · ${_formatBytes(item.fileBytes)} · ${item.encoderUsed}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AkTypography.sans,
+                            fontSize: AkTypography.xs,
+                            color: c.fgSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AkSpacing.s2),
+                  AkButton(
+                    size: AkControlSize.xs,
+                    variant: AkButtonVariant.standard,
+                    icon: Icons.play_circle_outline,
+                    onPressed: () => _openInSystemPlayer(item),
+                    label: '播放',
+                  ),
+                ],
+              ),
+            ),
+          if (batch.warnings.isNotEmpty) ...[
+            const SizedBox(height: AkSpacing.s2),
+            AkAccordion(
+              title: '导出提示（${batch.warnings.length} 条）',
+              children: [
+                for (final w in batch.warnings)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '• $w',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.xs,
+                        color: c.fgSecondary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildProgressBody(AkSemantic c) {
     final p = _progress;
     final fraction = (p?.fraction ?? 0.0).clamp(0.0, 1.0);
@@ -1439,6 +2457,13 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
               AkTag(
                 '步骤 ${p.stepIndex}/${p.totalSteps}',
                 tone: AkTagTone.accentSoft,
+              ),
+              const SizedBox(width: AkSpacing.s2),
+            ],
+            if (p != null && p.totalPresets > 1) ...[
+              AkTag(
+                '预设 ${p.presetIndex}/${p.totalPresets}',
+                tone: AkTagTone.subtle,
               ),
               const SizedBox(width: AkSpacing.s2),
             ],
@@ -1484,7 +2509,9 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
           runSpacing: AkSpacing.s2,
           children: [
             AkTag(
-              '${_config.width}×${_config.height} · ${_config.fps}fps · ${_config.format.name.toUpperCase()}',
+              _isBatchMode
+                  ? '批量 ${_selectedPresets.length} 个预设'
+                  : '${_config.width}×${_config.height} · ${_config.fps}fps · ${_config.format.name.toUpperCase()}',
               tone: AkTagTone.subtle,
             ),
             if (p != null && p.encodingFps > 0.1)
@@ -1505,7 +2532,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
         Text(
           _isAndroid
               ? '离屏渲染与编码期间请保持应用在前台，随时可点击下方取消。'
-              : '离屏逐帧渲染期间可随时取消，取消后会自动终止编码进程并清理临时文件。',
+              : '可点击「最小化到后台」继续编辑其他内容；取消时会自动终止全部编码进程并清理半成品文件。',
           style: TextStyle(
             fontFamily: AkTypography.sans,
             fontSize: AkTypography.xs,
@@ -1619,18 +2646,341 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   );
 }
 
+class _MetricBox extends StatelessWidget {
+  const _MetricBox({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    return Container(
+      constraints: const BoxConstraints(minWidth: 120),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AkSpacing.s3,
+        vertical: AkSpacing.s2,
+      ),
+      decoration: BoxDecoration(
+        color: c.bgSurface2,
+        border: Border.all(color: c.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.overline,
+              color: c.fgMuted,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            value,
+            style: AkTypography.tabular.copyWith(
+              fontSize: AkTypography.md,
+              fontWeight: FontWeight.w700,
+              color: c.fg,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompositionPreviewCard extends StatelessWidget {
+  const _CompositionPreviewCard({
+    required this.projectTitle,
+    required this.headerSubtitle,
+    required this.layout,
+    required this.showFanmadeNotice,
+    required this.targets,
+    required this.activeIndex,
+    required this.previewState,
+    required this.catalog,
+    required this.loading,
+    required this.onSelectTarget,
+  });
+
+  final String projectTitle;
+  final String headerSubtitle;
+  final VideoCanvasLayout layout;
+  final bool showFanmadeNotice;
+  final List<VideoExportPreviewFrameTarget> targets;
+  final int activeIndex;
+  final StageState? previewState;
+  final MediaCatalog catalog;
+  final bool loading;
+  final ValueChanged<int> onSelectTarget;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final aspect = switch (layout) {
+      VideoCanvasLayout.landscape16x9 => 16 / 9,
+      VideoCanvasLayout.portrait9x16 => 9 / 16,
+      VideoCanvasLayout.portrait3x4 => 3 / 4,
+    };
+    final layoutLabel = switch (layout) {
+      VideoCanvasLayout.landscape16x9 => '16:9 横屏构图',
+      VideoCanvasLayout.portrait9x16 => '9:16 竖屏构图',
+      VideoCanvasLayout.portrait3x4 => '3:4 卡片构图',
+    };
+    final note = resolveVideoExportCompositionHint(layout);
+
+    return Container(
+      key: const ValueKey('video-export-composition-preview'),
+      padding: const EdgeInsets.all(AkSpacing.s2),
+      decoration: BoxDecoration(
+        color: c.bgSurface2,
+        border: Border.all(color: c.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '实时构图预览',
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.xs,
+                    fontWeight: FontWeight.w700,
+                    color: c.fg,
+                  ),
+                ),
+              ),
+              AkTag(layoutLabel, tone: AkTagTone.accentSoft),
+            ],
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: AspectRatio(
+                aspectRatio: aspect,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0A0C10),
+                    border: Border.all(color: c.borderStrong),
+                  ),
+                  clipBehavior: Clip.hardEdge,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CustomPaint(
+                        painter: _StageCompositionPainter(
+                          state: previewState ?? StageState(),
+                          catalog: catalog,
+                          layout: layout,
+                          headerTitle: projectTitle,
+                          headerSubtitle: headerSubtitle,
+                          showFanmadeNotice: showFanmadeNotice,
+                        ),
+                      ),
+                      if (loading)
+                        const Align(
+                          alignment: Alignment.topRight,
+                          child: Padding(
+                            padding: EdgeInsets.all(6),
+                            child: AkSpinner(size: 12),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (targets.length > 1) ...[
+            const SizedBox(height: AkSpacing.s2),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (var i = 0; i < targets.length; i++)
+                  AkChip(
+                    label: targets[i].label,
+                    selected: i == activeIndex,
+                    onTap: () => onSelectTarget(i),
+                  ),
+              ],
+            ),
+          ],
+          if (note != null) ...[
+            const SizedBox(height: AkSpacing.s2),
+            AkNotice(text: note, tone: AkNoticeTone.info),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 轻量级实时构图预览画笔：直接复用 [StageFramePainter.paintStageFrame] 在预览画布内渲染。
+class _StageCompositionPainter extends CustomPainter {
+  const _StageCompositionPainter({
+    required this.state,
+    required this.catalog,
+    required this.layout,
+    required this.headerTitle,
+    required this.headerSubtitle,
+    required this.showFanmadeNotice,
+  });
+
+  final StageState state;
+  final MediaCatalog catalog;
+  final VideoCanvasLayout layout;
+  final String headerTitle;
+  final String headerSubtitle;
+  final bool showFanmadeNotice;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, w, h),
+      Paint()..color = const Color(0xFF0A0C10),
+    );
+
+    final painter = StageFramePainter(
+      catalog: catalog,
+      textures: const {},
+      fontFamily: AkTypography.sans,
+    );
+
+    if (layout == VideoCanvasLayout.landscape16x9) {
+      canvas.save();
+      canvas.scale(w / StoryStageLayout.width, h / StoryStageLayout.height);
+      painter.paintStageFrame(canvas, state, showDialogue: true);
+      canvas.restore();
+    } else {
+      // 上下氛围延伸渐变底（模拟高斯模糊氛围边，零 CPU readback）。
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, w, h),
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Color(0xFF151C26),
+              Color(0xFF202A38),
+              Color(0xFF0B0E14),
+            ],
+            stops: [0.0, 0.45, 1.0],
+          ).createShader(Rect.fromLTWH(0, 0, w, h)),
+      );
+      final stageH = w * 9 / 16;
+      final stageTop = layout == VideoCanvasLayout.portrait9x16
+          ? (h - stageH) * 0.44
+          : (h - stageH) * 0.50;
+      final stageRect = Rect.fromLTWH(0, stageTop, w, stageH);
+
+      canvas.save();
+      canvas.translate(0, stageTop);
+      canvas.scale(w / StoryStageLayout.width, stageH / StoryStageLayout.height);
+      painter.paintStageFrame(canvas, state, showDialogue: true);
+      canvas.restore();
+
+      final borderPaint = Paint()
+        ..color = const Color(0x55FFFFFF)
+        ..strokeWidth = 1;
+      canvas.drawLine(
+        Offset(0, stageRect.top),
+        Offset(w, stageRect.top),
+        borderPaint,
+      );
+      canvas.drawLine(
+        Offset(0, stageRect.bottom),
+        Offset(w, stageRect.bottom),
+        borderPaint,
+      );
+
+      if (headerTitle.trim().isNotEmpty || headerSubtitle.trim().isNotEmpty) {
+        final padX = w * 0.08;
+        final text = TextPainter(
+          text: TextSpan(
+            text: headerSubtitle.trim().isNotEmpty
+                ? '${headerTitle.trim()}\n${headerSubtitle.trim()}'
+                : headerTitle.trim(),
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: (w * 0.065).clamp(7.0, 13.0),
+              fontWeight: FontWeight.w700,
+              color: const Color(0xE6F4F7FB),
+              height: 1.25,
+            ),
+          ),
+          maxLines: 2,
+          ellipsis: '…',
+          textDirection: TextDirection.ltr,
+        )..layout(maxWidth: w - padX * 2);
+        final top = math.max(4.0, stageTop - text.height - 8);
+        canvas.drawRect(
+          Rect.fromLTWH(padX - 4, top, 2, text.height),
+          Paint()..color = const Color(0xFF00B4F0),
+        );
+        text.paint(canvas, Offset(padX, top));
+        text.dispose();
+      }
+    }
+
+    if (showFanmadeNotice) {
+      final notice = TextPainter(
+        text: TextSpan(
+          text: '同人二创演出',
+          style: TextStyle(
+            fontFamily: AkTypography.sans,
+            fontSize: (w * 0.04).clamp(6.0, 10.0),
+            fontWeight: FontWeight.w600,
+            color: const Color(0xD9E6EDF5),
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      notice.paint(
+        canvas,
+        Offset(w - notice.width - 5, h - notice.height - 4),
+      );
+      notice.dispose();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _StageCompositionPainter oldDelegate) {
+    return oldDelegate.state != state ||
+        oldDelegate.layout != layout ||
+        oldDelegate.headerTitle != headerTitle ||
+        oldDelegate.headerSubtitle != headerSubtitle ||
+        oldDelegate.showFanmadeNotice != showFanmadeNotice;
+  }
+}
+
 class _PresetCard extends StatefulWidget {
   const _PresetCard({
     required this.width,
     required this.spec,
-    required this.selected,
+    required this.isPrimary,
+    required this.checked,
+    required this.multiSelect,
     required this.onTap,
+    this.onToggleChecked,
   });
 
   final double width;
   final VideoExportPresetSpec spec;
-  final bool selected;
+  final bool isPrimary;
+  final bool checked;
+  final bool multiSelect;
   final VoidCallback onTap;
+  final ValueChanged<bool>? onToggleChecked;
 
   @override
   State<_PresetCard> createState() => _PresetCardState();
@@ -1642,7 +2992,7 @@ class _PresetCardState extends State<_PresetCard> {
   @override
   Widget build(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
-    final selected = widget.selected;
+    final selected = widget.isPrimary || widget.checked;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -1654,14 +3004,20 @@ class _PresetCardState extends State<_PresetCard> {
           width: widget.width,
           padding: const EdgeInsets.all(AkSpacing.s2),
           decoration: BoxDecoration(
-            color: selected
+            color: widget.isPrimary
                 ? c.accentSubtle
+                : widget.checked
+                ? c.bgSurface2
                 : _hovered
                 ? c.bgHover
                 : c.bgSurface2,
             border: Border.all(
-              color: selected ? c.accent : c.border,
-              width: selected ? 1.5 : 1,
+              color: widget.isPrimary
+                  ? c.accent
+                  : widget.checked
+                  ? c.borderStrong
+                  : c.border,
+              width: widget.isPrimary ? 1.5 : 1,
             ),
           ),
           child: Column(
@@ -1670,6 +3026,17 @@ class _PresetCardState extends State<_PresetCard> {
             children: [
               Row(
                 children: [
+                  if (widget.multiSelect) ...[
+                    AkCheckbox(
+                      key: ValueKey('preset-check-${widget.spec.preset.name}'),
+                      value: widget.checked,
+                      semanticLabel: '勾选预设 ${widget.spec.title}',
+                      onChanged: widget.onToggleChecked == null
+                          ? null
+                          : (v) => widget.onToggleChecked!(v ?? false),
+                    ),
+                    const SizedBox(width: 2),
+                  ],
                   Expanded(
                     child: Text(
                       widget.spec.title,
@@ -1685,7 +3052,7 @@ class _PresetCardState extends State<_PresetCard> {
                   ),
                   AkTag(
                     widget.spec.format.name.toUpperCase(),
-                    tone: selected ? AkTagTone.accent : AkTagTone.subtle,
+                    tone: widget.isPrimary ? AkTagTone.accent : AkTagTone.subtle,
                   ),
                 ],
               ),

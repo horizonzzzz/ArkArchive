@@ -1337,6 +1337,542 @@ void main() {
       expect(find.text('打开所在文件夹'), findsOneWidget);
     });
   });
+
+  group('L-06 构图预览、前置预检、多预设批量与后台化重试', () {
+    test('resolveVideoExportCompositionHint 与 extractRepresentativePreviewTargets', () {
+      expect(
+        resolveVideoExportCompositionHint(VideoCanvasLayout.landscape16x9),
+        isNull,
+      );
+      expect(
+        resolveVideoExportCompositionHint(VideoCanvasLayout.portrait9x16),
+        '采用 16:9 完整舞台居中 + 上下氛围延伸，不裁切立绘与台词',
+      );
+      expect(
+        resolveVideoExportCompositionHint(VideoCanvasLayout.portrait3x4),
+        '采用 16:9 完整舞台居中 + 上下氛围延伸，不裁切立绘与台词',
+      );
+
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '代表帧测试',
+        scenes: const [
+          EditorScene('第一幕', [
+            StoryBeat('分镜', [
+              EditCommand('background', {'image': 'bg_room'}),
+              EditCommand('dialogue', {'name': '阿米娅', 'text': '欢迎回来，博士。'}),
+              EditCommand('decision', {'options': '继续;休息', 'values': '1;2'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+      final compiled = project.compile();
+      final targets = extractRepresentativePreviewTargets(
+        compiled,
+        start: 0,
+        end: compiled.script.commands.length,
+      );
+      expect(targets.length, 2);
+      expect(targets[0].kind, PreviewFrameKind.dialogueOrCharacter);
+      expect(targets[0].commandIndex, 1);
+      expect(targets[1].kind, PreviewFrameKind.decision);
+      expect(targets[1].commandIndex, 2);
+    });
+
+    test('formatPresetBatchFileName 带预设短标签与时间戳且 groupPresetTargetsByLayout 正确分组', () {
+      final stamp = DateTime(2026, 12, 19, 23, 5);
+      final name1 = formatPresetBatchFileName(
+        '我的剧情',
+        VideoExportPresetSpec.of(VideoExportPreset.bilibili1080p),
+        stamp,
+      );
+      final name2 = formatPresetBatchFileName(
+        '我的剧情',
+        VideoExportPresetSpec.of(VideoExportPreset.xiaohongshuPortrait9x16),
+        stamp,
+      );
+      expect(name1, '我的剧情_bilibili-1080p_20261219-2305.mp4');
+      expect(name2, '我的剧情_xhs-9x16_20261219-2305.mp4');
+
+      final t1 = VideoExportPresetTarget(
+        preset: VideoExportPreset.compact720pMp4,
+        config: VideoExportConfig.fromPreset(VideoExportPreset.compact720pMp4),
+        outputPath: 'a.mp4',
+      );
+      final t2 = VideoExportPresetTarget(
+        preset: VideoExportPreset.webm720p,
+        config: VideoExportConfig.fromPreset(VideoExportPreset.webm720p),
+        outputPath: 'b.webm',
+      );
+      final t3 = VideoExportPresetTarget(
+        preset: VideoExportPreset.xiaohongshuPortrait9x16,
+        config: VideoExportConfig.fromPreset(
+          VideoExportPreset.xiaohongshuPortrait9x16,
+        ),
+        outputPath: 'c.mp4',
+      );
+      final groups = groupPresetTargetsByLayout([t1, t2, t3]);
+      // compact720pMp4 与 webm720p 均为 1280x720@30fps 16:9，应归入同组共享离屏渲染帧。
+      expect(groups.length, 2);
+      expect(groups[0].map((t) => t.preset), [
+        VideoExportPreset.compact720pMp4,
+        VideoExportPreset.webm720p,
+      ]);
+      expect(groups[1].map((t) => t.preset), [
+        VideoExportPreset.xiaohongshuPortrait9x16,
+      ]);
+
+      final sharedCost = estimateVideoExportRenderSeconds(
+        [t1.config, t2.config],
+        300,
+      );
+      final separateCost =
+          estimateVideoExportRenderSeconds([t1.config], 300) +
+          estimateVideoExportRenderSeconds([t2.config], 300);
+      expect(sharedCost, lessThan(separateCost));
+      expect(estimateVideoExportBytes(t1.config, 60), greaterThan(0));
+    });
+
+    test('DesktopVideoExporter.preflight 检出 [Video] 跳过、缺失素材、分支摘要与截断判定', () async {
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient(
+          (_) async => http.Response.bytes(Uint8List(0), 200),
+        ),
+      );
+      addTearDown(store.close);
+      final resources = EditorPreviewResources(store);
+      final catalog = MediaCatalog(
+        variables: const {'bgm_missing': 'sound_beta_2/music/missing'},
+        characters: const {},
+        backgroundPpu: const {},
+      );
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '预检测试',
+        scenes: const [
+          EditorScene('第 1 幕', [
+            StoryBeat('开场', [
+              EditCommand('background', {'image': 'bg_missing_room'}),
+              EditCommand('video', {'res': 'videos/pv_intro.mp4'}),
+              EditCommand('playmusic', {'key': r'$bgm_missing'}),
+              EditCommand('dialogue', {'name': '阿米娅', 'text': '准备出发。'}),
+              EditCommand('decision', {'options': '路线甲;路线乙', 'values': '1;2'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+
+      final cfg = VideoExportConfig.fromPreset(
+        VideoExportPreset.bilibili1080p,
+        choiceSelections: const {4: '2'},
+      ).copyWith(maxDurationSeconds: 1.0);
+
+      final report = await DesktopVideoExporter.preflight(
+        project: project,
+        resources: resources,
+        store: store,
+        settings: const PlaybackSettings(),
+        configs: [
+          cfg,
+          VideoExportConfig.fromPreset(
+            VideoExportPreset.xiaohongshuPortrait9x16,
+          ),
+        ],
+        sceneIndex: 0,
+        beatIndex: 0,
+        catalogOverride: catalog,
+      );
+
+      expect(report.totalFrames, 30);
+      expect(report.durationSeconds, closeTo(1.0, 0.05));
+      expect(report.truncatedByLimit, isTrue);
+      expect(report.skippedVideos.length, 1);
+      expect(report.skippedVideos.first.resourceKey, 'videos/pv_intro.mp4');
+      expect(report.missingAssets.length, greaterThanOrEqualTo(2));
+      expect(
+        report.missingAssets.any((a) => a.resourceKey == 'bg_missing_room'),
+        isTrue,
+      );
+      expect(
+        report.missingAssets.any((a) => a.resourceKey == r'$bgm_missing'),
+        isTrue,
+      );
+      expect(report.decisionSummary.length, 1);
+      expect(report.decisionSummary.first, contains('路线乙'));
+      expect(report.estimatedBytesByPreset.length, 2);
+      expect(report.estimatedBytes, greaterThan(0));
+      expect(report.estimatedRenderSeconds, greaterThan(0));
+      expect(report.firstLocatableIssue, isNotNull);
+    });
+
+    test('VideoExportBackgroundController 管理最小化、恢复、完成与取消状态', () {
+      VideoExportBackgroundController? completed;
+      final ctrl = VideoExportBackgroundController(
+        projectTitle: '测试',
+        selectedPresets: const [VideoExportPreset.bilibili1080p],
+        baseConfig: const VideoExportConfig(),
+        outputTarget: 'C:/out.mp4',
+        isBatch: false,
+        onCompleted: (c) => completed = c,
+      );
+      expect(ctrl.exporting, isTrue);
+      expect(ctrl.minimized, isFalse);
+
+      ctrl.minimize();
+      expect(ctrl.minimized, isTrue);
+      ctrl.restore();
+      expect(ctrl.minimized, isFalse);
+
+      ctrl.completeSingle(
+        const VideoExportResult(
+          outputPath: 'C:/out.mp4',
+          durationSeconds: 10,
+          totalFrames: 300,
+          staticFramesReused: 100,
+          fileBytes: 1024,
+          encoderUsed: 'libx264',
+        ),
+      );
+      expect(completed, same(ctrl));
+      expect(ctrl.succeeded, isTrue);
+      expect(ctrl.hasFinished, isTrue);
+    });
+
+    testWidgets('构图预览切换 9:16 / 3:4 展示氛围延伸说明且支持代表帧切换与多预设勾选', (tester) async {
+      tester.view.physicalSize = const Size(1280, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient(
+          (_) async => http.Response.bytes(Uint8List(0), 200),
+        ),
+      );
+      addTearDown(store.close);
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '预览与多预设测试',
+        scenes: const [
+          EditorScene('第一幕', [
+            StoryBeat('分镜1', [
+              EditCommand('dialogue', {'name': '阿米娅', 'text': '你好，博士。'}),
+              EditCommand('decision', {'options': '选项A;选项B', 'values': '1;2'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VideoExportDialog(
+              project: project,
+              resources: EditorPreviewResources(store),
+              store: store,
+              settings: const PlaybackSettings(),
+              sceneIndex: 0,
+              beatIndex: 0,
+              autoDetectFfmpeg: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('video-export-composition-preview')),
+        findsOneWidget,
+      );
+      expect(find.text('16:9 横屏构图'), findsOneWidget);
+      expect(find.text('代表帧 · 对白'), findsOneWidget);
+      expect(find.text('代表帧 · 分支'), findsOneWidget);
+      expect(
+        find.text('采用 16:9 完整舞台居中 + 上下氛围延伸，不裁切立绘与台词'),
+        findsNothing,
+      );
+
+      // 切换代表帧。
+      await tester.tap(find.text('代表帧 · 分支'));
+      await tester.pumpAndSettle();
+
+      // 勾选竖屏 9:16 预设（触发多选 + 切换主预览为 9:16）。
+      await tester.tap(
+        find.byKey(const ValueKey('preset-check-xiaohongshuPortrait9x16')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('9:16 竖屏构图'), findsOneWidget);
+      expect(
+        find.text('采用 16:9 完整舞台居中 + 上下氛围延伸，不裁切立绘与台词'),
+        findsOneWidget,
+      );
+      expect(find.text('预检并批量导出（2 个预设）'), findsOneWidget);
+
+      // 切换为 3:4 卡片预设同样显示说明。
+      await tester.tap(find.text('小红书 3:4 视频'));
+      await tester.pumpAndSettle();
+      expect(find.text('3:4 卡片构图'), findsOneWidget);
+      expect(
+        find.text('采用 16:9 完整舞台居中 + 上下氛围延伸，不裁切立绘与台词'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('预检确认面板展示跳过/缺失清单并支持「去定位修复」回调', (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient(
+          (_) async => http.Response.bytes(Uint8List(0), 200),
+        ),
+      );
+      addTearDown(store.close);
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '预检面板测试',
+        scenes: const [
+          EditorScene('第一幕', [
+            StoryBeat('分镜', [
+              EditCommand('dialogue', {'name': '甲', 'text': '一'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+
+      (int, int, int)? located;
+      const report = VideoExportPreflightReport(
+        durationSeconds: 1800,
+        totalFrames: 54000,
+        estimatedBytes: 120 * 1024 * 1024,
+        estimatedBytesByPreset: {
+          VideoExportPreset.bilibili1080p: 120 * 1024 * 1024,
+        },
+        estimatedRenderSeconds: 180,
+        truncatedByLimit: true,
+        maxDurationSeconds: 1800,
+        skippedVideos: [
+          VideoExportPreflightVideoSkip(
+            sceneIndex: 0,
+            beatIndex: 0,
+            commandIndex: 2,
+            line: 5,
+            locationLabel: '第一幕 / 分镜 / 指令 3',
+            resourceKey: 'pv.mp4',
+          ),
+        ],
+        missingAssets: [
+          VideoExportPreflightMissingAsset(
+            kind: '背景图',
+            resourceKey: 'bg_missing',
+            reason: '未缓存',
+            sceneIndex: 0,
+            beatIndex: 0,
+            commandIndex: 1,
+            locationLabel: '第一幕 / 分镜 / 指令 2',
+          ),
+        ],
+        decisionSummary: ['第一幕 · 一 → 选择「路线A」'],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VideoExportDialog(
+              project: project,
+              resources: EditorPreviewResources(store),
+              store: store,
+              settings: const PlaybackSettings(),
+              sceneIndex: 0,
+              beatIndex: 0,
+              autoDetectFfmpeg: false,
+              initialPreflightReport: report,
+              onLocateIssue: (si, bi, ci) => located = (si, bi, ci),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('导出预检确认'), findsOneWidget);
+      expect(find.textContaining('触发时长截断上限'), findsOneWidget);
+      expect(find.textContaining('pv.mp4'), findsOneWidget);
+      expect(find.textContaining('bg_missing'), findsOneWidget);
+      expect(find.text('忽略并继续导出'), findsOneWidget);
+      expect(find.text('去定位修复'), findsOneWidget);
+
+      await tester.tap(find.text('去定位修复'));
+      await tester.pumpAndSettle();
+      expect(located, (0, 0, 1));
+    });
+
+    testWidgets('失败后保留路径支持原地重试且进行中可最小化到后台', (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient(
+          (_) async => http.Response.bytes(Uint8List(0), 200),
+        ),
+      );
+      addTearDown(store.close);
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '后台与重试测试',
+        scenes: const [
+          EditorScene('第一幕', [
+            StoryBeat('分镜', [
+              EditCommand('dialogue', {'name': '甲', 'text': '一'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+
+      var pickCalled = 0;
+      String? retriedPath;
+      var minimizedCalled = false;
+      VideoExportBackgroundController? capturedController;
+      final completer = Completer<VideoExportResult>();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VideoExportDialog(
+              project: project,
+              resources: EditorPreviewResources(store),
+              store: store,
+              settings: const PlaybackSettings(),
+              sceneIndex: 0,
+              beatIndex: 0,
+              autoDetectFfmpeg: false,
+              initialError: '编码器意外退出',
+              initialOutputPath: 'C:/exports/saved.mp4',
+              pickOutputPathOverride: (_, _) async {
+                pickCalled++;
+                return 'C:/exports/new.mp4';
+              },
+              onBackgroundStarted: (c) => capturedController = c,
+              onMinimizeToBackground: () => minimizedCalled = true,
+              exportRunner: (_, path, _, onProgress) {
+                retriedPath = path;
+                onProgress(
+                  const VideoExportProgress(
+                    phase: VideoExportPhase.renderingFrames,
+                    stepIndex: 4,
+                    totalSteps: 4,
+                    label: '正在渲染视频帧…',
+                    fraction: 0.45,
+                  ),
+                );
+                return completer.future;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('原地重试'), findsWidgets);
+      await tester.tap(find.text('原地重试').last);
+      await tester.pump();
+      await tester.pump();
+
+      expect(pickCalled, 0);
+      expect(retriedPath, 'C:/exports/saved.mp4');
+      expect(find.text('最小化到后台'), findsOneWidget);
+
+      await tester.tap(find.text('最小化到后台'));
+      await tester.pump();
+      expect(minimizedCalled, isTrue);
+      expect(capturedController?.minimized, isTrue);
+      expect(capturedController?.cancelToken.isCancelled, isFalse);
+
+      completer.complete(
+        const VideoExportResult(
+          outputPath: 'C:/exports/saved.mp4',
+          durationSeconds: 5,
+          totalFrames: 150,
+          staticFramesReused: 50,
+          fileBytes: 2048,
+          encoderUsed: 'libx264',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(capturedController?.succeeded, isTrue);
+    });
+
+    testWidgets('Android 端展示前台约束提醒且禁用多预设勾选', (tester) async {
+      tester.view.physicalSize = const Size(900, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient(
+          (_) async => http.Response.bytes(Uint8List(0), 200),
+        ),
+      );
+      addTearDown(store.close);
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: 'Android 测试',
+        scenes: const [
+          EditorScene('第一幕', [
+            StoryBeat('分镜', [
+              EditCommand('dialogue', {'name': '甲', 'text': '一'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VideoExportDialog(
+              project: project,
+              resources: EditorPreviewResources(store),
+              store: store,
+              settings: const PlaybackSettings(),
+              sceneIndex: 0,
+              beatIndex: 0,
+              autoDetectFfmpeg: false,
+              isAndroidOverride: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('前台导出约束'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('preset-check-bilibili1080p')),
+        findsNothing,
+      );
+    });
+  });
 }
 
 class _EmptyAudioAssetStore extends AssetStore {

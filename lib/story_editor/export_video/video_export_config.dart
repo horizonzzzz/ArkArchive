@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart';
+import 'package:flutter/foundation.dart' show ChangeNotifier;
 
 /// 导出视频容器与编码格式。
 enum VideoExportFormat {
@@ -138,6 +141,84 @@ class VideoExportPresetSpec {
 
   static VideoExportPresetSpec of(VideoExportPreset preset) =>
       all.firstWhere((spec) => spec.preset == preset);
+
+  /// 批量导出自动命名时使用的简短英文标识。
+  String get shortFileTag => switch (preset) {
+    VideoExportPreset.bilibili1080p => 'bilibili-1080p',
+    VideoExportPreset.bilibili2k => 'bilibili-2k',
+    VideoExportPreset.xiaohongshuPortrait9x16 => 'xhs-9x16',
+    VideoExportPreset.xiaohongshuCard3x4 => 'xhs-3x4',
+    VideoExportPreset.compact720pMp4 => '720p-mp4',
+    VideoExportPreset.webm720p => '720p-webm',
+  };
+
+  /// 竖屏与卡片预设的构图策略说明；横屏 16:9 无需额外延伸说明。
+  String? get layoutCompositionNote =>
+      layout == VideoCanvasLayout.landscape16x9
+      ? null
+      : '采用 16:9 完整舞台居中 + 上下氛围延伸，不裁切立绘与台词';
+}
+
+/// 批量导出时为单个预设目标生成带时间戳后缀的输出文件名（防覆盖）。
+String formatPresetBatchFileName(
+  String sanitizedTitle,
+  VideoExportPresetSpec spec,
+  DateTime timestamp,
+) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  final stamp =
+      '${timestamp.year}${two(timestamp.month)}${two(timestamp.day)}-'
+      '${two(timestamp.hour)}${two(timestamp.minute)}';
+  final ext = spec.format == VideoExportFormat.mp4 ? 'mp4' : 'webm';
+  return '${sanitizedTitle}_${spec.shortFileTag}_$stamp.$ext';
+}
+
+/// 粗略估算单个配置导出成片的字节大小（含音频）。
+int estimateVideoExportBytes(
+  VideoExportConfig config,
+  double durationSeconds,
+) {
+  final safeDuration = durationSeconds.clamp(0.0, 86400.0);
+  if (safeDuration <= 0) return 0;
+  final pixelsPerSec = config.width * config.height * config.fps;
+  // 按 1080p@30fps CRF18 约 3.2 Mbps（剧情画面静止帧多）做经验估算，并随 CRF 指数缩放。
+  final baseVideoBps =
+      (pixelsPerSec / (1920 * 1080 * 30)) * 3_200_000;
+  final refCrf = config.format == VideoExportFormat.webm ? 28 : 18;
+  final crfFactor = math.pow(2.0, (refCrf - config.crf) / 6.0);
+  final videoBps = (baseVideoBps * crfFactor).clamp(250_000.0, 32_000_000.0);
+  final audioBps = config.includeAudio
+      ? (config.format == VideoExportFormat.webm ? 160_000.0 : 192_000.0)
+      : 0.0;
+  return ((videoBps + audioBps) / 8.0 * safeDuration).round();
+}
+
+/// 粗略估算渲染与编码参考耗时（秒）；按画布组数与分辨率/帧率给出区间中值。
+double estimateVideoExportRenderSeconds(
+  List<VideoExportConfig> configs,
+  int totalFrames,
+) {
+  if (configs.isEmpty || totalFrames <= 0) return 0;
+  // 相同 (layout, width, height) 共享离屏像素渲染开销。
+  final groupCosts = <(VideoCanvasLayout, int, int), double>{};
+  for (final cfg in configs) {
+    final key = (cfg.layout, cfg.width, cfg.height);
+    final pixelScale = (cfg.width * cfg.height) / (1920 * 1080);
+    final layoutOverhead =
+        cfg.layout == VideoCanvasLayout.landscape16x9 ? 1.0 : 1.35;
+    final perFrameMs = (28.0 * pixelScale * layoutOverhead).clamp(12.0, 120.0);
+    final codecMultiplier = cfg.format == VideoExportFormat.webm ? 1.6 : 1.0;
+    final existing = groupCosts[key] ?? 0.0;
+    final candidate = perFrameMs * codecMultiplier;
+    groupCosts[key] = existing == 0.0 ? candidate : existing + candidate * 0.25;
+  }
+  final totalPerFrameMs = groupCosts.values.fold<double>(
+    0.0,
+    (sum, v) => sum + v,
+  );
+  // 剧情视频存在大量静止帧复用，按 45% 有效渲染帧折算。
+  final effectiveFrames = totalFrames * 0.45;
+  return (effectiveFrames * totalPerFrameMs / 1000.0).clamp(1.0, 86400.0);
 }
 
 /// 视频导出节奏快速档位（打字机速度与句末阅读停顿）。
@@ -365,6 +446,9 @@ class VideoExportProgress {
     this.staticFramesReused = 0,
     this.encodingFps = 0,
     this.estimatedRemaining,
+    this.activePresetTitle = '',
+    this.presetIndex = 1,
+    this.totalPresets = 1,
   });
 
   final VideoExportPhase phase;
@@ -378,6 +462,11 @@ class VideoExportProgress {
   final int staticFramesReused;
   final double encodingFps;
   final Duration? estimatedRemaining;
+
+  /// 多预设批量导出时当前正在编码的预设名称与序号（1-based）。
+  final String activePresetTitle;
+  final int presetIndex;
+  final int totalPresets;
 }
 
 /// 导出完成后的产出摘要。
@@ -390,6 +479,8 @@ class VideoExportResult {
     required this.fileBytes,
     required this.encoderUsed,
     this.warnings = const [],
+    this.preset,
+    this.presetTitle = '',
   });
 
   final String outputPath;
@@ -399,6 +490,265 @@ class VideoExportResult {
   final int fileBytes;
   final String encoderUsed;
   final List<String> warnings;
+  final VideoExportPreset? preset;
+  final String presetTitle;
+}
+
+/// 单个多预设导出目标。
+class VideoExportPresetTarget {
+  const VideoExportPresetTarget({
+    required this.preset,
+    required this.config,
+    required this.outputPath,
+  });
+
+  final VideoExportPreset preset;
+  final VideoExportConfig config;
+  final String outputPath;
+}
+
+/// 多预设批量导出完成摘要。
+class VideoExportBatchResult {
+  const VideoExportBatchResult({
+    required this.outputDirectory,
+    required this.items,
+    this.warnings = const [],
+  });
+
+  final String outputDirectory;
+  final List<VideoExportResult> items;
+  final List<String> warnings;
+
+  int get totalBytes => items.fold<int>(0, (sum, item) => sum + item.fileBytes);
+
+  VideoExportResult? get primaryResult => items.isEmpty ? null : items.first;
+}
+
+/// 预检中发现的将被跳过的 `[Video]` 内嵌视频指令。
+class VideoExportPreflightVideoSkip {
+  const VideoExportPreflightVideoSkip({
+    required this.sceneIndex,
+    required this.beatIndex,
+    required this.commandIndex,
+    required this.line,
+    required this.locationLabel,
+    required this.resourceKey,
+  });
+
+  final int sceneIndex;
+  final int beatIndex;
+  final int commandIndex;
+  final int line;
+  final String locationLabel;
+  final String resourceKey;
+}
+
+/// 预检中发现的未缓存或缺失素材条目。
+class VideoExportPreflightMissingAsset {
+  const VideoExportPreflightMissingAsset({
+    required this.kind,
+    required this.resourceKey,
+    required this.reason,
+    required this.sceneIndex,
+    required this.beatIndex,
+    required this.commandIndex,
+    required this.locationLabel,
+  });
+
+  final String kind;
+  final String resourceKey;
+  final String reason;
+  final int sceneIndex;
+  final int beatIndex;
+  final int commandIndex;
+  final String locationLabel;
+
+  bool get locatable => sceneIndex >= 0 && beatIndex >= 0;
+}
+
+/// 导出前置预检（Preflight Simulation）结果报告。
+class VideoExportPreflightReport {
+  const VideoExportPreflightReport({
+    required this.durationSeconds,
+    required this.totalFrames,
+    required this.estimatedBytes,
+    required this.estimatedBytesByPreset,
+    required this.estimatedRenderSeconds,
+    required this.truncatedByLimit,
+    required this.maxDurationSeconds,
+    this.skippedVideos = const [],
+    this.missingAssets = const [],
+    this.decisionSummary = const [],
+    this.warnings = const [],
+  });
+
+  final double durationSeconds;
+  final int totalFrames;
+  final int estimatedBytes;
+  final Map<VideoExportPreset, int> estimatedBytesByPreset;
+  final double estimatedRenderSeconds;
+  final bool truncatedByLimit;
+  final double maxDurationSeconds;
+  final List<VideoExportPreflightVideoSkip> skippedVideos;
+  final List<VideoExportPreflightMissingAsset> missingAssets;
+  final List<String> decisionSummary;
+  final List<String> warnings;
+
+  bool get hasMissingAssets => missingAssets.isNotEmpty;
+
+  bool get hasRisks =>
+      skippedVideos.isNotEmpty ||
+      missingAssets.isNotEmpty ||
+      truncatedByLimit ||
+      warnings.isNotEmpty;
+
+  /// 返回首个可定位的问题坐标，供「去定位修复」直接跳转。
+  ({int sceneIndex, int beatIndex, int commandIndex})? get firstLocatableIssue {
+    for (final asset in missingAssets) {
+      if (asset.locatable) {
+        return (
+          sceneIndex: asset.sceneIndex,
+          beatIndex: asset.beatIndex,
+          commandIndex: asset.commandIndex,
+        );
+      }
+    }
+    if (skippedVideos.isNotEmpty) {
+      final v = skippedVideos.first;
+      return (
+        sceneIndex: v.sceneIndex,
+        beatIndex: v.beatIndex,
+        commandIndex: v.commandIndex,
+      );
+    }
+    return null;
+  }
+}
+
+/// 后台化视频导出任务控制器（在弹窗最小化到编辑器底部悬浮条后继续持有进度与结果）。
+class VideoExportBackgroundController extends ChangeNotifier {
+  VideoExportBackgroundController({
+    required this.projectTitle,
+    required this.selectedPresets,
+    required this.baseConfig,
+    required this.outputTarget,
+    required this.isBatch,
+    this.onCompleted,
+    this.onFailed,
+  });
+
+  final String projectTitle;
+  final List<VideoExportPreset> selectedPresets;
+  final VideoExportConfig baseConfig;
+  final String outputTarget;
+  final bool isBatch;
+  final void Function(VideoExportBackgroundController controller)? onCompleted;
+  final void Function(VideoExportBackgroundController controller)? onFailed;
+
+  final VideoExportCancelToken cancelToken = VideoExportCancelToken();
+
+  bool _exporting = true;
+  bool _minimized = false;
+  bool _cancelling = false;
+  bool _cancelled = false;
+  VideoExportProgress? _progress;
+  VideoExportResult? _result;
+  VideoExportBatchResult? _batchResult;
+  String? _error;
+
+  bool get exporting => _exporting;
+  bool get minimized => _minimized;
+  bool get cancelling => _cancelling;
+  bool get cancelled => _cancelled;
+  VideoExportProgress? get progress => _progress;
+  VideoExportResult? get result => _result;
+  VideoExportBatchResult? get batchResult => _batchResult;
+  String? get error => _error;
+  bool get hasFinished => !_exporting;
+  bool get succeeded => !_exporting && !_cancelled && _error == null;
+
+  void updateProgress(VideoExportProgress progress) {
+    _progress = progress;
+    notifyListeners();
+  }
+
+  void minimize() {
+    if (_minimized) return;
+    _minimized = true;
+    notifyListeners();
+  }
+
+  void restore() {
+    if (!_minimized) return;
+    _minimized = false;
+    notifyListeners();
+  }
+
+  void requestCancel() {
+    if (!_exporting || _cancelling) return;
+    _cancelling = true;
+    cancelToken.cancel();
+    notifyListeners();
+  }
+
+  void completeSingle(VideoExportResult result) {
+    _exporting = false;
+    _cancelling = false;
+    _cancelled = false;
+    _result = result;
+    _progress = VideoExportProgress(
+      phase: VideoExportPhase.completed,
+      label: '视频导出完成',
+      detail: '共导出 ${result.totalFrames} 帧',
+      fraction: 1.0,
+      renderedFrames: result.totalFrames,
+      totalFrames: result.totalFrames,
+      staticFramesReused: result.staticFramesReused,
+      presetIndex: 1,
+      totalPresets: 1,
+      activePresetTitle: result.presetTitle,
+    );
+    notifyListeners();
+    onCompleted?.call(this);
+  }
+
+  void completeBatch(VideoExportBatchResult result) {
+    _exporting = false;
+    _cancelling = false;
+    _cancelled = false;
+    _batchResult = result;
+    _result = result.primaryResult;
+    _progress = VideoExportProgress(
+      phase: VideoExportPhase.completed,
+      label: '批量导出完成（共 ${result.items.length} 个文件）',
+      detail: result.outputDirectory,
+      fraction: 1.0,
+      presetIndex: result.items.length,
+      totalPresets: result.items.length,
+    );
+    notifyListeners();
+    onCompleted?.call(this);
+  }
+
+  void markCancelled() {
+    _exporting = false;
+    _cancelling = false;
+    _cancelled = true;
+    _progress = const VideoExportProgress(
+      phase: VideoExportPhase.cancelled,
+      label: '已取消导出并清理临时文件',
+      fraction: 0,
+    );
+    notifyListeners();
+  }
+
+  void fail(String message) {
+    _exporting = false;
+    _cancelling = false;
+    _error = message;
+    notifyListeners();
+    onFailed?.call(this);
+  }
 }
 
 /// FFmpeg 可执行文件与编码器能力探测结果。

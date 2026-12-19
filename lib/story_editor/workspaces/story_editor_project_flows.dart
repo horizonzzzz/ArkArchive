@@ -300,9 +300,48 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     }
   }
 
+  Future<void> _recallVideoExportDialog() async {
+    final ctrl = _videoExportController;
+    if (ctrl == null || !mounted) return;
+    ctrl.restore();
+    final current = _project;
+    if (current == null) return;
+    await showAkDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => VideoExportDialog(
+        project: current,
+        resources: _resources,
+        store: widget.store,
+        settings: widget.store.playbackSettings,
+        sceneIndex: _scene,
+        beatIndex: _beat,
+        activeBackgroundController: ctrl,
+        onBackgroundStarted: _attachVideoExportController,
+        onMinimizeToBackground: () => ctrl.minimize(),
+        onLocateIssue: (si, bi, ci) => _navigateTo(
+          si,
+          bi,
+          commandIndex: ci,
+          workspace: _EditorWorkspace.stage,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (ctrl.hasFinished && !ctrl.minimized) {
+      ctrl.removeListener(_onVideoExportBackgroundChanged);
+      setState(() => _videoExportController = null);
+    }
+  }
+
   Future<void> _exportVideo() async {
     if (!isVideoExportSupported) {
       _message('当前平台暂不支持视频导出');
+      return;
+    }
+    final activeBg = _videoExportController;
+    if (activeBg != null && activeBg.exporting) {
+      await _recallVideoExportDialog();
       return;
     }
     _scriptKey.currentState?.commitPendingEdits();
@@ -324,6 +363,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     }
     if (!mounted) return;
     setState(() => _playing = false);
+    VideoExportBackgroundController? startedController;
     await showAkDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -334,8 +374,27 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
         settings: widget.store.playbackSettings,
         sceneIndex: _scene,
         beatIndex: _beat,
+        onBackgroundStarted: (ctrl) {
+          startedController = ctrl;
+          _attachVideoExportController(ctrl);
+        },
+        onMinimizeToBackground: () {
+          startedController?.minimize();
+        },
+        onLocateIssue: (si, bi, ci) => _navigateTo(
+          si,
+          bi,
+          commandIndex: ci,
+          workspace: _EditorWorkspace.stage,
+        ),
       ),
     );
+    if (!mounted) return;
+    final ctrl = startedController;
+    if (ctrl != null && ctrl.hasFinished && !ctrl.minimized) {
+      ctrl.removeListener(_onVideoExportBackgroundChanged);
+      setState(() => _videoExportController = null);
+    }
   }
 
   Future<void> _export({required bool scriptOnly}) async {

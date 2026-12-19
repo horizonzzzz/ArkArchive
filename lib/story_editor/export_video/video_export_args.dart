@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
 import 'package:arknights_story_player/story_player/stage_state.dart';
@@ -88,6 +89,219 @@ String _truncateRunes(String text, int maxRunes) {
   if (runes.length <= maxRunes) return text;
   if (maxRunes <= 1) return '…';
   return '${String.fromCharCodes(runes.take(maxRunes - 1))}…';
+}
+
+/// 构图预览的代表帧类型。
+enum PreviewFrameKind {
+  /// 首个含对白或立绘的代表帧。
+  dialogueOrCharacter,
+
+  /// 首个包含分支选项（decision）的代表帧。
+  decision,
+}
+
+/// 构图预览框中可供切换的单个代表帧目标。
+class VideoExportPreviewFrameTarget {
+  const VideoExportPreviewFrameTarget({
+    required this.kind,
+    required this.label,
+    required this.commandIndex,
+  });
+
+  final PreviewFrameKind kind;
+  final String label;
+  final int commandIndex;
+}
+
+/// 从编译后指令流中提取 1–2 个代表帧：首个含对白/立绘帧、首个分支选项帧。
+List<VideoExportPreviewFrameTarget> extractRepresentativePreviewTargets(
+  CompiledProject compiled, {
+  required int start,
+  required int end,
+}) {
+  final commands = compiled.script.commands;
+  final safeStart = start.clamp(0, commands.length);
+  final safeEnd = end.clamp(safeStart, commands.length);
+  if (safeEnd <= safeStart) return const [];
+
+  int? dialogueIdx;
+  int? charIdx;
+  int? decisionIdx;
+
+  for (var i = safeStart; i < safeEnd; i++) {
+    final cmd = commands[i];
+    if (dialogueIdx == null &&
+        cmd.tag == 'dialogue' &&
+        cmd.text.trim().isNotEmpty) {
+      dialogueIdx = i;
+    }
+    if (charIdx == null &&
+        (cmd.tag == 'charslot' || cmd.tag == 'character') &&
+        cmd.value('name').trim().isNotEmpty) {
+      charIdx = i;
+    }
+    if (decisionIdx == null &&
+        cmd.tag == 'decision' &&
+        cmd.value('options').trim().isNotEmpty) {
+      decisionIdx = i;
+    }
+    if (dialogueIdx != null && decisionIdx != null) break;
+  }
+
+  final targets = <VideoExportPreviewFrameTarget>[];
+  final primaryIdx = dialogueIdx ?? charIdx ?? safeStart;
+  targets.add(
+    VideoExportPreviewFrameTarget(
+      kind: PreviewFrameKind.dialogueOrCharacter,
+      label: dialogueIdx != null
+          ? '代表帧 · 对白'
+          : (charIdx != null ? '代表帧 · 立绘' : '代表帧 · 开场'),
+      commandIndex: primaryIdx,
+    ),
+  );
+  if (decisionIdx != null && decisionIdx != primaryIdx) {
+    targets.add(
+      VideoExportPreviewFrameTarget(
+        kind: PreviewFrameKind.decision,
+        label: '代表帧 · 分支',
+        commandIndex: decisionIdx,
+      ),
+    );
+  }
+  return targets;
+}
+
+/// 返回指定画幅的构图说明；仅竖屏（9:16）与卡片（3:4）需要氛围延伸说明。
+String? resolveVideoExportCompositionHint(VideoCanvasLayout layout) {
+  return switch (layout) {
+    VideoCanvasLayout.landscape16x9 => null,
+    VideoCanvasLayout.portrait9x16 ||
+    VideoCanvasLayout.portrait3x4 => '采用 16:9 完整舞台居中 + 上下氛围延伸，不裁切立绘与台词',
+  };
+}
+
+/// 根据编译后命令索引定位所属 `(sceneIndex, beatIndex, commandIndex)` 与可读文案。
+({int sceneIndex, int beatIndex, int commandIndex, String label})
+locateCompiledCommand(
+  EditorProject project,
+  CompiledProject compiled,
+  int compiledIndex,
+) {
+  final loc = locateCommand(compiled, compiledIndex);
+  final sceneIndex = loc?.sceneIndex ?? 0;
+  final beatIndex = loc?.beatIndex ?? 0;
+  final commandIndex = loc?.commandIndex ?? 0;
+  final safeScene = project.scenes.isEmpty
+      ? 0
+      : sceneIndex.clamp(0, project.scenes.length - 1);
+  final scene = project.scenes.isEmpty ? null : project.scenes[safeScene];
+  final sceneName = scene == null || scene.title.trim().isEmpty
+      ? '第 ${safeScene + 1} 幕'
+      : scene.title.trim();
+  final safeBeat = scene == null || scene.beats.isEmpty
+      ? 0
+      : beatIndex.clamp(0, scene.beats.length - 1);
+  final beatName = scene == null || scene.beats.isEmpty
+      ? '第 ${safeBeat + 1} 镜'
+      : (scene.beats[safeBeat].title.trim().isEmpty
+            ? '第 ${safeBeat + 1} 镜'
+            : scene.beats[safeBeat].title.trim());
+  return (
+    sceneIndex: safeScene,
+    beatIndex: safeBeat,
+    commandIndex: commandIndex,
+    label: '$sceneName / $beatName / 指令 ${commandIndex + 1}',
+  );
+}
+
+/// 收集导出范围内所有会被离线渲染跳过的 `[Video]` 指令。
+List<VideoExportPreflightVideoSkip> collectSkippedVideoInstructions({
+  required EditorProject project,
+  required CompiledProject compiled,
+  required int start,
+  required int end,
+}) {
+  final commands = compiled.script.commands;
+  final safeStart = start.clamp(0, commands.length);
+  final safeEnd = end.clamp(safeStart, commands.length);
+  final skips = <VideoExportPreflightVideoSkip>[];
+  for (var i = safeStart; i < safeEnd; i++) {
+    final cmd = commands[i];
+    if (cmd.tag != 'video') continue;
+    final loc = locateCompiledCommand(project, compiled, i);
+    final resKey = cmd.value('res').trim().isNotEmpty
+        ? cmd.value('res').trim()
+        : cmd.value('path').trim();
+    skips.add(
+      VideoExportPreflightVideoSkip(
+        sceneIndex: loc.sceneIndex,
+        beatIndex: loc.beatIndex,
+        commandIndex: loc.commandIndex,
+        line: cmd.line,
+        locationLabel: loc.label,
+        resourceKey: resKey.isEmpty ? '(未指定视频资源)' : resKey,
+      ),
+    );
+  }
+  return skips;
+}
+
+/// 构造当前已选分支路线的可读摘要列表（供预检面板展示）。
+List<String> buildDecisionRouteSummary({
+  required EditorProject project,
+  required CompiledProject compiled,
+  required VideoExportConfig config,
+  required int start,
+  required int end,
+  String doctorName = '博士',
+}) {
+  final decisions = collectStoryDecisions(
+    compiled.script,
+    doctorName: doctorName,
+  )
+      .where((d) => d.commandIndex >= start && d.commandIndex < end)
+      .toList(growable: false);
+  if (decisions.isEmpty) return const [];
+  final contexts = buildDecisionContexts(
+    project: project,
+    compiled: compiled,
+    decisions: decisions,
+    doctorName: doctorName,
+  );
+  final summary = <String>[];
+  for (final prompt in decisions) {
+    final selectedValue =
+        config.choiceSelections[prompt.commandIndex] ??
+        prompt.defaultChoiceValue;
+    final chosen = prompt.choices.firstWhere(
+      (c) => c.value == selectedValue,
+      orElse: () => prompt.choices.first,
+    );
+    final ctx = contexts[prompt.commandIndex];
+    final prefix = ctx?.label ?? '第 ${prompt.line} 行分支';
+    summary.add('$prefix → 选择「${chosen.label}」');
+  }
+  return summary;
+}
+
+/// 按画布比例、分辨率与帧率 `(layout, width, height, fps)` 对多预设目标分组。
+///
+/// 同组目标可共享一次离屏帧渲染，只需把同一份 RGBA 帧字节扇出写入各自编码器。
+List<List<VideoExportPresetTarget>> groupPresetTargetsByLayout(
+  List<VideoExportPresetTarget> targets,
+) {
+  final groups =
+      <(VideoCanvasLayout, int, int, int), List<VideoExportPresetTarget>>{};
+  for (final target in targets) {
+    final key = (
+      target.config.layout,
+      target.config.width,
+      target.config.height,
+      target.config.fps,
+    );
+    groups.putIfAbsent(key, () => []).add(target);
+  }
+  return groups.values.toList(growable: false);
 }
 
 /// 根据导出范围计算编译后指令流的 `[start, end)` 区间，以及竖屏顶部展示的副标题。
