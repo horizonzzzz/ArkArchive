@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
@@ -46,9 +47,17 @@ _FieldGroup _groupOf(String tag, EditorField field) {
       field.key == 'options' ||
       field.key == 'values' ||
       field.key == 'references' ||
+      field.key == 'power' ||
+      field.key == 'times' ||
+      field.key == 'bstart' ||
+      field.key == 'bend' ||
       (tag == 'charslot' &&
           (field.key == 'focus' || field.key == 'action')) ||
-      (tag == 'blocker' && field.key == 'style') ||
+      (tag == 'blocker' &&
+          (field.key == 'style' ||
+              field.key == 'inverse' ||
+              field.key == 'afrom')) ||
+      (tag == 'focusout' && field.key == 'id') ||
       (field.key == 'channel' &&
           (tag == 'soundvolume' || tag == 'stopsound'))) {
     return _FieldGroup.content;
@@ -84,7 +93,8 @@ _FieldGroup _groupOf(String tag, EditorField field) {
       field.key == 'crossfade' ||
       field.key == 'loop' ||
       field.key == 'ease' ||
-      field.key == 'fadeout') {
+      field.key == 'fadeout' ||
+      (tag == 'charslot' && (field.key == 'afrom' || field.key == 'ato'))) {
     return _FieldGroup.timing;
   }
   if (tag == 'bgeffect' || tag == 'effect') {
@@ -98,6 +108,15 @@ String _groupTitle(_FieldGroup group) => switch (group) {
   _FieldGroup.layout => '布局',
   _FieldGroup.timing => '时间与音频',
   _FieldGroup.advanced => '高级',
+};
+
+/// 高频原始指令的示例参数（用于检查器辅助复制）。
+const _rawTagExamples = <String, String>{
+  'showitem': '[showitem(image="item_key")]',
+  'hideitem': '[hideitem]',
+  'sticker':
+      '[sticker(id="st1", text="示例文字", x=320, y=300, alignment="center", size=24, delay=0, width=640)]',
+  'interlude': '[interlude(channel="1", switch=true)]',
 };
 
 /// 单选与多选检查器组件（P0-5）。
@@ -115,6 +134,9 @@ class EditorInspector extends StatefulWidget {
     required this.formVersion,
     required this.onUpdateCommand,
     this.focusField,
+    this.issues = const [],
+    this.frequentSpeakers,
+    this.mediaCatalog,
     required this.onUpdateMany,
     required this.onReplaceSource,
     required this.onPickMedia,
@@ -133,6 +155,16 @@ class EditorInspector extends StatefulWidget {
   final int activeIndex;
   final int formVersion;
   final String? focusField;
+
+  /// 当前选中指令关联的校验问题（按 `(scene, beat, command)` 预过滤）。
+  final List<EditorIssue> issues;
+
+  /// 本作品常用说话人（按频次降序）；为空时从 `project` 计算。
+  final List<String>? frequentSpeakers;
+
+  /// 内存立绘目录 Future（用于表情差分步进，零网络阻塞）。
+  final Future<MediaCatalog>? mediaCatalog;
+
   final void Function(Map<String, String> values, {String? typing})
   onUpdateCommand;
   final void Function(Set<int> indices, Map<String, String> values)
@@ -162,11 +194,18 @@ class _EditorInspectorState extends State<EditorInspector> {
   bool _timingExpanded = true;
   Future<EditorMaterialIndex>? _listeningMaterialIndex;
   EditorMaterialIndex? _materialIndex;
+  Future<MediaCatalog>? _listeningMediaCatalog;
+  MediaCatalog? _mediaCatalog;
+  String? _rawError;
+  bool _rawSynced = false;
+  String? _multiFeedback;
+  Timer? _multiFeedbackTimer;
 
   @override
   void initState() {
     super.initState();
     _syncMaterialIndex();
+    _syncMediaCatalog();
   }
 
   @override
@@ -175,7 +214,24 @@ class _EditorInspectorState extends State<EditorInspector> {
     if (oldWidget.expandAdvancedByDefault != widget.expandAdvancedByDefault) {
       _advancedExpanded = widget.expandAdvancedByDefault;
     }
+    if (oldWidget.activeIndex != widget.activeIndex ||
+        oldWidget.formVersion != widget.formVersion) {
+      _rawError = null;
+      _rawSynced = false;
+    }
+    if (oldWidget.selectedIndices.length > 1 &&
+        widget.selectedIndices.length <= 1) {
+      _multiFeedbackTimer?.cancel();
+      _multiFeedback = null;
+    }
     _syncMaterialIndex();
+    _syncMediaCatalog();
+  }
+
+  @override
+  void dispose() {
+    _multiFeedbackTimer?.cancel();
+    super.dispose();
   }
 
   void _syncMaterialIndex() {
@@ -192,6 +248,31 @@ class _EditorInspectorState extends State<EditorInspector> {
           setState(() => _materialIndex = index);
         })
         .catchError((_) {});
+  }
+
+  void _syncMediaCatalog() {
+    final future = widget.mediaCatalog;
+    if (identical(future, _listeningMediaCatalog)) return;
+    _listeningMediaCatalog = future;
+    if (future == null) {
+      _mediaCatalog = null;
+      return;
+    }
+    future
+        .then((catalog) {
+          if (!mounted || !identical(future, _listeningMediaCatalog)) return;
+          setState(() => _mediaCatalog = catalog);
+        })
+        .catchError((_) {});
+  }
+
+  void _commitMulti(Set<int> indices, Map<String, String> values) {
+    widget.onUpdateMany(indices, values);
+    _multiFeedbackTimer?.cancel();
+    setState(() => _multiFeedback = '已统一更新 ${indices.length} 条指令');
+    _multiFeedbackTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted) setState(() => _multiFeedback = null);
+    });
   }
 
   @override
@@ -231,8 +312,9 @@ class _EditorInspectorState extends State<EditorInspector> {
     final tags = selected.map((c) => c.tag).toSet();
     final sameTag = tags.length == 1 ? tags.first : null;
     final definition = sameTag != null ? editorFields[sameTag] : null;
+    final rawCount = selected.where((c) => c.raw != null).length;
     final commonFields =
-        definition != null && selected.every((c) => c.raw == null)
+        definition != null && rawCount == 0
         ? definition.$2
         : _sharedCommonFields(selected);
 
@@ -265,11 +347,21 @@ class _EditorInspectorState extends State<EditorInspector> {
             color: c.fgMuted,
           ),
         ),
+        if (_multiFeedback != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: AkNotice(
+              text: _multiFeedback!,
+              tone: AkNoticeTone.success,
+            ),
+          ),
         if (commonFields.isEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 12),
             child: Text(
-              '所选指令类型不同，无共同可编辑字段；可使用顶部批量操作条复制或删除。',
+              rawCount > 0
+                  ? '已选 ${indices.length} 条指令中包含 $rawCount 条原始指令，仅结构化指令支持批量编辑。'
+                  : '所选指令类型不同，无共同可编辑字段；可使用顶部批量操作条复制或删除。',
               style: TextStyle(
                 fontFamily: AkTypography.sans,
                 fontSize: AkTypography.sm,
@@ -349,7 +441,7 @@ class _EditorInspectorState extends State<EditorInspector> {
         subtitle: mixed ? '多个值' : null,
         compact: true,
         value: !mixed && (singleVal == 'true' || singleVal == '1'),
-        onChanged: (v) => widget.onUpdateMany(idxSet, {field.key: '$v'}),
+        onChanged: (v) => _commitMulti(idxSet, {field.key: '$v'}),
       );
     }
     if (field.type == FieldType.choice) {
@@ -380,22 +472,69 @@ class _EditorInspectorState extends State<EditorInspector> {
                 AkMenuEntry(value: item.key, label: item.value),
             ],
             onChanged: (v) {
-              if (v != null) widget.onUpdateMany(idxSet, {field.key: v});
+              if (v != null) _commitMulti(idxSet, {field.key: v});
             },
           ),
         ],
       );
     }
-    return TextFormField(
+    final sameTag = selected.map((c) => c.tag).toSet().length == 1
+        ? selected.first.tag
+        : '';
+    if (field.key == 'volume') {
+      return _MultiVolumeField(
+        key: key,
+        label: field.label,
+        initialValue: singleVal,
+        mixed: mixed,
+        onCommit: (v) => _commitMulti(idxSet, {field.key: v}),
+      );
+    }
+    final rawNum = double.tryParse(singleVal);
+    final isDurationField =
+        const {'fadetime', 'duration', 'time', 'delay', 'crossfade'}.contains(
+          field.key,
+        ) &&
+        !(sameTag == 'camerashake' &&
+            field.key == 'duration' &&
+            !mixed &&
+            rawNum != null &&
+            rawNum < 0);
+    final isAlphaOrChannel =
+        (sameTag == 'blocker' &&
+            const {'r', 'g', 'b', 'a', 'afrom'}.contains(field.key)) ||
+        (sameTag == 'charslot' &&
+            (const {'afrom', 'ato'}.contains(field.key) ||
+                (const {'bstart', 'bend'}.contains(field.key) &&
+                    (mixed || (rawNum != null && rawNum >= 0))))) ||
+        (sameTag == 'cameraeffect' &&
+            const {'amount', 'initamount'}.contains(field.key)) ||
+        (sameTag == 'focusout' &&
+            const {'to', 'from'}.contains(field.key)) ||
+        (sameTag == 'curtain' &&
+            const {'fillfrom', 'fillto', 'a', 'afrom'}.contains(field.key));
+    if (isDurationField || isAlphaOrChannel) {
+      return _MultiSliderTextField(
+        key: key,
+        label: field.label,
+        initialValue: singleVal,
+        mixed: mixed,
+        min: 0,
+        max: isDurationField ? 5 : 1,
+        divisions: isDurationField ? 50 : 20,
+        fractionDigits: isDurationField ? 1 : 2,
+        suffix: isDurationField ? 's' : '',
+        onCommit: (v) => _commitMulti(idxSet, {field.key: v}),
+      );
+    }
+    return _MultiTextField(
       key: key,
+      label: field.label,
       initialValue: singleVal,
-      decoration: InputDecoration(
-        labelText: field.label,
-        hintText: mixed ? '多个值（输入后统一写入）' : null,
-        border: const OutlineInputBorder(borderRadius: AkRadius.input),
-        isDense: true,
-      ),
-      onFieldSubmitted: (v) => widget.onUpdateMany(idxSet, {field.key: v}),
+      mixed: mixed,
+      multiline: field.type == FieldType.multiline,
+      numeric: field.type == FieldType.number,
+      onCommit: (v) => _commitMulti(idxSet, {field.key: v}),
     );
   }
 
@@ -403,11 +542,16 @@ class _EditorInspectorState extends State<EditorInspector> {
     final c = AkControlTheme.colorsOf(context);
     final definition = editorFields[current.tag];
     if (definition == null || current.raw != null) {
+      final rawTitle =
+          definition?.$1 ??
+          rawTagNames[current.tag] ??
+          '高级指令（${current.tag}）';
+      final example = _rawTagExamples[current.tag];
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            definition?.$1 ?? '高级指令',
+            rawTitle,
             style: TextStyle(
               fontFamily: AkTypography.sans,
               fontSize: AkTypography.lg,
@@ -415,6 +559,47 @@ class _EditorInspectorState extends State<EditorInspector> {
               color: c.fg,
             ),
           ),
+          if (example != null) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '示例：$example',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.overline,
+                      color: c.fgMuted,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                AkButton(
+                  label: '复制示例参数',
+                  icon: Icons.copy,
+                  variant: AkButtonVariant.outline,
+                  size: AkControlSize.xs,
+                  onPressed: () {
+                    unawaited(Clipboard.setData(ClipboardData(text: example)));
+                    AkToast.show(context, '已复制示例参数：$example');
+                  },
+                ),
+              ],
+            ),
+          ],
+          if (widget.issues.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (final issue in widget.issues)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: AkNotice(
+                  text: _issueText(issue),
+                  tone: AkNoticeTone.warning,
+                ),
+              ),
+          ],
           const SizedBox(height: 8),
           TextFormField(
             key: ValueKey((widget.formVersion, 'source')),
@@ -422,28 +607,92 @@ class _EditorInspectorState extends State<EditorInspector> {
             minLines: 5,
             maxLines: 12,
             keyboardType: TextInputType.multiline,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: '脚本源码',
               helperText: '编辑后会保留为单条指令；格式错误时不会覆盖当前内容。',
-              border: OutlineInputBorder(borderRadius: AkRadius.input),
+              errorText: _rawError,
+              errorMaxLines: 3,
+              border: const OutlineInputBorder(borderRadius: AkRadius.input),
             ),
             onChanged: (source) {
               try {
                 final parsed = StoryScript.parse(source).commands;
-                if (parsed.length != 1) return;
+                if (parsed.isEmpty) {
+                  setState(() {
+                    _rawError = '内容为空，未覆盖原指令';
+                    _rawSynced = false;
+                  });
+                  return;
+                }
+                if (parsed.length > 1) {
+                  setState(() {
+                    _rawError =
+                        '检测到 ${parsed.length} 条指令，此处仅允许单条指令，未覆盖原指令';
+                    _rawSynced = false;
+                  });
+                  return;
+                }
                 widget.onReplaceSource(EditCommand.fromScript(parsed.single));
-              } on FormatException {
-                // 输入中的半成品等待用户继续编辑。
+                setState(() {
+                  _rawError = null;
+                  _rawSynced = true;
+                });
+              } on FormatException catch (e) {
+                setState(() {
+                  _rawError = '格式未生效：${e.message}';
+                  _rawSynced = false;
+                });
               }
             },
           ),
+          if (_rawSynced && _rawError == null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                children: [
+                  Icon(Icons.check_circle_outline, size: 14, color: c.success),
+                  const SizedBox(width: 4),
+                  Text(
+                    '语法有效，已同步',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.overline,
+                      color: c.success,
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       );
     }
 
     final fields = definition.$2;
+    final visibleFields = [
+      for (final f in fields)
+        if (_isFieldVisible(current, f)) f,
+    ];
+    final matchedIssues = <EditorIssue>{};
+    for (final f in visibleFields) {
+      matchedIssues.addAll(_issuesForField(current.tag, f));
+      if (current.tag == 'charslot' && f.key == 'afrom') {
+        final ato = fields.where((e) => e.key == 'ato').firstOrNull;
+        if (ato != null) {
+          matchedIssues.addAll(_issuesForField(current.tag, ato));
+        }
+      }
+    }
+    if (current.tag == 'decision') {
+      matchedIssues.addAll(
+        widget.issues.where((issue) => issue.message.contains('分支选项')),
+      );
+    }
+    final unmatchedIssues = [
+      for (final issue in widget.issues)
+        if (!matchedIssues.contains(issue)) issue,
+    ];
     final byGroup = <_FieldGroup, List<EditorField>>{};
-    for (final f in fields) {
+    for (final f in visibleFields) {
       byGroup.putIfAbsent(_groupOf(current.tag, f), () => []).add(f);
     }
     final hasMultipleGroups = byGroup.length > 1;
@@ -474,9 +723,26 @@ class _EditorInspectorState extends State<EditorInspector> {
               ),
           ],
         ),
+        if (unmatchedIssues.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final issue in unmatchedIssues)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: AkNotice(
+                      text: _issueText(issue),
+                      tone: AkNoticeTone.warning,
+                    ),
+                  ),
+              ],
+            ),
+          ),
         if (current.tag == 'blocker') ...[
           _blockerColorPresets(context, current),
-          _commandPresets(context, const [
+          _commandPresets(context, fields, current.tag, const [
             ('左滑黑幕', {
               'style': 'slider',
               'inverse': 'false',
@@ -510,7 +776,7 @@ class _EditorInspectorState extends State<EditorInspector> {
           ]),
         ],
         if (current.tag == 'charslot')
-          _commandPresets(context, const [
+          _commandPresets(context, fields, current.tag, const [
             ('跳跃', {
               'action': 'jump',
               'power': '20',
@@ -539,7 +805,7 @@ class _EditorInspectorState extends State<EditorInspector> {
             }),
           ]),
         if (current.tag == 'charactercutin')
-          _commandPresets(context, const [
+          _commandPresets(context, fields, current.tag, const [
             ('水平展开', {
               'fadestyle': 'horiz_expand_center',
               'width': '220',
@@ -553,7 +819,7 @@ class _EditorInspectorState extends State<EditorInspector> {
             ('关闭窗口', {'name': '', 'fadetime': '0.4'}),
           ]),
         if (current.tag == 'cameraeffect')
-          _commandPresets(context, const [
+          _commandPresets(context, fields, current.tag, const [
             ('回忆灰度', {
               'effect': 'Grayscale',
               'amount': '1',
@@ -575,7 +841,7 @@ class _EditorInspectorState extends State<EditorInspector> {
             }),
           ]),
         if (current.tag == 'camerashake') ...[
-          _commandPresets(context, const [
+          _commandPresets(context, fields, current.tag, const [
             ('轻震', {
               'duration': '0.4',
               'xstrength': '12',
@@ -615,13 +881,13 @@ class _EditorInspectorState extends State<EditorInspector> {
           ),
         ],
         if (current.tag == 'focusout')
-          _commandPresets(context, const [
+          _commandPresets(context, fields, current.tag, const [
             ('背景虚化', {'type': 'bg', 'to': '0.8', 'duration': '0.5'}),
             ('立绘虚化', {'type': 'char', 'to': '0.8', 'duration': '0.5'}),
             ('恢复清晰', {'to': '0', 'duration': '0.5'}),
           ]),
         if (current.tag == 'curtain')
-          _commandPresets(context, const [
+          _commandPresets(context, fields, current.tag, const [
             ('顶部黑边', {
               'direction': '0',
               'fillfrom': '0',
@@ -649,7 +915,7 @@ class _EditorInspectorState extends State<EditorInspector> {
             ('清除全部', {'direction': '', 'fadetime': '0.4'}),
           ]),
         if (current.tag == 'backgroundtween' || current.tag == 'imagetween')
-          _commandPresets(context, const [
+          _commandPresets(context, fields, current.tag, const [
             ('缓慢推进', {
               'xscalefrom': '',
               'yscalefrom': '',
@@ -688,7 +954,7 @@ class _EditorInspectorState extends State<EditorInspector> {
         if (current.tag == 'decision')
           _decisionRowsEditor(context, current)
         else if (!hasMultipleGroups)
-          for (final field in fields)
+          for (final field in visibleFields)
             Padding(
               padding: const EdgeInsets.only(top: 10),
               child: _field(context, field, current),
@@ -731,6 +997,12 @@ class _EditorInspectorState extends State<EditorInspector> {
       _FieldGroup.timing => _timingExpanded,
       _FieldGroup.advanced => _advancedExpanded,
     };
+    final groupIssueCount = expanded || isContent
+        ? 0
+        : fields.fold<int>(
+            0,
+            (sum, f) => sum + _issuesForField(current.tag, f).length,
+          );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -771,6 +1043,22 @@ class _EditorInspectorState extends State<EditorInspector> {
                         color: c.fgSecondary,
                       ),
                     ),
+                    if (groupIssueCount > 0) ...[
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.error_outline,
+                        size: 14,
+                        color: c.warning,
+                      ),
+                      const SizedBox(width: 2),
+                      Text(
+                        '$groupIssueCount',
+                        style: AkTypography.tabular.copyWith(
+                          fontSize: AkTypography.overline,
+                          color: c.warning,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -867,6 +1155,8 @@ class _EditorInspectorState extends State<EditorInspector> {
   /// 通用指令预设芯片组（镜头滤镜 / 震动 / 景深 / 幕布 / 运镜 / 立绘动作 / 切入）。
   Widget _commandPresets(
     BuildContext context,
+    List<EditorField> fields,
+    String tag,
     List<(String, Map<String, String>)> presets,
   ) {
     return Padding(
@@ -878,7 +1168,160 @@ class _EditorInspectorState extends State<EditorInspector> {
           for (final (label, values) in presets)
             AkChip(
               label: label,
-              onTap: () => widget.onUpdateCommand(values),
+              onTap: () {
+                var openLayout = false;
+                var openTiming = false;
+                var openAdvanced = false;
+                for (final key in values.keys) {
+                  final f = fields.where((e) => e.key == key).firstOrNull;
+                  if (f == null) continue;
+                  switch (_groupOf(tag, f)) {
+                    case _FieldGroup.layout:
+                      if (!_layoutExpanded) openLayout = true;
+                    case _FieldGroup.timing:
+                      if (!_timingExpanded) openTiming = true;
+                    case _FieldGroup.advanced:
+                      if (!_advancedExpanded) openAdvanced = true;
+                    case _FieldGroup.content:
+                      break;
+                  }
+                }
+                if (openLayout || openTiming || openAdvanced) {
+                  setState(() {
+                    if (openLayout) _layoutExpanded = true;
+                    if (openTiming) _timingExpanded = true;
+                    if (openAdvanced) _advancedExpanded = true;
+                  });
+                }
+                widget.onUpdateCommand(values);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 条件显隐规则（避免展示无效参数或触发半填报错）。
+  bool _isFieldVisible(EditCommand current, EditorField field) {
+    if (current.tag == 'blocker' &&
+        (field.key == 'inverse' || field.key == 'afrom')) {
+      final style = current.value('style');
+      return style == 'slider' || style == 'verticalslider';
+    }
+    if (current.tag == 'focusout' && field.key == 'id') {
+      return current.value('type') == 'cgitem';
+    }
+    if (current.tag == 'charslot' && field.key == 'ato') {
+      // 与 afrom 合并为「透明度渐变」组合控件。
+      return false;
+    }
+    return true;
+  }
+
+  String _issueText(EditorIssue issue) {
+    final msg = issue.message;
+    final sep = msg.indexOf('：');
+    if (sep >= 0 && sep + 1 < msg.length && msg.startsWith('第 ')) {
+      return msg.substring(sep + 1);
+    }
+    return msg;
+  }
+
+  List<EditorIssue> _issuesForField(String tag, EditorField field) {
+    if (widget.issues.isEmpty) return const [];
+    final key = field.key;
+    final label = field.label;
+    return [
+      for (final issue in widget.issues)
+        if (_issueMatchesField(tag, key, label, issue.message)) issue,
+    ];
+  }
+
+  bool _issueMatchesField(
+    String tag,
+    String key,
+    String label,
+    String message,
+  ) {
+    if (tag == 'label' && key == 'name' && message.contains('跳转标签')) {
+      return true;
+    }
+    if (tag == 'warp' && key == 'name' && message.contains('跳转目标')) {
+      return true;
+    }
+    if (tag == 'predicate' &&
+        key == 'references' &&
+        message.contains('分支条件')) {
+      return true;
+    }
+    if (tag == 'charactercutin') {
+      if (key == 'widgetid' &&
+          (message.contains('widgetid') || message.contains('窗口 ID'))) {
+        return true;
+      }
+      if (key == 'width' && message.contains('立绘切入宽度')) return true;
+      if (key == 'zoom' && message.contains('立绘切入缩放')) return true;
+    }
+    if (tag == 'charslot') {
+      if ((key == 'afrom' || key == 'ato') && message.contains('立绘透明度过渡')) {
+        return true;
+      }
+      if (key == 'bend' && message.contains('顶部黑化')) {
+        return true;
+      }
+      if (key == 'scale' && message.contains('立绘缩放动作')) return true;
+    }
+    if ((tag == 'backgroundtween' || tag == 'imagetween') &&
+        key == 'loop' &&
+        message.contains('循环运镜与等待演出完成')) {
+      return true;
+    }
+    if (tag == 'focusout' &&
+        key == 'id' &&
+        message.contains('CG 道具景深模糊缺少道具 ID')) {
+      return true;
+    }
+    if (tag == 'curtain' && key == 'direction' && message.contains('幕布方向')) {
+      return true;
+    }
+    if (label.isNotEmpty && message.contains(label)) return true;
+    return false;
+  }
+
+  Widget _buildFieldIssues(
+    BuildContext context,
+    List<EditorIssue> fieldIssues,
+  ) {
+    if (fieldIssues.isEmpty) return const SizedBox.shrink();
+    final c = AkControlTheme.colorsOf(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final issue in fieldIssues)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(Icons.error_outline, size: 13, color: c.danger),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      _issueText(issue),
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.overline,
+                        color: c.danger,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
         ],
       ),
@@ -1067,6 +1510,12 @@ class _EditorInspectorState extends State<EditorInspector> {
                 ),
               ),
             ),
+          _buildFieldIssues(
+            context,
+            widget.issues
+                .where((issue) => issue.message.contains('分支选项'))
+                .toList(),
+          ),
         ],
       ),
     );
@@ -1294,9 +1743,173 @@ class _EditorInspectorState extends State<EditorInspector> {
   }
 
   Widget _field(BuildContext context, EditorField field, EditCommand current) {
+    final fieldIssues = current.tag == 'charslot' && field.key == 'afrom'
+        ? {
+            ..._issuesForField(current.tag, field),
+            for (final other
+                in editorFields[current.tag]?.$2 ?? const <EditorField>[])
+              if (other.key == 'ato') ..._issuesForField(current.tag, other),
+          }.toList()
+        : _issuesForField(current.tag, field);
+    final control = _buildFieldControl(context, field, current);
+    if (fieldIssues.isEmpty) return control;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        control,
+        _buildFieldIssues(context, fieldIssues),
+      ],
+    );
+  }
+
+  Widget _charslotAlphaFadeField(
+    BuildContext context,
+    EditCommand current,
+    ValueKey<Object> key,
+  ) {
+    final c = AkControlTheme.colorsOf(context);
+    final rawFrom = current.value('afrom').trim();
+    final rawTo = current.value('ato').trim();
+    final enabled = rawFrom.isNotEmpty || rawTo.isNotEmpty;
+    final fromVal = (double.tryParse(rawFrom) ?? 0).clamp(0.0, 1.0);
+    final toVal = (double.tryParse(rawTo) ?? 1).clamp(0.0, 1.0);
+    return Column(
+      key: key,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AkListItem.switchTile(
+          padding: EdgeInsets.zero,
+          title: '透明度渐变',
+          subtitle: enabled ? '同时控制起始与目标不透明度' : null,
+          compact: true,
+          value: enabled,
+          onChanged: (v) {
+            if (v) {
+              widget.onUpdateCommand({
+                'afrom': rawFrom.isEmpty ? '0' : rawFrom,
+                'ato': rawTo.isEmpty ? '1' : rawTo,
+              });
+            } else {
+              widget.onUpdateCommand({'afrom': '', 'ato': ''});
+            }
+          },
+        ),
+        if (enabled) ...[
+          const SizedBox(height: 6),
+          Text(
+            '起始不透明度',
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.overline,
+              color: c.fgSecondary,
+            ),
+          ),
+          AkSlider(
+            value: fromVal,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            readout: fromVal.toStringAsFixed(2),
+            onChanged: (v) => widget.onUpdateCommand({
+              'afrom': v.toStringAsFixed(2),
+              if (rawTo.isEmpty) 'ato': toVal.toStringAsFixed(2),
+            }, typing: 'afrom'),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '目标不透明度',
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.overline,
+              color: c.fgSecondary,
+            ),
+          ),
+          AkSlider(
+            value: toVal,
+            min: 0,
+            max: 1,
+            divisions: 20,
+            readout: toVal.toStringAsFixed(2),
+            onChanged: (v) => widget.onUpdateCommand({
+              if (rawFrom.isEmpty) 'afrom': fromVal.toStringAsFixed(2),
+              'ato': v.toStringAsFixed(2),
+            }, typing: 'ato'),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _curtainDirectionGrid(
+    BuildContext context,
+    EditorField field,
+    String value,
+    ValueKey<Object> key,
+  ) {
+    final c = AkControlTheme.colorsOf(context);
+    const grid = [
+      [('7', '↖', '左上'), ('0', '↑', '上'), ('1', '↗', '右上')],
+      [('6', '←', '左'), ('', '清除全部', '清除全部'), ('2', '→', '右')],
+      [('5', '↙', '左下'), ('4', '↓', '下'), ('3', '↘', '右下')],
+    ];
+    return Column(
+      key: key,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          field.label,
+          style: TextStyle(
+            fontFamily: AkTypography.sans,
+            fontSize: AkTypography.sm,
+            fontWeight: FontWeight.w600,
+            color: c.fgSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        for (var r = 0; r < grid.length; r++) ...[
+          if (r > 0) const SizedBox(height: 4),
+          Row(
+            children: [
+              for (var col = 0; col < grid[r].length; col++) ...[
+                if (col > 0) const SizedBox(width: 4),
+                Expanded(
+                  child: AkButton(
+                    label: grid[r][col].$2,
+                    tooltip: field.options[grid[r][col].$1] ?? grid[r][col].$3,
+                    variant: value == grid[r][col].$1
+                        ? AkButtonVariant.primary
+                        : AkButtonVariant.standard,
+                    selected: value == grid[r][col].$1,
+                    size: AkControlSize.sm,
+                    expand: true,
+                    onPressed: () =>
+                        widget.onUpdateCommand({field.key: grid[r][col].$1}),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildFieldControl(
+    BuildContext context,
+    EditorField field,
+    EditCommand current,
+  ) {
     final c = AkControlTheme.colorsOf(context);
     final value = _effectiveFieldValue(current, field);
     final key = ValueKey((widget.formVersion, field.key));
+
+    if (current.tag == 'charslot' && field.key == 'afrom') {
+      return _charslotAlphaFadeField(context, current, key);
+    }
+
+    if (current.tag == 'curtain' && field.key == 'direction') {
+      return _curtainDirectionGrid(context, field, value, key);
+    }
 
     if (field.type == FieldType.toggle) {
       return AkListItem.switchTile(
@@ -1464,6 +2077,14 @@ class _EditorInspectorState extends State<EditorInspector> {
             ),
         ],
       );
+      final variantInfo =
+          field.type == FieldType.character &&
+              _mediaCatalog != null &&
+              value.isNotEmpty
+          ? resolveCharacterVariants(_mediaCatalog!, value)
+          : null;
+      final showVariantStepper =
+          variantInfo != null && variantInfo.variants.length > 1;
       final mediaField = Container(
         key: key,
         padding: const EdgeInsets.all(8),
@@ -1472,65 +2093,179 @@ class _EditorInspectorState extends State<EditorInspector> {
           border: Border.all(color: c.border),
           borderRadius: AkRadius.none,
         ),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              color: c.bgSurface2,
-              alignment: Alignment.center,
-              child: asset != null && asset.isImage
-                  ? Image.memory(
-                      asset.bytes,
-                      width: 40,
-                      height: 40,
-                      fit: BoxFit.cover,
-                    )
-                  : Icon(
-                      field.type == FieldType.fx
-                          ? Icons.auto_awesome
-                          : field.type == FieldType.music ||
-                                field.type == FieldType.sound
-                          ? Icons.audiotrack
-                          : Icons.perm_media_outlined,
-                      size: 20,
-                      color: c.fgMuted,
+        child: showVariantStepper
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        color: c.bgSurface2,
+                        alignment: Alignment.center,
+                        child: asset != null && asset.isImage
+                            ? Image.memory(
+                                asset.bytes,
+                                width: 40,
+                                height: 40,
+                                fit: BoxFit.cover,
+                              )
+                            : Icon(
+                                Icons.perm_media_outlined,
+                                size: 20,
+                                color: c.fgMuted,
+                              ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: tooltipMessage == null
+                            ? infoColumn
+                            : Tooltip(
+                                message: tooltipMessage,
+                                child: infoColumn,
+                              ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.only(top: 6),
+                    decoration: BoxDecoration(
+                      border: Border(top: BorderSide(color: c.borderSubtle)),
                     ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: tooltipMessage == null
-                  ? infoColumn
-                  : Tooltip(message: tooltipMessage, child: infoColumn),
-            ),
-            if (value.isNotEmpty)
-              AkIconButton(
-                tooltip: '复制原始键',
-                size: AkControlSize.xs,
-                iconSize: 15,
-                onPressed: () {
-                  unawaited(Clipboard.setData(ClipboardData(text: rawKey)));
-                  AkToast.show(context, '已复制素材键名：$rawKey');
-                },
-                icon: Icons.copy,
+                    child: Row(
+                      children: [
+                        AkIconButton(
+                          tooltip: '上一表情',
+                          size: AkControlSize.xs,
+                          iconSize: 16,
+                          onPressed: () {
+                            final len = variantInfo.variants.length;
+                            final prev = (variantInfo.index - 1 + len) % len;
+                            widget.onUpdateCommand({
+                              field.key: variantInfo.variants[prev].key,
+                            });
+                          },
+                          icon: Icons.chevron_left,
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Text(
+                            '${variantInfo.index + 1} / ${variantInfo.variants.length}',
+                            style: AkTypography.tabular.copyWith(
+                              fontSize: AkTypography.overline,
+                              color: c.fgSecondary,
+                            ),
+                          ),
+                        ),
+                        AkIconButton(
+                          tooltip: '下一表情',
+                          size: AkControlSize.xs,
+                          iconSize: 16,
+                          onPressed: () {
+                            final len = variantInfo.variants.length;
+                            final next = (variantInfo.index + 1) % len;
+                            widget.onUpdateCommand({
+                              field.key: variantInfo.variants[next].key,
+                            });
+                          },
+                          icon: Icons.chevron_right,
+                        ),
+                        const Spacer(),
+                        AkIconButton(
+                          tooltip: '复制原始键',
+                          size: AkControlSize.xs,
+                          iconSize: 15,
+                          onPressed: () {
+                            unawaited(
+                              Clipboard.setData(ClipboardData(text: rawKey)),
+                            );
+                            AkToast.show(context, '已复制素材键名：$rawKey');
+                          },
+                          icon: Icons.copy,
+                        ),
+                        AkIconButton(
+                          tooltip: '更换${field.label}',
+                          size: AkControlSize.xs,
+                          iconSize: 16,
+                          onPressed: () => widget.onPickMedia(field),
+                          icon: Icons.swap_horiz,
+                        ),
+                        AkIconButton(
+                          tooltip: '清除${field.label}',
+                          size: AkControlSize.xs,
+                          iconSize: 16,
+                          onPressed: () =>
+                              widget.onUpdateCommand({field.key: ''}),
+                          icon: Icons.close,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              )
+            : Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    color: c.bgSurface2,
+                    alignment: Alignment.center,
+                    child: asset != null && asset.isImage
+                        ? Image.memory(
+                            asset.bytes,
+                            width: 40,
+                            height: 40,
+                            fit: BoxFit.cover,
+                          )
+                        : Icon(
+                            field.type == FieldType.fx
+                                ? Icons.auto_awesome
+                                : field.type == FieldType.music ||
+                                      field.type == FieldType.sound
+                                ? Icons.audiotrack
+                                : Icons.perm_media_outlined,
+                            size: 20,
+                            color: c.fgMuted,
+                          ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: tooltipMessage == null
+                        ? infoColumn
+                        : Tooltip(message: tooltipMessage, child: infoColumn),
+                  ),
+                  if (value.isNotEmpty)
+                    AkIconButton(
+                      tooltip: '复制原始键',
+                      size: AkControlSize.xs,
+                      iconSize: 15,
+                      onPressed: () {
+                        unawaited(
+                          Clipboard.setData(ClipboardData(text: rawKey)),
+                        );
+                        AkToast.show(context, '已复制素材键名：$rawKey');
+                      },
+                      icon: Icons.copy,
+                    ),
+                  AkIconButton(
+                    tooltip: '更换${field.label}',
+                    size: AkControlSize.xs,
+                    iconSize: 16,
+                    onPressed: () => widget.onPickMedia(field),
+                    icon: Icons.swap_horiz,
+                  ),
+                  if (value.isNotEmpty)
+                    AkIconButton(
+                      tooltip: '清除${field.label}',
+                      size: AkControlSize.xs,
+                      iconSize: 16,
+                      onPressed: () => widget.onUpdateCommand({field.key: ''}),
+                      icon: Icons.close,
+                    ),
+                ],
               ),
-            AkIconButton(
-              tooltip: '更换${field.label}',
-              size: AkControlSize.xs,
-              iconSize: 16,
-              onPressed: () => widget.onPickMedia(field),
-              icon: Icons.swap_horiz,
-            ),
-            if (value.isNotEmpty)
-              AkIconButton(
-                tooltip: '清除${field.label}',
-                size: AkControlSize.xs,
-                iconSize: 16,
-                onPressed: () => widget.onUpdateCommand({field.key: ''}),
-                icon: Icons.close,
-              ),
-          ],
-        ),
       );
       if (widget.onDropMedia == null) return mediaField;
       return DragTarget<TimelineMaterial>(
@@ -1598,17 +2333,33 @@ class _EditorInspectorState extends State<EditorInspector> {
       );
     }
 
+    if (current.tag == 'dialogue' && field.key == 'text') {
+      return _DialogueTextField(
+        key: key,
+        label: field.label,
+        initialValue: value,
+        autofocus: widget.focusField == field.key,
+        onChanged: (v) =>
+            widget.onUpdateCommand({field.key: v}, typing: field.key),
+        onBlur: () => widget.onFocusTypingEnd(field.key),
+        onInsertToken: (nextText) =>
+            widget.onUpdateCommand({field.key: nextText}),
+      );
+    }
+
     // 时长/淡入淡出/延迟：数值框 + 0–5s 滑杆（P0-5）。
     // 镜头震动的负时长表示持续震动，负值时不显示 0–5s 滑杆，避免误触覆盖。
     final rawNum = double.tryParse(value);
+    final isContinuousShake =
+        current.tag == 'camerashake' &&
+        field.key == 'duration' &&
+        rawNum != null &&
+        rawNum < 0;
     final isDurationField =
         const {'fadetime', 'duration', 'time', 'delay', 'crossfade'}.contains(
           field.key,
         ) &&
-        !(current.tag == 'camerashake' &&
-            field.key == 'duration' &&
-            rawNum != null &&
-            rawNum < 0);
+        !isContinuousShake;
     final isAlphaOrChannel =
         (current.tag == 'blocker' &&
             const {'r', 'g', 'b', 'a', 'afrom'}.contains(field.key)) ||
@@ -1690,6 +2441,74 @@ class _EditorInspectorState extends State<EditorInspector> {
       ),
     );
 
+    if (current.tag == 'camerashake' && field.key == 'duration') {
+      final parsed = (rawNum ?? 0).clamp(0.0, 5.0);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AkListItem.switchTile(
+            padding: EdgeInsets.zero,
+            title: '持续震动',
+            subtitle: isContinuousShake ? '将持续震动直到执行「停止持续震动」' : null,
+            compact: true,
+            value: isContinuousShake,
+            onChanged: (v) =>
+                widget.onUpdateCommand({'duration': v ? '-1' : '0.5'}),
+          ),
+          const SizedBox(height: 6),
+          input,
+          if (!isContinuousShake) ...[
+            const SizedBox(height: 4),
+            AkSlider(
+              value: parsed,
+              min: 0,
+              max: 5,
+              divisions: 50,
+              readout: '${parsed.toStringAsFixed(1)}s',
+              onChanged: (v) => widget.onUpdateCommand({
+                field.key: v.toStringAsFixed(1),
+              }, typing: field.key),
+            ),
+          ],
+        ],
+      );
+    }
+
+    if (current.tag == 'dialogue' && field.key == 'name') {
+      final speakers =
+          widget.frequentSpeakers ?? collectFrequentSpeakers(widget.project);
+      if (speakers.isNotEmpty) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            input,
+            const SizedBox(height: 6),
+            Text(
+              '本作品常用说话人',
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.overline,
+                color: c.fgMuted,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final speaker in speakers)
+                  AkChip(
+                    label: speaker,
+                    selected: value.trim() == speaker,
+                    onTap: () => widget.onUpdateCommand({'name': speaker}),
+                  ),
+              ],
+            ),
+          ],
+        );
+      }
+    }
+
     if (isDurationField) {
       final parsed = (double.tryParse(value) ?? 0).clamp(0.0, 5.0);
       return Column(
@@ -1733,5 +2552,391 @@ class _EditorInspectorState extends State<EditorInspector> {
     }
 
     return input;
+  }
+}
+
+/// 多选模式受控文本框：失焦或回车时提交变更，避免失焦静默丢值。
+class _MultiTextField extends StatefulWidget {
+  const _MultiTextField({
+    super.key,
+    required this.label,
+    required this.initialValue,
+    required this.mixed,
+    required this.onCommit,
+    this.multiline = false,
+    this.numeric = false,
+  });
+
+  final String label;
+  final String initialValue;
+  final bool mixed;
+  final bool multiline;
+  final bool numeric;
+  final ValueChanged<String> onCommit;
+
+  @override
+  State<_MultiTextField> createState() => _MultiTextFieldState();
+}
+
+class _MultiTextFieldState extends State<_MultiTextField> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialValue,
+  );
+  late final FocusNode _focusNode = FocusNode()..addListener(_handleFocus);
+  late String _lastCommitted = widget.initialValue;
+
+  @override
+  void didUpdateWidget(_MultiTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialValue != widget.initialValue ||
+        oldWidget.mixed != widget.mixed) {
+      _lastCommitted = widget.initialValue;
+      if (_controller.text != widget.initialValue) {
+        _controller.text = widget.initialValue;
+      }
+    }
+  }
+
+  void _handleFocus() {
+    if (!_focusNode.hasFocus) _commitIfChanged();
+  }
+
+  void _commitIfChanged() {
+    final text = _controller.text;
+    if (text == _lastCommitted) return;
+    if (widget.mixed && text.isEmpty) return;
+    _lastCommitted = text;
+    widget.onCommit(text);
+  }
+
+  @override
+  void dispose() {
+    _focusNode
+      ..removeListener(_handleFocus)
+      ..dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TextFormField(
+      controller: _controller,
+      focusNode: _focusNode,
+      minLines: widget.multiline ? 3 : 1,
+      maxLines: widget.multiline ? 6 : 1,
+      keyboardType: widget.numeric
+          ? const TextInputType.numberWithOptions(decimal: true, signed: true)
+          : (widget.multiline ? TextInputType.multiline : TextInputType.text),
+      textInputAction: widget.multiline
+          ? TextInputAction.newline
+          : TextInputAction.done,
+      decoration: InputDecoration(
+        labelText: widget.label,
+        hintText: widget.mixed ? '多个值（输入并失焦或回车统一写入）' : null,
+        border: const OutlineInputBorder(borderRadius: AkRadius.input),
+        isDense: true,
+      ),
+      onFieldSubmitted: (_) => _commitIfChanged(),
+    );
+  }
+}
+
+/// 多选模式音量滑杆：拖拽时局部预览，松手统一写入。
+class _MultiVolumeField extends StatefulWidget {
+  const _MultiVolumeField({
+    super.key,
+    required this.label,
+    required this.initialValue,
+    required this.mixed,
+    required this.onCommit,
+  });
+
+  final String label;
+  final String initialValue;
+  final bool mixed;
+  final ValueChanged<String> onCommit;
+
+  @override
+  State<_MultiVolumeField> createState() => _MultiVolumeFieldState();
+}
+
+class _MultiVolumeFieldState extends State<_MultiVolumeField> {
+  late double _value = (double.tryParse(widget.initialValue) ?? 1.0).clamp(
+    0.0,
+    1.0,
+  );
+  bool _dirty = false;
+
+  @override
+  void didUpdateWidget(_MultiVolumeField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialValue != widget.initialValue ||
+        oldWidget.mixed != widget.mixed) {
+      _value = (double.tryParse(widget.initialValue) ?? 1.0).clamp(0.0, 1.0);
+      _dirty = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final showMixed = widget.mixed && !_dirty;
+    final db = showMixed
+        ? '多个值'
+        : _value <= 0.001
+        ? '-∞ dB'
+        : '${(20 * math.log(_value) / math.ln10).toStringAsFixed(1)} dB';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '${widget.label}  $db',
+                style: AkTypography.tabular.copyWith(
+                  fontSize: AkTypography.sm,
+                  fontWeight: FontWeight.w600,
+                  color: c.fgSecondary,
+                ),
+              ),
+            ),
+            AkIconButton(
+              tooltip: _value == 0 && !showMixed ? '恢复音量' : '静音',
+              size: AkControlSize.xs,
+              iconSize: 16,
+              onPressed: () {
+                final next = _value == 0 && !showMixed ? '1' : '0';
+                widget.onCommit(next);
+              },
+              icon: _value == 0 && !showMixed
+                  ? Icons.volume_off
+                  : Icons.volume_up,
+            ),
+            const SizedBox(width: 2),
+            AkButton(
+              label: '1.0',
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.xs,
+              onPressed: () => widget.onCommit('1'),
+            ),
+          ],
+        ),
+        AkSlider(
+          value: _value,
+          min: 0,
+          max: 1,
+          divisions: 20,
+          readout: showMixed ? '多个值' : _value.toStringAsFixed(2),
+          onChanged: (v) => setState(() {
+            _value = v;
+            _dirty = true;
+          }),
+          onChangeEnd: (v) => widget.onCommit(v.toStringAsFixed(2)),
+        ),
+      ],
+    );
+  }
+}
+
+/// 多选模式数值输入 + 滑杆：文本失焦/回车提交，滑杆松手提交。
+class _MultiSliderTextField extends StatefulWidget {
+  const _MultiSliderTextField({
+    super.key,
+    required this.label,
+    required this.initialValue,
+    required this.mixed,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.fractionDigits,
+    required this.suffix,
+    required this.onCommit,
+  });
+
+  final String label;
+  final String initialValue;
+  final bool mixed;
+  final double min;
+  final double max;
+  final int divisions;
+  final int fractionDigits;
+  final String suffix;
+  final ValueChanged<String> onCommit;
+
+  @override
+  State<_MultiSliderTextField> createState() => _MultiSliderTextFieldState();
+}
+
+class _MultiSliderTextFieldState extends State<_MultiSliderTextField> {
+  late double _value = (double.tryParse(widget.initialValue) ?? widget.min)
+      .clamp(widget.min, widget.max);
+  bool _dirty = false;
+
+  @override
+  void didUpdateWidget(_MultiSliderTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialValue != widget.initialValue ||
+        oldWidget.mixed != widget.mixed) {
+      _value = (double.tryParse(widget.initialValue) ?? widget.min).clamp(
+        widget.min,
+        widget.max,
+      );
+      _dirty = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final showMixed = widget.mixed && !_dirty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _MultiTextField(
+          label: widget.label,
+          initialValue: widget.initialValue,
+          mixed: widget.mixed,
+          numeric: true,
+          onCommit: widget.onCommit,
+        ),
+        const SizedBox(height: 4),
+        AkSlider(
+          value: _value,
+          min: widget.min,
+          max: widget.max,
+          divisions: widget.divisions,
+          readout: showMixed
+              ? '多个值'
+              : '${_value.toStringAsFixed(widget.fractionDigits)}${widget.suffix}',
+          onChanged: (v) => setState(() {
+            _value = v;
+            _dirty = true;
+          }),
+          onChangeEnd: (v) =>
+              widget.onCommit(v.toStringAsFixed(widget.fractionDigits)),
+        ),
+      ],
+    );
+  }
+}
+
+/// 对白台词输入框：支持在当前光标处插入 `{@nickname}` 博士代称。
+class _DialogueTextField extends StatefulWidget {
+  const _DialogueTextField({
+    super.key,
+    required this.label,
+    required this.initialValue,
+    required this.autofocus,
+    required this.onChanged,
+    required this.onBlur,
+    required this.onInsertToken,
+  });
+
+  final String label;
+  final String initialValue;
+  final bool autofocus;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onBlur;
+  final ValueChanged<String> onInsertToken;
+
+  @override
+  State<_DialogueTextField> createState() => _DialogueTextFieldState();
+}
+
+class _DialogueTextFieldState extends State<_DialogueTextField> {
+  static const _nicknameToken = '{@nickname}';
+
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialValue,
+  );
+  late final FocusNode _focusNode = FocusNode()
+    ..addListener(() {
+      if (!_focusNode.hasFocus) widget.onBlur();
+    });
+
+  @override
+  void didUpdateWidget(_DialogueTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialValue != widget.initialValue &&
+        _controller.text != widget.initialValue) {
+      _controller.text = widget.initialValue;
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _insertNickname() {
+    final text = _controller.text;
+    final selection = _controller.selection;
+    final String next;
+    final int nextOffset;
+    if (selection.isValid &&
+        selection.start >= 0 &&
+        selection.end <= text.length) {
+      next = text.replaceRange(selection.start, selection.end, _nicknameToken);
+      nextOffset = selection.start + _nicknameToken.length;
+    } else {
+      next = '$text$_nicknameToken';
+      nextOffset = next.length;
+    }
+    _controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: nextOffset),
+    );
+    widget.onInsertToken(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextFormField(
+          controller: _controller,
+          focusNode: _focusNode,
+          autofocus: widget.autofocus,
+          minLines: 3,
+          maxLines: 6,
+          keyboardType: TextInputType.multiline,
+          decoration: InputDecoration(
+            labelText: widget.label,
+            border: const OutlineInputBorder(borderRadius: AkRadius.input),
+            isDense: true,
+          ),
+          onChanged: widget.onChanged,
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            AkButton(
+              key: const ValueKey('insert-nickname'),
+              label: '插入博士代称 {@nickname}',
+              icon: Icons.person_outline,
+              variant: AkButtonVariant.outline,
+              size: AkControlSize.xs,
+              onPressed: _insertNickname,
+            ),
+            Text(
+              '播放时自动替换为玩家昵称',
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.overline,
+                color: c.fgMuted,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 }

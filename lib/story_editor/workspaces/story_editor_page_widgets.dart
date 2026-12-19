@@ -1498,12 +1498,15 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
   Widget _buildInspectorWidget() {
     return EditorInspector(
       materialIndex: _resources.materialIndex,
+      mediaCatalog: _mediaCatalog,
       project: project,
       commands: beat.commands,
       activeIndex: _command,
       selectedIndices: _selectedCommands,
       formVersion: _formVersion,
       focusField: _typing,
+      issues: _issuesFor(_scene, _beat, _command),
+      frequentSpeakers: collectFrequentSpeakers(project),
       onUpdateCommand: (values, {String? typing}) =>
           _updateCommand(values, typing: typing),
       onUpdateMany: (indices, values) => _updateManyCommands(indices, values),

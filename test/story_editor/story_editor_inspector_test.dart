@@ -1,8 +1,56 @@
 import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/story_editor/panels/editor_inspector.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/story_editor_fixtures.dart';
+
+Widget _wrapInspector(Widget child) {
+  return MaterialApp(
+    home: Scaffold(
+      body: SingleChildScrollView(
+        child: SizedBox(width: 360, child: child),
+      ),
+    ),
+  );
+}
+
+MediaCatalog _sampleCharacterCatalog() => MediaCatalog(
+  variables: const {},
+  backgroundPpu: const {},
+  characters: {
+    'char_002_amiya': {
+      'size': {'x': 1024, 'y': 1024},
+      'pos': {'x': 0, 'y': 0},
+      'array': [
+        {
+          'index': 0,
+          'body': 0,
+          'name': '1',
+          'alias': 'normal',
+          'image': 'avg/characters/char_002_amiya_1.png',
+        },
+        {
+          'index': 1,
+          'body': 0,
+          'name': '2',
+          'alias': 'smile',
+          'image': 'avg/characters/char_002_amiya_2.png',
+        },
+        {
+          'index': 2,
+          'body': 0,
+          'name': '3',
+          'alias': 'angry',
+          'image': 'avg/characters/char_002_amiya_3.png',
+        },
+      ],
+    },
+  },
+);
 
 void main() {
   group('检查器高频控件与分组', () {
@@ -332,6 +380,525 @@ void main() {
       expect(commands.last.args.containsKey('direction'), isFalse);
       expect(commands.last.source, isNot(contains('=""')));
       expect(find.text('清除全部'), findsWidgets);
+    });
+  });
+
+  group('S-01 多选失焦提交与控件复用', () {
+    testWidgets('多选混合文本失焦自动提交且显示反馈，回车后失焦不重复提交', (tester) async {
+      final commands = [
+        EditCommand('dialogue', {'name': '阿米娅', 'text': '第一句'}),
+        EditCommand('dialogue', {'name': '凯尔希', 'text': '第二句'}),
+      ];
+      final commits = <(Set<int>, Map<String, String>)>[];
+
+      await tester.pumpWidget(
+        _wrapInspector(
+          EditorInspector(
+            project: phase2SampleProject(),
+            commands: commands,
+            selectedIndices: const {0, 1},
+            activeIndex: 0,
+            formVersion: 1,
+            onUpdateCommand: (_, {typing}) {},
+            onUpdateMany: (indices, values) => commits.add((indices, values)),
+            onReplaceSource: (_) {},
+            onPickMedia: (_) async {},
+            onResetCommand: () {},
+            onFocusTypingEnd: (_) {},
+            onContinueDialogue: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 混合态提示与多行台词框（不降级为单行文本）。
+      expect(find.text('多个值（输入并失焦或回车统一写入）'), findsNWidgets(2));
+      final textFields = find.byType(TextFormField);
+      final dialogueWidget = tester.widget<TextField>(
+        find.descendant(of: textFields.at(1), matching: find.byType(TextField)),
+      );
+      expect(dialogueWidget.minLines, 3);
+
+      // 修改说话人后失焦（点到另一输入）自动触发 onUpdateMany。
+      await tester.enterText(textFields.at(0), '博士');
+      await tester.tap(textFields.at(1));
+      await tester.pumpAndSettle();
+      expect(commits.length, 1);
+      expect(commits.single.$1, {0, 1});
+      expect(commits.single.$2, {'name': '博士'});
+      expect(find.text('已统一更新 2 条指令'), findsOneWidget);
+
+      // 回车提交后再失焦，不应重复提交相同值。
+      await tester.enterText(textFields.at(1), '统一台词');
+      await tester.testTextInput.receiveAction(TextInputAction.newline);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      expect(commits.length, 2);
+      expect(commits.last.$2, {'text': '统一台词'});
+
+      // 推进 feedback 定时器避免测试结束时存在挂起 Timer。
+      await tester.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets('多选音频与时长字段复用滑杆控件', (tester) async {
+      final commands = [
+        EditCommand('playmusic', {'key': 'a', 'volume': '0.5', 'crossfade': '1'}),
+        EditCommand('playmusic', {'key': 'b', 'volume': '0.8', 'crossfade': '2'}),
+      ];
+
+      await tester.pumpWidget(
+        _wrapInspector(
+          EditorInspector(
+            project: phase2SampleProject(),
+            commands: commands,
+            selectedIndices: const {0, 1},
+            activeIndex: 0,
+            formVersion: 1,
+            onUpdateCommand: (_, {typing}) {},
+            onUpdateMany: (_, _) {},
+            onReplaceSource: (_) {},
+            onPickMedia: (_) async {},
+            onResetCommand: () {},
+            onFocusTypingEnd: (_) {},
+            onContinueDialogue: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // volume 和 crossfade 均渲染 AkSlider。
+      expect(find.byType(AkSlider), findsNWidgets(2));
+    });
+  });
+
+  group('S-02 Raw 指令校验反馈与中文标题', () {
+    testWidgets('中文标题、示例复制与语法错误/空内容/多条/修正反馈生效', (tester) async {
+      final replacements = <EditCommand>[];
+      final rawCmd = const EditCommand(
+        'showitem',
+        {},
+        '[showitem(image="a")]',
+      );
+
+      await tester.pumpWidget(
+        _wrapInspector(
+          EditorInspector(
+            project: phase2SampleProject(),
+            commands: [rawCmd],
+            selectedIndices: const {0},
+            activeIndex: 0,
+            formVersion: 1,
+            onUpdateCommand: (_, {typing}) {},
+            onUpdateMany: (_, _) {},
+            onReplaceSource: replacements.add,
+            onPickMedia: (_) async {},
+            onResetCommand: () {},
+            onFocusTypingEnd: (_) {},
+            onContinueDialogue: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 中文标题来自 rawTagNames，且存在「复制示例参数」按钮。
+      expect(find.text('展示道具'), findsOneWidget);
+      expect(find.text('复制示例参数'), findsOneWidget);
+
+      final field = find.byType(TextFormField);
+
+      // 1. 语法错误
+      await tester.enterText(field, '[showitem(image="a"');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('格式未生效：'), findsOneWidget);
+      expect(replacements, isEmpty);
+
+      // 2. 空内容
+      await tester.enterText(field, '   ');
+      await tester.pumpAndSettle();
+      expect(find.text('内容为空，未覆盖原指令'), findsOneWidget);
+      expect(replacements, isEmpty);
+
+      // 3. 多条指令
+      await tester.enterText(field, '[showitem(image="a")]\n[hideitem]');
+      await tester.pumpAndSettle();
+      expect(find.text('检测到 2 条指令，此处仅允许单条指令，未覆盖原指令'), findsOneWidget);
+      expect(replacements, isEmpty);
+
+      // 4. 恢复合法单条指令
+      await tester.enterText(field, '[showitem(image="b")]');
+      await tester.pumpAndSettle();
+      expect(find.text('语法有效，已同步'), findsOneWidget);
+      expect(replacements.length, 1);
+      expect(replacements.single.tag, 'showitem');
+    });
+
+    testWidgets('未知原始标签回退展示带标签名标题，混选原始指令给出精确提示', (tester) async {
+      final commands = [
+        EditCommand('dialogue', {'name': '阿米娅', 'text': '你好'}),
+        const EditCommand('dialogue', {}, '[name="凯尔希"]原始'),
+      ];
+
+      await tester.pumpWidget(
+        _wrapInspector(
+          EditorInspector(
+            project: phase2SampleProject(),
+            commands: commands,
+            selectedIndices: const {0, 1},
+            activeIndex: 0,
+            formVersion: 1,
+            onUpdateCommand: (_, {typing}) {},
+            onUpdateMany: (_, _) {},
+            onReplaceSource: (_) {},
+            onPickMedia: (_) async {},
+            onResetCommand: () {},
+            onFocusTypingEnd: (_) {},
+            onContinueDialogue: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('已选 2 条指令中包含 1 条原始指令，仅结构化指令支持批量编辑。'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(
+        _wrapInspector(
+          EditorInspector(
+            project: phase2SampleProject(),
+            commands: const [
+              EditCommand('customfx', {}, '[customfx(x=1)]'),
+            ],
+            selectedIndices: const {0},
+            activeIndex: 0,
+            formVersion: 2,
+            onUpdateCommand: (_, {typing}) {},
+            onUpdateMany: (_, _) {},
+            onReplaceSource: (_) {},
+            onPickMedia: (_) async {},
+            onResetCommand: () {},
+            onFocusTypingEnd: (_) {},
+            onContinueDialogue: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('高级指令（customfx）'), findsOneWidget);
+    });
+  });
+
+  group('S-06 检查器立绘表情内存步进', () {
+    test('resolveCharacterVariants 解析去重差分顺序与当前索引', () {
+      final catalog = _sampleCharacterCatalog();
+      final info = resolveCharacterVariants(catalog, 'char_002_amiya#2');
+      expect(info, isNotNull);
+      expect(info!.variants.length, 3);
+      expect(info.index, 1);
+
+      expect(resolveCharacterVariants(catalog, 'char_empty'), isNull);
+      expect(resolveCharacterVariants(catalog, 'local_123'), isNull);
+      expect(resolveCharacterVariants(catalog, 'unknown_char'), isNull);
+    });
+
+    testWidgets('立绘卡片支持上一/下一表情边界循环切换', (tester) async {
+      final catalog = _sampleCharacterCatalog();
+      var current = EditCommand('charslot', {
+        'slot': 'm',
+        'name': 'char_002_amiya',
+      });
+      final updates = <Map<String, String>>[];
+
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _wrapInspector(
+            EditorInspector(
+              project: phase2SampleProject(),
+              commands: [current],
+              selectedIndices: const {0},
+              activeIndex: 0,
+              formVersion: 1,
+              mediaCatalog: Future.value(catalog),
+              onUpdateCommand: (values, {typing}) {
+                updates.add(values);
+                setState(() => current = current.withArgs(values));
+              },
+              onUpdateMany: (_, _) {},
+              onReplaceSource: (_) {},
+              onPickMedia: (_) async {},
+              onResetCommand: () {},
+              onFocusTypingEnd: (_) {},
+              onContinueDialogue: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 / 3'), findsOneWidget);
+
+      // 边界向后循环：1 -> 3
+      await tester.tap(find.byTooltip('上一表情'));
+      await tester.pumpAndSettle();
+      expect(find.text('3 / 3'), findsOneWidget);
+      expect(updates.last['name'], contains('#3'));
+
+      // 边界向前循环：3 -> 1
+      await tester.tap(find.byTooltip('下一表情'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 3'), findsOneWidget);
+
+      // 普通向前步进：1 -> 2
+      await tester.tap(find.byTooltip('下一表情'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 / 3'), findsOneWidget);
+      expect(updates.last['name'], contains('#2'));
+    });
+  });
+
+  group('S-10 校验联动、字段显隐与对白辅助', () {
+    test('collectFrequentSpeakers 按出现频次降序返回前 N 名说话人', () {
+      final project = phase2SampleProject();
+      final speakers = collectFrequentSpeakers(project, limit: 2);
+      // 阿米娅 2 次，其余各 1 次（按名称字典序）。
+      expect(speakers.first, '阿米娅');
+      expect(speakers.length, 2);
+    });
+
+    testWidgets('检查器行内展示校验错误、charslot 透明度渐变开关及条件显隐生效', (tester) async {
+      var charCmd = EditCommand('charslot', {
+        'slot': 'm',
+        'name': 'char_002_amiya',
+        'afrom': '0.2',
+      });
+      final updates = <Map<String, String>>[];
+
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _wrapInspector(
+            EditorInspector(
+              project: phase2SampleProject(),
+              commands: [charCmd],
+              selectedIndices: const {0},
+              activeIndex: 0,
+              formVersion: 1,
+              issues: const [
+                EditorIssue('第 1 幕：立绘透明度过渡需同时填写起始与目标不透明度'),
+                EditorIssue('第 1 幕：顶部黑化需将终点设为大于 0 才会生效'),
+              ],
+              onUpdateCommand: (values, {typing}) {
+                updates.add(values);
+                setState(() => charCmd = charCmd.withArgs(values));
+              },
+              onUpdateMany: (_, _) {},
+              onReplaceSource: (_) {},
+              onPickMedia: (_) async {},
+              onResetCommand: () {},
+              onFocusTypingEnd: (_) {},
+              onContinueDialogue: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // bstart/bend 已提升至非折叠内容组，校验错误直接可见。
+      expect(find.text('顶部黑化需将终点设为大于 0 才会生效'), findsOneWidget);
+      expect(find.text('立绘透明度过渡需同时填写起始与目标不透明度'), findsOneWidget);
+      expect(find.text('透明度渐变'), findsOneWidget);
+      expect(find.text('起始不透明度'), findsOneWidget);
+      expect(find.text('目标不透明度'), findsOneWidget);
+
+      // 关闭「透明度渐变」同时清空 afrom 与 ato。
+      await tester.ensureVisible(find.text('透明度渐变'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('透明度渐变'));
+      await tester.pumpAndSettle();
+      expect(updates.last, {'afrom': '', 'ato': ''});
+      expect(find.text('起始不透明度'), findsNothing);
+
+      // blocker 条件显隐：default 隐藏 inverse/afrom，slider 显示。
+      var blocker = EditCommand('blocker', {'style': 'default'});
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _wrapInspector(
+            EditorInspector(
+              project: phase2SampleProject(),
+              commands: [blocker],
+              selectedIndices: const {0},
+              activeIndex: 0,
+              formVersion: 2,
+              onUpdateCommand: (values, {typing}) =>
+                  setState(() => blocker = blocker.withArgs(values)),
+              onUpdateMany: (_, _) {},
+              onReplaceSource: (_) {},
+              onPickMedia: (_) async {},
+              onResetCommand: () {},
+              onFocusTypingEnd: (_) {},
+              onContinueDialogue: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('滑动反向（仅滑动幕布）'), findsNothing);
+      expect(find.text('起始不透明度（可选，0–1）'), findsNothing);
+
+      await tester.tap(find.widgetWithText(AkChip, '左滑黑幕'));
+      await tester.pumpAndSettle();
+      expect(find.text('滑动反向（仅滑动幕布）'), findsOneWidget);
+      expect(find.text('起始不透明度（可选，0–1）'), findsOneWidget);
+
+      // focusout 条件显隐：仅 cgitem 显示 id。
+      var focusout = EditCommand('focusout', {'type': 'bg'});
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => _wrapInspector(
+            EditorInspector(
+              project: phase2SampleProject(),
+              commands: [focusout],
+              selectedIndices: const {0},
+              activeIndex: 0,
+              formVersion: 3,
+              onUpdateCommand: (values, {typing}) =>
+                  setState(() => focusout = focusout.withArgs(values)),
+              onUpdateMany: (_, _) {},
+              onReplaceSource: (_) {},
+              onPickMedia: (_) async {},
+              onResetCommand: () {},
+              onFocusTypingEnd: (_) {},
+              onContinueDialogue: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('CG 道具 ID（仅 CG 道具）'), findsNothing);
+      await tester.pumpWidget(
+        _wrapInspector(
+          EditorInspector(
+            project: phase2SampleProject(),
+            commands: [EditCommand('focusout', {'type': 'cgitem'})],
+            selectedIndices: const {0},
+            activeIndex: 0,
+            formVersion: 4,
+            onUpdateCommand: (_, {typing}) {},
+            onUpdateMany: (_, _) {},
+            onReplaceSource: (_) {},
+            onPickMedia: (_) async {},
+            onResetCommand: () {},
+            onFocusTypingEnd: (_) {},
+            onContinueDialogue: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('CG 道具 ID（仅 CG 道具）'), findsOneWidget);
+    });
+
+    testWidgets('对白常用说话人快捷芯片、插入 {@nickname} 与重置参数撤销提示生效', (tester) async {
+      final storage = await pumpStoryEditor(tester, phase2SampleProject());
+      await tester.tap(find.text('对白：博士，天快亮了。'));
+      await tester.pumpAndSettle();
+
+      // 常用说话人芯片可见，点击一键填入凯尔希。
+      expect(find.text('本作品常用说话人'), findsOneWidget);
+      await tester.tap(find.widgetWithText(AkChip, '凯尔希'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(
+        storage.projects.values.single.scenes[0].beats[0].commands[1].value(
+          'name',
+        ),
+        '凯尔希',
+      );
+
+      // 插入博士代称 {@nickname}。
+      await tester.tap(find.byKey(const ValueKey('insert-nickname')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(
+        storage.projects.values.single.scenes[0].beats[0].commands[1].value(
+          'text',
+        ),
+        contains('{@nickname}'),
+      );
+
+      // 重置整条指令参数弹出带「撤销」的 Toast（不使用 pumpAndSettle 避免等待 3s 自动关闭），点击撤销恢复原对白。
+      await tester.tap(find.byTooltip('重置整条指令参数'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('已重置参数'), findsOneWidget);
+      expect(
+        storage.projects.values.single.scenes[0].beats[0].commands[1].value(
+          'name',
+        ),
+        isNot(''),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        storage.projects.values.single.scenes[0].beats[0].commands[1].value(
+          'name',
+        ),
+        '',
+      );
+      await tester.tap(find.widgetWithText(AkButton, '撤销'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(
+        storage.projects.values.single.scenes[0].beats[0].commands[1].value(
+          'name',
+        ),
+        '凯尔希',
+      );
+    });
+
+    testWidgets('curtain 3x3 方位按钮与 camerashake 持续震动开关生效', (tester) async {
+      final storage = await pumpStoryEditor(tester, phase2SampleProject());
+      await tester.tap(find.byTooltip('添加演出指令'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('方向幕布'),
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(find.text('方向幕布'));
+      await tester.pumpAndSettle();
+
+      // 点击 3×3 方位按钮「↓」（方向 4）。
+      await tester.tap(find.widgetWithText(AkButton, '↓'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(
+        storage.projects.values.single.scenes[0].beats[0].commands.last.value(
+          'direction',
+        ),
+        '4',
+      );
+
+      // 添加镜头震动并切换「持续震动」开关。
+      await tester.tap(find.byTooltip('添加演出指令'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('镜头震动'),
+        120,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(find.text('镜头震动'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AkSlider), findsOneWidget);
+      final continuousTile = find.widgetWithText(AkListItem, '持续震动');
+      await tester.ensureVisible(continuousTile);
+      await tester.pumpAndSettle();
+      await tester.tap(continuousTile);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(
+        storage.projects.values.single.scenes[0].beats[0].commands.last.value(
+          'duration',
+        ),
+        '-1',
+      );
+      expect(find.byType(AkSlider), findsNothing);
     });
   });
 }

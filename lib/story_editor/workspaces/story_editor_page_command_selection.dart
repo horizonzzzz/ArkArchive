@@ -260,5 +260,12 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
       _withCommands([...beat.commands]..[_command] = defaults),
       selected: _command,
     );
+    AkToast.show(
+      context,
+      '已重置参数',
+      tone: AkToastTone.info,
+      actionLabel: '撤销',
+      onAction: () => _history(redo: false),
+    );
   }
 }

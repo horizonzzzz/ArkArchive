@@ -205,3 +205,35 @@ Map<_Signature, EditorVariant> _variants(MediaCatalog catalog, String base) {
   }
   return variants;
 }
+
+/// 解析当前立绘键在对应形象下的去重差分序列及当前索引（内存零阻塞计算）。
+({List<EditorVariant> variants, int index})? resolveCharacterVariants(
+  MediaCatalog catalog,
+  String currentKey,
+) {
+  final trimmed = currentKey.trim();
+  if (trimmed.isEmpty ||
+      trimmed.toLowerCase() == 'char_empty' ||
+      trimmed.startsWith('local_')) {
+    return null;
+  }
+  final targetBase = catalog.characterBase(trimmed) ?? _base(trimmed);
+  if (targetBase.isEmpty) return null;
+  String? matchedKey;
+  for (final key in catalog.characters.keys) {
+    if (key.toLowerCase() == targetBase) {
+      matchedKey = key;
+      break;
+    }
+  }
+  if (matchedKey == null) return null;
+  final raw = catalog.characters[matchedKey];
+  if (raw is! Map || raw['array'] is! List || (raw['array'] as List).isEmpty) {
+    return null;
+  }
+  final variants = _variants(catalog, matchedKey).values.toList();
+  if (variants.isEmpty) return null;
+  final index = variants.indexWhere((v) => v.containsKey(trimmed));
+  if (index < 0) return null;
+  return (variants: variants, index: index);
+}
