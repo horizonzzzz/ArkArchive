@@ -143,7 +143,9 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     final fullBtn = AkIconButton(
       tooltip: '全屏试播（含音频）',
       size: AkControlSize.sm,
-      onPressed: _busy ? null : () => _preview(widget.settings.editorPreviewRange),
+      onPressed: _busy
+          ? null
+          : () => _preview(widget.settings.editorPreviewRange),
       icon: Icons.fullscreen,
     );
     if (compact) {
@@ -297,116 +299,86 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             0,
             (sum, asset) => sum + asset.bytes.length,
           );
+          final usedMiB = totalBytes / 1024 / 1024;
+          void apply(EditorProject next) {
+            current = next;
+            _change(next);
+            setDialogState(() {});
+          }
+
           return AkDialog(
             title: '作品素材',
             size: AkDialogSize.lg,
             content: SizedBox(
               height: math.min(460, MediaQuery.sizeOf(context).height - 220),
-              child: current.assets.isEmpty
-                  ? Center(
-                      child: Text(
-                        '还没有作品素材',
-                        style: TextStyle(
-                          fontFamily: AkTypography.sans,
-                          color: c.fgMuted,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '已用 ${usedMiB.toStringAsFixed(1)} MiB / '
+                          '${maxProjectBytes ~/ (1024 * 1024)} MiB 作品上限'
+                          '${current.assets.isEmpty ? '' : ' · ${current.assets.length} 项'}',
+                          style: TextStyle(
+                            fontFamily: AkTypography.sans,
+                            fontSize: AkTypography.sm,
+                            color: c.fgSecondary,
+                          ),
                         ),
                       ),
-                    )
-                  : ListView(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            '${current.assets.length} 项 · ${(totalBytes / 1024 / 1024).toStringAsFixed(1)} MB（右键或长按条目可定位引用或删除未引用素材）',
-                            style: TextStyle(
-                              fontFamily: AkTypography.sans,
-                              fontSize: AkTypography.sm,
-                              color: c.fgSecondary,
-                            ),
-                          ),
+                      AkMenuButton<String>(
+                        tooltip: '上传本地素材',
+                        size: AkControlSize.sm,
+                        onSelected: (kind) => _uploadProjectAsset(
+                          kind == 'image',
+                          current,
+                          apply,
                         ),
-                        for (final asset in current.assets.values)
-                          AkContextMenuRegion<String>(
-                            enableLongPress: true,
-                            mobileSheetTitle: asset.name,
-                            itemBuilder: (_, _) {
-                              final count = usage[asset.key] ?? 0;
-                              return [
-                                AkMenuEntry.header(asset.name),
-                                if (count > 0)
-                                  const AkMenuEntry(
-                                    value: 'goto',
-                                    label: '跳转到首次引用',
-                                    icon: Icons.my_location,
-                                  ),
-                                const AkMenuEntry(
-                                  value: 'copy_key',
-                                  label: '复制素材键名',
-                                  icon: Icons.copy,
-                                ),
-                                if (count == 0) ...[
-                                  const AkMenuEntry.divider(),
-                                  const AkMenuEntry(
-                                    value: 'delete',
-                                    label: '删除未引用素材',
-                                    icon: Icons.delete_outline,
-                                    danger: true,
-                                  ),
-                                ],
-                              ];
-                            },
-                            onSelected: (action) {
-                              switch (action) {
-                                case 'goto':
-                                  final loc = _firstAssetUsage(
-                                    current,
-                                    asset.key,
-                                  );
-                                  if (loc != null) {
-                                    Navigator.pop(dialog);
-                                    _navigateTo(
-                                      loc.$1,
-                                      loc.$2,
-                                      commandIndex: loc.$3,
-                                      workspace: _EditorWorkspace.stage,
-                                    );
-                                  }
-                                case 'copy_key':
-                                  unawaited(
-                                    Clipboard.setData(
-                                      ClipboardData(text: asset.key),
-                                    ),
-                                  );
-                                  _toast('已复制素材键名：${asset.key}');
-                                case 'delete':
-                                  final next = current.copyWith(
-                                    assets: {
-                                      for (final entry
-                                          in current.assets.entries)
-                                        if (entry.key != asset.key)
-                                          entry.key: entry.value,
-                                    },
-                                  );
-                                  current = next;
-                                  _change(next);
-                                  setDialogState(() {});
-                              }
-                            },
-                            child: AkListItem(
-                              showBottomBorder: true,
-                              leading: Icon(
-                                asset.isImage
-                                    ? Icons.image_outlined
-                                    : Icons.audiotrack_outlined,
-                              ),
-                              title: Text(asset.name),
-                              subtitle: Text(
-                                '${usage[asset.key]} 处引用 · ${(asset.bytes.length / 1024 / 1024).toStringAsFixed(1)} MB',
+                        itemBuilder: (_) => const [
+                          AkMenuEntry(
+                            value: 'image',
+                            label: '上传图片',
+                            icon: Icons.image_outlined,
+                          ),
+                          AkMenuEntry(
+                            value: 'audio',
+                            label: '上传音频',
+                            icon: Icons.audiotrack_outlined,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  AkProgress(
+                    value: totalBytes / maxProjectBytes,
+                    height: 4,
+                    semanticsLabel: '作品素材用量',
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: current.assets.isEmpty
+                        ? Center(
+                            child: Text(
+                              '还没有作品素材，上传后可在素材选择器中按「本作品」取用',
+                              style: TextStyle(
+                                fontFamily: AkTypography.sans,
+                                fontSize: AkTypography.sm,
+                                color: c.fgSubtle,
                               ),
                             ),
+                          )
+                        : ListView(
+                            children: [
+                              for (final asset in current.assets.values)
+                                _assetRow(asset, current, usage, dialog, apply),
+                            ],
                           ),
-                      ],
-                    ),
+                  ),
+                ],
+              ),
             ),
             actions: [
               AkButton(
@@ -421,9 +393,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                               if (usage[entry.key] != 0) entry.key: entry.value,
                           },
                         );
-                        current = next;
-                        _change(next);
-                        setDialogState(() {});
+                        apply(next);
                       },
                 label: '清理未引用${unused == 0 ? '' : '（$unused）'}',
               ),
@@ -438,6 +408,216 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
         },
       ),
     );
+  }
+
+  Future<EditorAsset?> _pickProjectAsset({required bool image}) async {
+    // 取消选择与解码失败都返回 null，这里不额外提示，避免误报打断上传流程。
+    return pickEditorAssetFromStorage(widget.storage, image: image);
+  }
+
+  Future<void> _uploadProjectAsset(
+    bool image,
+    EditorProject current,
+    void Function(EditorProject) apply,
+  ) async {
+    final asset = await _pickProjectAsset(image: image);
+    if (!mounted || asset == null) return;
+    if (current.assets.containsKey(asset.key)) {
+      _toast('该文件已在作品素材中');
+      return;
+    }
+    final used = current.assets.values.fold<int>(
+      0,
+      (sum, item) => sum + item.bytes.length,
+    );
+    if (used + asset.bytes.length > maxProjectBytes) {
+      _toast('作品素材已达 96 MiB 上限，请先清理未引用素材');
+      return;
+    }
+    apply(current.copyWith(assets: {...current.assets, asset.key: asset}));
+  }
+
+  /// 重命名只改展示名与扩展名，沿用原 key（同一份字节），引用无需迁移。
+  EditorAsset? _renamedAsset(EditorAsset asset, String rawName) {
+    final trimmed = rawName.trim();
+    if (trimmed.isEmpty) return null;
+    final name = trimmed.toLowerCase().endsWith('.${asset.extension}')
+        ? trimmed
+        : '$trimmed.${asset.extension}';
+    try {
+      return EditorAsset.create(
+        name,
+        asset.bytes,
+        width: asset.width,
+        height: asset.height,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Widget _assetRow(
+    EditorAsset asset,
+    EditorProject current,
+    Map<String, int> usage,
+    BuildContext dialog,
+    void Function(EditorProject) apply,
+  ) {
+    final count = usage[asset.key] ?? 0;
+    final entries = <AkMenuEntry<String>>[
+      AkMenuEntry.header(asset.name),
+      const AkMenuEntry(
+        value: 'rename',
+        label: '重命名',
+        icon: Icons.edit_outlined,
+      ),
+      const AkMenuEntry(
+        value: 'replace_file',
+        label: '替换文件（迁移全部引用）',
+        icon: Icons.swap_horiz,
+      ),
+      const AkMenuEntry(
+        value: 'export',
+        label: '导出文件',
+        icon: Icons.download_outlined,
+      ),
+      if (count > 0)
+        const AkMenuEntry(
+          value: 'goto',
+          label: '跳转到首次引用',
+          icon: Icons.my_location,
+        ),
+      const AkMenuEntry(value: 'copy_key', label: '复制素材键名', icon: Icons.copy),
+      if (count == 0) ...[
+        const AkMenuEntry.divider(),
+        const AkMenuEntry(
+          value: 'delete',
+          label: '删除未引用素材',
+          icon: Icons.delete_outline,
+          danger: true,
+        ),
+      ],
+    ];
+    return AkContextMenuRegion<String>(
+      enableLongPress: true,
+      mobileSheetTitle: asset.name,
+      itemBuilder: (_, _) => entries,
+      onSelected: (action) =>
+          _assetAction(action, current, asset, dialog, apply),
+      child: AkListItem(
+        showBottomBorder: true,
+        leading: asset.isImage
+            ? SizedBox(
+                width: 44,
+                height: 44,
+                child: EditorMaterialThumbnail(
+                  materialKey: asset.key,
+                  type: FieldType.background,
+                  resources: _resources,
+                  localAsset: asset,
+                ),
+              )
+            : EditorMaterialAudioButton(
+                materialKey: asset.key,
+                resources: _resources,
+                localAsset: asset,
+              ),
+        title: Text(asset.name),
+        subtitle: Text(
+          '$count 处引用 · '
+          '${(asset.bytes.length / 1024 / 1024).toStringAsFixed(1)} MB',
+        ),
+        trailing: AkMenuButton<String>(
+          tooltip: '素材操作',
+          size: AkControlSize.sm,
+          itemBuilder: (_) => entries,
+          onSelected: (action) =>
+              _assetAction(action, current, asset, dialog, apply),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _assetAction(
+    String action,
+    EditorProject current,
+    EditorAsset asset,
+    BuildContext dialog,
+    void Function(EditorProject) apply,
+  ) async {
+    switch (action) {
+      case 'rename':
+        final name = await _title('素材名称', asset.name);
+        if (!mounted || name == null) return;
+        final renamed = _renamedAsset(asset, name);
+        if (renamed == null) {
+          _toast('素材名称无效');
+          return;
+        }
+        if (renamed.name == asset.name) return;
+        apply(
+          current.copyWith(assets: {...current.assets, asset.key: renamed}),
+        );
+      case 'replace_file':
+        final next = await _pickProjectAsset(image: asset.isImage);
+        if (!mounted || next == null) return;
+        if (next.isImage != asset.isImage) {
+          _toast('替换文件需与原素材类型一致');
+          return;
+        }
+        if (next.key == asset.key) {
+          _toast('所选文件与原素材相同');
+          return;
+        }
+        if (!current.assets.containsKey(next.key)) {
+          final remaining = current.assets.values
+              .where((item) => item.key != asset.key)
+              .fold<int>(0, (sum, item) => sum + item.bytes.length);
+          if (remaining + next.bytes.length > maxProjectBytes) {
+            _toast('替换后作品素材将超过 96 MiB 上限');
+            return;
+          }
+        }
+        // 一次事务完成「引用迁移 + 旧资产清理」，撤销即回到替换前。
+        apply(
+          current.applyMaterialReplace(
+            current.previewMaterialReplace(from: asset.key, to: next.key),
+            assets: {
+              for (final entry in current.assets.entries)
+                if (entry.key != asset.key) entry.key: entry.value,
+              next.key: next,
+            },
+          ),
+        );
+      case 'export':
+        final dot = asset.name.lastIndexOf('.');
+        final title = dot > 0 ? asset.name.substring(0, dot) : asset.name;
+        await widget.storage.exportFile(title, asset.extension, asset.bytes);
+        if (mounted) _toast('已导出素材：${asset.name}');
+      case 'goto':
+        final loc = _firstAssetUsage(current, asset.key);
+        if (loc != null) {
+          Navigator.pop(dialog);
+          _navigateTo(
+            loc.$1,
+            loc.$2,
+            commandIndex: loc.$3,
+            workspace: _EditorWorkspace.stage,
+          );
+        }
+      case 'copy_key':
+        unawaited(Clipboard.setData(ClipboardData(text: asset.key)));
+        _toast('已复制素材键名：${asset.key}');
+      case 'delete':
+        apply(
+          current.copyWith(
+            assets: {
+              for (final entry in current.assets.entries)
+                if (entry.key != asset.key) entry.key: entry.value,
+            },
+          ),
+        );
+    }
   }
 
   Widget _toolbar({required bool wide, required bool compact}) {
@@ -637,6 +817,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                     }
                   case 'assets':
                     await _assets();
+                  case 'replace_material':
+                    await _replaceMaterials();
                   case 'export_menu':
                     await _openExportMenu();
                   case 'duplicate':
@@ -666,6 +848,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                   label: '播放作品',
                 ),
                 const AkMenuEntry(value: 'assets', label: '作品素材管理'),
+                const AkMenuEntry(value: 'replace_material', label: '批量替换素材'),
                 const AkMenuEntry(value: 'export_menu', label: '导出…'),
                 const AkMenuEntry(value: 'duplicate', label: '复制作品'),
                 const AkMenuEntry(value: 'check', label: '检查作品'),
@@ -1054,8 +1237,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       'warp' => '跳转 → ${value('name')}',
       'blocker' => switch (value('style')) {
         'slider' => '滑动幕布（水平${value('inverse') == 'true' ? '反向' : ''}）',
-        'verticalslider' =>
-          '滑动幕布（垂直${value('inverse') == 'true' ? '反向' : ''}）',
+        'verticalslider' => '滑动幕布（垂直${value('inverse') == 'true' ? '反向' : ''}）',
         _ => 'blocker',
       },
       'playmusic' => '播放音乐：${value('key')}',
@@ -1191,11 +1373,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           key: const ValueKey('commands-empty-context'),
           itemBuilder: (_, _) => [
             const AkMenuEntry.header('指令列表'),
-            const AkMenuEntry(
-              value: 'add',
-              label: '添加演出指令…',
-              icon: Icons.add,
-            ),
+            const AkMenuEntry(value: 'add', label: '添加演出指令…', icon: Icons.add),
             AkMenuEntry(
               value: 'paste',
               enabled: _sharedCommandClipboard.isNotEmpty,
@@ -1256,7 +1434,9 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
         rawTagNames[entry.tag] ?? editorFields[entry.tag]?.$1 ?? '原始指令';
     return [
       AkMenuEntry.header(
-        isMulti ? '已选 ${_selectedCommands.length} 条指令' : '#${index + 1} · $title',
+        isMulti
+            ? '已选 ${_selectedCommands.length} 条指令'
+            : '#${index + 1} · $title',
       ),
       const AkMenuEntry(
         value: 'copy',
@@ -1290,11 +1470,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           label: '在此之前插入指令…',
           icon: Icons.vertical_align_top,
         ),
-        const AkMenuEntry(
-          value: 'insert',
-          label: '在此之后插入指令…',
-          icon: Icons.add,
-        ),
+        const AkMenuEntry(value: 'insert', label: '在此之后插入指令…', icon: Icons.add),
         AkMenuEntry(
           value: 'up',
           enabled: index > 0,
@@ -1349,7 +1525,9 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       case 'insert_before':
         await _showCommandChooser(insertAt: index);
       case 'insert':
-        await _showCommandChooser(insertAt: _effectiveSelectedSorted().last + 1);
+        await _showCommandChooser(
+          insertAt: _effectiveSelectedSorted().last + 1,
+        );
       case 'up':
         _commandAction(index, 'up');
       case 'down':

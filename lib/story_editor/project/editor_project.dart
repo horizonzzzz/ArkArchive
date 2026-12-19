@@ -472,6 +472,36 @@ class EditorScene {
   )).value;
 }
 
+/// 作品内某个素材键的引用统计，供「批量替换素材」向导列出可替换对象。
+class MaterialReference {
+  const MaterialReference({
+    required this.key,
+    required this.type,
+    required this.commandCount,
+    required this.beatCount,
+    required this.sceneCount,
+  });
+  final String key;
+  final FieldType type;
+
+  /// 引用该素材的指令数、分镜数与幕数。
+  final int commandCount, beatCount, sceneCount;
+}
+
+/// 批量替换的预演结果：替换后的分镜数据与受影响范围。
+class MaterialReplacePreview {
+  const MaterialReplacePreview({
+    required this.scenes,
+    required this.commandCount,
+    required this.beatCount,
+    required this.sceneCount,
+  });
+  final List<EditorScene> scenes;
+  final int commandCount, beatCount, sceneCount;
+
+  bool get isEmpty => commandCount == 0;
+}
+
 class EditorProject {
   EditorProject({
     required this.id,
@@ -483,6 +513,7 @@ class EditorProject {
     this.derivedFrom,
     this.deletedAt,
     this.lastPosition,
+    this.recentMaterials = const [],
   }) : updatedAt = updatedAt ?? DateTime.now();
   factory EditorProject.create(String title) => EditorProject(
     id: newProjectId(),
@@ -515,9 +546,14 @@ class EditorProject {
   final Map<String, EditorAsset> assets;
   final DateTime updatedAt;
   final String? derivedFrom;
+
   /// 软删除时间；null 表示仍在作品列表中，非 null 表示移入「最近删除」。
   final DateTime? deletedAt;
   final EditorPosition? lastPosition;
+
+  /// 本作品最近使用的素材键，供检查器下方的快速素材条直接填入或插入。
+  /// 旧草稿没有该字段，反序列化时按空列表处理。
+  final List<String> recentMaterials;
 
   late final double estimatedSeconds = scenes.fold(
     0.0,
@@ -537,6 +573,7 @@ class EditorProject {
     DateTime? deletedAt,
     bool clearDeletedAt = false,
     EditorPosition? lastPosition,
+    List<String>? recentMaterials,
   }) => EditorProject(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -547,6 +584,7 @@ class EditorProject {
     derivedFrom: derivedFrom ?? this.derivedFrom,
     deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
     lastPosition: lastPosition ?? this.lastPosition,
+    recentMaterials: recentMaterials ?? this.recentMaterials,
   );
 
   EditorProject touch() => copyWith(updatedAt: DateTime.now());
@@ -763,6 +801,136 @@ class EditorProject {
     for (final item in validateIssues()) item.message,
   ];
 
+  /// 立绘键的「基础键」：去掉 `#1`、`@2`、`$3` 等差分后缀。
+  static String materialBase(String key) =>
+      key.trim().toLowerCase().split(_materialSuffix).first;
+
+  static final _materialSuffix = RegExp(r'[#@$]');
+
+  /// 立绘键的差分后缀（含起始符号），无后缀返回空字符串。
+  static String materialSuffix(String key) {
+    final trimmed = key.trim();
+    final index = trimmed.indexOf(_materialSuffix);
+    return index < 0 ? '' : trimmed.substring(index);
+  }
+
+  /// 统计作品内所有素材字段的引用，按（字段类型, 键）聚合。
+  List<MaterialReference> referencedMaterials() {
+    final commands = <(FieldType, String), int>{};
+    final beats = <(FieldType, String), Set<int>>{};
+    final sceneIds = <(FieldType, String), Set<int>>{};
+    for (final (s, scene) in scenes.indexed) {
+      for (final (b, beat) in scene.beats.indexed) {
+        for (final command in beat.commands) {
+          for (final field
+              in editorFields[command.tag]?.$2 ?? const <EditorField>[]) {
+            if (!field.isAsset) continue;
+            final value = command.value(field.key).trim();
+            if (value.isEmpty) continue;
+            final id = (field.type, value);
+            commands[id] = (commands[id] ?? 0) + 1;
+            (beats[id] ??= <int>{}).add(b);
+            (sceneIds[id] ??= <int>{}).add(s);
+          }
+        }
+      }
+    }
+    return [
+      for (final entry in commands.entries)
+        MaterialReference(
+          key: entry.key.$2,
+          type: entry.key.$1,
+          commandCount: entry.value,
+          beatCount: beats[entry.key]!.length,
+          sceneCount: sceneIds[entry.key]!.length,
+        ),
+    ];
+  }
+
+  /// 预演把 [from] 替换为 [to] 的结果，不修改作品。
+  ///
+  /// [characterBase] 为 true 时按基础键整体替换立绘，并保留原差分后缀；
+  /// 若 [knownCharacters] 非空且新基础键缺少该差分，则回退到新角色的默认表情。
+  MaterialReplacePreview previewMaterialReplace({
+    required String from,
+    required String to,
+    bool characterBase = false,
+    Set<String> knownCharacters = const {},
+  }) {
+    final target = to.trim();
+    final source = characterBase
+        ? materialBase(from)
+        : from.trim().toLowerCase();
+    final known = knownCharacters
+        .map((key) => key.trim().toLowerCase())
+        .toSet();
+    String? map(String value) {
+      final trimmed = value.trim();
+      if (!characterBase) {
+        return trimmed.toLowerCase() == source ? target : null;
+      }
+      if (materialBase(trimmed) != source) return null;
+      final suffix = materialSuffix(trimmed);
+      final candidate = '$target$suffix';
+      if (suffix.isEmpty ||
+          known.isEmpty ||
+          known.contains(candidate.toLowerCase())) {
+        return candidate;
+      }
+      return target;
+    }
+
+    final scenesNext = <EditorScene>[];
+    var commands = 0;
+    final changedBeats = <String>{};
+    final changedScenes = <int>{};
+    for (final (s, scene) in scenes.indexed) {
+      final beatsNext = <StoryBeat>[];
+      for (final beat in scene.beats) {
+        final commandsNext = <EditCommand>[];
+        var beatChanged = false;
+        for (final command in beat.commands) {
+          final changes = <String, String>{};
+          for (final field
+              in editorFields[command.tag]?.$2 ?? const <EditorField>[]) {
+            if (!field.isAsset) continue;
+            final next = map(command.value(field.key));
+            if (next != null) changes[field.key] = next;
+          }
+          if (changes.isEmpty) {
+            commandsNext.add(command);
+          } else {
+            commandsNext.add(command.withArgs(changes));
+            commands++;
+            beatChanged = true;
+            changedScenes.add(s);
+          }
+        }
+        if (beatChanged) {
+          changedBeats.add('$s:${beatsNext.length}');
+        }
+        beatsNext.add(
+          beatChanged ? beat.copyWith(commands: commandsNext) : beat,
+        );
+      }
+      scenesNext.add(scene.copyWith(beats: beatsNext));
+    }
+    return MaterialReplacePreview(
+      scenes: List.unmodifiable(scenesNext),
+      commandCount: commands,
+      beatCount: changedBeats.length,
+      sceneCount: changedScenes.length,
+    );
+  }
+
+  /// 一次事务提交预演结果：新场景 + 可选替换后的素材表。
+  EditorProject applyMaterialReplace(
+    MaterialReplacePreview preview, {
+    Map<String, EditorAsset>? assets,
+  }) => preview.isEmpty && assets == null
+      ? this
+      : copyWith(scenes: preview.scenes, assets: assets);
+
   late final _compilation = _tryCompile();
 
   CompiledProject compile() => switch (_compilation) {
@@ -853,6 +1021,7 @@ class EditorProject {
     if (deletedAt != null) 'deletedAt': deletedAt!.toIso8601String(),
     // ignore: use_null_aware_elements
     if (lastPosition != null) 'lastPosition': lastPosition!.toJson(),
+    if (recentMaterials.isNotEmpty) 'recentMaterials': recentMaterials,
   };
 
   Uint8List export({
@@ -1070,6 +1239,10 @@ class EditorProject {
         derivedFrom: data['derivedFrom'] as String?,
         deletedAt: DateTime.tryParse(data['deletedAt'] as String? ?? ''),
         lastPosition: EditorPosition.fromJson(data['lastPosition']),
+        recentMaterials: [
+          for (final value in data['recentMaterials'] as List? ?? const [])
+            if (value is String && value.trim().isNotEmpty) value,
+        ],
       );
     } on TypeError {
       throw const FormatException('作品文件结构无效');
@@ -1577,10 +1750,7 @@ const editorFields = <String, (String, List<EditorField>)>{
     ],
   ),
   'stopsound': ('停止音效', [EditorField('channel', '声道（留空停止全部）'), _fade]),
-  'soundvolume': (
-    '调整音效音量',
-    [EditorField('channel', '声道'), _volume, _fade],
-  ),
+  'soundvolume': ('调整音效音量', [EditorField('channel', '声道'), _volume, _fade]),
   'delay': ('等待', [EditorField('time', '秒', FieldType.number, '1')]),
   'decision': (
     '分支选项',
@@ -1589,10 +1759,7 @@ const editorFields = <String, (String, List<EditorField>)>{
       EditorField('values', '选项值（分号分隔）', FieldType.text, '1;2'),
     ],
   ),
-  'predicate': (
-    '分支条件',
-    [EditorField('references', '匹配选项值（分号分隔，留空=全部汇合）')],
-  ),
+  'predicate': ('分支条件', [EditorField('references', '匹配选项值（分号分隔，留空=全部汇合）')]),
   'label': ('跳转标签', [EditorField('name', '标签名称')]),
   'warp': ('跳转至标签', [EditorField('name', '目标标签名称')]),
   'blocker': (
@@ -1961,7 +2128,9 @@ EditorRawDraft parseEditorRawDraft(
       throw const FormatException('草稿素材结构无效');
     }
     final key = item['key'];
-    final match = key is String ? _rawLocalAssetKeyPattern.firstMatch(key) : null;
+    final match = key is String
+        ? _rawLocalAssetKeyPattern.firstMatch(key)
+        : null;
     if (match == null) throw const FormatException('草稿素材标识无效');
     digests[key as String] = match.group(1)!;
   }

@@ -1,7 +1,33 @@
 // ignore_for_file: invalid_use_of_protected_member
 part of '../story_editor_page.dart';
 
+/// 作品常用素材的保留条数，超出后淘汰最久未使用的项。
+const _recentMaterialLimit = 12;
+
 extension _StoryEditorPageNavigation on _StoryEditorPageState {
+  /// 把本次用到的素材记入作品常用素材，和主编辑动作合成同一次撤销事务。
+  EditorProject _withRecentMaterials(
+    EditorProject next,
+    List<EditCommand> commands,
+  ) {
+    var recent = next.recentMaterials;
+    for (final command in commands) {
+      for (final field
+          in editorFields[command.tag]?.$2 ?? const <EditorField>[]) {
+        if (!field.isAsset) continue;
+        final key = command.value(field.key).trim();
+        if (key.isEmpty || key == 'char_empty') continue;
+        recent = [
+          key,
+          ...recent.where((item) => item != key),
+        ].take(_recentMaterialLimit).toList();
+      }
+    }
+    return identical(recent, next.recentMaterials)
+        ? next
+        : next.copyWith(recentMaterials: recent);
+  }
+
   /// 记录导航历史并跳转到指定位置（P1-4：Alt+←/→ 前进后退）。
   void _navigateTo(
     int sceneIndex,
@@ -170,6 +196,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
     if (asset != null) {
       next = next.copyWith(assets: {...next.assets, asset.key: asset});
     }
+    next = _withRecentMaterials(next, commands);
     _change(
       next,
       sceneIndex: address.scene,
@@ -288,6 +315,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
     if (asset != null) {
       next = next.copyWith(assets: {...next.assets, asset.key: asset});
     }
+    next = _withRecentMaterials(next, [updated]);
     _change(next, typing: typing, timelineSource: address);
   }
 
@@ -409,11 +437,9 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
     }
     final command = trackMaterialCommand(slot, material.key);
     if (command == null) return;
-    _insertTimelineCommands(
-      timeline.insertAfter(playhead),
-      [command],
-      material.asset,
-    );
+    _insertTimelineCommands(timeline.insertAfter(playhead), [
+      command,
+    ], material.asset);
   }
 
   (TrackAddress, String)? _replaceableSelectedMedia(

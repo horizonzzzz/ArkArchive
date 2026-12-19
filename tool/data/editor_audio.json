@@ -1,0 +1,5271 @@
+{
+  "$a_bat_buildingshaking_1": {
+    "label": "建筑震动",
+    "category": "环境·自然",
+    "aliases": [
+      "坍塌",
+      "地震"
+    ]
+  },
+  "$alarmenter": {
+    "label": "警报响起",
+    "category": "界面·提示",
+    "aliases": [
+      "警铃",
+      "警报"
+    ]
+  },
+  "$b_char_battery": {
+    "label": "充能",
+    "category": "界面·提示",
+    "aliases": [
+      "蓄能",
+      "电池"
+    ]
+  },
+  "$b_char_defboost": {
+    "label": "防御强化",
+    "category": "界面·提示",
+    "aliases": [
+      "加成",
+      "护盾提升"
+    ]
+  },
+  "$b_char_energyharm": {
+    "label": "能量伤害",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "能量冲击"
+    ]
+  },
+  "$b_char_fireharm": {
+    "label": "火焰伤害",
+    "category": "动作·打击",
+    "aliases": [
+      "灼伤"
+    ]
+  },
+  "$b_char_mon3terdieroar_phase2": {
+    "label": "巨兽咆哮·二阶段",
+    "category": "动作·打击",
+    "aliases": [
+      "咆哮",
+      "二阶段"
+    ]
+  },
+  "$b_char_rockexplo": {
+    "label": "岩石爆破",
+    "category": "动作·打击",
+    "aliases": [
+      "碎裂爆炸"
+    ]
+  },
+  "$b_char_tokendead": {
+    "label": "标记消解",
+    "category": "界面·提示",
+    "aliases": [
+      "标记",
+      "结束"
+    ]
+  },
+  "$bar_intro": {
+    "label": "酒吧 · 前奏",
+    "category": "日常·舒缓",
+    "aliases": [
+      "酒馆",
+      "小酌"
+    ]
+  },
+  "$bar_loop": {
+    "label": "酒吧 · 循环",
+    "category": "日常·舒缓",
+    "aliases": [
+      "酒馆",
+      "小酌"
+    ]
+  },
+  "$batmeeting_intro": {
+    "label": "遭遇战 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "接敌",
+      "交战"
+    ]
+  },
+  "$batmeeting_loop": {
+    "label": "遭遇战 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "接敌",
+      "交战"
+    ]
+  },
+  "$bigbell": {
+    "label": "大钟",
+    "category": "环境·自然",
+    "aliases": [
+      "钟声",
+      "洪钟"
+    ]
+  },
+  "$blizzard": {
+    "label": "暴雪",
+    "category": "环境·自然",
+    "aliases": [
+      "风雪",
+      "暴风雪"
+    ]
+  },
+  "$blooddrop": {
+    "label": "血滴",
+    "category": "动作·细节",
+    "aliases": [
+      "滴血"
+    ]
+  },
+  "$bodyfalldown1": {
+    "label": "倒地·一",
+    "category": "动作·打击",
+    "aliases": [
+      "倒下",
+      "摔倒"
+    ]
+  },
+  "$bodyfalldown2": {
+    "label": "倒地·二",
+    "category": "动作·打击",
+    "aliases": [
+      "倒下"
+    ]
+  },
+  "$bodyfalldown3": {
+    "label": "倒地·三",
+    "category": "动作·打击",
+    "aliases": [
+      "倒下"
+    ]
+  },
+  "$book_close": {
+    "label": "合上书",
+    "category": "动作·细节",
+    "aliases": [
+      "书本"
+    ]
+  },
+  "$bottlebroken": {
+    "label": "瓶子碎裂",
+    "category": "动作·细节",
+    "aliases": [
+      "碎瓶"
+    ]
+  },
+  "$burningloop1": {
+    "label": "燃烧·循环",
+    "category": "环境·自然",
+    "aliases": [
+      "火焰",
+      "燃烧"
+    ]
+  },
+  "$calamity_intro": {
+    "label": "灾祸 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "灾难",
+      "危机"
+    ]
+  },
+  "$calamity_loop": {
+    "label": "灾祸 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "灾难",
+      "危机"
+    ]
+  },
+  "$calm_loop": {
+    "label": "平静 · 循环",
+    "category": "日常·舒缓",
+    "aliases": [
+      "安静",
+      "安宁"
+    ]
+  },
+  "$char_emp": {
+    "label": "电磁脉冲",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "EMP",
+      "干扰"
+    ]
+  },
+  "$char_mon3tr": {
+    "label": "Mon3tr 音效",
+    "category": "剧情·氛围",
+    "aliases": [
+      "召唤",
+      "mon3tr"
+    ]
+  },
+  "$chasing_intro": {
+    "label": "追逐 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "追击",
+      "逃跑"
+    ]
+  },
+  "$chasing_loop": {
+    "label": "追逐 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "追击",
+      "逃跑"
+    ]
+  },
+  "$clink": {
+    "label": "碰杯",
+    "category": "动作·细节",
+    "aliases": [
+      "杯子相碰",
+      "干杯"
+    ]
+  },
+  "$comedy_loop": {
+    "label": "喜剧 · 循环",
+    "category": "轻松·诙谐",
+    "aliases": [
+      "诙谐",
+      "搞笑"
+    ]
+  },
+  "$corrosion_intro": {
+    "label": "侵蚀 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "腐蚀",
+      "蔓延"
+    ]
+  },
+  "$corrosion_loop": {
+    "label": "侵蚀 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "腐蚀",
+      "蔓延"
+    ]
+  },
+  "$d_avg_animal_loop": {
+    "label": "动物环境·循环",
+    "category": "环境·自然",
+    "aliases": [
+      "兽鸣"
+    ]
+  },
+  "$d_avg_applause": {
+    "label": "掌声",
+    "category": "人群·氛围",
+    "aliases": [
+      "鼓掌"
+    ]
+  },
+  "$d_avg_armour": {
+    "label": "铠甲碰撞",
+    "category": "动作·打击",
+    "aliases": [
+      "盔甲",
+      "铁甲"
+    ]
+  },
+  "$d_avg_arrow": {
+    "label": "箭矢",
+    "category": "动作·打击",
+    "aliases": [
+      "箭"
+    ]
+  },
+  "$d_avg_arrow_rain": {
+    "label": "箭雨",
+    "category": "动作·打击",
+    "aliases": [
+      "齐射",
+      "箭矢如雨"
+    ]
+  },
+  "$d_avg_arrowshot": {
+    "label": "射箭",
+    "category": "动作·打击",
+    "aliases": [
+      "放箭",
+      "弓箭"
+    ]
+  },
+  "$d_avg_arrowtarget": {
+    "label": "箭中目标",
+    "category": "动作·打击",
+    "aliases": [
+      "命中",
+      "中箭"
+    ]
+  },
+  "$d_avg_attack_heavy": {
+    "label": "重击",
+    "category": "动作·打击",
+    "aliases": [
+      "蓄力攻击",
+      "重攻击"
+    ]
+  },
+  "$d_avg_audience_chaos": {
+    "label": "观众骚动",
+    "category": "人群·氛围",
+    "aliases": [
+      "喧闹",
+      "骚动"
+    ]
+  },
+  "$d_avg_axehitscrape": {
+    "label": "斧刃刮擦",
+    "category": "动作·打击",
+    "aliases": [
+      "斧刮"
+    ]
+  },
+  "$d_avg_axeimp": {
+    "label": "斧击",
+    "category": "动作·打击",
+    "aliases": [
+      "劈斧",
+      "斧头"
+    ]
+  },
+  "$d_avg_battlefield_environment": {
+    "label": "战场环境",
+    "category": "环境·自然",
+    "aliases": [
+      "战场底噪"
+    ]
+  },
+  "$d_avg_bldwhoosh": {
+    "label": "建筑倒塌破空",
+    "category": "动作·打击",
+    "aliases": [
+      "楼塌"
+    ]
+  },
+  "$d_avg_breezetree": {
+    "label": "微风过树",
+    "category": "环境·自然",
+    "aliases": [
+      "树梢风"
+    ]
+  },
+  "$d_avg_broadswordblood": {
+    "label": "重剑挥砍",
+    "category": "动作·打击",
+    "aliases": [
+      "巨剑",
+      "重剑"
+    ]
+  },
+  "$d_avg_button": {
+    "label": "按钮",
+    "category": "界面·提示",
+    "aliases": [
+      "按键",
+      "点击"
+    ]
+  },
+  "$d_avg_cardboard": {
+    "label": "纸箱",
+    "category": "动作·细节",
+    "aliases": [
+      "纸板",
+      "搬箱"
+    ]
+  },
+  "$d_avg_cardoorc": {
+    "label": "车门关闭",
+    "category": "动作·门窗",
+    "aliases": [
+      "关车门"
+    ]
+  },
+  "$d_avg_chairrub": {
+    "label": "椅子摩擦",
+    "category": "动作·细节",
+    "aliases": [
+      "挪椅",
+      "拉动椅子"
+    ]
+  },
+  "$d_avg_cheer_street": {
+    "label": "街头欢呼",
+    "category": "人群·氛围",
+    "aliases": [
+      "喝彩"
+    ]
+  },
+  "$d_avg_chess": {
+    "label": "棋子落盘",
+    "category": "动作·细节",
+    "aliases": [
+      "国际象棋",
+      "下棋"
+    ]
+  },
+  "$d_avg_churchfire": {
+    "label": "教堂火焰",
+    "category": "动作·细节",
+    "aliases": [
+      "烛火",
+      "教堂"
+    ]
+  },
+  "$d_avg_cloakmovement": {
+    "label": "斗篷摆动",
+    "category": "动作·细节",
+    "aliases": [
+      "披风",
+      "斗篷"
+    ]
+  },
+  "$d_avg_clothmovement": {
+    "label": "衣物摩擦",
+    "category": "动作·细节",
+    "aliases": [
+      "衣料",
+      "摩擦声"
+    ]
+  },
+  "$d_avg_clothmovement_heavy2": {
+    "label": "厚重衣物摩擦",
+    "category": "动作·细节",
+    "aliases": [
+      "外袍"
+    ]
+  },
+  "$d_avg_clothmovementsp": {
+    "label": "衣物摩擦·快",
+    "category": "动作·细节",
+    "aliases": [
+      "衣料",
+      "转身"
+    ]
+  },
+  "$d_avg_clothtrailground": {
+    "label": "衣摆拖地",
+    "category": "动作·细节",
+    "aliases": [
+      "拖地",
+      "长裙"
+    ]
+  },
+  "$d_avg_cnstrctnck": {
+    "label": "门闩扣响",
+    "category": "动作·门窗",
+    "aliases": [
+      "插销",
+      "落锁"
+    ]
+  },
+  "$d_avg_collapse": {
+    "label": "坍塌",
+    "category": "动作·打击",
+    "aliases": [
+      "崩塌",
+      "倒塌"
+    ]
+  },
+  "$d_avg_crowdrun": {
+    "label": "人群奔跑",
+    "category": "动作·脚步",
+    "aliases": [
+      "逃散",
+      "奔跑人群"
+    ]
+  },
+  "$d_avg_crwdcheerup": {
+    "label": "人群欢呼",
+    "category": "人群·氛围",
+    "aliases": [
+      "喝彩",
+      "欢呼"
+    ]
+  },
+  "$d_avg_crwddiscuss_inside": {
+    "label": "室内人群议论",
+    "category": "人群·氛围",
+    "aliases": [
+      "议论",
+      "低语"
+    ]
+  },
+  "$d_avg_crwddiscuss_outside": {
+    "label": "室外人群议论",
+    "category": "人群·氛围",
+    "aliases": [
+      "议论",
+      "嘈杂"
+    ]
+  },
+  "$d_avg_daggerexsheath": {
+    "label": "短刀出鞘",
+    "category": "动作·打击",
+    "aliases": [
+      "短刃出鞘"
+    ]
+  },
+  "$d_avg_darkmagic": {
+    "label": "暗黑法术",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "暗术",
+      "黑魔法"
+    ]
+  },
+  "$d_avg_devicebeep": {
+    "label": "设备提示音",
+    "category": "界面·提示",
+    "aliases": [
+      "电子音",
+      "蜂鸣"
+    ]
+  },
+  "$d_avg_dishes": {
+    "label": "餐具碰撞",
+    "category": "动作·细节",
+    "aliases": [
+      "碗碟",
+      "叮当"
+    ]
+  },
+  "$d_avg_doorbell": {
+    "label": "门铃",
+    "category": "动作·门窗",
+    "aliases": [
+      "按铃",
+      "门铃响"
+    ]
+  },
+  "$d_avg_doorbreak": {
+    "label": "破门",
+    "category": "动作·门窗",
+    "aliases": [
+      "撞门",
+      "门被撞开"
+    ]
+  },
+  "$d_avg_doorknob": {
+    "label": "门把手",
+    "category": "动作·门窗",
+    "aliases": [
+      "转动把手",
+      "拧门"
+    ]
+  },
+  "$d_avg_drawsword": {
+    "label": "拔剑",
+    "category": "动作·打击",
+    "aliases": [
+      "出剑",
+      "抽剑"
+    ]
+  },
+  "$d_avg_drinkswllw": {
+    "label": "吞咽饮品",
+    "category": "动作·细节",
+    "aliases": [
+      "喝水",
+      "饮酒"
+    ]
+  },
+  "$d_avg_driveincar": {
+    "label": "车内行驶",
+    "category": "环境·机械",
+    "aliases": [
+      "车行",
+      "驾驶"
+    ]
+  },
+  "$d_avg_drivestop": {
+    "label": "车辆停下",
+    "category": "环境·机械",
+    "aliases": [
+      "刹车",
+      "停车"
+    ]
+  },
+  "$d_avg_drone": {
+    "label": "无人机",
+    "category": "环境·机械",
+    "aliases": [
+      "飞行器",
+      "嗡鸣"
+    ]
+  },
+  "$d_avg_energywell": {
+    "label": "能量源",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "能量涌动"
+    ]
+  },
+  "$d_avg_erthshkng": {
+    "label": "地面震动",
+    "category": "环境·自然",
+    "aliases": [
+      "地震",
+      "晃动"
+    ]
+  },
+  "$d_avg_explosion": {
+    "label": "爆炸",
+    "category": "动作·打击",
+    "aliases": [
+      "爆裂",
+      "爆炸声"
+    ]
+  },
+  "$d_avg_explosion_stone": {
+    "label": "石块爆炸",
+    "category": "动作·打击",
+    "aliases": [
+      "炸石"
+    ]
+  },
+  "$d_avg_exsheath": {
+    "label": "武器收鞘",
+    "category": "动作·打击",
+    "aliases": [
+      "收刀",
+      "还鞘"
+    ]
+  },
+  "$d_avg_firemagic": {
+    "label": "火焰法术",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "火术",
+      "火焰"
+    ]
+  },
+  "$d_avg_fish_howl": {
+    "label": "鱼类嘶鸣",
+    "category": "环境·自然",
+    "aliases": [
+      "海兽",
+      "海嗣"
+    ]
+  },
+  "$d_avg_footstep_stonestep": {
+    "label": "石板脚步",
+    "category": "动作·脚步",
+    "aliases": [
+      "石阶",
+      "台阶"
+    ]
+  },
+  "$d_avg_ftrub": {
+    "label": "脚部摩擦",
+    "category": "动作·细节",
+    "aliases": [
+      "蹭地",
+      "摩擦"
+    ]
+  },
+  "$d_avg_glass_break": {
+    "label": "玻璃破碎",
+    "category": "动作·打击",
+    "aliases": [
+      "碎裂",
+      "打碎"
+    ]
+  },
+  "$d_avg_glassbroken": {
+    "label": "玻璃碎裂",
+    "category": "动作·打击",
+    "aliases": [
+      "碎玻璃",
+      "砸玻璃"
+    ]
+  },
+  "$d_avg_glassdooropen": {
+    "label": "玻璃门开启",
+    "category": "动作·门窗",
+    "aliases": [
+      "玻璃门"
+    ]
+  },
+  "$d_avg_grass": {
+    "label": "草地",
+    "category": "环境·自然",
+    "aliases": [
+      "草丛",
+      "草地声"
+    ]
+  },
+  "$d_avg_gunload": {
+    "label": "枪械上膛",
+    "category": "动作·打击",
+    "aliases": [
+      "装弹",
+      "上膛"
+    ]
+  },
+  "$d_avg_gunshot": {
+    "label": "枪声",
+    "category": "动作·打击",
+    "aliases": [
+      "开枪",
+      "射击"
+    ]
+  },
+  "$d_avg_gunsingle": {
+    "label": "单发枪声",
+    "category": "动作·打击",
+    "aliases": [
+      "一枪"
+    ]
+  },
+  "$d_avg_hammer": {
+    "label": "锤击",
+    "category": "动作·打击",
+    "aliases": [
+      "铁锤"
+    ]
+  },
+  "$d_avg_higheldshosfts": {
+    "label": "高跟鞋脚步",
+    "category": "动作·脚步",
+    "aliases": [
+      "高跟",
+      "鞋跟"
+    ]
+  },
+  "$d_avg_humanchange": {
+    "label": "变身",
+    "category": "动作·细节",
+    "aliases": [
+      "变形",
+      "幻化"
+    ]
+  },
+  "$d_avg_humaneat": {
+    "label": "进食",
+    "category": "动作·细节",
+    "aliases": [
+      "吃东西",
+      "咀嚼"
+    ]
+  },
+  "$d_avg_jump_water": {
+    "label": "入水",
+    "category": "动作·细节",
+    "aliases": [
+      "跳水",
+      "落水"
+    ]
+  },
+  "$d_avg_kneelsnow_s": {
+    "label": "雪地跪下",
+    "category": "动作·细节",
+    "aliases": [
+      "跪地",
+      "雪中"
+    ]
+  },
+  "$d_avg_knife": {
+    "label": "匕首挥动",
+    "category": "动作·打击",
+    "aliases": [
+      "小刀"
+    ]
+  },
+  "$d_avg_knockdoorfast": {
+    "label": "急促敲门",
+    "category": "动作·门窗",
+    "aliases": [
+      "猛敲",
+      "急叩"
+    ]
+  },
+  "$d_avg_labamb": {
+    "label": "实验室环境",
+    "category": "环境·机械",
+    "aliases": [
+      "仪器底噪"
+    ]
+  },
+  "$d_avg_magic_1": {
+    "label": "法术·一",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "施法"
+    ]
+  },
+  "$d_avg_magic_2": {
+    "label": "法术·二",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "施法"
+    ]
+  },
+  "$d_avg_magic_3": {
+    "label": "法术·三",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "施法"
+    ]
+  },
+  "$d_avg_magic_4": {
+    "label": "法术·四",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "施法"
+    ]
+  },
+  "$d_avg_magic_5": {
+    "label": "法术·五",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "施法"
+    ]
+  },
+  "$d_avg_magicchange": {
+    "label": "法术变换",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "变形",
+      "法术"
+    ]
+  },
+  "$d_avg_mechadown": {
+    "label": "机械停止",
+    "category": "环境·机械",
+    "aliases": [
+      "关机",
+      "停机"
+    ]
+  },
+  "$d_avg_metalcollar": {
+    "label": "金属项圈",
+    "category": "动作·细节",
+    "aliases": [
+      "项圈",
+      "镣铐"
+    ]
+  },
+  "$d_avg_metallicclick": {
+    "label": "金属轻响",
+    "category": "界面·提示",
+    "aliases": [
+      "咔哒",
+      "机括"
+    ]
+  },
+  "$d_avg_mictest": {
+    "label": "试音",
+    "category": "界面·提示",
+    "aliases": [
+      "麦克风",
+      "喂喂"
+    ]
+  },
+  "$d_avg_oldtvelectricity": {
+    "label": "老电视电流",
+    "category": "界面·提示",
+    "aliases": [
+      "电视雪花"
+    ]
+  },
+  "$d_avg_open_box": {
+    "label": "打开盒子",
+    "category": "动作·细节",
+    "aliases": [
+      "开箱",
+      "盒子"
+    ]
+  },
+  "$d_avg_open_door": {
+    "label": "开门声",
+    "category": "动作·门窗",
+    "aliases": [
+      "开门"
+    ]
+  },
+  "$d_avg_openftstprun": {
+    "label": "开门后跑入",
+    "category": "动作·脚步",
+    "aliases": [
+      "跑进",
+      "冲入"
+    ]
+  },
+  "$d_avg_openftstpwalk": {
+    "label": "开门后走入",
+    "category": "动作·脚步",
+    "aliases": [
+      "进门",
+      "走入"
+    ]
+  },
+  "$d_avg_originiumcastshort": {
+    "label": "源石技艺·短",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "源石法术"
+    ]
+  },
+  "$d_avg_paper1": {
+    "label": "翻纸·一",
+    "category": "动作·细节",
+    "aliases": [
+      "纸张",
+      "翻页"
+    ]
+  },
+  "$d_avg_paper2": {
+    "label": "翻纸·二",
+    "category": "动作·细节",
+    "aliases": [
+      "纸张",
+      "翻页"
+    ]
+  },
+  "$d_avg_pcket": {
+    "label": "口袋翻动",
+    "category": "动作·细节",
+    "aliases": [
+      "掏口袋",
+      "衣袋"
+    ]
+  },
+  "$d_avg_penrustle": {
+    "label": "笔尖书写",
+    "category": "动作·细节",
+    "aliases": [
+      "写字",
+      "钢笔"
+    ]
+  },
+  "$d_avg_plateplace": {
+    "label": "放置餐盘",
+    "category": "动作·细节",
+    "aliases": [
+      "摆盘",
+      "餐具"
+    ]
+  },
+  "$d_avg_punch": {
+    "label": "拳击",
+    "category": "动作·打击",
+    "aliases": [
+      "出拳",
+      "拳头"
+    ]
+  },
+  "$d_avg_punch02": {
+    "label": "拳击·二",
+    "category": "动作·打击",
+    "aliases": [
+      "重拳"
+    ]
+  },
+  "$d_avg_punchsp1": {
+    "label": "出拳破空·一",
+    "category": "动作·打击",
+    "aliases": [
+      "挥拳"
+    ]
+  },
+  "$d_avg_punchsp2": {
+    "label": "出拳破空·二",
+    "category": "动作·打击",
+    "aliases": [
+      "挥拳"
+    ]
+  },
+  "$d_avg_punchsp5": {
+    "label": "出拳破空·五",
+    "category": "动作·打击",
+    "aliases": [
+      "挥拳"
+    ]
+  },
+  "$d_avg_rainheavy_loop": {
+    "label": "大雨·循环",
+    "category": "环境·自然",
+    "aliases": [
+      "暴雨",
+      "雨声"
+    ]
+  },
+  "$d_avg_rainlight_loop": {
+    "label": "小雨·循环",
+    "category": "环境·自然",
+    "aliases": [
+      "细雨",
+      "下雨"
+    ]
+  },
+  "$d_avg_recorderglitch": {
+    "label": "录音故障",
+    "category": "界面·提示",
+    "aliases": [
+      "电流杂音",
+      "故障"
+    ]
+  },
+  "$d_avg_reedmarshes": {
+    "label": "芦苇荡",
+    "category": "环境·自然",
+    "aliases": [
+      "沼泽",
+      "芦苇"
+    ]
+  },
+  "$d_avg_rockfall": {
+    "label": "落石",
+    "category": "环境·自然",
+    "aliases": [
+      "岩石滚落"
+    ]
+  },
+  "$d_avg_runstop": {
+    "label": "奔跑后停下",
+    "category": "动作·脚步",
+    "aliases": [
+      "急停",
+      "停步"
+    ]
+  },
+  "$d_avg_sandftsingle": {
+    "label": "沙地单步",
+    "category": "动作·脚步",
+    "aliases": [
+      "沙地",
+      "一步"
+    ]
+  },
+  "$d_avg_scan": {
+    "label": "扫描",
+    "category": "界面·提示",
+    "aliases": [
+      "检测",
+      "扫描声"
+    ]
+  },
+  "$d_avg_scroll": {
+    "label": "卷轴展开",
+    "category": "动作·细节",
+    "aliases": [
+      "展开卷轴"
+    ]
+  },
+  "$d_avg_sea": {
+    "label": "海浪",
+    "category": "环境·自然",
+    "aliases": [
+      "海边",
+      "浪潮"
+    ]
+  },
+  "$d_avg_shallowswalk": {
+    "label": "浅水行走",
+    "category": "动作·脚步",
+    "aliases": [
+      "涉水",
+      "踩水"
+    ]
+  },
+  "$d_avg_signlntrfrnc": {
+    "label": "信号干扰",
+    "category": "界面·提示",
+    "aliases": [
+      "杂音",
+      "干扰"
+    ]
+  },
+  "$d_avg_singleblunt": {
+    "label": "钝击",
+    "category": "动作·打击",
+    "aliases": [
+      "闷击",
+      "钝器"
+    ]
+  },
+  "$d_avg_slap": {
+    "label": "掌掴",
+    "category": "动作·打击",
+    "aliases": [
+      "耳光",
+      "打脸"
+    ]
+  },
+  "$d_avg_smashtable": {
+    "label": "砸桌",
+    "category": "动作·打击",
+    "aliases": [
+      "拍桌",
+      "掀桌"
+    ]
+  },
+  "$d_avg_snowbootwalk": {
+    "label": "雪地靴行走",
+    "category": "动作·脚步",
+    "aliases": [
+      "踏雪",
+      "雪地"
+    ]
+  },
+  "$d_avg_snowfootstep": {
+    "label": "雪地脚步",
+    "category": "动作·脚步",
+    "aliases": [
+      "踏雪",
+      "雪声"
+    ]
+  },
+  "$d_avg_snowrun": {
+    "label": "雪地奔跑",
+    "category": "动作·脚步",
+    "aliases": [
+      "雪中跑"
+    ]
+  },
+  "$d_avg_snowstormflp": {
+    "label": "暴风雪",
+    "category": "环境·自然",
+    "aliases": [
+      "风雪",
+      "雪暴"
+    ]
+  },
+  "$d_avg_snowstormlp": {
+    "label": "暴风雪·循环",
+    "category": "环境·自然",
+    "aliases": [
+      "风雪"
+    ]
+  },
+  "$d_avg_spear": {
+    "label": "长枪刺击",
+    "category": "动作·打击",
+    "aliases": [
+      "枪刺"
+    ]
+  },
+  "$d_avg_spiritwhoosh": {
+    "label": "灵体破空",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "灵体",
+      "破空"
+    ]
+  },
+  "$d_avg_spotlight": {
+    "label": "聚光灯",
+    "category": "动作·细节",
+    "aliases": [
+      "灯光",
+      "聚光"
+    ]
+  },
+  "$d_avg_spotlightc": {
+    "label": "聚光灯切换",
+    "category": "动作·细节",
+    "aliases": [
+      "灯光切换"
+    ]
+  },
+  "$d_avg_statuecollapse": {
+    "label": "雕像崩塌",
+    "category": "动作·打击",
+    "aliases": [
+      "石像倒塌"
+    ]
+  },
+  "$d_avg_swordexsheath": {
+    "label": "长剑出鞘",
+    "category": "动作·打击",
+    "aliases": [
+      "剑出鞘"
+    ]
+  },
+  "$d_avg_tear": {
+    "label": "撕裂",
+    "category": "动作·细节",
+    "aliases": [
+      "撕开",
+      "破裂"
+    ]
+  },
+  "$d_avg_telephone": {
+    "label": "电话",
+    "category": "界面·提示",
+    "aliases": [
+      "通话",
+      "拨号"
+    ]
+  },
+  "$d_avg_telephonebusy": {
+    "label": "电话忙音",
+    "category": "界面·提示",
+    "aliases": [
+      "占线",
+      "忙音"
+    ]
+  },
+  "$d_avg_telephonering": {
+    "label": "电话铃响",
+    "category": "界面·提示",
+    "aliases": [
+      "来电",
+      "铃响"
+    ]
+  },
+  "$d_avg_throwstone": {
+    "label": "投石",
+    "category": "动作·细节",
+    "aliases": [
+      "扔石头"
+    ]
+  },
+  "$d_avg_tinnitus": {
+    "label": "耳鸣",
+    "category": "情绪·人声",
+    "aliases": [
+      "眩晕",
+      "嗡响"
+    ]
+  },
+  "$d_avg_truckengine": {
+    "label": "卡车引擎",
+    "category": "环境·机械",
+    "aliases": [
+      "发动",
+      "货车"
+    ]
+  },
+  "$d_avg_twohandedblunt": {
+    "label": "双手钝击",
+    "category": "动作·打击",
+    "aliases": [
+      "重钝击"
+    ]
+  },
+  "$d_avg_unsheathe": {
+    "label": "武器出鞘",
+    "category": "动作·打击",
+    "aliases": [
+      "出鞘",
+      "拔出"
+    ]
+  },
+  "$d_avg_walk_stage": {
+    "label": "舞台行走",
+    "category": "动作·脚步",
+    "aliases": [
+      "登场",
+      "走动"
+    ]
+  },
+  "$d_avg_walkfast": {
+    "label": "快步",
+    "category": "动作·脚步",
+    "aliases": [
+      "急行",
+      "快走"
+    ]
+  },
+  "$d_avg_wind": {
+    "label": "风声",
+    "category": "环境·自然",
+    "aliases": [
+      "刮风",
+      "林风"
+    ]
+  },
+  "$d_avg_wing": {
+    "label": "振翅",
+    "category": "动作·细节",
+    "aliases": [
+      "翅膀",
+      "拍翅"
+    ]
+  },
+  "$d_avg_woodcracle": {
+    "label": "木头吱呀",
+    "category": "动作·细节",
+    "aliases": [
+      "木料",
+      "吱呀声"
+    ]
+  },
+  "$d_gen_doorclose": {
+    "label": "关门",
+    "category": "动作·门窗",
+    "aliases": [
+      "合门",
+      "关闭门"
+    ]
+  },
+  "$d_gen_dooropen": {
+    "label": "开门",
+    "category": "动作·门窗",
+    "aliases": [
+      "推门",
+      "开启门"
+    ]
+  },
+  "$d_gen_explo_n": {
+    "label": "爆炸·通用",
+    "category": "动作·打击",
+    "aliases": [
+      "爆裂",
+      "爆破"
+    ]
+  },
+  "$d_gen_heartbeat": {
+    "label": "心跳",
+    "category": "情绪·人声",
+    "aliases": [
+      "心脏跳动",
+      "紧张"
+    ]
+  },
+  "$d_gen_signalbomb": {
+    "label": "信号弹",
+    "category": "动作·细节",
+    "aliases": [
+      "信号",
+      "发令"
+    ]
+  },
+  "$d_gen_soldiersrun": {
+    "label": "队伍奔跑",
+    "category": "动作·脚步",
+    "aliases": [
+      "行军",
+      "列队跑"
+    ]
+  },
+  "$d_gen_surfacefrozen": {
+    "label": "地面冰封",
+    "category": "环境·自然",
+    "aliases": [
+      "结冰",
+      "冰封"
+    ]
+  },
+  "$d_gen_thunders_amb": {
+    "label": "雷声·环境",
+    "category": "环境·自然",
+    "aliases": [
+      "远雷",
+      "雷雨"
+    ]
+  },
+  "$d_gen_transmissionget": {
+    "label": "通讯接通",
+    "category": "界面·提示",
+    "aliases": [
+      "通讯",
+      "电台"
+    ]
+  },
+  "$d_gen_walk_n": {
+    "label": "脚步·行走",
+    "category": "动作·脚步",
+    "aliases": [
+      "走路",
+      "步行",
+      "walk"
+    ]
+  },
+  "$d_sp_ballista": {
+    "label": "弩炮",
+    "category": "动作·打击",
+    "aliases": [
+      "重弩"
+    ]
+  },
+  "$d_sp_chixiaobadao": {
+    "label": "赤霄·拔刀",
+    "category": "动作·打击",
+    "aliases": [
+      "拔刀"
+    ]
+  },
+  "$darkness01_intro": {
+    "label": "黑暗 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "阴影",
+      "阴沉"
+    ]
+  },
+  "$darkness01_loop": {
+    "label": "黑暗 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "阴影",
+      "阴沉"
+    ]
+  },
+  "$darkness02_intro": {
+    "label": "暗流 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "阴谋",
+      "潜伏"
+    ]
+  },
+  "$darkness02_loop": {
+    "label": "暗流 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "阴谋",
+      "潜伏"
+    ]
+  },
+  "$darkness_03_loop": {
+    "label": "阴影 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "压抑",
+      "沉重"
+    ]
+  },
+  "$dignified_intro": {
+    "label": "庄重 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "典礼",
+      "肃穆"
+    ]
+  },
+  "$dignified_loop": {
+    "label": "庄重 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "典礼",
+      "肃穆"
+    ]
+  },
+  "$distressed_intro": {
+    "label": "苦闷 · 前奏",
+    "category": "情绪·悲伤",
+    "aliases": [
+      "煎熬",
+      "压抑"
+    ]
+  },
+  "$distressed_loop": {
+    "label": "苦闷 · 循环",
+    "category": "情绪·悲伤",
+    "aliases": [
+      "煎熬",
+      "压抑"
+    ]
+  },
+  "$doorclosequite": {
+    "label": "关门·轻",
+    "category": "动作·门窗",
+    "aliases": [
+      "悄悄关门",
+      "轻合门"
+    ]
+  },
+  "$doorknockquite": {
+    "label": "敲门·轻",
+    "category": "动作·门窗",
+    "aliases": [
+      "叩门",
+      "轻敲"
+    ]
+  },
+  "$dooropenquite": {
+    "label": "开门·轻",
+    "category": "动作·门窗",
+    "aliases": [
+      "悄悄开门",
+      "轻推门"
+    ]
+  },
+  "$drift": {
+    "label": "漂泊",
+    "category": "剧情·氛围",
+    "aliases": [
+      "流浪",
+      "漂移"
+    ]
+  },
+  "$drift_intro": {
+    "label": "漂泊 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "流浪",
+      "漂移"
+    ]
+  },
+  "$drift_loop": {
+    "label": "漂泊 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "流浪",
+      "漂移"
+    ]
+  },
+  "$e_atk_arrow_h": {
+    "label": "敌弓重击",
+    "category": "动作·打击",
+    "aliases": [
+      "放箭"
+    ]
+  },
+  "$e_atk_magic_m": {
+    "label": "敌方法术·中",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "施法"
+    ]
+  },
+  "$e_atk_magic_n": {
+    "label": "敌方法术·轻",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "施法"
+    ]
+  },
+  "$e_atk_saw_n_1": {
+    "label": "锯刃·一",
+    "category": "动作·打击",
+    "aliases": [
+      "链锯"
+    ]
+  },
+  "$e_atk_saw_n_2": {
+    "label": "锯刃·二",
+    "category": "动作·打击",
+    "aliases": [
+      "链锯"
+    ]
+  },
+  "$e_skill_ignite_cast": {
+    "label": "点燃施法",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "引燃"
+    ]
+  },
+  "$e_skill_skulsrsword": {
+    "label": "术师挥剑",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "法术剑"
+    ]
+  },
+  "$escape_intro": {
+    "label": "逃亡 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "脱逃",
+      "撤离"
+    ]
+  },
+  "$escape_loop": {
+    "label": "逃亡 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "脱逃",
+      "撤离"
+    ]
+  },
+  "$exciting_intro": {
+    "label": "激昂 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "振奋",
+      "热血"
+    ]
+  },
+  "$exciting_loop": {
+    "label": "激昂 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "振奋",
+      "热血"
+    ]
+  },
+  "$farce_intro": {
+    "label": "闹剧 · 前奏",
+    "category": "轻松·诙谐",
+    "aliases": [
+      "滑稽",
+      "嬉闹"
+    ]
+  },
+  "$farce_loop": {
+    "label": "闹剧 · 循环",
+    "category": "轻松·诙谐",
+    "aliases": [
+      "滑稽",
+      "嬉闹"
+    ]
+  },
+  "$fightgeneral": {
+    "label": "战斗·通用",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "交战",
+      "fight"
+    ]
+  },
+  "$fireburst": {
+    "label": "火焰爆燃",
+    "category": "动作·打击",
+    "aliases": [
+      "爆火"
+    ]
+  },
+  "$firestorm": {
+    "label": "火风暴",
+    "category": "环境·自然",
+    "aliases": [
+      "烈焰",
+      "火海"
+    ]
+  },
+  "$flashback": {
+    "label": "回忆",
+    "category": "剧情·氛围",
+    "aliases": [
+      "闪回",
+      "往事"
+    ]
+  },
+  "$formal_loop": {
+    "label": "正式 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "仪式",
+      "严肃"
+    ]
+  },
+  "$frontline_intro": {
+    "label": "前线 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战地",
+      "行军"
+    ]
+  },
+  "$frontline_loop": {
+    "label": "前线 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战地",
+      "行军"
+    ]
+  },
+  "$gavel1": {
+    "label": "法槌",
+    "category": "动作·细节",
+    "aliases": [
+      "敲槌",
+      "审判"
+    ]
+  },
+  "$ghosthunter_intro": {
+    "label": "狩猎 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "猎人",
+      "追猎"
+    ]
+  },
+  "$ghosthunter_loop": {
+    "label": "狩猎 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "猎人",
+      "追猎"
+    ]
+  },
+  "$glass": {
+    "label": "玻璃声",
+    "category": "动作·细节",
+    "aliases": [
+      "玻璃碰撞"
+    ]
+  },
+  "$grenade_explosion": {
+    "label": "手雷爆炸",
+    "category": "动作·打击",
+    "aliases": [
+      "手榴弹"
+    ]
+  },
+  "$holiday_intro": {
+    "label": "假日 · 前奏",
+    "category": "日常·舒缓",
+    "aliases": [
+      "过节",
+      "休憩"
+    ]
+  },
+  "$holiday_loop": {
+    "label": "假日 · 循环",
+    "category": "日常·舒缓",
+    "aliases": [
+      "过节",
+      "休憩"
+    ]
+  },
+  "$jealous_intro": {
+    "label": "嫉妒 · 前奏",
+    "category": "轻松·诙谐",
+    "aliases": [
+      "吃醋",
+      "别扭"
+    ]
+  },
+  "$jealous_loop": {
+    "label": "嫉妒 · 循环",
+    "category": "轻松·诙谐",
+    "aliases": [
+      "吃醋",
+      "别扭"
+    ]
+  },
+  "$keyboard": {
+    "label": "键盘敲击",
+    "category": "界面·提示",
+    "aliases": [
+      "打字"
+    ]
+  },
+  "$knifegore": {
+    "label": "刀刃入体",
+    "category": "动作·打击",
+    "aliases": [
+      "刺入"
+    ]
+  },
+  "$lab_intro": {
+    "label": "实验室 · 前奏",
+    "category": "日常·舒缓",
+    "aliases": [
+      "研究",
+      "实验"
+    ]
+  },
+  "$lab_loop": {
+    "label": "实验室 · 循环",
+    "category": "日常·舒缓",
+    "aliases": [
+      "研究",
+      "实验"
+    ]
+  },
+  "$leaveshake": {
+    "label": "树叶摇动",
+    "category": "环境·自然",
+    "aliases": [
+      "树叶",
+      "风过叶"
+    ]
+  },
+  "$livecrowd": {
+    "label": "现场人声",
+    "category": "人群·氛围",
+    "aliases": [
+      "人群",
+      "人声"
+    ]
+  },
+  "$loading_intro": {
+    "label": "加载 · 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "载入",
+      "准备"
+    ]
+  },
+  "$loading_loop": {
+    "label": "加载 · 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "载入",
+      "准备"
+    ]
+  },
+  "$loneliness_g2_intro": {
+    "label": "孤独 · 变奏前奏",
+    "category": "情绪·悲伤",
+    "aliases": [
+      "寂寞",
+      "独行"
+    ]
+  },
+  "$loneliness_g2_loop": {
+    "label": "孤独 · 变奏循环",
+    "category": "情绪·悲伤",
+    "aliases": [
+      "寂寞",
+      "独行"
+    ]
+  },
+  "$loneliness_intro": {
+    "label": "孤独 · 前奏",
+    "category": "情绪·悲伤",
+    "aliases": [
+      "寂寞",
+      "独行"
+    ]
+  },
+  "$loneliness_loop": {
+    "label": "孤独 · 循环",
+    "category": "情绪·悲伤",
+    "aliases": [
+      "寂寞",
+      "独行"
+    ]
+  },
+  "$m03jojo_loop": {
+    "label": "m03jojo 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "时间啊，向前！"
+    ]
+  },
+  "$m04ojo_loop": {
+    "label": "m04ojo 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "时间啊，向前！"
+    ]
+  },
+  "$m08kiki_loop": {
+    "label": "m08kiki 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "时间啊，向前！"
+    ]
+  },
+  "$m09serious_loop": {
+    "label": "m09serious 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_act1mainss_bat1_intro": {
+    "label": "act1mainss 战斗 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "离解复合",
+      "反常光谱"
+    ]
+  },
+  "$m_act1mainss_bat1_loop": {
+    "label": "act1mainss 战斗 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "离解复合",
+      "反常光谱"
+    ]
+  },
+  "$m_act29side_bat2_loop": {
+    "label": "act29side 战斗 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "崔林特尔梅之金"
+    ]
+  },
+  "$m_act29side_sys_intro": {
+    "label": "act29side 系统 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "系统",
+      "前奏",
+      "崔林特尔梅之金"
+    ]
+  },
+  "$m_act29side_sys_loop": {
+    "label": "act29side 系统 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "系统",
+      "循环",
+      "崔林特尔梅之金"
+    ]
+  },
+  "$m_act31side_bat1_loop": {
+    "label": "act31side 战斗 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "辞岁行",
+      "镜中集"
+    ]
+  },
+  "$m_act31side_bat2_intro": {
+    "label": "act31side 战斗 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "辞岁行"
+    ]
+  },
+  "$m_act31side_bat2_loop": {
+    "label": "act31side 战斗 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "辞岁行"
+    ]
+  },
+  "$m_act42side_bat2_loop": {
+    "label": "act42side 战斗 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "众生行记"
+    ]
+  },
+  "$m_act42side_sys_loop": {
+    "label": "act42side 系统 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "系统",
+      "循环",
+      "众生行记"
+    ]
+  },
+  "$m_avg1_act54side_intro": {
+    "label": "avg1 act54side 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "前奏",
+      "月行水上"
+    ]
+  },
+  "$m_avg1_act54side_loop": {
+    "label": "avg1 act54side 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "月行水上"
+    ]
+  },
+  "$m_avg2_act54side_intro": {
+    "label": "avg2 act54side 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "前奏",
+      "月行水上"
+    ]
+  },
+  "$m_avg2_act54side_loop": {
+    "label": "avg2 act54side 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "月行水上"
+    ]
+  },
+  "$m_avg3_act54side_intro": {
+    "label": "avg3 act54side 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "前奏",
+      "月行水上"
+    ]
+  },
+  "$m_avg3_act54side_loop": {
+    "label": "avg3 act54side 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "月行水上"
+    ]
+  },
+  "$m_avg_act15mini_1_intro": {
+    "label": "日场 act15mini 1 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "前奏",
+      "眠于树影之中"
+    ]
+  },
+  "$m_avg_act15mini_1_loop": {
+    "label": "日场 act15mini 1 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "眠于树影之中"
+    ]
+  },
+  "$m_avg_banshee_loop": {
+    "label": "日场 banshee 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "未许之地"
+    ]
+  },
+  "$m_avg_barcarolle_loop": {
+    "label": "日场 barcarolle 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "昨日海"
+    ]
+  },
+  "$m_avg_chasing_loop": {
+    "label": "日场 chasing 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "出苍白海"
+    ]
+  },
+  "$m_avg_cityvibefull_loop": {
+    "label": "日场 城邦 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "城邦",
+      "循环",
+      "直到大地变成一颗酸橙",
+      "墟"
+    ]
+  },
+  "$m_avg_creepy_loop": {
+    "label": "日场 creepy 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "未许之地",
+      "墟"
+    ]
+  },
+  "$m_avg_dailylifeofbaizao_loop": {
+    "label": "日场 dailylifeofbaizao 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "相见欢",
+      "辞岁行"
+    ]
+  },
+  "$m_avg_dailylifeofsargon_loop": {
+    "label": "日场 dailylifeofsargon 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "太阳甩在身后",
+      "雅赛努斯复仇记"
+    ]
+  },
+  "$m_avg_darkduel_loop": {
+    "label": "日场 darkduel 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "墟"
+    ]
+  },
+  "$m_avg_death_intro": {
+    "label": "日场 death 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "前奏",
+      "离解复合"
+    ]
+  },
+  "$m_avg_death_loop": {
+    "label": "日场 death 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "离解复合"
+    ]
+  },
+  "$m_avg_destiny_loop": {
+    "label": "日场 destiny 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "相见欢",
+      "终局"
+    ]
+  },
+  "$m_avg_dreamrite_intro": {
+    "label": "日场 dreamrite 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "前奏",
+      "众生行记",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_avg_dreamrite_loop": {
+    "label": "日场 dreamrite 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "众生行记",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_avg_elegance_loop": {
+    "label": "日场 优雅 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "优雅",
+      "循环",
+      "人们，我们",
+      "十字路口"
+    ]
+  },
+  "$m_avg_endingfareware_intro": {
+    "label": "日场 endingfareware 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "前奏",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_avg_endingfareware_loop": {
+    "label": "日场 endingfareware 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "太阳甩在身后",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_avg_epic_loop": {
+    "label": "日场 史诗 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "史诗",
+      "循环",
+      "离解复合",
+      "追迹日落以西"
+    ]
+  },
+  "$m_avg_goldenrulesymphony_intro": {
+    "label": "日场 goldenrulesymphony 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "前奏",
+      "崔林特尔梅之金"
+    ]
+  },
+  "$m_avg_goldenrulesymphony_loop": {
+    "label": "日场 goldenrulesymphony 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "崔林特尔梅之金"
+    ]
+  },
+  "$m_avg_grandpilgrimage_intro": {
+    "label": "日场 grandpilgrimage 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "前奏",
+      "月行水上",
+      "众生行记"
+    ]
+  },
+  "$m_avg_grandpilgrimage_loop": {
+    "label": "日场 grandpilgrimage 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "月行水上",
+      "众生行记"
+    ]
+  },
+  "$m_avg_mechdeath_loop": {
+    "label": "日场 mechdeath 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "众生行记"
+    ]
+  },
+  "$m_avg_nasty_intro": {
+    "label": "日场 nasty 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "前奏",
+      "未许之地"
+    ]
+  },
+  "$m_avg_nasty_loop": {
+    "label": "日场 nasty 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "未许之地"
+    ]
+  },
+  "$m_avg_opening_intro": {
+    "label": "日场 opening 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "前奏",
+      "生路"
+    ]
+  },
+  "$m_avg_opening_loop": {
+    "label": "日场 opening 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "生路"
+    ]
+  },
+  "$m_avg_pirate_loop": {
+    "label": "日场 pirate 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "出苍白海"
+    ]
+  },
+  "$m_avg_playful_loop": {
+    "label": "日场 playful 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "揭幕者们"
+    ]
+  },
+  "$m_avg_prts_intro": {
+    "label": "日场 prts 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "前奏",
+      "红丝绒",
+      "反常光谱"
+    ]
+  },
+  "$m_avg_prts_loop": {
+    "label": "日场 prts 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "红丝绒",
+      "反常光谱"
+    ]
+  },
+  "$m_avg_regainhope_loop": {
+    "label": "日场 regainhope 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "昨日海"
+    ]
+  },
+  "$m_avg_rglk1secretevent_loop": {
+    "label": "日场 rglk1secretevent 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "红丝绒"
+    ]
+  },
+  "$m_avg_riversnow_loop": {
+    "label": "日场 riversnow 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "辞岁行",
+      "登临意"
+    ]
+  },
+  "$m_avg_ursusdaily_loop": {
+    "label": "日场 乌萨斯 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "乌萨斯",
+      "循环",
+      "相变临界",
+      "人们，我们"
+    ]
+  },
+  "$m_avg_ursusspecial_loop": {
+    "label": "日场 乌萨斯 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "乌萨斯",
+      "循环",
+      "反常光谱",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_avg_yumennormal_loop": {
+    "label": "日场 玉门 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "玉门",
+      "循环",
+      "登临意",
+      "辞岁行"
+    ]
+  },
+  "$m_bat1_act15main_intro": {
+    "label": "战斗 act15main 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "反常光谱"
+    ]
+  },
+  "$m_bat1_act15main_loop": {
+    "label": "战斗 act15main 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "反常光谱"
+    ]
+  },
+  "$m_bat1_act54side_intro": {
+    "label": "战斗 act54side 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "月行水上"
+    ]
+  },
+  "$m_bat1_act54side_loop": {
+    "label": "战斗 act54side 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "月行水上"
+    ]
+  },
+  "$m_bat2_act16main_intro": {
+    "label": "战斗 act16main 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_bat2_act16main_loop": {
+    "label": "战斗 act16main 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_bat2_act4mainss_intro": {
+    "label": "战斗 act4mainss 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "相变临界"
+    ]
+  },
+  "$m_bat2_act4mainss_loop": {
+    "label": "战斗 act4mainss 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "相变临界"
+    ]
+  },
+  "$m_bat_abyssalhunters_intro": {
+    "label": "战斗 abyssalhunters 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "昨日海"
+    ]
+  },
+  "$m_bat_abyssalhunters_loop": {
+    "label": "战斗 abyssalhunters 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "昨日海",
+      "生路"
+    ]
+  },
+  "$m_bat_act16side_01_intro": {
+    "label": "战斗 act16side 01 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "众生行记"
+    ]
+  },
+  "$m_bat_act16side_01_loop": {
+    "label": "战斗 act16side 01 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "众生行记"
+    ]
+  },
+  "$m_bat_act17side_01_intro": {
+    "label": "战斗 act17side 01 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "昨日海",
+      "生路"
+    ]
+  },
+  "$m_bat_act17side_01_loop": {
+    "label": "战斗 act17side 01 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "昨日海",
+      "生路"
+    ]
+  },
+  "$m_bat_act17side_02_intro": {
+    "label": "战斗 act17side 02 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "昨日海",
+      "生路"
+    ]
+  },
+  "$m_bat_act17side_02_loop": {
+    "label": "战斗 act17side 02 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "昨日海",
+      "生路"
+    ]
+  },
+  "$m_bat_act17side_03_intro": {
+    "label": "战斗 act17side 03 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "昨日海",
+      "生路"
+    ]
+  },
+  "$m_bat_act17side_03_loop": {
+    "label": "战斗 act17side 03 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "昨日海",
+      "生路"
+    ]
+  },
+  "$m_bat_act23side_01_intro": {
+    "label": "战斗 act23side 01 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "相见欢",
+      "辞岁行"
+    ]
+  },
+  "$m_bat_act23side_01_loop": {
+    "label": "战斗 act23side 01 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "相见欢",
+      "辞岁行"
+    ]
+  },
+  "$m_bat_act23side_02_intro": {
+    "label": "战斗 act23side 02 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "辞岁行",
+      "登临意"
+    ]
+  },
+  "$m_bat_act23side_02_loop": {
+    "label": "战斗 act23side 02 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "辞岁行",
+      "登临意"
+    ]
+  },
+  "$m_bat_act26side_intro": {
+    "label": "战斗 act26side 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "众生行记"
+    ]
+  },
+  "$m_bat_act26side_loop": {
+    "label": "战斗 act26side 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "众生行记"
+    ]
+  },
+  "$m_bat_act37d0d0_01_loop": {
+    "label": "战斗 act37d0d0 01 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "慈悲灯塔",
+      "反常光谱"
+    ]
+  },
+  "$m_bat_act37d0d0_02_loop": {
+    "label": "战斗 act37d0d0 02 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "反常光谱",
+      "慈悲灯塔"
+    ]
+  },
+  "$m_bat_act38side_intro": {
+    "label": "战斗 act38side 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "揭幕者们"
+    ]
+  },
+  "$m_bat_act38side_loop": {
+    "label": "战斗 act38side 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "揭幕者们"
+    ]
+  },
+  "$m_bat_act43d0_1_intro": {
+    "label": "战斗 act43d0 1 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "反常光谱",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_bat_act43d0_1_loop": {
+    "label": "战斗 act43d0 1 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "反常光谱",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_bat_act51side_intro": {
+    "label": "战斗 act51side 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "时间啊，向前！",
+      "人们，我们"
+    ]
+  },
+  "$m_bat_act51side_loop": {
+    "label": "战斗 act51side 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "时间啊，向前！",
+      "人们，我们"
+    ]
+  },
+  "$m_bat_act52side_intro": {
+    "label": "战斗 act52side 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "昨日海"
+    ]
+  },
+  "$m_bat_act52side_loop": {
+    "label": "战斗 act52side 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "昨日海"
+    ]
+  },
+  "$m_bat_bitw1_intro": {
+    "label": "战斗 bitw1 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "怀黍离"
+    ]
+  },
+  "$m_bat_bitw1_loop": {
+    "label": "战斗 bitw1 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "怀黍离"
+    ]
+  },
+  "$m_bat_bitw2_intro": {
+    "label": "战斗 bitw2 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "镜中集",
+      "登临意"
+    ]
+  },
+  "$m_bat_bitw2_loop": {
+    "label": "战斗 bitw2 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "镜中集",
+      "登临意"
+    ]
+  },
+  "$m_bat_deadspirit_intro": {
+    "label": "战斗 deadspirit 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "离解复合"
+    ]
+  },
+  "$m_bat_deadspirit_loop": {
+    "label": "战斗 deadspirit 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "离解复合"
+    ]
+  },
+  "$m_bat_epic_intro": {
+    "label": "战斗 史诗 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "史诗",
+      "前奏",
+      "崔林特尔梅之金",
+      "慈悲灯塔"
+    ]
+  },
+  "$m_bat_epic_loop": {
+    "label": "战斗 史诗 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "史诗",
+      "循环",
+      "崔林特尔梅之金",
+      "慈悲灯塔"
+    ]
+  },
+  "$m_bat_essenceofevolution_intro": {
+    "label": "战斗 essenceofevolution 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "慈悲灯塔",
+      "相变临界"
+    ]
+  },
+  "$m_bat_essenceofevolution_loop": {
+    "label": "战斗 essenceofevolution 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "慈悲灯塔",
+      "相变临界"
+    ]
+  },
+  "$m_bat_game02_intro": {
+    "label": "战斗 活动玩法 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "活动玩法",
+      "前奏",
+      "二次呼吸",
+      "红松林"
+    ]
+  },
+  "$m_bat_game02_loop": {
+    "label": "战斗 活动玩法 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "活动玩法",
+      "循环",
+      "二次呼吸",
+      "红松林"
+    ]
+  },
+  "$m_bat_imprisonment_intro": {
+    "label": "战斗 imprisonment 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "孤星",
+      "叙拉古人"
+    ]
+  },
+  "$m_bat_imprisonment_loop": {
+    "label": "战斗 imprisonment 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "孤星",
+      "叙拉古人"
+    ]
+  },
+  "$m_bat_jakiller_intro": {
+    "label": "战斗 jakiller 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "孤星",
+      "墟"
+    ]
+  },
+  "$m_bat_jakiller_loop": {
+    "label": "战斗 jakiller 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "孤星",
+      "墟"
+    ]
+  },
+  "$m_bat_kjerag_h_intro": {
+    "label": "战斗 kjerag h 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "登临意",
+      "相见欢"
+    ]
+  },
+  "$m_bat_kjerag_h_loop": {
+    "label": "战斗 kjerag h 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "登临意",
+      "相见欢"
+    ]
+  },
+  "$m_bat_martyr_intro": {
+    "label": "战斗 martyr 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "众生行记"
+    ]
+  },
+  "$m_bat_martyr_loop": {
+    "label": "战斗 martyr 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "众生行记"
+    ]
+  },
+  "$m_bat_mptxs_intro": {
+    "label": "战斗 mptxs 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "相变临界"
+    ]
+  },
+  "$m_bat_mptxs_loop": {
+    "label": "战斗 mptxs 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "相变临界"
+    ]
+  },
+  "$m_bat_nanzhi_loop": {
+    "label": "战斗 nanzhi 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "相见欢",
+      "辞岁行"
+    ]
+  },
+  "$m_bat_pope_p1_loop": {
+    "label": "战斗 pope p1 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "众生行记"
+    ]
+  },
+  "$m_bat_pope_p2_loop": {
+    "label": "战斗 pope p2 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "众生行记"
+    ]
+  },
+  "$m_bat_pppdth_intro": {
+    "label": "战斗 pppdth 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "月行水上"
+    ]
+  },
+  "$m_bat_pppdth_loop": {
+    "label": "战斗 pppdth 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "月行水上"
+    ]
+  },
+  "$m_bat_prisonbreak_intro": {
+    "label": "战斗 prisonbreak 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "众生行记",
+      "出苍白海"
+    ]
+  },
+  "$m_bat_prisonbreak_loop": {
+    "label": "战斗 prisonbreak 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "众生行记",
+      "出苍白海"
+    ]
+  },
+  "$m_bat_rglk1normal1_intro": {
+    "label": "战斗 rglk1normal1 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "红丝绒"
+    ]
+  },
+  "$m_bat_rglk1normal1_loop": {
+    "label": "战斗 rglk1normal1 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "红丝绒"
+    ]
+  },
+  "$m_bat_rglk1normal2_intro": {
+    "label": "战斗 rglk1normal2 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "红丝绒"
+    ]
+  },
+  "$m_bat_rglk1normal2_loop": {
+    "label": "战斗 rglk1normal2 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "红丝绒"
+    ]
+  },
+  "$m_bat_rouge5boss3_intro": {
+    "label": "战斗 rouge5boss3 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "辞岁行"
+    ]
+  },
+  "$m_bat_rouge5boss3_loop": {
+    "label": "战斗 rouge5boss3 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "辞岁行"
+    ]
+  },
+  "$m_bat_sanguinarch_intro": {
+    "label": "战斗 sanguinarch 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "相变临界"
+    ]
+  },
+  "$m_bat_sanguinarch_loop": {
+    "label": "战斗 sanguinarch 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "相变临界"
+    ]
+  },
+  "$m_bat_sfsui_intro": {
+    "label": "战斗 sfsui 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "相见欢",
+      "辞岁行"
+    ]
+  },
+  "$m_bat_sfsui_loop": {
+    "label": "战斗 sfsui 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "相见欢",
+      "辞岁行"
+    ]
+  },
+  "$m_bat_talulha_intro": {
+    "label": "战斗 talulha 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_bat_talulha_loop": {
+    "label": "战斗 talulha 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_bat_theresa_loop": {
+    "label": "战斗 theresa 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "离解复合"
+    ]
+  },
+  "$m_bat_walkinthedust_intro": {
+    "label": "战斗 walkinthedust 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "银心湖列车",
+      "出苍白海"
+    ]
+  },
+  "$m_bat_walkinthedust_loop": {
+    "label": "战斗 walkinthedust 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "银心湖列车",
+      "出苍白海"
+    ]
+  },
+  "$m_bat_wang": {
+    "label": "战斗 wang",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "辞岁行"
+    ]
+  },
+  "$m_bat_wdslm_loop": {
+    "label": "战斗 wdslm 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "离解复合",
+      "追迹日落以西"
+    ]
+  },
+  "$m_bat_ymmons_intro": {
+    "label": "战斗 ymmons 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "辞岁行",
+      "镜中集"
+    ]
+  },
+  "$m_bat_ymmons_loop": {
+    "label": "战斗 ymmons 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "辞岁行",
+      "镜中集"
+    ]
+  },
+  "$m_dia_street_intro": {
+    "label": "对白 街道 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "对白",
+      "街道",
+      "前奏",
+      "出苍白海",
+      "尘影余音"
+    ]
+  },
+  "$m_dia_street_loop": {
+    "label": "对白 街道 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "对白",
+      "街道",
+      "循环",
+      "出苍白海",
+      "尘影余音"
+    ]
+  },
+  "$m_sys3_avemujica_loop": {
+    "label": "sys3 avemujica 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "循环",
+      "无忧梦呓"
+    ]
+  },
+  "$m_sys_act01_intro": {
+    "label": "系统 act01 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "泰拉饭"
+    ]
+  },
+  "$m_sys_act01_loop": {
+    "label": "系统 act01 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "泰拉饭"
+    ]
+  },
+  "$m_sys_act14mini_loop": {
+    "label": "系统 act14mini 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "辞岁行"
+    ]
+  },
+  "$m_sys_act15main_loop": {
+    "label": "系统 act15main 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "相变临界",
+      "反常光谱"
+    ]
+  },
+  "$m_sys_act16main_intro": {
+    "label": "系统 act16main 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_sys_act16main_loop": {
+    "label": "系统 act16main 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_sys_act16side_intro": {
+    "label": "系统 act16side 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "月行水上",
+      "众生行记"
+    ]
+  },
+  "$m_sys_act16side_loop": {
+    "label": "系统 act16side 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "月行水上",
+      "众生行记"
+    ]
+  },
+  "$m_sys_act18d3d0_intro": {
+    "label": "系统 act18d3d0 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "昨日海"
+    ]
+  },
+  "$m_sys_act18d3d0_loop": {
+    "label": "系统 act18d3d0 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "昨日海"
+    ]
+  },
+  "$m_sys_act18mini_loop": {
+    "label": "系统 act18mini 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "辞岁行"
+    ]
+  },
+  "$m_sys_act1mainss_intro": {
+    "label": "系统 act1mainss 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "离解复合",
+      "相变临界"
+    ]
+  },
+  "$m_sys_act1mainss_loop": {
+    "label": "系统 act1mainss 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "离解复合",
+      "相变临界"
+    ]
+  },
+  "$m_sys_act20mini_intro": {
+    "label": "系统 act20mini 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "十字路口"
+    ]
+  },
+  "$m_sys_act20mini_loop": {
+    "label": "系统 act20mini 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "十字路口"
+    ]
+  },
+  "$m_sys_act22side_intro": {
+    "label": "系统 act22side 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "挽歌燃烧殆尽"
+    ]
+  },
+  "$m_sys_act22side_loop": {
+    "label": "系统 act22side 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "挽歌燃烧殆尽"
+    ]
+  },
+  "$m_sys_act23side_loop": {
+    "label": "系统 act23side 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "辞岁行",
+      "相见欢"
+    ]
+  },
+  "$m_sys_act26side_intro": {
+    "label": "系统 act26side 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "众生行记",
+      "空想花庭"
+    ]
+  },
+  "$m_sys_act26side_loop": {
+    "label": "系统 act26side 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "众生行记",
+      "空想花庭"
+    ]
+  },
+  "$m_sys_act38side_intro": {
+    "label": "系统 act38side 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "揭幕者们",
+      "气味游戏"
+    ]
+  },
+  "$m_sys_act38side_loop": {
+    "label": "系统 act38side 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "揭幕者们",
+      "气味游戏"
+    ]
+  },
+  "$m_sys_act40side_loop": {
+    "label": "系统 act40side 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "相见欢",
+      "辞岁行"
+    ]
+  },
+  "$m_sys_act43side_loop": {
+    "label": "系统 act43side 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "红丝绒"
+    ]
+  },
+  "$m_sys_act49side_loop": {
+    "label": "系统 act49side 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "辞岁行"
+    ]
+  },
+  "$m_sys_act4mainss_loop": {
+    "label": "系统 act4mainss 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "相变临界"
+    ]
+  },
+  "$m_sys_act51sideinstrumental_loop": {
+    "label": "系统 act51sideinstrumental 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "人们，我们",
+      "时间啊，向前！"
+    ]
+  },
+  "$m_sys_bitw_loop": {
+    "label": "系统 bitw 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "怀黍离",
+      "登临意"
+    ]
+  },
+  "$m_sys_rglk1phantomcastle_intro": {
+    "label": "系统 rglk1phantomcastle 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "红丝绒"
+    ]
+  },
+  "$m_sys_rglk1phantomcastle_loop": {
+    "label": "系统 rglk1phantomcastle 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "红丝绒"
+    ]
+  },
+  "$m_sys_rglk1secretstage_loop": {
+    "label": "系统 rglk1secretstage 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "红丝绒"
+    ]
+  },
+  "$m_sys_science_intro": {
+    "label": "系统 science 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "前奏",
+      "愤怒的布洛卡"
+    ]
+  },
+  "$m_sys_science_loop": {
+    "label": "系统 science 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "界面",
+      "系统",
+      "循环",
+      "愤怒的布洛卡"
+    ]
+  },
+  "$manfri_01_intro": {
+    "label": "manfri 01 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "前奏",
+      "慈悲灯塔",
+      "淬火尘霾"
+    ]
+  },
+  "$manfri_01_loop": {
+    "label": "manfri 01 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "慈悲灯塔",
+      "淬火尘霾"
+    ]
+  },
+  "$mapboom": {
+    "label": "mapboom",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "绿野幻梦"
+    ]
+  },
+  "$mapboomset": {
+    "label": "mapboomset",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "淬火尘霾"
+    ]
+  },
+  "$marketplace_intro": {
+    "label": "市集 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "市集",
+      "前奏",
+      "喧闹法则",
+      "理想城：长夏狂欢季"
+    ]
+  },
+  "$marketplace_loop": {
+    "label": "市集 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "市集",
+      "循环",
+      "喧闹法则",
+      "理想城：长夏狂欢季"
+    ]
+  },
+  "$memory_loop": {
+    "label": "回忆 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "回忆",
+      "循环",
+      "慈悲灯塔",
+      "离解复合"
+    ]
+  },
+  "$mh_aircuttingjump": {
+    "label": "mh aircuttingjump",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_airwhoosh": {
+    "label": "mh airwhoosh",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_angervoice": {
+    "label": "mh angervoice",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "落叶逐火"
+    ]
+  },
+  "$mh_avg_intro": {
+    "label": "mh 日场 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "前奏",
+      "落叶逐火"
+    ]
+  },
+  "$mh_avg_loop": {
+    "label": "mh 日场 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "日场",
+      "循环",
+      "落叶逐火"
+    ]
+  },
+  "$mh_bat_act24side_01_intro": {
+    "label": "mh 战斗 act24side 01 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "落叶逐火"
+    ]
+  },
+  "$mh_bat_act24side_01_loop": {
+    "label": "mh 战斗 act24side 01 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "落叶逐火"
+    ]
+  },
+  "$mh_bat_act24side_02_intro": {
+    "label": "mh 战斗 act24side 02 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "落叶逐火"
+    ]
+  },
+  "$mh_bat_act24side_02_loop": {
+    "label": "mh 战斗 act24side 02 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "落叶逐火"
+    ]
+  },
+  "$mh_bigswing": {
+    "label": "mh bigswing",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_bite": {
+    "label": "mh bite",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_bitehit": {
+    "label": "mh bitehit",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_bitevoice": {
+    "label": "mh bitevoice",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "落叶逐火"
+    ]
+  },
+  "$mh_counterwait": {
+    "label": "mh counterwait",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_ctheavy": {
+    "label": "mh ctheavy",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_ctsuccess": {
+    "label": "mh ctsuccess",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_czanzou": {
+    "label": "mh czanzou",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_dragonblind": {
+    "label": "mh dragonblind",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_dualswords01": {
+    "label": "mh dualswords01",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_dualswords02": {
+    "label": "mh dualswords02",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_dualswords03": {
+    "label": "mh dualswords03",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_dualswordson": {
+    "label": "mh dualswordson",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_epvspinout": {
+    "label": "mh epvspinout",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_fireball": {
+    "label": "mh fireball",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_fireballhit": {
+    "label": "mh fireballhit",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_fireballvoice": {
+    "label": "mh fireballvoice",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "落叶逐火"
+    ]
+  },
+  "$mh_flapwing_1": {
+    "label": "mh flapwing 1",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_flapwing_2": {
+    "label": "mh flapwing 2",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_foot": {
+    "label": "mh foot",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_grip2": {
+    "label": "mh grip2",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_groundhit": {
+    "label": "mh groundhit",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_jfireball": {
+    "label": "mh jfireball",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_jfireballhit": {
+    "label": "mh jfireballhit",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_katana02": {
+    "label": "mh katana02",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_katana03": {
+    "label": "mh katana03",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_nekoangry": {
+    "label": "mh nekoangry",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_nekoattack": {
+    "label": "mh nekoattack",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_nekogood": {
+    "label": "mh nekogood",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_nekohappy01": {
+    "label": "mh nekohappy01",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_nekohappy02": {
+    "label": "mh nekohappy02",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_nekoinjured": {
+    "label": "mh nekoinjured",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_nekolow": {
+    "label": "mh nekolow",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_nekotalk": {
+    "label": "mh nekotalk",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_repel01": {
+    "label": "mh repel01",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_sfireball": {
+    "label": "mh sfireball",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_sfireballvoice": {
+    "label": "mh sfireballvoice",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "落叶逐火"
+    ]
+  },
+  "$mh_shootdown": {
+    "label": "mh shootdown",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_skwhoosh01": {
+    "label": "mh skwhoosh01",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_sweeptail": {
+    "label": "mh sweeptail",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_sweeptailhit": {
+    "label": "mh sweeptailhit",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_sweeptailvoice": {
+    "label": "mh sweeptailvoice",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "落叶逐火"
+    ]
+  },
+  "$mh_swmvmt1": {
+    "label": "mh swmvmt1",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mh_whoosh": {
+    "label": "mh whoosh",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "落叶逐火"
+    ]
+  },
+  "$mhr_arrow_attack": {
+    "label": "mhr arrow attack",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_arrow_skyattack": {
+    "label": "mhr arrow skyattack",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_bat_monsterhunter2boss_intro": {
+    "label": "mhr 战斗 monsterhunter2boss 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "前奏",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_bat_monsterhunter2boss_loop": {
+    "label": "mhr 战斗 monsterhunter2boss 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "战斗",
+      "循环",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_cat_voice1": {
+    "label": "mhr 野兽 人声",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "野兽",
+      "人声",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_cat_voice2": {
+    "label": "mhr 野兽 人声",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "野兽",
+      "人声",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_cat_voice3": {
+    "label": "mhr 野兽 人声",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "野兽",
+      "人声",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_attack1": {
+    "label": "mhr caxe attack1",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_attack4": {
+    "label": "mhr caxe attack4",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_burst": {
+    "label": "mhr caxe burst",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_chainsaw": {
+    "label": "mhr caxe chainsaw",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_chainsaw_finish": {
+    "label": "mhr caxe chainsaw finish",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_chainsaw_start": {
+    "label": "mhr caxe chainsaw start",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_creek": {
+    "label": "mhr caxe creek",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_electric": {
+    "label": "mhr caxe electric",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_ground": {
+    "label": "mhr caxe ground",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_guardhit1": {
+    "label": "mhr caxe guardhit1",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_hyper": {
+    "label": "mhr caxe hyper",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_insect": {
+    "label": "mhr caxe insect",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_power1": {
+    "label": "mhr caxe power1",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_recoil": {
+    "label": "mhr caxe recoil",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_shieldattack": {
+    "label": "mhr caxe shieldattack",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_smoke": {
+    "label": "mhr caxe smoke",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_caxe_switch": {
+    "label": "mhr caxe switch",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_dog_attack": {
+    "label": "mhr 野兽 attack",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "野兽",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_dog_hit": {
+    "label": "mhr 野兽 hit",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "野兽",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_dog_voice1": {
+    "label": "mhr 野兽 人声",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "野兽",
+      "人声",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_dog_voice2": {
+    "label": "mhr 野兽 人声",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "野兽",
+      "人声",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_dog_voice3": {
+    "label": "mhr 野兽 人声",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "野兽",
+      "人声",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_dragonarrow_charge": {
+    "label": "mhr dragonarrow charge",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_dragonarrow_ground": {
+    "label": "mhr dragonarrow ground",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_dragonarrow_poom": {
+    "label": "mhr dragonarrow poom",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_dragonarrow_shot": {
+    "label": "mhr dragonarrow shot",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_drawsword_finish": {
+    "label": "mhr drawsword finish",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_hit_slash_weapon01": {
+    "label": "mhr hit slash weapon01",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_hit_slash_weapon02": {
+    "label": "mhr hit slash weapon02",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_hit_slash_weapon03": {
+    "label": "mhr hit slash weapon03",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_hyper_roar2": {
+    "label": "mhr hyper roar2",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_normalpunch_echo": {
+    "label": "mhr normalpunch echo",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_normalpunch_jump": {
+    "label": "mhr normalpunch jump",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_normalpunch_roar": {
+    "label": "mhr normalpunch roar",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_normalpunch_start": {
+    "label": "mhr normalpunch start",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_normalpunch_voice": {
+    "label": "mhr normalpunch 人声",
+    "category": "情绪·人声",
+    "aliases": [
+      "情绪",
+      "人声",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_normalroar1": {
+    "label": "mhr normalroar1",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_normalroar3": {
+    "label": "mhr normalroar3",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_ridedragon_walk1": {
+    "label": "mhr ridedragon walk1",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_ridedragon_walk2": {
+    "label": "mhr ridedragon walk2",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_skillroar_hyper": {
+    "label": "mhr skillroar hyper",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_skillroar_normal": {
+    "label": "mhr skillroar 常规",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "常规",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_sys_monsterhunter2_intro": {
+    "label": "mhr 系统 monsterhunter2 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "系统",
+      "前奏",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_sys_monsterhunter2_loop": {
+    "label": "mhr 系统 monsterhunter2 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "系统",
+      "循环",
+      "泡影苍霆"
+    ]
+  },
+  "$mhr_xiangchong": {
+    "label": "mhr xiangchong",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "泡影苍霆"
+    ]
+  },
+  "$midautumn": {
+    "label": "中秋",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "中秋",
+      "画中人",
+      "辞岁行"
+    ]
+  },
+  "$minos_folk_loop": {
+    "label": "minos folk 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "雅赛努斯复仇记"
+    ]
+  },
+  "$minos_lyresolo_loop": {
+    "label": "minos lyresolo 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "雅赛努斯复仇记",
+      "时间啊，向前！"
+    ]
+  },
+  "$mist_intro": {
+    "label": "迷雾 前奏",
+    "category": "环境·自然",
+    "aliases": [
+      "环境",
+      "迷雾",
+      "前奏",
+      "相变临界",
+      "恶兆湍流"
+    ]
+  },
+  "$mist_loop": {
+    "label": "迷雾 循环",
+    "category": "环境·自然",
+    "aliases": [
+      "环境",
+      "迷雾",
+      "循环",
+      "相变临界",
+      "恶兆湍流"
+    ]
+  },
+  "$mon3tr_n": {
+    "label": "mon3tr 变奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "变奏",
+      "愚人号",
+      "慈悲灯塔"
+    ]
+  },
+  "$monastery_sad_loop": {
+    "label": "修道院 悲伤 循环",
+    "category": "情绪·悲伤",
+    "aliases": [
+      "情绪",
+      "修道院",
+      "悲伤",
+      "循环",
+      "空想花庭",
+      "雪山降临1101"
+    ]
+  },
+  "$motorbikestart": {
+    "label": "摩托",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "摩托",
+      "理想城：长夏狂欢季",
+      "喧闹法则"
+    ]
+  },
+  "$mudrock_intro": {
+    "label": "mudrock 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "前奏",
+      "崔林特尔梅之金",
+      "时间啊，向前！"
+    ]
+  },
+  "$mudrock_loop": {
+    "label": "mudrock 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "崔林特尔梅之金",
+      "时间啊，向前！"
+    ]
+  },
+  "$mutate_intro": {
+    "label": "mutate 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "前奏",
+      "水晶箭行动"
+    ]
+  },
+  "$mutate_loop": {
+    "label": "mutate 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "剧情",
+      "循环",
+      "水晶箭行动"
+    ]
+  },
+  "$nervous_g2_intro": {
+    "label": "紧张 · 变奏前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "不安",
+      "焦灼"
+    ]
+  },
+  "$nervous_g2_loop": {
+    "label": "紧张 · 变奏循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "不安",
+      "焦灼"
+    ]
+  },
+  "$nervous_intro": {
+    "label": "紧张 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "不安",
+      "焦灼"
+    ]
+  },
+  "$nervous_loop": {
+    "label": "紧张 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "不安",
+      "焦灼"
+    ]
+  },
+  "$newhope01_intro": {
+    "label": "新的希望 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "希望",
+      "转机"
+    ]
+  },
+  "$newhope01_loop": {
+    "label": "新的希望 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "希望",
+      "转机"
+    ]
+  },
+  "$newhope02_intro": {
+    "label": "希望再临 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "希望",
+      "振作"
+    ]
+  },
+  "$newhope02_loop": {
+    "label": "希望再临 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "希望",
+      "振作"
+    ]
+  },
+  "$nightoflongmen_intro": {
+    "label": "龙门之夜 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "夜市",
+      "龙门"
+    ]
+  },
+  "$nightoflongmen_loop": {
+    "label": "龙门之夜 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "夜市",
+      "龙门"
+    ]
+  },
+  "$normal02_intro": {
+    "label": "日常·另一段 · 前奏",
+    "category": "日常·舒缓",
+    "aliases": [
+      "平常",
+      "生活"
+    ]
+  },
+  "$normal02_loop": {
+    "label": "日常·另一段 · 循环",
+    "category": "日常·舒缓",
+    "aliases": [
+      "平常",
+      "生活"
+    ]
+  },
+  "$normal_loop": {
+    "label": "日常 · 循环",
+    "category": "日常·舒缓",
+    "aliases": [
+      "平常",
+      "生活"
+    ]
+  },
+  "$p_atk_smg_h": {
+    "label": "冲锋枪射击",
+    "category": "动作·打击",
+    "aliases": [
+      "连射"
+    ]
+  },
+  "$p_imp_amiyamag_h": {
+    "label": "阿米娅魔法重击",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "法术重击"
+    ]
+  },
+  "$p_imp_ancientsword_d": {
+    "label": "古剑劈击",
+    "category": "动作·打击",
+    "aliases": [
+      "重劈"
+    ]
+  },
+  "$p_imp_ancientsword_h": {
+    "label": "古剑重击",
+    "category": "动作·打击",
+    "aliases": [
+      "重击"
+    ]
+  },
+  "$p_imp_ancientsword_s": {
+    "label": "古剑挥斩",
+    "category": "动作·打击",
+    "aliases": [
+      "斩击"
+    ]
+  },
+  "$p_imp_arrow_h": {
+    "label": "箭矢重击",
+    "category": "动作·打击",
+    "aliases": [
+      "箭命中"
+    ]
+  },
+  "$p_imp_axe_h": {
+    "label": "斧头重击",
+    "category": "动作·打击",
+    "aliases": [
+      "劈砍"
+    ]
+  },
+  "$p_imp_blackcannon_d": {
+    "label": "黑炮轰鸣",
+    "category": "动作·打击",
+    "aliases": [
+      "重炮"
+    ]
+  },
+  "$p_imp_blunt_h": {
+    "label": "钝器重击",
+    "category": "动作·打击",
+    "aliases": [
+      "钝击",
+      "挥砸"
+    ]
+  },
+  "$p_imp_funnel_end_h": {
+    "label": "浮游炮收束",
+    "category": "动作·打击",
+    "aliases": [
+      "炮击"
+    ]
+  },
+  "$p_imp_grenade_n": {
+    "label": "手雷投掷",
+    "category": "动作·打击",
+    "aliases": [
+      "爆炸"
+    ]
+  },
+  "$p_imp_gunlance_n": {
+    "label": "铳枪",
+    "category": "动作·打击",
+    "aliases": [
+      "枪炮"
+    ]
+  },
+  "$p_imp_naginata_elc": {
+    "label": "长刀带电",
+    "category": "动作·打击",
+    "aliases": [
+      "雷光长刀"
+    ]
+  },
+  "$p_imp_sword_n": {
+    "label": "剑击",
+    "category": "动作·打击",
+    "aliases": [
+      "挥剑"
+    ]
+  },
+  "$p_imp_tekken_h": {
+    "label": "铁拳",
+    "category": "动作·打击",
+    "aliases": [
+      "重拳"
+    ]
+  },
+  "$p_imp_whip_h": {
+    "label": "鞭击",
+    "category": "动作·打击",
+    "aliases": [
+      "抽鞭"
+    ]
+  },
+  "$p_skill_chimera": {
+    "label": "奇美拉技能",
+    "category": "界面·提示",
+    "aliases": [
+      "技能释放"
+    ]
+  },
+  "$path_intro": {
+    "label": "旅途 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "行路",
+      "远行"
+    ]
+  },
+  "$path_loop": {
+    "label": "旅途 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "行路",
+      "远行"
+    ]
+  },
+  "$phonevibration": {
+    "label": "手机振动",
+    "category": "界面·提示",
+    "aliases": [
+      "震动",
+      "来电"
+    ]
+  },
+  "$pistol": {
+    "label": "手枪",
+    "category": "动作·打击",
+    "aliases": [
+      "枪声"
+    ]
+  },
+  "$plot_intro": {
+    "label": "剧情 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "叙事",
+      "交待"
+    ]
+  },
+  "$plot_loop": {
+    "label": "剧情 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "叙事",
+      "交待"
+    ]
+  },
+  "$ponder_intro": {
+    "label": "沉思 · 前奏",
+    "category": "剧情·氛围",
+    "aliases": [
+      "思索",
+      "回忆"
+    ]
+  },
+  "$ponder_loop": {
+    "label": "沉思 · 循环",
+    "category": "剧情·氛围",
+    "aliases": [
+      "思索",
+      "回忆"
+    ]
+  },
+  "$pourwater": {
+    "label": "倒水",
+    "category": "动作·细节",
+    "aliases": [
+      "水声",
+      "倒入"
+    ]
+  },
+  "$relax_intro": {
+    "label": "放松 · 前奏",
+    "category": "日常·舒缓",
+    "aliases": [
+      "悠闲",
+      "轻松"
+    ]
+  },
+  "$relax_loop": {
+    "label": "放松 · 循环",
+    "category": "日常·舒缓",
+    "aliases": [
+      "悠闲",
+      "轻松"
+    ]
+  },
+  "$rungeneral": {
+    "label": "紧张奔跑",
+    "category": "战斗·紧张",
+    "aliases": [
+      "追逐",
+      "奔跑",
+      "chase"
+    ]
+  },
+  "$runsand": {
+    "label": "沙地奔跑",
+    "category": "动作·脚步",
+    "aliases": [
+      "沙地跑"
+    ]
+  },
+  "$saferoom_loop": {
+    "label": "安全屋 · 循环",
+    "category": "日常·舒缓",
+    "aliases": [
+      "休整",
+      "据点"
+    ]
+  },
+  "$sheildimpact": {
+    "label": "盾牌受击",
+    "category": "动作·打击",
+    "aliases": [
+      "格挡"
+    ]
+  },
+  "$sjoyasorrow_intro": {
+    "label": "悲喜交加 · 前奏",
+    "category": "情绪·悲伤",
+    "aliases": [
+      "苦涩",
+      "感伤"
+    ]
+  },
+  "$sjoyasorrow_loop": {
+    "label": "悲喜交加 · 循环",
+    "category": "情绪·悲伤",
+    "aliases": [
+      "苦涩",
+      "感伤"
+    ]
+  },
+  "$skill_flash": {
+    "label": "技能闪光",
+    "category": "界面·提示",
+    "aliases": [
+      "技能",
+      "闪光"
+    ]
+  },
+  "$smallearthquake": {
+    "label": "轻微地震",
+    "category": "环境·自然",
+    "aliases": [
+      "震动",
+      "地震"
+    ]
+  },
+  "$sportscarstart": {
+    "label": "跑车启动",
+    "category": "环境·机械",
+    "aliases": [
+      "点火",
+      "引擎"
+    ]
+  },
+  "$storyendjp_intro": {
+    "label": "篇章收束 · 前奏",
+    "category": "界面·提示",
+    "aliases": [
+      "结局",
+      "收尾"
+    ]
+  },
+  "$storyendjp_loop": {
+    "label": "篇章收束 · 循环",
+    "category": "界面·提示",
+    "aliases": [
+      "结局",
+      "收尾"
+    ]
+  },
+  "$suspenseful_intro": {
+    "label": "悬疑 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "疑云",
+      "不安"
+    ]
+  },
+  "$suspenseful_loop": {
+    "label": "悬疑 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "疑云",
+      "不安"
+    ]
+  },
+  "$swordtsing1": {
+    "label": "剑鸣·一",
+    "category": "动作·打击",
+    "aliases": [
+      "挥剑声"
+    ]
+  },
+  "$swordtsing2": {
+    "label": "剑鸣·二",
+    "category": "动作·打击",
+    "aliases": [
+      "挥剑声"
+    ]
+  },
+  "$swordtsing3": {
+    "label": "剑鸣·三",
+    "category": "动作·打击",
+    "aliases": [
+      "挥剑声"
+    ]
+  },
+  "$swordtsing4": {
+    "label": "剑鸣·四",
+    "category": "动作·打击",
+    "aliases": [
+      "挥剑声"
+    ]
+  },
+  "$swordtsing5": {
+    "label": "剑鸣·五",
+    "category": "动作·打击",
+    "aliases": [
+      "挥剑声"
+    ]
+  },
+  "$swordtsing6": {
+    "label": "剑鸣·六",
+    "category": "动作·打击",
+    "aliases": [
+      "挥剑声"
+    ]
+  },
+  "$tactfulboost": {
+    "label": "战术增益",
+    "category": "界面·提示",
+    "aliases": [
+      "增益",
+      "提升"
+    ]
+  },
+  "$tech_intro": {
+    "label": "科技 · 前奏",
+    "category": "环境·机械",
+    "aliases": [
+      "设备",
+      "电子"
+    ]
+  },
+  "$tech_loop": {
+    "label": "科技 · 循环",
+    "category": "环境·机械",
+    "aliases": [
+      "设备",
+      "电子"
+    ]
+  },
+  "$tense_intro": {
+    "label": "紧绷 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "对峙",
+      "压迫"
+    ]
+  },
+  "$tense_loop": {
+    "label": "紧绷 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "对峙",
+      "压迫"
+    ]
+  },
+  "$transmission": {
+    "label": "通讯音",
+    "category": "界面·提示",
+    "aliases": [
+      "通讯",
+      "广播"
+    ]
+  },
+  "$warchaos_intro": {
+    "label": "战乱 · 前奏",
+    "category": "战斗·紧张",
+    "aliases": [
+      "混战",
+      "骚乱"
+    ]
+  },
+  "$warchaos_loop": {
+    "label": "战乱 · 循环",
+    "category": "战斗·紧张",
+    "aliases": [
+      "混战",
+      "骚乱"
+    ]
+  },
+  "$warm_intro": {
+    "label": "温暖 · 前奏",
+    "category": "日常·舒缓",
+    "aliases": [
+      "温馨",
+      "柔和"
+    ]
+  },
+  "$warm_loop": {
+    "label": "温暖 · 循环",
+    "category": "日常·舒缓",
+    "aliases": [
+      "温馨",
+      "柔和"
+    ]
+  },
+  "$wasteland_loop": {
+    "label": "荒原 · 循环",
+    "category": "环境·自然",
+    "aliases": [
+      "废土",
+      "荒野"
+    ]
+  },
+  "sound_beta_2/avg/d_avg_devicebeep": {
+    "label": "设备提示音",
+    "category": "界面·提示",
+    "aliases": [
+      "电子音",
+      "蜂鸣"
+    ]
+  },
+  "sound_beta_2/avg/d_gen_dooropen": {
+    "label": "开门",
+    "category": "动作·门窗",
+    "aliases": [
+      "推门",
+      "开启门"
+    ]
+  },
+  "sound_beta_2/battle/b_char/b_char_botready": {
+    "label": "装置就绪",
+    "category": "界面·提示",
+    "aliases": [
+      "待机",
+      "准备完毕"
+    ]
+  },
+  "sound_beta_2/enemy/e_skill/e_skill_skulsrsword": {
+    "label": "术师挥剑",
+    "category": "源石技艺·法术",
+    "aliases": [
+      "法术剑"
+    ]
+  },
+  "sound_beta_2/player/p_atk/p_atk_book_n": {
+    "label": "书本攻击",
+    "category": "动作·打击",
+    "aliases": [
+      "书页"
+    ]
+  },
+  "sound_beta_2/player/p_atk/p_atk_shield_n": {
+    "label": "盾牌撞击",
+    "category": "动作·打击",
+    "aliases": [
+      "盾击"
+    ]
+  },
+  "sound_beta_2/player/p_atk/p_atk_shooting_mk1_n": {
+    "label": "射击·MK1",
+    "category": "动作·打击",
+    "aliases": [
+      "射击"
+    ]
+  },
+  "sound_beta_2/player/p_atk/p_atk_shooting_p12_n": {
+    "label": "射击·P12",
+    "category": "动作·打击",
+    "aliases": [
+      "射击"
+    ]
+  },
+  "sound_beta_2/player/p_imp/p_imp_blunt_h": {
+    "label": "钝器重击",
+    "category": "动作·打击",
+    "aliases": [
+      "钝击",
+      "挥砸"
+    ]
+  },
+  "sound_beta_2/player/p_imp/p_imp_funnel_end_h": {
+    "label": "浮游炮收束",
+    "category": "动作·打击",
+    "aliases": [
+      "炮击"
+    ]
+  },
+  "sound_beta_2/player/p_imp/p_imp_shield_n": {
+    "label": "盾击",
+    "category": "动作·打击",
+    "aliases": [
+      "格挡"
+    ]
+  }
+}

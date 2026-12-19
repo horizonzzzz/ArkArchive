@@ -39,7 +39,6 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     );
   }
 
-
   Future<void> _import() async {
     final kind = await showAkDialog<bool>(
       context: context,
@@ -630,5 +629,268 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       ),
     );
     return (proceed: proceed ?? false, goto: goto);
+  }
+
+  static const _materialTypeLabels = {
+    FieldType.background: '背景',
+    FieldType.cg: 'CG',
+    FieldType.character: '立绘',
+    FieldType.music: 'BGM',
+    FieldType.sound: '音效',
+  };
+
+  /// 读取当前角色目录里所有可用的立绘键（含形象与差分），用于替换时尽量保留差分。
+  Future<Set<String>> _knownCharacterKeys() async {
+    try {
+      final index = await _resources.materialIndex;
+      final catalog = await _resources.pickerCatalog();
+      return {
+        for (final item in index.buildCharacterGroups(
+          catalog,
+          project.assets,
+        )) ...[
+          item.key,
+          for (final appearance in item.appearances) ...[
+            appearance.key,
+            for (final variant in appearance.variants) variant.key,
+          ],
+        ],
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// 全局批量替换素材：选旧素材与新素材，预览影响范围后一次事务写入撤销栈。
+  Future<void> _replaceMaterials() async {
+    var current = project;
+    final references = current.referencedMaterials();
+    if (references.isEmpty) {
+      _toast('当前作品还没有引用任何素材');
+      return;
+    }
+    final types = <FieldType>[];
+    for (final reference in references) {
+      if (!types.contains(reference.type)) types.add(reference.type);
+    }
+    var type = types.first;
+    var fromKey = '';
+    String? toKey;
+    EditorAsset? toAsset;
+    Set<String> knownCharacters = const {};
+    MaterialReplacePreview? preview;
+
+    void rebuildPreview() {
+      if (fromKey.isEmpty || toKey == null || toKey!.isEmpty) {
+        preview = null;
+        return;
+      }
+      final characterBase = type == FieldType.character;
+      preview = current.previewMaterialReplace(
+        from: fromKey,
+        to: toKey!,
+        characterBase: characterBase,
+        knownCharacters: characterBase ? knownCharacters : const {},
+      );
+    }
+
+    await showAkDialog<void>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final c = AkControlTheme.colorsOf(context);
+          final grouped = <String, ({int commands, int scenes})>{};
+          for (final reference in current.referencedMaterials()) {
+            if (reference.type != type) continue;
+            final key = type == FieldType.character
+                ? EditorProject.materialBase(reference.key)
+                : reference.key;
+            final previous = grouped[key];
+            grouped[key] = (
+              commands: (previous?.commands ?? 0) + reference.commandCount,
+              scenes: (previous?.scenes ?? 0) + reference.sceneCount,
+            );
+          }
+          if (grouped.isNotEmpty && !grouped.containsKey(fromKey)) {
+            fromKey = grouped.keys.first;
+          }
+          if (grouped.isEmpty) {
+            fromKey = '';
+          }
+          rebuildPreview();
+          final affected = preview;
+          final canApply =
+              toKey != null &&
+              affected != null &&
+              !affected.isEmpty &&
+              (toAsset == null ||
+                  toAsset!.isImage ==
+                      (type != FieldType.music && type != FieldType.sound));
+
+          return AkDialog(
+            title: '批量替换素材',
+            size: AkDialogSize.md,
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    '选择要替换的旧素材，再挑选新素材；确认后一次写入撤销栈。',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.sm,
+                      color: c.fgSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  AkSelect<FieldType>(
+                    value: type,
+                    size: AkControlSize.sm,
+                    mobileSheetTitle: '素材类型',
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setDialogState(() {
+                        type = value;
+                        fromKey = '';
+                        toKey = null;
+                        toAsset = null;
+                        preview = null;
+                      });
+                    },
+                    items: [
+                      for (final entry in types)
+                        AkMenuEntry(
+                          value: entry,
+                          label: _materialTypeLabels[entry] ?? entry.name,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  AkSelect<String>(
+                    value: fromKey,
+                    size: AkControlSize.sm,
+                    mobileSheetTitle: '旧素材',
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setDialogState(() {
+                        fromKey = value;
+                        preview = null;
+                      });
+                    },
+                    items: [
+                      for (final entry in grouped.entries)
+                        AkMenuEntry(
+                          value: entry.key,
+                          label:
+                              '${entry.key}（${entry.value.commands} 处引用 · ${entry.value.scenes} 幕）',
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          toKey == null || toKey!.isEmpty
+                              ? '新素材：未选择'
+                              : '新素材：$toKey',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AkTypography.bender,
+                            fontSize: AkTypography.sm,
+                            color: c.fg,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      AkButton(
+                        variant: AkButtonVariant.standard,
+                        size: AkControlSize.sm,
+                        onPressed: () async {
+                          final result =
+                              await showAkDialog<(String, EditorAsset?)>(
+                                context: context,
+                                builder: (_) => EditorMaterialPicker(
+                                  field: EditorField(
+                                    'material',
+                                    _materialTypeLabels[type] ?? '素材',
+                                    type,
+                                  ),
+                                  current: '',
+                                  resources: _resources,
+                                  assets: current.assets,
+                                  storage: widget.storage,
+                                ),
+                              );
+                          if (!mounted || result == null || result.$1.isEmpty) {
+                            return;
+                          }
+                          final known = type == FieldType.character
+                              ? await _knownCharacterKeys()
+                              : const <String>{};
+                          if (!mounted) return;
+                          setDialogState(() {
+                            toKey = result.$1;
+                            toAsset = result.$2;
+                            knownCharacters = known;
+                            preview = null;
+                          });
+                        },
+                        label: '选择新素材',
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    affected == null
+                        ? '选好新旧素材后会显示受影响的幕、分镜与指令数。'
+                        : affected.isEmpty
+                        ? '新素材与旧素材的引用结果一致，没有需要替换的内容。'
+                        : '将影响 ${affected.sceneCount} 幕 · '
+                              '${affected.beatCount} 分镜 · '
+                              '${affected.commandCount} 指令'
+                              '${type == FieldType.character ? '（按角色整体替换，尽量保留原差分，缺少时回落默认表情）' : ''}',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.sm,
+                      color: c.fgSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              AkButton(
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.sm,
+                onPressed: () => Navigator.pop(dialog),
+                label: '取消',
+              ),
+              AkButton(
+                variant: AkButtonVariant.primary,
+                size: AkControlSize.sm,
+                onPressed: canApply
+                    ? () {
+                        final next = current.applyMaterialReplace(
+                          preview!,
+                          assets: toAsset == null
+                              ? null
+                              : {...current.assets, toKey!: toAsset!},
+                        );
+                        _change(next);
+                        Navigator.pop(dialog);
+                        _toast('已替换 ${preview!.commandCount} 条指令引用');
+                      }
+                    : null,
+                label: '确认替换',
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 }
