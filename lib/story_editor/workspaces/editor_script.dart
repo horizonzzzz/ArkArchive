@@ -6,20 +6,93 @@ import 'package:material_ui/material_ui.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
-/// 剧本台：对白表格与批量改词/替换说话人（P1-6，桌面端优先）。
+/// 剧本台跨工作区持久化状态（由 `_StoryEditorPageState` 持有并随作品切换重置）。
+class ScriptWorkspaceState {
+  ScriptWorkspaceState();
+
+  final TextEditingController searchController = TextEditingController();
+  final TextEditingController replaceController = TextEditingController();
+  final TextEditingController batchSpeakerController = TextEditingController();
+
+  String? _projectId;
+  bool? onlyCurrentScene;
+  bool replaceExpanded = false;
+  ScriptReplaceScope replaceScope = ScriptReplaceScope.project;
+  ScriptReplaceField replaceField = ScriptReplaceField.all;
+  bool caseSensitive = false;
+  final Set<String> selectedKeys = {};
+  int activeMatchIndex = 0;
+
+  ({int sceneIndex, Set<int> beatIndices})? importedFilter;
+  bool filterImportedOnly = false;
+  String? importNotice;
+  String? lastUndoHint;
+
+  /// 确保切换作品时重置筛选、勾选与提示状态，但在同一作品内切换工作区时完整保留。
+  void syncProject(EditorProject project) {
+    if (_projectId == project.id) return;
+    _projectId = project.id;
+    searchController.clear();
+    replaceController.clear();
+    batchSpeakerController.clear();
+    onlyCurrentScene = collectScriptRows(project).length > 80;
+    replaceExpanded = false;
+    replaceScope = ScriptReplaceScope.project;
+    replaceField = ScriptReplaceField.all;
+    caseSensitive = false;
+    selectedKeys.clear();
+    activeMatchIndex = 0;
+    importedFilter = null;
+    filterImportedOnly = false;
+    importNotice = null;
+    lastUndoHint = null;
+  }
+
+  void clearImportNotice() {
+    importNotice = null;
+    if (!filterImportedOnly) {
+      importedFilter = null;
+    }
+  }
+
+  void setImportedBeats(int sceneIndex, Set<int> beatIndices, String notice) {
+    importedFilter = (sceneIndex: sceneIndex, beatIndices: beatIndices);
+    filterImportedOnly = false;
+    importNotice = notice;
+  }
+
+  void clearUndoHint() {
+    lastUndoHint = null;
+  }
+
+  void dispose() {
+    searchController.dispose();
+    replaceController.dispose();
+    batchSpeakerController.dispose();
+  }
+}
+
+/// 剧本台：对白表格、查找替换、分支结构行预览与多镜粘贴导入（桌面端优先）。
 class EditorScriptView extends StatefulWidget {
   const EditorScriptView({
     super.key,
     required this.project,
     required this.activeScene,
+    required this.activeBeat,
     required this.compact,
     required this.formVersion,
+    required this.state,
+    required this.canUndo,
+    required this.onUndo,
     required this.onEditRow,
     required this.onBatchReplaceSpeaker,
+    required this.onReplaceMatch,
+    required this.onReplaceAllMatches,
     required this.onJumpToRow,
+    required this.onJumpToStructure,
     required this.onExportScript,
     required this.onAppendDialogue,
-    required this.onAppendDialogues,
+    required this.onAppendDialogueGroups,
     this.onInsertDialogueAfter,
     this.onDuplicateRow,
     this.onDeleteRows,
@@ -27,17 +100,38 @@ class EditorScriptView extends StatefulWidget {
 
   final EditorProject project;
   final int activeScene;
+  final int activeBeat;
   final bool compact;
   final int formVersion;
+  final ScriptWorkspaceState state;
+  final bool canUndo;
+  final VoidCallback onUndo;
   final void Function(ScriptRowRef row, {String? speaker, String? text})
   onEditRow;
   final void Function(List<ScriptRowRef> rows, String speaker)
   onBatchReplaceSpeaker;
+  final void Function(ScriptReplaceMatch match, String replacement)
+  onReplaceMatch;
+  final void Function(
+    String query,
+    String replacement,
+    ScriptReplaceScope scope,
+    ScriptReplaceField field,
+    bool caseSensitive,
+  )
+  onReplaceAllMatches;
   final void Function(ScriptRowRef row) onJumpToRow;
+  final void Function(int sceneIndex, int beatIndex, int commandIndex)
+  onJumpToStructure;
   final void Function(String format) onExportScript;
   final void Function(int sceneIndex) onAppendDialogue;
-  final void Function(int sceneIndex, List<(String, String)> dialogues)
-  onAppendDialogues;
+  final void Function(
+    int sceneIndex,
+    int beatIndex,
+    List<ScriptPasteBeatGroup> groups,
+    ScriptPasteSplitMode mode,
+  )
+  onAppendDialogueGroups;
   final ValueChanged<ScriptRowRef>? onInsertDialogueAfter;
   final ValueChanged<ScriptRowRef>? onDuplicateRow;
   final ValueChanged<List<ScriptRowRef>>? onDeleteRows;
@@ -47,32 +141,51 @@ class EditorScriptView extends StatefulWidget {
 }
 
 class EditorScriptViewState extends State<EditorScriptView> {
-  final TextEditingController _search = TextEditingController();
-  final TextEditingController _pasteDialoguesController =
-      TextEditingController();
-  final TextEditingController _batchSpeaker = TextEditingController();
-  bool _onlyCurrentScene = false;
+  final ScrollController _listScroll = ScrollController();
+  final Map<String, GlobalKey> _entryKeys = {};
+  final Map<String, ({ScriptRowRef row, String? speaker, String? text})>
+  _pendingEdits = {};
+  (String, bool)? _activeCell;
+
+  ScriptWorkspaceState get _state => widget.state;
+  TextEditingController get _search => _state.searchController;
+  TextEditingController get _replace => _state.replaceController;
+  TextEditingController get _batchSpeaker => _state.batchSpeakerController;
+  Set<String> get _selectedKeys => _state.selectedKeys;
+
+  bool get _onlyCurrentScene =>
+      _state.onlyCurrentScene ??
+      (collectScriptRows(widget.project).length > 80);
 
   @override
   void initState() {
     super.initState();
-    _onlyCurrentScene = collectScriptRows(widget.project).length > 80;
+    _state.syncProject(widget.project);
   }
 
-  final Set<String> _selectedKeys = {};
+  @override
+  void didUpdateWidget(EditorScriptView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.project.id != widget.project.id) {
+      _pendingEdits.clear();
+      _activeCell = null;
+      _entryKeys.clear();
+      _state.syncProject(widget.project);
+    }
+  }
 
   @override
   void dispose() {
-    _search.dispose();
-    _pasteDialoguesController.dispose();
-    _batchSpeaker.dispose();
+    _listScroll.dispose();
     super.dispose();
   }
 
   String _rowId(ScriptRowRef row) =>
       '${row.sceneIndex}:${row.beatIndex}:${row.commandIndex}';
-  final Map<String, ({ScriptRowRef row, String? speaker, String? text})>
-  _pendingEdits = {};
+
+  String _entryId(ScriptTableEntry entry) => entry.isBeatBreak
+      ? 'beat:${entry.sceneIndex}:${entry.beatIndex}'
+      : '${entry.sceneIndex}:${entry.beatIndex}:${entry.commandIndex}';
 
   void _rememberEdit(ScriptRowRef row, {String? speaker, String? text}) {
     final id = _rowId(row);
@@ -84,18 +197,45 @@ class EditorScriptViewState extends State<EditorScriptView> {
     );
   }
 
-  void _commitEdit(String id) {
-    final pending = _pendingEdits.remove(id);
-    if (pending != null) {
-      widget.onEditRow(
-        pending.row,
-        speaker: pending.speaker,
-        text: pending.text,
-      );
+  bool _hasRealChange(
+    ScriptRowRef row, {
+    String? speaker,
+    String? text,
+  }) {
+    if (row.sceneIndex < 0 || row.sceneIndex >= widget.project.scenes.length) {
+      return false;
     }
+    final scene = widget.project.scenes[row.sceneIndex];
+    if (row.beatIndex < 0 || row.beatIndex >= scene.beats.length) return false;
+    final beat = scene.beats[row.beatIndex];
+    if (row.commandIndex < 0 || row.commandIndex >= beat.commands.length) {
+      return false;
+    }
+    final cmd = beat.commands[row.commandIndex];
+    final currentSpeaker = cmd.tag == 'dialogue' ? cmd.value('name') : '';
+    final currentText = cmd.value('text');
+    final speakerChanged =
+        cmd.tag == 'dialogue' && speaker != null && speaker != currentSpeaker;
+    final textChanged = text != null && text != currentText;
+    return speakerChanged || textChanged;
   }
 
-  (String, bool)? _activeCell;
+  void _commitEdit(String id) {
+    final pending = _pendingEdits.remove(id);
+    if (pending == null) return;
+    if (!_hasRealChange(
+      pending.row,
+      speaker: pending.speaker,
+      text: pending.text,
+    )) {
+      return;
+    }
+    widget.onEditRow(
+      pending.row,
+      speaker: pending.speaker,
+      text: pending.text,
+    );
+  }
 
   void commitPendingEdits() {
     for (final id in _pendingEdits.keys.toList()) {
@@ -110,76 +250,234 @@ class EditorScriptViewState extends State<EditorScriptView> {
     final beatIndex = widget.project.scenes[sceneIndex].beats.length;
     final rowId = '$sceneIndex:$beatIndex:0';
     _search.clear();
-    _onlyCurrentScene = true;
+    _state.filterImportedOnly = false;
+    _state.onlyCurrentScene = true;
     widget.onAppendDialogue(sceneIndex);
     setState(() => _activeCell = (rowId, false));
   }
 
-  Future<void> _pasteDialogues() async {
-    _pasteDialoguesController.clear();
-    final dialogues = await showAkDialog<List<(String, String)>>(
-      context: context,
-      builder: (context) => AkDialog(
-        title: '粘贴多行对白',
-        size: AkDialogSize.md,
-        content: AkInput(
-          key: const ValueKey('script-dialogue-paste-input'),
-          minLines: 6,
-          maxLines: 12,
-          controller: _pasteDialoguesController,
-          hintText: '每行一条，格式：说话人：台词；省略说话人时沿用上一位',
-        ),
-        actions: [
-          AkButton(
-            variant: AkButtonVariant.ghost,
-            size: AkControlSize.sm,
-            onPressed: () => Navigator.pop(context),
-            label: '取消',
-          ),
-          AkButton(
-            key: const ValueKey('script-dialogue-paste-confirm'),
-            variant: AkButtonVariant.primary,
-            size: AkControlSize.sm,
-            onPressed: () {
-              final parsed = _parseDialoguePaste(
-                _pasteDialoguesController.text,
-              );
-              if (parsed.isNotEmpty) Navigator.pop(context, parsed);
-            },
-            label: '导入对白',
-          ),
-        ],
-      ),
-    );
-    if (!mounted || dialogues == null || dialogues.isEmpty) return;
+  String _lastSpeakerInScene(int sceneIndex) {
+    if (sceneIndex < 0 || sceneIndex >= widget.project.scenes.length) return '';
+    return widget.project.scenes[sceneIndex].beats
+            .expand((beat) => beat.commands)
+            .where((command) => command.tag == 'dialogue')
+            .map((command) => command.value('name'))
+            .where((name) => name.isNotEmpty)
+            .lastOrNull ??
+        '';
+  }
 
+  Future<void> _pasteDialogues() async {
     final sceneIndex = widget.activeScene;
     if (sceneIndex < 0 || sceneIndex >= widget.project.scenes.length) return;
+    final beatIndex = widget.activeBeat.clamp(
+      0,
+      widget.project.scenes[sceneIndex].beats.length - 1,
+    );
+    final result =
+        await showAkDialog<
+          ({List<ScriptPasteBeatGroup> groups, ScriptPasteSplitMode mode})
+        >(
+          context: context,
+          builder: (context) => _ScriptPasteDialog(
+            initialSpeaker: _lastSpeakerInScene(sceneIndex),
+            currentBeatTitle:
+                widget.project.scenes[sceneIndex].beats[beatIndex].title,
+          ),
+        );
+    if (!mounted || result == null || result.groups.isEmpty) return;
+
     commitPendingEdits();
-    final beatIndex = widget.project.scenes[sceneIndex].beats.length;
-    final rowId = '$sceneIndex:$beatIndex:0';
+    final targetScene = widget.project.scenes[sceneIndex];
+    final firstNewBeat = result.mode == ScriptPasteSplitMode.currentBeat
+        ? beatIndex
+        : targetScene.beats.length;
+    final firstNewCmd = result.mode == ScriptPasteSplitMode.currentBeat
+        ? targetScene.beats[beatIndex].commands.length
+        : 0;
+    final rowId = '$sceneIndex:$firstNewBeat:$firstNewCmd';
+
+    // 导入后不强制开启「仅当前幕」，仅清空搜索词并交由顶部提示条提供「仅看本次导入」快捷切换。
     _search.clear();
-    _onlyCurrentScene = true;
-    widget.onAppendDialogues(sceneIndex, dialogues);
+    _state.filterImportedOnly = false;
+    widget.onAppendDialogueGroups(
+      sceneIndex,
+      beatIndex,
+      result.groups,
+      result.mode,
+    );
     setState(() => _activeCell = (rowId, false));
   }
 
-  List<(String, String)> _parseDialoguePaste(String source) => [
-    for (final line in source.split(RegExp(r'\r?\n')))
-      if (line.trim().isNotEmpty)
-        (
-          line.contains('：')
-              ? line.substring(0, line.indexOf('：')).trim()
-              : line.contains(':')
-              ? line.substring(0, line.indexOf(':')).trim()
-              : '',
-          line.contains('：')
-              ? line.substring(line.indexOf('：') + 1).trim()
-              : line.contains(':')
-              ? line.substring(line.indexOf(':') + 1).trim()
-              : line.trim(),
-        ),
-  ];
+  List<ScriptReplaceMatch> _currentMatches() {
+    final query = _search.text;
+    if (query.isEmpty) return const [];
+    return findScriptMatches(
+      widget.project,
+      query,
+      scope: _state.replaceScope,
+      field: _state.replaceField,
+      sceneIndex: widget.activeScene,
+      caseSensitive: _state.caseSensitive,
+    );
+  }
+
+  void _stepMatch(int delta, List<ScriptReplaceMatch> matches) {
+    if (matches.isEmpty) return;
+    final next =
+        (_state.activeMatchIndex + delta + matches.length) % matches.length;
+    setState(() => _state.activeMatchIndex = next);
+    _scrollToEntryKey(matches[next].rowKey);
+  }
+
+  void _scrollToEntryKey(String entryId) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _entryKeys[entryId]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(ctx, alignment: 0.35);
+      }
+    });
+  }
+
+  void _replaceCurrentMatch(List<ScriptReplaceMatch> matches) {
+    if (matches.isEmpty) return;
+    commitPendingEdits();
+    final idx = _state.activeMatchIndex.clamp(0, matches.length - 1);
+    final match = matches[idx];
+    widget.onReplaceMatch(match, _replace.text);
+    setState(() {
+      if (idx >= matches.length - 1) {
+        _state.activeMatchIndex = 0;
+      }
+    });
+  }
+
+  Future<void> _previewAndReplaceAll() async {
+    final query = _search.text;
+    if (query.isEmpty) return;
+    commitPendingEdits();
+    final replacement = _replace.text;
+    final preview = applyScriptReplaceAll(
+      widget.project,
+      query,
+      replacement,
+      scope: _state.replaceScope,
+      field: _state.replaceField,
+      sceneIndex: widget.activeScene,
+      caseSensitive: _state.caseSensitive,
+      maxSamples: 5,
+    );
+    if (preview.replacedCount == 0) {
+      AkToast.show(context, '当前范围内没有可替换的匹配项');
+      return;
+    }
+
+    final scopeLabel = _state.replaceScope == ScriptReplaceScope.project
+        ? '整部作品'
+        : '当前幕';
+    final fieldLabel = switch (_state.replaceField) {
+      ScriptReplaceField.all => '全部（说话人与台词）',
+      ScriptReplaceField.text => '仅台词',
+      ScriptReplaceField.speaker => '仅说话人',
+    };
+
+    final confirmed = await showAkDialog<bool>(
+      context: context,
+      builder: (dialog) {
+        final c = AkControlTheme.colorsOf(dialog);
+        return AkDialog(
+          title: '预览并全部替换',
+          size: AkDialogSize.md,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AkNotice(
+                tone: AkNoticeTone.warning,
+                text:
+                    '将把「$query」替换为「$replacement」，共 ${preview.replacedCount} 处'
+                    '（涉及 ${preview.affectedRows} 行）。本次操作将合并为单步撤销记录。',
+              ),
+              const SizedBox(height: AkSpacing.s2),
+              Text(
+                '作用域：$scopeLabel  ·  字段：$fieldLabel'
+                '${_state.caseSensitive ? '  ·  区分大小写' : ''}',
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.sm,
+                  color: c.fgSecondary,
+                ),
+              ),
+              const SizedBox(height: AkSpacing.s2),
+              Text(
+                '样例预览（最多 5 行）',
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.sm,
+                  fontWeight: FontWeight.w600,
+                  color: c.fg,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 180),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: c.bgInset,
+                  border: Border.all(color: c.border),
+                  borderRadius: AkRadius.none,
+                ),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: preview.previewSamples.length,
+                  separatorBuilder: (_, _) => const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 4),
+                    child: AkDivider(),
+                  ),
+                  itemBuilder: (_, i) => Text(
+                    preview.previewSamples[i],
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.sm,
+                      color: c.fg,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            AkButton(
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.sm,
+              onPressed: () => Navigator.pop(dialog, false),
+              label: '取消',
+            ),
+            AkButton(
+              key: const ValueKey('script-replace-all-confirm'),
+              variant: AkButtonVariant.primary,
+              size: AkControlSize.sm,
+              onPressed: () => Navigator.pop(dialog, true),
+              label: '确认全部替换',
+            ),
+          ],
+        );
+      },
+    );
+
+    if (!mounted || confirmed != true) return;
+    widget.onReplaceAllMatches(
+      query,
+      replacement,
+      _state.replaceScope,
+      _state.replaceField,
+      _state.caseSensitive,
+    );
+    setState(() => _state.activeMatchIndex = 0);
+  }
 
   Widget _editableCell(ScriptRowRef row, {required bool speaker}) {
     final c = AkControlTheme.colorsOf(context);
@@ -187,24 +485,27 @@ class EditorScriptViewState extends State<EditorScriptView> {
     final key = (id, speaker);
     final value = speaker ? row.speaker : row.text;
     if (_activeCell != key) {
-      return InkWell(
-        key: ValueKey(('script-cell', id, speaker)),
-        hoverColor: c.bgHover,
-        onTap: () {
-          commitPendingEdits();
-          setState(() => _activeCell = key);
-        },
-        child: Container(
-          alignment: Alignment.centerLeft,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: Text(
-            value.isEmpty ? (speaker ? '旁白' : '编辑台词') : value,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontFamily: AkTypography.sans,
-              fontSize: AkTypography.md,
-              color: value.isEmpty ? c.fgSubtle : c.fg,
+      return MouseRegion(
+        cursor: SystemMouseCursors.text,
+        child: GestureDetector(
+          key: ValueKey(('script-cell', id, speaker)),
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            commitPendingEdits();
+            setState(() => _activeCell = key);
+          },
+          child: Container(
+            alignment: Alignment.centerLeft,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Text(
+              value.isEmpty ? (speaker ? '旁白' : '编辑台词') : value,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.md,
+                color: value.isEmpty ? c.fgSubtle : c.fg,
+              ),
             ),
           ),
         ),
@@ -213,29 +514,19 @@ class EditorScriptViewState extends State<EditorScriptView> {
     void finish() {
       if (!mounted || _activeCell != key) return;
       _commitEdit(id);
-
       setState(() => _activeCell = null);
     }
 
     final pending = _pendingEdits[id];
-    return Focus(
-      onFocusChange: (focused) {
-        if (!focused) finish();
-      },
-      child: TextFormField(
-        key: ValueKey(('script-edit', id, speaker, widget.formVersion)),
-        autofocus: true,
-        initialValue: (speaker ? pending?.speaker : pending?.text) ?? value,
-        decoration: InputDecoration(
-          hintText: speaker ? '旁白' : null,
-          isDense: true,
-          border: const OutlineInputBorder(borderRadius: AkRadius.input),
-        ),
-        onChanged: (value) => speaker
-            ? _rememberEdit(row, speaker: value)
-            : _rememberEdit(row, text: value),
-        onEditingComplete: finish,
-      ),
+    return _ScriptInlineCellEditor(
+      key: ValueKey(('script-edit-wrap', id, speaker, widget.formVersion)),
+      fieldKey: ValueKey(('script-edit', id, speaker, widget.formVersion)),
+      initialValue: (speaker ? pending?.speaker : pending?.text) ?? value,
+      hintText: speaker ? '旁白' : null,
+      onChanged: (value) => speaker
+          ? _rememberEdit(row, speaker: value)
+          : _rememberEdit(row, text: value),
+      onFinish: finish,
     );
   }
 
@@ -328,21 +619,348 @@ class EditorScriptViewState extends State<EditorScriptView> {
     }
   }
 
-  List<ScriptRowRef> _filteredRows() {
-    final all = collectScriptRows(
+  List<ScriptTableEntry> _filteredEntries() {
+    final all = collectScriptTableEntries(
       widget.project,
       sceneIndex: _onlyCurrentScene ? widget.activeScene : null,
     );
+    final imported = _state.filterImportedOnly ? _state.importedFilter : null;
+    final scoped = imported == null
+        ? all
+        : [
+            for (final entry in all)
+              if (entry.sceneIndex == imported.sceneIndex &&
+                  imported.beatIndices.contains(entry.beatIndex))
+                entry,
+          ];
     final q = _search.text.trim().toLowerCase();
-    if (q.isEmpty) return all;
+    if (q.isEmpty) return scoped;
+
+    // 筛选匹配条目，并仅保留包含命中项的分镜分割条。
+    final matched = <ScriptTableEntry>[];
+    final matchedBeats = <(int, int)>{};
+    for (final entry in scoped) {
+      if (entry.isBeatBreak) continue;
+      final hit = entry.isEditable
+          ? (entry.row!.speaker.toLowerCase().contains(q) ||
+                entry.row!.text.toLowerCase().contains(q) ||
+                entry.sceneTitle.toLowerCase().contains(q) ||
+                entry.beatTitle.toLowerCase().contains(q))
+          : (entry.summary.toLowerCase().contains(q) ||
+                entry.sceneTitle.toLowerCase().contains(q) ||
+                entry.beatTitle.toLowerCase().contains(q));
+      if (hit) {
+        matched.add(entry);
+        matchedBeats.add((entry.sceneIndex, entry.beatIndex));
+      }
+    }
     return [
-      for (final row in all)
-        if (row.speaker.toLowerCase().contains(q) ||
-            row.text.toLowerCase().contains(q) ||
-            row.sceneTitle.toLowerCase().contains(q) ||
-            row.beatTitle.toLowerCase().contains(q))
-          row,
+      for (final entry in scoped)
+        if (entry.isBeatBreak
+            ? matchedBeats.contains((entry.sceneIndex, entry.beatIndex))
+            : matched.contains(entry))
+          entry,
     ];
+  }
+
+  Widget _buildReplaceBar(List<ScriptReplaceMatch> matches) {
+    final c = AkControlTheme.colorsOf(context);
+    final hasQuery = _search.text.isNotEmpty;
+    final safeIdx = matches.isEmpty
+        ? 0
+        : _state.activeMatchIndex.clamp(0, matches.length - 1);
+    final countText = !hasQuery
+        ? '输入关键词查找'
+        : matches.isEmpty
+        ? '0 处'
+        : '第 ${safeIdx + 1} / ${matches.length} 处';
+
+    return Container(
+      key: const ValueKey('script-replace-bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: c.bgSurface2,
+        border: Border(bottom: BorderSide(color: c.borderSubtle)),
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          SizedBox(
+            width: 190,
+            child: AkInput(
+              key: const ValueKey('script-replace-input'),
+              controller: _replace,
+              hintText: '替换为…',
+              compact: true,
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+          AkSegmentedControl<ScriptReplaceScope>(
+            key: const ValueKey('script-replace-scope'),
+            selected: _state.replaceScope,
+            height: AkSizing.buttonHeight(AkControlSize.sm),
+            onChanged: (value) => setState(() {
+              _state.replaceScope = value;
+              _state.activeMatchIndex = 0;
+            }),
+            segments: const [
+              AkSegment(
+                key: ValueKey('script-replace-scope-project'),
+                value: ScriptReplaceScope.project,
+                label: '整部作品',
+              ),
+              AkSegment(
+                key: ValueKey('script-replace-scope-scene'),
+                value: ScriptReplaceScope.currentScene,
+                label: '当前幕',
+              ),
+            ],
+          ),
+          AkSegmentedControl<ScriptReplaceField>(
+            key: const ValueKey('script-replace-field'),
+            selected: _state.replaceField,
+            height: AkSizing.buttonHeight(AkControlSize.sm),
+            onChanged: (value) => setState(() {
+              _state.replaceField = value;
+              _state.activeMatchIndex = 0;
+            }),
+            segments: const [
+              AkSegment(
+                key: ValueKey('script-replace-field-all'),
+                value: ScriptReplaceField.all,
+                label: '全部',
+              ),
+              AkSegment(
+                key: ValueKey('script-replace-field-text'),
+                value: ScriptReplaceField.text,
+                label: '台词',
+              ),
+              AkSegment(
+                key: ValueKey('script-replace-field-speaker'),
+                value: ScriptReplaceField.speaker,
+                label: '说话人',
+              ),
+            ],
+          ),
+          AkChip(
+            key: const ValueKey('script-replace-case'),
+            label: '区分大小写',
+            selected: _state.caseSensitive,
+            onTap: () => setState(() {
+              _state.caseSensitive = !_state.caseSensitive;
+              _state.activeMatchIndex = 0;
+            }),
+          ),
+          Text(
+            countText,
+            key: const ValueKey('script-replace-count'),
+            style: AkTypography.tabular.copyWith(
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w600,
+              color: hasQuery && matches.isEmpty ? c.warning : c.fgSecondary,
+            ),
+          ),
+          AkIconButton(
+            key: const ValueKey('script-replace-prev'),
+            icon: Icons.keyboard_arrow_up,
+            tooltip: '上一处',
+            size: AkControlSize.sm,
+            onPressed: matches.isEmpty ? null : () => _stepMatch(-1, matches),
+          ),
+          AkIconButton(
+            key: const ValueKey('script-replace-next'),
+            icon: Icons.keyboard_arrow_down,
+            tooltip: '下一处',
+            size: AkControlSize.sm,
+            onPressed: matches.isEmpty ? null : () => _stepMatch(1, matches),
+          ),
+          AkButton(
+            key: const ValueKey('script-replace-one'),
+            variant: AkButtonVariant.standard,
+            size: AkControlSize.sm,
+            label: '替换当前',
+            onPressed: matches.isEmpty
+                ? null
+                : () => _replaceCurrentMatch(matches),
+          ),
+          AkButton(
+            key: const ValueKey('script-replace-all-preview'),
+            variant: AkButtonVariant.primary,
+            size: AkControlSize.sm,
+            label: '预览并全部替换',
+            onPressed: matches.isEmpty ? null : _previewAndReplaceAll,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBeatBreakRow(ScriptTableEntry entry) {
+    final c = AkControlTheme.colorsOf(context);
+    final beat = widget.project.scenes[entry.sceneIndex].beats[entry.beatIndex];
+    final key = _entryKeys.putIfAbsent(_entryId(entry), GlobalKey.new);
+    return MouseRegion(
+      key: key,
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        key: ValueKey(('script-beat-break', entry.sceneIndex, entry.beatIndex)),
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          commitPendingEdits();
+          widget.onJumpToStructure(
+            entry.sceneIndex,
+            entry.beatIndex,
+            beat.commands.isEmpty ? -1 : 0,
+          );
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: c.bgSurface2,
+            border: Border(
+              left: BorderSide(
+                color: AkMarkerColors.resolve(beat.marker.color, c),
+                width: 3,
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.movie_outlined, size: 13, color: c.fgMuted),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${entry.sceneTitle} / ${entry.beatTitle}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.overline,
+                    fontWeight: FontWeight.w700,
+                    color: c.fgSecondary,
+                  ),
+                ),
+              ),
+              Text(
+                '${beat.commands.length} 条指令 · 点击到演出台',
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.overline,
+                  color: c.fgSubtle,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStructureRow(ScriptTableEntry entry) {
+    final c = AkControlTheme.colorsOf(context);
+    final id = _entryId(entry);
+    final key = _entryKeys.putIfAbsent(id, GlobalKey.new);
+    final (tagLabel, tone, accent, icon) = switch (entry.kind) {
+      ScriptTableEntryKind.decision => (
+        '分支选项',
+        AkTagTone.warningSoft,
+        c.warning,
+        Icons.alt_route,
+      ),
+      ScriptTableEntryKind.predicate => (
+        entry.summary == '分支汇合' ? '分支汇合' : '分支条件',
+        entry.summary == '分支汇合' ? AkTagTone.subtle : AkTagTone.accentSoft,
+        entry.summary == '分支汇合' ? c.fgMuted : c.accent,
+        entry.summary == '分支汇合' ? Icons.merge_type : Icons.call_split,
+      ),
+      _ => ('跳转标签', AkTagTone.subtle, c.fgSecondary, Icons.label_outline),
+    };
+
+    return MouseRegion(
+      key: key,
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        key: ValueKey(('script-structure-row', id)),
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          commitPendingEdits();
+          widget.onJumpToStructure(
+            entry.sceneIndex,
+            entry.beatIndex,
+            entry.commandIndex,
+          );
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: c.bgInset,
+            border: Border(left: BorderSide(color: accent, width: 3)),
+          ),
+          child: Row(
+            children: [
+              const SizedBox(width: 36),
+              SizedBox(
+                width: 165,
+                child: Row(
+                  children: [
+                    Icon(icon, size: 14, color: accent),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        '指令 #${entry.commandIndex + 1} · 只读',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.overline,
+                          color: c.fgMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 150,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: AkTag(tagLabel, tone: tone),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  entry.kind == ScriptTableEntryKind.predicate &&
+                          entry.summary == '分支汇合'
+                      ? '所有分支路径在此汇合'
+                      : entry.summary,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.sm,
+                    fontWeight: FontWeight.w600,
+                    color: c.fgSecondary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '演出台编辑 →',
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.overline,
+                  color: c.fgMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -355,10 +973,20 @@ class EditorScriptViewState extends State<EditorScriptView> {
       );
     }
 
-    final rows = _filteredRows();
+    final entries = _filteredEntries();
+    final rows = [
+      for (final entry in entries)
+        if (entry.isEditable) entry.row!,
+    ];
     final validIds = {for (final r in rows) _rowId(r)};
     _selectedKeys.removeWhere((id) => !validIds.contains(id));
     final allSelected = rows.isNotEmpty && _selectedKeys.length == rows.length;
+    final matches = _state.replaceExpanded
+        ? _currentMatches()
+        : const <ScriptReplaceMatch>[];
+    final activeMatchRowKey = matches.isEmpty
+        ? null
+        : matches[_state.activeMatchIndex.clamp(0, matches.length - 1)].rowKey;
     final c = AkControlTheme.colorsOf(context);
     final headerStyle = TextStyle(
       fontFamily: AkTypography.sans,
@@ -387,18 +1015,46 @@ class EditorScriptViewState extends State<EditorScriptView> {
                 child: AkSearch(
                   key: const ValueKey('script-search'),
                   controller: _search,
-                  hintText: '搜索台词 / 说话人 / 分镜',
+                  hintText: '搜索台词 / 说话人 / 分支 / 分镜',
                   compact: true,
-                  onChanged: (_) => setState(() {}),
-                  onClear: () => setState(() {}),
+                  onChanged: (_) =>
+                      setState(() => _state.activeMatchIndex = 0),
+                  onClear: () => setState(() => _state.activeMatchIndex = 0),
                 ),
               ),
               AkChip(
+                key: const ValueKey('script-replace-toggle'),
+                label: '替换',
+                icon: Icons.find_replace,
+                selected: _state.replaceExpanded,
+                onTap: () => setState(() {
+                  _state.replaceExpanded = !_state.replaceExpanded;
+                  _state.activeMatchIndex = 0;
+                }),
+              ),
+              AkChip(
+                key: const ValueKey('script-only-scene'),
                 label: '仅当前幕',
                 selected: _onlyCurrentScene,
-                onTap: () =>
-                    setState(() => _onlyCurrentScene = !_onlyCurrentScene),
+                onTap: () => setState(
+                  () => _state.onlyCurrentScene = !_onlyCurrentScene,
+                ),
               ),
+              if (_state.importedFilter != null)
+                AkChip(
+                  key: const ValueKey('script-imported-chip'),
+                  label: '仅看本次导入',
+                  selected: _state.filterImportedOnly,
+                  onTap: () => setState(
+                    () =>
+                        _state.filterImportedOnly = !_state.filterImportedOnly,
+                  ),
+                  onDeleted: () => setState(() {
+                    _state.filterImportedOnly = false;
+                    _state.importedFilter = null;
+                    _state.importNotice = null;
+                  }),
+                ),
               Text(
                 '已选 ${_selectedKeys.length} / ${rows.length} 条',
                 style: TextStyle(
@@ -505,6 +1161,69 @@ class EditorScriptViewState extends State<EditorScriptView> {
             ],
           ),
         ),
+        // 查找替换展开条
+        if (_state.replaceExpanded) _buildReplaceBar(matches),
+        // 导入提示条（提供「仅看本次导入」快捷切换）
+        if (_state.importNotice != null)
+          AkNotice(
+            key: const ValueKey('script-import-banner'),
+            tone: AkNoticeTone.success,
+            text: _state.importNotice!,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_state.importedFilter != null)
+                  AkButton(
+                    key: const ValueKey('script-import-filter-btn'),
+                    variant: AkButtonVariant.standard,
+                    size: AkControlSize.xs,
+                    label: _state.filterImportedOnly ? '显示全部' : '仅看本次导入',
+                    onPressed: () => setState(
+                      () => _state.filterImportedOnly =
+                          !_state.filterImportedOnly,
+                    ),
+                  ),
+                const SizedBox(width: 6),
+                AkIconButton(
+                  tooltip: '关闭提示',
+                  size: AkControlSize.xs,
+                  icon: Icons.close,
+                  onPressed: () => setState(_state.clearImportNotice),
+                ),
+              ],
+            ),
+          ),
+        // 提交撤销反馈条
+        if (_state.lastUndoHint != null)
+          AkNotice(
+            key: const ValueKey('script-undo-banner'),
+            tone: AkNoticeTone.info,
+            text: _state.lastUndoHint!,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.canUndo)
+                  AkButton(
+                    key: const ValueKey('script-undo-btn'),
+                    variant: AkButtonVariant.standard,
+                    size: AkControlSize.xs,
+                    icon: Icons.undo,
+                    label: '撤销',
+                    onPressed: () {
+                      commitPendingEdits();
+                      widget.onUndo();
+                    },
+                  ),
+                const SizedBox(width: 6),
+                AkIconButton(
+                  tooltip: '关闭提示',
+                  size: AkControlSize.xs,
+                  icon: Icons.close,
+                  onPressed: () => setState(_state.clearUndoHint),
+                ),
+              ],
+            ),
+          ),
         // 表头
         Container(
           decoration: BoxDecoration(
@@ -542,12 +1261,12 @@ class EditorScriptViewState extends State<EditorScriptView> {
               const SizedBox(width: 8),
               SizedBox(
                 width: 150,
-                child: Text('说话人', style: headerStyle),
+                child: Text('说话人 / 类型', style: headerStyle),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '台词 / 舞台文字（点击行内编辑 · 右键行操作）',
+                  '台词 / 分支结构（点击行内编辑 · 右键行操作）',
                   style: headerStyle,
                 ),
               ),
@@ -602,7 +1321,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
                   widget.onExportScript('srt');
               }
             },
-            child: rows.isEmpty
+            child: entries.isEmpty
                 ? Center(
                     child: Text(
                       '没有匹配的台词',
@@ -614,12 +1333,25 @@ class EditorScriptViewState extends State<EditorScriptView> {
                     ),
                   )
                 : ListView.separated(
-                    itemCount: rows.length,
+                    controller: _listScroll,
+                    itemCount: entries.length,
                     separatorBuilder: (_, _) => const AkDivider(),
                     itemBuilder: (context, index) {
-                      final row = rows[index];
+                      final entry = entries[index];
+                      if (entry.isBeatBreak) {
+                        return _buildBeatBreakRow(entry);
+                      }
+                      if (entry.isStructure) {
+                        return _buildStructureRow(entry);
+                      }
+                      final row = entry.row!;
                       final id = _rowId(row);
+                      final entryKey = _entryKeys.putIfAbsent(
+                        id,
+                        GlobalKey.new,
+                      );
                       final checked = _selectedKeys.contains(id);
+                      final isMatchHighlight = activeMatchRowKey == id;
                       final beat = widget
                           .project
                           .scenes[row.sceneIndex]
@@ -740,7 +1472,22 @@ class EditorScriptViewState extends State<EditorScriptView> {
                           }
                         },
                         child: Container(
-                          color: checked ? c.accentSubtle : null,
+                          key: entryKey,
+                          decoration: BoxDecoration(
+                            color: checked
+                                ? c.accentSubtle
+                                : isMatchHighlight
+                                ? c.warningBg
+                                : null,
+                            border: isMatchHighlight
+                                ? Border(
+                                    left: BorderSide(
+                                      color: c.warning,
+                                      width: 3,
+                                    ),
+                                  )
+                                : null,
+                          ),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
                             vertical: 6,
@@ -765,51 +1512,55 @@ class EditorScriptViewState extends State<EditorScriptView> {
                               ),
                               SizedBox(
                                 width: 165,
-                                child: InkWell(
-                                  onTap: () => widget.onJumpToRow(row),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Container(
-                                            width: 8,
-                                            height: 8,
-                                            margin: const EdgeInsets.only(
-                                              right: 4,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: AkMarkerColors.resolve(
-                                                beat.marker.color,
-                                                c,
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => widget.onJumpToRow(row),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Container(
+                                              width: 8,
+                                              height: 8,
+                                              margin: const EdgeInsets.only(
+                                                right: 4,
                                               ),
-                                              shape: BoxShape.circle,
-                                            ),
-                                          ),
-                                          Expanded(
-                                            child: Text(
-                                              '${row.sceneTitle} / ${row.beatTitle}',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontFamily: AkTypography.sans,
-                                                fontSize: AkTypography.sm,
-                                                color: c.fg,
+                                              decoration: BoxDecoration(
+                                                color: AkMarkerColors.resolve(
+                                                  beat.marker.color,
+                                                  c,
+                                                ),
+                                                shape: BoxShape.circle,
                                               ),
                                             ),
-                                          ),
-                                        ],
-                                      ),
-                                      Text(
-                                        '指令 #${row.commandIndex + 1}',
-                                        style: TextStyle(
-                                          fontFamily: AkTypography.sans,
-                                          fontSize: AkTypography.overline,
-                                          color: c.fgMuted,
+                                            Expanded(
+                                              child: Text(
+                                                '${row.sceneTitle} / ${row.beatTitle}',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontFamily: AkTypography.sans,
+                                                  fontSize: AkTypography.sm,
+                                                  color: c.fg,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      ),
-                                    ],
+                                        Text(
+                                          '指令 #${row.commandIndex + 1}',
+                                          style: TextStyle(
+                                            fontFamily: AkTypography.sans,
+                                            fontSize: AkTypography.overline,
+                                            color: c.fgMuted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -838,6 +1589,439 @@ class EditorScriptViewState extends State<EditorScriptView> {
                     },
                   ),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 剧本台单元格内联编辑器：挂载时显式请求焦点，避免被外层快捷键 Focus 抢占。
+class _ScriptInlineCellEditor extends StatefulWidget {
+  const _ScriptInlineCellEditor({
+    super.key,
+    required this.fieldKey,
+    required this.initialValue,
+    required this.onChanged,
+    required this.onFinish,
+    this.hintText,
+  });
+
+  final Key fieldKey;
+  final String initialValue;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onFinish;
+  final String? hintText;
+
+  @override
+  State<_ScriptInlineCellEditor> createState() =>
+      _ScriptInlineCellEditorState();
+}
+
+class _ScriptInlineCellEditorState extends State<_ScriptInlineCellEditor> {
+  final FocusNode _focusNode = FocusNode();
+  bool _hadFocus = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode.addListener(_handleFocusChange);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_focusNode.hasFocus) {
+        _focusNode.requestFocus();
+      }
+    });
+  }
+
+  void _handleFocusChange() {
+    if (_focusNode.hasFocus) {
+      _hadFocus = true;
+    } else if (_hadFocus) {
+      widget.onFinish();
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.removeListener(_handleFocusChange);
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TextFormField(
+      key: widget.fieldKey,
+      focusNode: _focusNode,
+      autofocus: true,
+      initialValue: widget.initialValue,
+      decoration: InputDecoration(
+        hintText: widget.hintText,
+        isDense: true,
+        border: const OutlineInputBorder(borderRadius: AkRadius.input),
+      ),
+      onChanged: widget.onChanged,
+      onEditingComplete: widget.onFinish,
+      onFieldSubmitted: (_) => widget.onFinish(),
+    );
+  }
+}
+
+/// 多行粘贴预览对话框：双区输入与实时解析表 + 四种成镜策略。
+class _ScriptPasteDialog extends StatefulWidget {
+  const _ScriptPasteDialog({
+    required this.initialSpeaker,
+    required this.currentBeatTitle,
+  });
+
+  final String initialSpeaker;
+  final String currentBeatTitle;
+
+  @override
+  State<_ScriptPasteDialog> createState() => _ScriptPasteDialogState();
+}
+
+class _ScriptPasteDialogState extends State<_ScriptPasteDialog> {
+  final TextEditingController _input = TextEditingController();
+  final TextEditingController _everyN = TextEditingController(text: '4');
+  ScriptPasteSplitMode _mode = ScriptPasteSplitMode.blankLine;
+
+  @override
+  void dispose() {
+    _input.dispose();
+    _everyN.dispose();
+    super.dispose();
+  }
+
+  int get _linesPerBeat => (int.tryParse(_everyN.text.trim()) ?? 4).clamp(1, 50);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final groups = parseScriptPaste(
+      _input.text,
+      mode: _mode,
+      linesPerBeat: _linesPerBeat,
+      initialSpeaker: widget.initialSpeaker,
+    );
+    final allLines = flattenPasteLines(groups);
+    final warningCount = allLines.where((l) => l.isWarning).length;
+    final inheritedCount = allLines.where((l) => l.inheritedSpeaker).length;
+
+    Widget inputPane = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '输入文本',
+          style: TextStyle(
+            fontFamily: AkTypography.sans,
+            fontSize: AkTypography.sm,
+            fontWeight: FontWeight.w700,
+            color: c.fg,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Expanded(
+          child: AkInput(
+            key: const ValueKey('script-dialogue-paste-input'),
+            controller: _input,
+            minLines: 8,
+            maxLines: null,
+            hintText:
+                '每行一条，格式：说话人：台词\n'
+                '省略说话人将自动沿用上一位\n'
+                '空行分隔分镜，或使用【分镜名】标记',
+            onChanged: (_) => setState(() {}),
+          ),
+        ),
+      ],
+    );
+
+    Widget previewPane = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              '实时解析预览（${allLines.length} 句 · ${groups.length} 个分镜）',
+              key: const ValueKey('script-paste-summary'),
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.sm,
+                fontWeight: FontWeight.w700,
+                color: c.fg,
+              ),
+            ),
+            if (inheritedCount > 0)
+              AkTag('继承 $inheritedCount 行', tone: AkTagTone.accentSoft),
+            if (warningCount > 0)
+              AkTag('异常 $warningCount 行', tone: AkTagTone.warningSoft),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Expanded(
+          child: Container(
+            key: const ValueKey('script-paste-preview'),
+            decoration: BoxDecoration(
+              color: c.bgInset,
+              border: Border.all(color: c.border),
+              borderRadius: AkRadius.none,
+            ),
+            child: allLines.isEmpty
+                ? Center(
+                    child: Text(
+                      '在左侧输入多行对白后，此处实时预览分镜与说话人解析结果',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.sm,
+                        color: c.fgMuted,
+                      ),
+                    ),
+                  )
+                : ListView(
+                    padding: const EdgeInsets.all(6),
+                    children: [
+                      for (final (gi, group) in groups.indexed) ...[
+                        Container(
+                          margin: EdgeInsets.only(top: gi == 0 ? 0 : 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: c.bgSurface2,
+                            border: Border(
+                              left: BorderSide(color: c.accent, width: 3),
+                            ),
+                          ),
+                          child: Text(
+                            _mode == ScriptPasteSplitMode.currentBeat
+                                ? '追加至当前分镜：${widget.currentBeatTitle}'
+                                : group.title ?? '新分镜 ${gi + 1}（${group.lines.length} 句）',
+                            style: TextStyle(
+                              fontFamily: AkTypography.sans,
+                              fontSize: AkTypography.overline,
+                              fontWeight: FontWeight.w700,
+                              color: c.fgSecondary,
+                            ),
+                          ),
+                        ),
+                        for (final line in group.lines)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: line.isWarning
+                                  ? c.warningBg
+                                  : line.inheritedSpeaker
+                                  ? c.infoBg
+                                  : null,
+                              border: Border(
+                                bottom: BorderSide(color: c.borderSubtle),
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                SizedBox(
+                                  width: 28,
+                                  child: Text(
+                                    '#${line.lineNumber}',
+                                    style: AkTypography.tabular.copyWith(
+                                      fontSize: AkTypography.overline,
+                                      color: c.fgMuted,
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 110,
+                                  child: Wrap(
+                                    spacing: 4,
+                                    runSpacing: 2,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        line.resolvedSpeaker.isEmpty
+                                            ? '旁白'
+                                            : line.resolvedSpeaker,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontFamily: AkTypography.sans,
+                                          fontSize: AkTypography.sm,
+                                          fontWeight: FontWeight.w600,
+                                          color: line.inheritedSpeaker
+                                              ? c.info
+                                              : c.fg,
+                                        ),
+                                      ),
+                                      if (line.inheritedSpeaker)
+                                        const AkTag(
+                                          '继承',
+                                          tone: AkTagTone.accentSoft,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        line.text.isEmpty ? '（空台词）' : line.text,
+                                        style: TextStyle(
+                                          fontFamily: AkTypography.sans,
+                                          fontSize: AkTypography.sm,
+                                          color: line.isWarning
+                                              ? c.warning
+                                              : c.fg,
+                                        ),
+                                      ),
+                                      if (line.warningMessage != null)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 2,
+                                          ),
+                                          child: Text(
+                                            '⚠ ${line.warningMessage}',
+                                            style: TextStyle(
+                                              fontFamily: AkTypography.sans,
+                                              fontSize: AkTypography.overline,
+                                              color: c.warning,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+          ),
+        ),
+      ],
+    );
+
+    return AkDialog(
+      title: '粘贴多行对白',
+      subtitle: '实时预览说话人继承与异常行，并选择自动成镜策略',
+      size: AkDialogSize.xl,
+      content: SizedBox(
+        height: 410,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  if (constraints.maxWidth >= 680) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(flex: 4, child: inputPane),
+                        const SizedBox(width: 12),
+                        Expanded(flex: 6, child: previewPane),
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(flex: 4, child: inputPane),
+                      const SizedBox(height: 10),
+                      Expanded(flex: 6, child: previewPane),
+                    ],
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 12),
+            const AkDivider(),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '成镜策略',
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.sm,
+                    fontWeight: FontWeight.w700,
+                    color: c.fgSecondary,
+                  ),
+                ),
+                AkChip(
+                  key: const ValueKey('script-paste-mode-current'),
+                  label: '全部追加至当前分镜',
+                  selected: _mode == ScriptPasteSplitMode.currentBeat,
+                  onTap: () =>
+                      setState(() => _mode = ScriptPasteSplitMode.currentBeat),
+                ),
+                AkChip(
+                  key: const ValueKey('script-paste-mode-blank'),
+                  label: '按空行自动拆分为多个分镜（推荐）',
+                  selected: _mode == ScriptPasteSplitMode.blankLine,
+                  onTap: () =>
+                      setState(() => _mode = ScriptPasteSplitMode.blankLine),
+                ),
+                AkChip(
+                  key: const ValueKey('script-paste-mode-everyn'),
+                  label: '每 N 句自动成镜',
+                  selected: _mode == ScriptPasteSplitMode.everyNLines,
+                  onTap: () =>
+                      setState(() => _mode = ScriptPasteSplitMode.everyNLines),
+                ),
+                if (_mode == ScriptPasteSplitMode.everyNLines)
+                  SizedBox(
+                    width: 64,
+                    child: AkInput(
+                      key: const ValueKey('script-paste-every-n'),
+                      controller: _everyN,
+                      compact: true,
+                      keyboardType: TextInputType.number,
+                      hintText: '4',
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+                AkChip(
+                  key: const ValueKey('script-paste-mode-marker'),
+                  label: '按【分镜名】标记成镜',
+                  selected: _mode == ScriptPasteSplitMode.marker,
+                  onTap: () =>
+                      setState(() => _mode = ScriptPasteSplitMode.marker),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        AkButton(
+          variant: AkButtonVariant.ghost,
+          size: AkControlSize.sm,
+          onPressed: () => Navigator.pop(context),
+          label: '取消',
+        ),
+        AkButton(
+          key: const ValueKey('script-dialogue-paste-confirm'),
+          variant: AkButtonVariant.primary,
+          size: AkControlSize.sm,
+          onPressed: allLines.isEmpty
+              ? null
+              : () => Navigator.pop(context, (groups: groups, mode: _mode)),
+          label: '导入对白',
         ),
       ],
     );

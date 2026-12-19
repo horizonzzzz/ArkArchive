@@ -1722,6 +1722,604 @@ class ScriptRowRef {
   bool get isDialogue => command.tag == 'dialogue';
 }
 
+/// 剧本台展示条目类型（含可编辑文字行与只读分支/结构提示行）。
+enum ScriptTableEntryKind {
+  dialogue,
+  subtitle,
+  decision,
+  predicate,
+  label,
+  beatBreak,
+}
+
+/// 剧本台表格单条展示项：保留可编辑行引用，并纳入只读结构提示行。
+class ScriptTableEntry {
+  const ScriptTableEntry({
+    required this.kind,
+    required this.sceneIndex,
+    required this.beatIndex,
+    required this.commandIndex,
+    required this.sceneTitle,
+    required this.beatTitle,
+    this.command,
+    this.row,
+    this.summary = '',
+  });
+
+  final ScriptTableEntryKind kind;
+  final int sceneIndex;
+  final int beatIndex;
+  final int commandIndex;
+  final String sceneTitle;
+  final String beatTitle;
+  final EditCommand? command;
+  final ScriptRowRef? row;
+  final String summary;
+
+  bool get isEditable => row != null;
+  bool get isStructure => row == null;
+  bool get isBeatBreak => kind == ScriptTableEntryKind.beatBreak;
+}
+
+String _formatDecisionSummary(EditCommand command) {
+  final raw = command.value('options');
+  if (raw.trim().isEmpty) return '分支选项（空）';
+  final labels = [
+    for (final item in raw.split(';'))
+      item.replaceFirst(RegExp(r'^&'), '').trim(),
+  ].where((s) => s.isNotEmpty).toList();
+  return labels.isEmpty ? '分支选项（空）' : '分支选项：${labels.join(' / ')}';
+}
+
+String _formatPredicateSummary(
+  EditCommand command, {
+  Map<String, String> latestDecisionOptions = const {},
+}) {
+  final raw = command.value('references').trim();
+  if (raw.isEmpty) return '分支汇合';
+  final refs = [
+    for (final item in raw.split(';'))
+      if (item.trim().isNotEmpty) item.trim(),
+  ];
+  if (refs.isEmpty) return '分支汇合';
+  final parts = [
+    for (final ref in refs)
+      latestDecisionOptions[ref]?.isNotEmpty == true
+          ? '$ref（${latestDecisionOptions[ref]}）'
+          : ref,
+  ];
+  return '分支条件：选项 ${parts.join('、')}';
+}
+
+Map<String, String> _decisionOptionLabels(EditCommand command) {
+  final opts = command.value('options').split(';');
+  final vals = command.value('values').split(';');
+  final map = <String, String>{};
+  for (var i = 0; i < opts.length && i < vals.length; i++) {
+    final v = vals[i].trim();
+    final label = opts[i].replaceFirst(RegExp(r'^&'), '').trim();
+    if (v.isNotEmpty && label.isNotEmpty) {
+      map[v] = label;
+    }
+  }
+  return map;
+}
+
+/// 收集剧本台表格条目（可编辑对白/文字 + 只读分支/标签/分镜切换提示行）。
+///
+/// 保持 [collectScriptRows] 原有语义不变，供导出与脚本行筛选继续复用。
+List<ScriptTableEntry> collectScriptTableEntries(
+  EditorProject project, {
+  int? sceneIndex,
+}) {
+  final entries = <ScriptTableEntry>[];
+  for (final (s, scene) in project.scenes.indexed) {
+    if (sceneIndex != null && s != sceneIndex) continue;
+    var latestOptions = const <String, String>{};
+    for (final (b, beat) in scene.beats.indexed) {
+      final beatEntries = <ScriptTableEntry>[];
+      for (final (c, command) in beat.commands.indexed) {
+        switch (command.tag) {
+          case 'dialogue' || 'subtitle':
+            final row = ScriptRowRef(
+              sceneIndex: s,
+              beatIndex: b,
+              commandIndex: c,
+              sceneTitle: scene.title,
+              beatTitle: beat.title,
+              command: command,
+            );
+            beatEntries.add(
+              ScriptTableEntry(
+                kind: command.tag == 'dialogue'
+                    ? ScriptTableEntryKind.dialogue
+                    : ScriptTableEntryKind.subtitle,
+                sceneIndex: s,
+                beatIndex: b,
+                commandIndex: c,
+                sceneTitle: scene.title,
+                beatTitle: beat.title,
+                command: command,
+                row: row,
+              ),
+            );
+          case 'decision':
+            latestOptions = _decisionOptionLabels(command);
+            beatEntries.add(
+              ScriptTableEntry(
+                kind: ScriptTableEntryKind.decision,
+                sceneIndex: s,
+                beatIndex: b,
+                commandIndex: c,
+                sceneTitle: scene.title,
+                beatTitle: beat.title,
+                command: command,
+                summary: _formatDecisionSummary(command),
+              ),
+            );
+          case 'predicate':
+            final rawRefs = command.value('references').trim();
+            beatEntries.add(
+              ScriptTableEntry(
+                kind: ScriptTableEntryKind.predicate,
+                sceneIndex: s,
+                beatIndex: b,
+                commandIndex: c,
+                sceneTitle: scene.title,
+                beatTitle: beat.title,
+                command: command,
+                summary: _formatPredicateSummary(
+                  command,
+                  latestDecisionOptions: latestOptions,
+                ),
+              ),
+            );
+            if (rawRefs.isEmpty) {
+              latestOptions = const {};
+            }
+          case 'label':
+            final name = command.value('name').trim();
+            beatEntries.add(
+              ScriptTableEntry(
+                kind: ScriptTableEntryKind.label,
+                sceneIndex: s,
+                beatIndex: b,
+                commandIndex: c,
+                sceneTitle: scene.title,
+                beatTitle: beat.title,
+                command: command,
+                summary: '跳转标签：${name.isEmpty ? '（未命名）' : name}',
+              ),
+            );
+        }
+      }
+      if (beatEntries.isEmpty) continue;
+      entries.add(
+        ScriptTableEntry(
+          kind: ScriptTableEntryKind.beatBreak,
+          sceneIndex: s,
+          beatIndex: b,
+          commandIndex: -1,
+          sceneTitle: scene.title,
+          beatTitle: beat.title,
+          summary: '${scene.title} / ${beat.title}',
+        ),
+      );
+      entries.addAll(beatEntries);
+    }
+  }
+  return entries;
+}
+
+/// 剧本台查找替换作用域。
+enum ScriptReplaceScope { project, currentScene }
+
+/// 剧本台查找替换目标字段。
+enum ScriptReplaceField { all, text, speaker }
+
+/// 剧本台单处查找命中。
+class ScriptReplaceMatch {
+  const ScriptReplaceMatch({
+    required this.row,
+    required this.inSpeaker,
+    required this.start,
+    required this.end,
+    required this.original,
+  });
+
+  final ScriptRowRef row;
+  final bool inSpeaker;
+  final int start;
+  final int end;
+  final String original;
+
+  String get rowKey => '${row.sceneIndex}:${row.beatIndex}:${row.commandIndex}';
+  String get key => '$rowKey:${inSpeaker ? "s" : "t"}:$start';
+}
+
+/// 查找剧本台内所有非重叠匹配项。
+List<ScriptReplaceMatch> findScriptMatches(
+  EditorProject project,
+  String query, {
+  required ScriptReplaceScope scope,
+  required ScriptReplaceField field,
+  int? sceneIndex,
+  bool caseSensitive = false,
+}) {
+  if (query.isEmpty) return const [];
+  final needle = caseSensitive ? query : query.toLowerCase();
+  final rows = collectScriptRows(
+    project,
+    sceneIndex: scope == ScriptReplaceScope.currentScene ? sceneIndex : null,
+  );
+  final matches = <ScriptReplaceMatch>[];
+
+  void scanField(ScriptRowRef row, String source, {required bool inSpeaker}) {
+    final haystack = caseSensitive ? source : source.toLowerCase();
+    var offset = 0;
+    while (offset <= haystack.length - needle.length) {
+      final hit = haystack.indexOf(needle, offset);
+      if (hit < 0) break;
+      final end = hit + needle.length;
+      matches.add(
+        ScriptReplaceMatch(
+          row: row,
+          inSpeaker: inSpeaker,
+          start: hit,
+          end: end,
+          original: source.substring(hit, end),
+        ),
+      );
+      offset = end;
+    }
+  }
+
+  for (final row in rows) {
+    if (row.isDialogue &&
+        (field == ScriptReplaceField.all ||
+            field == ScriptReplaceField.speaker)) {
+      scanField(row, row.speaker, inSpeaker: true);
+    }
+    if (field == ScriptReplaceField.all || field == ScriptReplaceField.text) {
+      scanField(row, row.text, inSpeaker: false);
+    }
+  }
+  return matches;
+}
+
+String _replaceAllWithCount(
+  String source,
+  String query,
+  String replacement, {
+  required bool caseSensitive,
+  required void Function() onHit,
+}) {
+  if (query.isEmpty) return source;
+  final needle = caseSensitive ? query : query.toLowerCase();
+  final haystack = caseSensitive ? source : source.toLowerCase();
+  final buf = StringBuffer();
+  var offset = 0;
+  var changed = false;
+  while (offset <= haystack.length - needle.length) {
+    final hit = haystack.indexOf(needle, offset);
+    if (hit < 0) break;
+    buf
+      ..write(source.substring(offset, hit))
+      ..write(replacement);
+    onHit();
+    changed = true;
+    offset = hit + needle.length;
+  }
+  if (!changed) return source;
+  buf.write(source.substring(offset));
+  return buf.toString();
+}
+
+/// 替换单处命中，返回更新后的作品副本。
+EditorProject applyScriptReplaceMatch(
+  EditorProject project,
+  ScriptReplaceMatch match,
+  String replacement,
+) {
+  final row = match.row;
+  if (row.sceneIndex < 0 || row.sceneIndex >= project.scenes.length) {
+    return project;
+  }
+  final targetScene = project.scenes[row.sceneIndex];
+  if (row.beatIndex < 0 || row.beatIndex >= targetScene.beats.length) {
+    return project;
+  }
+  final targetBeat = targetScene.beats[row.beatIndex];
+  if (row.commandIndex < 0 || row.commandIndex >= targetBeat.commands.length) {
+    return project;
+  }
+  final cmd = targetBeat.commands[row.commandIndex];
+  final key = match.inSpeaker ? 'name' : 'text';
+  if (match.inSpeaker && cmd.tag != 'dialogue') return project;
+  final current = cmd.value(key);
+  if (match.start < 0 || match.end > current.length || match.start > match.end) {
+    return project;
+  }
+  final updated = current.replaceRange(match.start, match.end, replacement);
+  if (updated == current) return project;
+  final nextCommands = [...targetBeat.commands]
+    ..[row.commandIndex] = cmd.withArgs({key: updated});
+  final nextBeats = [...targetScene.beats]
+    ..[row.beatIndex] = targetBeat.copyWith(commands: nextCommands);
+  final nextScenes = [...project.scenes]
+    ..[row.sceneIndex] = targetScene.copyWith(beats: nextBeats);
+  return project.copyWith(scenes: nextScenes);
+}
+
+/// 预览或执行批量替换（纯函数，不修改原对象）。
+({
+  EditorProject project,
+  int replacedCount,
+  int affectedRows,
+  List<String> previewSamples,
+})
+applyScriptReplaceAll(
+  EditorProject project,
+  String query,
+  String replacement, {
+  required ScriptReplaceScope scope,
+  required ScriptReplaceField field,
+  int? sceneIndex,
+  bool caseSensitive = false,
+  int maxSamples = 5,
+}) {
+  if (query.isEmpty) {
+    return (
+      project: project,
+      replacedCount: 0,
+      affectedRows: 0,
+      previewSamples: const [],
+    );
+  }
+  var totalReplaced = 0;
+  var affectedRows = 0;
+  final samples = <String>[];
+  final scenes = <EditorScene>[];
+  var projectChanged = false;
+
+  for (final (s, scene) in project.scenes.indexed) {
+    if (scope == ScriptReplaceScope.currentScene && s != sceneIndex) {
+      scenes.add(scene);
+      continue;
+    }
+    var sceneChanged = false;
+    final beats = <StoryBeat>[];
+    for (final beat in scene.beats) {
+      var beatChanged = false;
+      final commands = <EditCommand>[];
+      for (final cmd in beat.commands) {
+        if (cmd.tag != 'dialogue' && cmd.tag != 'subtitle') {
+          commands.add(cmd);
+          continue;
+        }
+        var rowHits = 0;
+        var nextName = cmd.tag == 'dialogue' ? cmd.value('name') : '';
+        var nextText = cmd.value('text');
+        final oldName = nextName;
+        final oldText = nextText;
+        if (cmd.tag == 'dialogue' &&
+            (field == ScriptReplaceField.all ||
+                field == ScriptReplaceField.speaker)) {
+          nextName = _replaceAllWithCount(
+            oldName,
+            query,
+            replacement,
+            caseSensitive: caseSensitive,
+            onHit: () => rowHits++,
+          );
+        }
+        if (field == ScriptReplaceField.all ||
+            field == ScriptReplaceField.text) {
+          nextText = _replaceAllWithCount(
+            oldText,
+            query,
+            replacement,
+            caseSensitive: caseSensitive,
+            onHit: () => rowHits++,
+          );
+        }
+        if (rowHits > 0) {
+          totalReplaced += rowHits;
+          final changedArgs = <String, String>{};
+          if (nextName != oldName) changedArgs['name'] = nextName;
+          if (nextText != oldText) changedArgs['text'] = nextText;
+          if (changedArgs.isNotEmpty) {
+            affectedRows++;
+            beatChanged = true;
+            sceneChanged = true;
+            projectChanged = true;
+            commands.add(cmd.withArgs(changedArgs));
+            if (samples.length < maxSamples) {
+              final beforeLabel = cmd.tag == 'dialogue'
+                  ? '${oldName.isEmpty ? '旁白' : oldName}：$oldText'
+                  : oldText;
+              final afterLabel = cmd.tag == 'dialogue'
+                  ? '${nextName.isEmpty ? '旁白' : nextName}：$nextText'
+                  : nextText;
+              samples.add('$beforeLabel → $afterLabel');
+            }
+            continue;
+          }
+        }
+        commands.add(cmd);
+      }
+      beats.add(beatChanged ? beat.copyWith(commands: commands) : beat);
+    }
+    scenes.add(sceneChanged ? scene.copyWith(beats: beats) : scene);
+  }
+
+  return (
+    project: projectChanged ? project.copyWith(scenes: scenes) : project,
+    replacedCount: totalReplaced,
+    affectedRows: affectedRows,
+    previewSamples: samples,
+  );
+}
+
+/// 剧本台多行粘贴自动成镜策略。
+enum ScriptPasteSplitMode {
+  currentBeat,
+  blankLine,
+  everyNLines,
+  marker,
+}
+
+/// 多行粘贴解析后的单行记录（含说话人继承与异常提示）。
+class ScriptPasteLine {
+  const ScriptPasteLine({
+    required this.lineNumber,
+    required this.rawLine,
+    required this.rawSpeaker,
+    required this.resolvedSpeaker,
+    required this.text,
+    this.inheritedSpeaker = false,
+    this.isWarning = false,
+    this.warningMessage,
+  });
+
+  final int lineNumber;
+  final String rawLine;
+  final String rawSpeaker;
+  final String resolvedSpeaker;
+  final String text;
+  final bool inheritedSpeaker;
+  final bool isWarning;
+  final String? warningMessage;
+}
+
+/// 多行粘贴按策略分组后的分镜草稿。
+class ScriptPasteBeatGroup {
+  const ScriptPasteBeatGroup({this.title, required this.lines});
+
+  final String? title;
+  final List<ScriptPasteLine> lines;
+}
+
+final _pasteMarkerPattern = RegExp(r'^【([^】]+)】\s*$');
+
+/// 解析粘贴的多行对白文本，按成镜策略分组并标注继承与异常行。
+List<ScriptPasteBeatGroup> parseScriptPaste(
+  String source, {
+  required ScriptPasteSplitMode mode,
+  int linesPerBeat = 4,
+  String initialSpeaker = '',
+}) {
+  final rawLines = source.split(RegExp(r'\r?\n'));
+  var lastSpeaker = initialSpeaker.trim();
+  final groups = <ScriptPasteBeatGroup>[];
+  var currentLines = <ScriptPasteLine>[];
+  String? currentTitle;
+
+  void flushGroup() {
+    if (currentLines.isEmpty) return;
+    groups.add(
+      ScriptPasteBeatGroup(
+        title: currentTitle,
+        lines: List.unmodifiable(currentLines),
+      ),
+    );
+    currentLines = [];
+    currentTitle = null;
+  }
+
+  final chunkSize = linesPerBeat.clamp(1, 50);
+
+  for (var i = 0; i < rawLines.length; i++) {
+    final raw = rawLines[i];
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      if (mode == ScriptPasteSplitMode.blankLine) {
+        flushGroup();
+      }
+      continue;
+    }
+
+    if (mode == ScriptPasteSplitMode.marker) {
+      final marker = _pasteMarkerPattern.firstMatch(trimmed);
+      if (marker != null) {
+        flushGroup();
+        currentTitle = marker.group(1)!.trim();
+        continue;
+      }
+      if (trimmed.startsWith('【') && !trimmed.contains('】')) {
+        currentLines.add(
+          ScriptPasteLine(
+            lineNumber: i + 1,
+            rawLine: raw,
+            rawSpeaker: '',
+            resolvedSpeaker: lastSpeaker,
+            text: trimmed,
+            inheritedSpeaker: lastSpeaker.isNotEmpty,
+            isWarning: true,
+            warningMessage: '分镜标记缺少右括号 】',
+          ),
+        );
+        continue;
+      }
+    }
+
+    final fullColon = trimmed.indexOf('：');
+    final halfColon = trimmed.indexOf(':');
+    int colonIndex;
+    if (fullColon >= 0 && halfColon >= 0) {
+      colonIndex = fullColon < halfColon ? fullColon : halfColon;
+    } else {
+      colonIndex = fullColon >= 0 ? fullColon : halfColon;
+    }
+
+    final rawSpeaker = colonIndex >= 0
+        ? trimmed.substring(0, colonIndex).trim()
+        : '';
+    final text = colonIndex >= 0
+        ? trimmed.substring(colonIndex + 1).trim()
+        : trimmed;
+
+    final inherited = rawSpeaker.isEmpty && lastSpeaker.isNotEmpty;
+    final resolvedSpeaker = rawSpeaker.isNotEmpty ? rawSpeaker : lastSpeaker;
+    if (rawSpeaker.isNotEmpty) {
+      lastSpeaker = rawSpeaker;
+    }
+
+    String? warning;
+    if (colonIndex >= 0 && text.isEmpty) {
+      warning = '台词内容为空';
+    } else if (rawSpeaker.length > 24) {
+      warning = '说话人过长，请检查冒号位置';
+    }
+
+    currentLines.add(
+      ScriptPasteLine(
+        lineNumber: i + 1,
+        rawLine: raw,
+        rawSpeaker: rawSpeaker,
+        resolvedSpeaker: resolvedSpeaker,
+        text: text,
+        inheritedSpeaker: inherited,
+        isWarning: warning != null,
+        warningMessage: warning,
+      ),
+    );
+
+    if (mode == ScriptPasteSplitMode.everyNLines &&
+        currentLines.length >= chunkSize) {
+      flushGroup();
+    }
+  }
+  flushGroup();
+  return groups;
+}
+
+/// 展平粘贴分组中的所有对白行。
+List<ScriptPasteLine> flattenPasteLines(List<ScriptPasteBeatGroup> groups) => [
+  for (final group in groups)
+    for (final line in group.lines) line,
+];
+
 /// 按出现频次降序提取作品中最常用的说话人名称（用于检查器快捷芯片）。
 List<String> collectFrequentSpeakers(EditorProject project, {int limit = 6}) {
   if (limit <= 0) return const [];

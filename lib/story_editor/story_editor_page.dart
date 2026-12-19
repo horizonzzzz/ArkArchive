@@ -246,6 +246,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _transientIds.clear();
   }
   final _scriptKey = GlobalKey<EditorScriptViewState>();
+  final _scriptState = ScriptWorkspaceState();
   late final _resources = EditorPreviewResources(widget.store);
   EditorProject get project => _project!;
   EditorScene get scene => project.scenes[_scene];
@@ -395,6 +396,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     }
     setState(() {
       _restore((next, s, b, c));
+      _scriptState.syncProject(next);
       _drafts[next.id] = next;
       _undo.clear();
       _redo.clear();
@@ -481,6 +483,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     final to = redo ? _undo : _redo;
     if (from.isEmpty) return;
     to.add(_selection);
+    _scriptState.clearUndoHint();
     setState(() => _restore(from.removeLast()));
     _queueSave(project);
     _scheduleValidation(project);
@@ -570,6 +573,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _validationTimer?.cancel();
     _batchSpeakerController.dispose();
     _splitRevision.dispose();
+    _scriptState.dispose();
     _resources.dispose();
     super.dispose();
   }
@@ -2284,19 +2288,34 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           key: _scriptKey,
           project: project,
           activeScene: _scene,
+          activeBeat: _beat,
           compact: !wide && !landscape,
           formVersion: _formVersion,
+          state: _scriptState,
+          canUndo: _undo.isNotEmpty,
+          onUndo: () {
+            if (!_busy && _undo.isNotEmpty) _history(redo: false);
+          },
           onEditRow: _editScriptRow,
           onBatchReplaceSpeaker: _batchReplaceScriptSpeaker,
+          onReplaceMatch: _replaceScriptMatch,
+          onReplaceAllMatches: _replaceAllScriptMatches,
           onJumpToRow: (row) => _navigateTo(
             row.sceneIndex,
             row.beatIndex,
             commandIndex: row.commandIndex,
             workspace: _EditorWorkspace.stage,
           ),
+          onJumpToStructure: (sceneIndex, beatIndex, commandIndex) =>
+              _navigateTo(
+                sceneIndex,
+                beatIndex,
+                commandIndex: commandIndex,
+                workspace: _EditorWorkspace.stage,
+              ),
           onExportScript: _exportScriptFormat,
           onAppendDialogue: _appendDialogue,
-          onAppendDialogues: _appendDialogues,
+          onAppendDialogueGroups: _appendDialogueGroups,
           onInsertDialogueAfter: _insertDialogueAfterRow,
           onDuplicateRow: _duplicateScriptRow,
           onDeleteRows: _deleteScriptRows,
