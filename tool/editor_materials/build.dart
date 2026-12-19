@@ -103,6 +103,77 @@ class CuratedSceneEntry {
   final List<String> aliases;
 }
 
+/// 人工复核音频语义表 `tool/data/editor_audio.json`（与场景表同构）。
+class CuratedAudio {
+  const CuratedAudio({required this.entries});
+
+  final Map<String, CuratedSceneEntry> entries;
+
+  static const CuratedAudio empty = CuratedAudio(entries: {});
+}
+
+/// 校验并解析 `editor_audio.json`，确保所有键均存在于已知音频集合中。
+///
+/// 音频键沿用索引中的形式（`$` 前缀与 `sound_beta_2/...` 路径前缀都保留），
+/// 因此这里不做剥离，只做去空格与小写归一。
+CuratedAudio parseCuratedAudio(
+  Object? raw, {
+  required Set<String> knownAudio,
+}) {
+  if (raw is! Map<String, dynamic>) {
+    throw const FormatException('editor_audio.json 必须是 JSON 对象');
+  }
+  final known = {
+    for (final key in knownAudio) key.trim().toLowerCase(),
+  };
+  final result = SplayTreeMap<String, CuratedSceneEntry>();
+  for (final entry in raw.entries) {
+    final normalized = entry.key.trim().toLowerCase();
+    if (normalized.isEmpty) {
+      throw const FormatException('editor_audio.json 包含空键');
+    }
+    if (result.containsKey(normalized)) {
+      throw FormatException('editor_audio.json 存在大小写重复键：${entry.key}');
+    }
+    if (!known.contains(normalized)) {
+      throw FormatException('editor_audio.json 包含不存在的音频键：${entry.key}');
+    }
+    final spec = entry.value;
+    if (spec is! Map<String, dynamic>) {
+      throw FormatException('editor_audio.json.${entry.key} 必须是对象');
+    }
+    final label = (spec['label'] as String? ?? '').trim();
+    final category = (spec['category'] as String? ?? '').trim();
+    final rawAliases = spec['aliases'];
+    final aliases = <String>[];
+    if (rawAliases != null) {
+      if (rawAliases is! List) {
+        throw FormatException(
+          'editor_audio.json.${entry.key}.aliases 必须是数组',
+        );
+      }
+      for (final item in rawAliases) {
+        if (item is! String || item.trim().isEmpty) {
+          throw FormatException(
+            'editor_audio.json.${entry.key}.aliases 必须是非空字符串',
+          );
+        }
+        aliases.add(item.trim());
+      }
+    }
+    if (label.isEmpty && category.isEmpty && aliases.isEmpty) {
+      throw FormatException(
+        'editor_audio.json.${entry.key} 至少需要 label、category 或 aliases',
+      );
+    }
+    result[normalized] = CuratedSceneEntry(
+      label: label,
+      category: category,
+      aliases: List.unmodifiable(aliases),
+    );
+  }
+  return CuratedAudio(entries: result);
+}
 /// 人工复核场景表 `tool/data/editor_scenes.json`。
 class CuratedScenes {
   const CuratedScenes({required this.backgrounds, required this.cgs});
@@ -246,6 +317,7 @@ Map<String, dynamic> buildMaterialIndex({
   required Map<String, dynamic> backgroundPpu,
   required Set<String> exploreCgKeys,
   required CuratedScenes scenes,
+  CuratedAudio audioData = CuratedAudio.empty,
   Map<String, int> thresholds = defaultMaterialThresholds,
 }) {
   final characterArt = SplayTreeMap<String, dynamic>();
@@ -306,18 +378,27 @@ Map<String, dynamic> buildMaterialIndex({
       if (scene != null && scene.aliases.isNotEmpty) 'aliases': scene.aliases,
     };
   }
+  final allAudioKeys = SplayTreeSet<String>()
+    ..addAll(scanner.audio.keys)
+    ..addAll(audioData.entries.keys);
 
   final audio = SplayTreeMap<String, dynamic>();
-  for (final entry in scanner.audio.entries) {
-    final usage = entry.value;
-    if (usage.scriptCount <= 0) continue;
-    final stories = usage.topStories();
-    audio[entry.key] = <String, dynamic>{
-      'scriptCount': usage.scriptCount,
+  for (final key in allAudioKeys) {
+    final usage = scanner.audio[key];
+    if (usage != null && usage.scriptCount <= 0) continue;
+    final stories = usage?.topStories() ?? const <String>[];
+    final curated = audioData.entries[key];
+    audio[key] = <String, dynamic>{
+      if (usage != null && usage.scriptCount > 0)
+        'scriptCount': usage.scriptCount,
       if (stories.isNotEmpty) 'stories': stories,
+      if (curated != null && curated.label.isNotEmpty) 'label': curated.label,
+      if (curated != null && curated.category.isNotEmpty)
+        'category': curated.category,
+      if (curated != null && curated.aliases.isNotEmpty)
+        'aliases': curated.aliases,
     };
   }
-
   final sortedThresholds = SplayTreeMap<String, int>.from(thresholds);
   final payloadForHash = <String, dynamic>{
     'schema': 1,
@@ -799,19 +880,27 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
 
   final overridesFile = File('${options.dataDir}/editor_art_overrides.json');
   final scenesFile = File('${options.dataDir}/editor_scenes.json');
+  final audioFile = File('${options.dataDir}/editor_audio.json');
   if (!await overridesFile.exists()) {
     throw FileSystemException('缺少立绘例外归属表', overridesFile.path);
   }
   if (!await scenesFile.exists()) {
     throw FileSystemException('缺少人工场景表', scenesFile.path);
   }
+  if (!await audioFile.exists()) {
+    throw FileSystemException('缺少人工音频语义表', audioFile.path);
+  }
   final overridesBytes = await overridesFile.readAsBytes();
   final scenesBytes = await scenesFile.readAsBytes();
+  final audioBytes = await audioFile.readAsBytes();
   loader.sources['editor_art_overrides.json'] = {
     'sha256': sha256.convert(overridesBytes).toString(),
   };
   loader.sources['editor_scenes.json'] = {
     'sha256': sha256.convert(scenesBytes).toString(),
+  };
+  loader.sources['editor_audio.json'] = {
+    'sha256': sha256.convert(audioBytes).toString(),
   };
 
   final overrides = parseArtOverrides(
@@ -892,6 +981,10 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
     knownBackgrounds: knownBackgrounds,
     knownCgs: knownCgs,
   );
+  final audioData = parseCuratedAudio(
+    jsonDecode(utf8.decode(audioBytes)),
+    knownAudio: scanner.audio.keys.toSet(),
+  );
 
   final index = buildMaterialIndex(
     characterArchiveVersion: archive.version,
@@ -900,6 +993,7 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
     backgroundPpu: backgroundTable,
     exploreCgKeys: exploreCgKeys,
     scenes: scenes,
+    audioData: audioData,
   );
   final catalog = buildCompactMediaCatalog(
     characters: charactersTable,

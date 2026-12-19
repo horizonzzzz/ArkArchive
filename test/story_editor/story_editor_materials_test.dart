@@ -194,4 +194,112 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  group('素材引用与批量替换', () {
+    EditorProject sample() => EditorProject(
+      id: '44444444444444444444444444444444',
+      title: '批量替换测试',
+      scenes: [
+        EditorScene('第一幕', [
+          StoryBeat('分镜一', [
+            EditCommand('background', {'image': 'bg_1_night'}),
+            EditCommand('playmusic', {'key': 'm_bat_1'}),
+            EditCommand('charslot', {'name': 'char_002_ace#2\$1', 'slot': 'm'}),
+          ]),
+          StoryBeat('分镜二', [
+            EditCommand('background', {'image': 'bg_1_night', 'fadetime': '1'}),
+            EditCommand('charslot', {'name': 'char_002_ace#3\$2'}),
+          ]),
+        ]),
+      ],
+    );
+
+    test('referencedMaterials 汇总素材类型与引用次数', () {
+      final references = sample().referencedMaterials();
+      final byKey = {for (final item in references) item.key: item};
+      expect(byKey.keys, containsAll(['bg_1_night', 'm_bat_1']));
+      expect(byKey['bg_1_night']!.type, FieldType.background);
+      expect(byKey['bg_1_night']!.commandCount, 2);
+      expect(byKey['bg_1_night']!.beatCount, 2);
+      expect(byKey['bg_1_night']!.sceneCount, 1);
+      expect(byKey['m_bat_1']!.type, FieldType.music);
+      expect(byKey['m_bat_1']!.commandCount, 1);
+      expect(
+        references.where((item) => item.type == FieldType.character).length,
+        2,
+      );
+    });
+
+    test('previewMaterialReplace 只改目标素材并统计影响范围', () {
+      final preview = sample().previewMaterialReplace(
+        from: 'bg_1_night',
+        to: 'bg_2_dawn',
+      );
+      expect(preview.commandCount, 2);
+      expect(preview.beatCount, 2);
+      expect(preview.sceneCount, 1);
+      final replaced = sample().applyMaterialReplace(preview);
+      final first = replaced.scenes.first.beats.first.commands.first;
+      expect(first.value('image'), 'bg_2_dawn');
+      // 其他参数与其它指令保持原样
+      expect(
+        replaced.scenes.first.beats.last.commands.first.value('fadetime'),
+        '1',
+      );
+      expect(
+        replaced.scenes.first.beats.first.commands[1].value('key'),
+        'm_bat_1',
+      );
+    });
+
+    test('立绘按基础键替换时保留差分，缺差分回落默认表情', () {
+      final known = {
+        'char_1001_amiya2#2\$1',
+        'char_1001_amiya2#3\$9',
+        'char_002_ace',
+      };
+      final preview = sample().previewMaterialReplace(
+        from: 'char_002_ace',
+        to: 'char_1001_amiya2',
+        characterBase: true,
+        knownCharacters: known,
+      );
+      expect(preview.commandCount, 2);
+      final replaced = sample().applyMaterialReplace(preview);
+      final names = [
+        for (final beat in replaced.scenes.first.beats)
+          for (final command in beat.commands)
+            if (command.tag == 'charslot') command.value('name'),
+      ];
+      expect(names, ['char_1001_amiya2#2\$1', 'char_1001_amiya2']);
+    });
+
+    test('applyMaterialReplace 可同时替换素材表', () {
+      final asset = EditorAsset.create('bg_2_dawn.mp3', Uint8List(4));
+      final replaced = sample().applyMaterialReplace(
+        sample().previewMaterialReplace(from: 'bg_1_night', to: asset.key),
+        assets: {asset.key: asset},
+      );
+      expect(replaced.assets[asset.key]?.name, 'bg_2_dawn.mp3');
+    });
+
+    test('recentMaterials 向后兼容：旧草稿缺省为空列表', () async {
+      final legacy = sample();
+      expect(legacy.recentMaterials, isEmpty);
+      final restored = await EditorProject.decodeDraft(
+        legacy.encodeDraft(),
+        (_) async => null,
+      );
+      expect(restored.recentMaterials, isEmpty);
+
+      final withRecent = legacy.copyWith(recentMaterials: const ['m_bat_1']);
+      final encoded = jsonDecode(utf8.decode(withRecent.encodeDraft())) as Map;
+      expect(encoded['recentMaterials'], ['m_bat_1']);
+      final again = await EditorProject.decodeDraft(
+        withRecent.encodeDraft(),
+        (_) async => null,
+      );
+      expect(again.recentMaterials, ['m_bat_1']);
+    });
+  });
 }

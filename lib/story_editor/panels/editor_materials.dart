@@ -65,6 +65,9 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
   String _query = '';
   String _category = '全部';
+
+  /// 音频按出处活动筛选；其他素材类型始终为「全部」。
+  String _activity = '全部';
   int _page = 0;
 
   EditorMaterialIndex? _index;
@@ -74,6 +77,8 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
   List<EditorMaterialItem> _allItems = const [];
   List<String> _categories = const ['全部'];
+  List<String> _activities = const ['全部'];
+  Map<String, List<String>> _itemStories = const {};
   List<EditorMaterialItem> _filteredItems = const [];
   EditorMaterialItem? _currentCharacter;
 
@@ -244,6 +249,32 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       _category = _categories.first;
     }
 
+    _itemStories = const {};
+    _activities = const ['全部'];
+    if (type == FieldType.music || type == FieldType.sound) {
+      final stories = <String, List<String>>{};
+      final counts = <String, int>{};
+      for (final item in _allItems) {
+        final meta = index.data.audio[item.key.trim().toLowerCase()];
+        if (meta == null || meta.stories.isEmpty) continue;
+        stories[item.key] = meta.stories;
+        for (final story in meta.stories) {
+          counts[story] = (counts[story] ?? 0) + 1;
+        }
+      }
+      _itemStories = stories;
+      // 只保留至少覆盖 2 条音频的活动，避免下拉列表被单曲篇章淹没。
+      final ordered = counts.entries.where((entry) => entry.value > 1).toList()
+        ..sort((a, b) {
+          final byCount = b.value.compareTo(a.value);
+          return byCount != 0 ? byCount : a.key.compareTo(b.key);
+        });
+      _activities = ['全部', for (final entry in ordered) entry.key];
+      if (!_activities.contains(_activity)) _activity = '全部';
+    } else if (_activity != '全部') {
+      _activity = '全部';
+    }
+
     _currentCharacter = null;
     if (type == FieldType.character && _hasCurrent) {
       for (final item in _allItems) {
@@ -289,10 +320,16 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
     return item.category == category;
   }
 
+  bool _matchesActivity(EditorMaterialItem item) {
+    if (_activity == '全部') return true;
+    return _itemStories[item.key]?.contains(_activity) ?? false;
+  }
+
   void _rebuildFiltered({required bool resetPage}) {
     _filteredItems = [
       for (final item in _allItems)
         if (_matchesCategory(item, _category) &&
+            _matchesActivity(item) &&
             (!_cachedOnly || _isCachedItem(item)) &&
             item.matches(_query))
           item,
@@ -419,6 +456,24 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
         width: width,
         height: height,
       );
+      if (widget.assets.containsKey(asset.key)) {
+        _choose(asset.key, asset.key, asset);
+        return;
+      }
+      final used = widget.assets.values.fold<int>(
+        0,
+        (sum, item) => sum + item.bytes.length,
+      );
+      if (used + asset.bytes.length > maxProjectBytes) {
+        if (mounted) {
+          AkToast.show(
+            context,
+            '作品素材已达 96 MiB 上限，请先在作品素材管理中清理未引用素材',
+            tone: AkToastTone.danger,
+          );
+        }
+        return;
+      }
       if (mounted) _choose(asset.key, asset.key, asset);
     } catch (_) {
       if (mounted) {
@@ -648,6 +703,41 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
             ],
           ),
         ),
+        if ((widget.field.type == FieldType.music ||
+                widget.field.type == FieldType.sound) &&
+            _activities.length > 1) ...[
+          const SizedBox(height: AkSpacing.s2),
+          Row(
+            children: [
+              Text(
+                '出处活动',
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.sm,
+                  color: c.fgSecondary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: AkSelect<String>(
+                  value: _activity,
+                  size: AkControlSize.sm,
+                  items: [
+                    for (final activity in _activities)
+                      AkMenuEntry<String>(value: activity, label: activity),
+                  ],
+                  onChanged: (value) {
+                    if (value == null) return;
+                    setState(() {
+                      _activity = value;
+                      _rebuildFiltered(resetPage: true);
+                    });
+                  },
+                ),
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: AkSpacing.s2),
         if (_loading)
           const Expanded(child: Center(child: AkSpinner(size: 24)))
@@ -870,4 +960,123 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       ),
     );
   }
+}
+
+/// 从本地文件选择器读取图片或音频并封装为作品素材。
+///
+/// 取消选择、格式不可用或解码失败时返回 null，由调用方决定提示文案。
+Future<EditorAsset?> pickEditorAssetFromStorage(
+  EditorStorage storage, {
+  required bool image,
+}) async {
+  try {
+    final file = await storage.pickMedia(image: image);
+    if (file == null) return null;
+    final (name, bytes) = file;
+    var width = 0;
+    var height = 0;
+    if (image) {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+      try {
+        final descriptor = await ui.ImageDescriptor.encoded(buffer);
+        width = descriptor.width;
+        height = descriptor.height;
+        descriptor.dispose();
+      } finally {
+        buffer.dispose();
+      }
+    }
+    return EditorAsset.create(name, bytes, width: width, height: height);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 素材箱与作品素材管理器共用的音频试听按钮。
+class EditorMaterialAudioButton extends StatefulWidget {
+  const EditorMaterialAudioButton({
+    super.key,
+    required this.materialKey,
+    required this.resources,
+    this.localAsset,
+    this.size = AkControlSize.sm,
+  });
+
+  final String materialKey;
+  final EditorPreviewResources resources;
+  final EditorAsset? localAsset;
+  final AkControlSize size;
+
+  @override
+  State<EditorMaterialAudioButton> createState() =>
+      _EditorMaterialAudioButtonState();
+}
+
+class _EditorMaterialAudioButtonState extends State<EditorMaterialAudioButton> {
+  final _player = AudioPlayer();
+  final _audioFiles = EditorAudioFiles();
+  bool _playing = false;
+
+  @override
+  void dispose() {
+    _player.dispose();
+    unawaited(_audioFiles.dispose());
+    super.dispose();
+  }
+
+  Future<void> _toggle() async {
+    if (_playing) {
+      await _player.stop();
+      if (mounted) setState(() => _playing = false);
+      return;
+    }
+    final local = widget.localAsset;
+    if (local != null &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.macOS &&
+        local.extension == 'ogg') {
+      AkToast.show(
+        context,
+        'macOS 原生播放器不支持 OGG 音频，请改用 MP3 / M4A / WAV',
+        tone: AkToastTone.warning,
+      );
+      return;
+    }
+    final Uri? uri;
+    try {
+      uri = local != null
+          ? await _audioFiles.resolve(local.uri, () async => local.bytes)
+          : (await widget.resources.pickerCatalog()).audio(widget.materialKey);
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
+      }
+      return;
+    }
+    if (!mounted) return;
+    if (uri == null) {
+      AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
+      return;
+    }
+    try {
+      await _player.setAudioSource(AudioSource.uri(uri));
+      if (!mounted) return;
+      setState(() => _playing = true);
+      await _player.play();
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
+      }
+    } finally {
+      if (mounted) setState(() => _playing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AkIconButton(
+    size: widget.size,
+    tooltip: _playing ? '停止试听' : '试听音频',
+    onPressed: _toggle,
+    icon: _playing ? Icons.stop_circle_outlined : Icons.play_circle_outline,
+  );
 }

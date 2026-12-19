@@ -11,12 +11,7 @@ import 'package:arknights_story_player/story_editor/project/editor_material_inde
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
 class TimelineMaterial {
-  const TimelineMaterial(
-    this.type,
-    this.key, [
-    this.asset,
-    this.semanticLabel,
-  ]);
+  const TimelineMaterial(this.type, this.key, [this.asset, this.semanticLabel]);
   final FieldType type;
   final String key;
   final EditorAsset? asset;
@@ -56,11 +51,19 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
     FieldType.cg: 'CG',
     FieldType.character: '立绘',
     FieldType.music: 'BGM',
+    FieldType.sound: '音效',
+    FieldType.fx: '特效',
+  };
+  static const _imageTypes = {
+    FieldType.background,
+    FieldType.cg,
+    FieldType.character,
   };
   static final _projectReferences = Expando<Set<(FieldType, String)>>();
   static final _beatReferences = Expando<Set<(FieldType, String)>>();
   final _picked = <(FieldType, String), TimelineMaterial>{};
   var _type = FieldType.background;
+  bool _showRecent = false;
   Future<EditorMaterialIndex>? _listeningMaterialIndex;
   EditorMaterialIndex? _materialIndex;
 
@@ -114,6 +117,24 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
             ...(_beatReferences[beat.commands] ??= _scan(beat.commands)),
       };
 
+  /// 按作品常用素材键还原素材类型；找不到对应引用或本地文件时跳过。
+  TimelineMaterial? _materialFor(String key) {
+    for (final (type, reference) in _references) {
+      if (reference == key) {
+        return TimelineMaterial(type, key, widget.project.assets[key]);
+      }
+    }
+    final asset = widget.project.assets[key];
+    if (asset != null) {
+      return TimelineMaterial(
+        asset.isImage ? FieldType.background : FieldType.music,
+        key,
+        asset,
+      );
+    }
+    return null;
+  }
+
   Future<void> _pick() async {
     final type = _type;
     final result = await showAkDialog<(String, EditorAsset?)>(
@@ -141,7 +162,7 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
     final assets =
         <(FieldType, String), TimelineMaterial>{
               for (final asset in widget.project.assets.values)
-                if (asset.isImage == (_type != FieldType.music))
+                if (asset.isImage == _imageTypes.contains(_type))
                   (_type, asset.key): TimelineMaterial(_type, asset.key, asset),
               for (final (type, key) in _references)
                 if (type == _type)
@@ -159,205 +180,279 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
             )
             .toList();
     final c = AkControlTheme.colorsOf(context);
-    return SizedBox(
-      height: 42,
-      child: Row(
-        children: [
-          const SizedBox(width: 8),
-          Text(
-            '素材箱',
-            style: TextStyle(
-              fontSize: AkTypography.sm,
-              fontWeight: FontWeight.w600,
-              color: c.fgSecondary,
-            ),
-          ),
-          const SizedBox(width: 8),
-          AkSelect<FieldType>(
-            value: _type,
-            size: AkControlSize.sm,
-            mobileSheetTitle: '素材类型',
-            onChanged: (value) {
-              if (value != null) setState(() => _type = value);
-            },
-            items: [
-              for (final entry in _types.entries)
-                AkMenuEntry(value: entry.key, label: entry.value),
-            ],
-          ),
-          const SizedBox(width: 4),
-          AkIconButton(
-            size: AkControlSize.sm,
-            tooltip: '从目录或本地添加素材',
-            onPressed: _pick,
-            icon: Icons.add,
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: assets.isEmpty
-                ? Text(
-                    '添加素材后拖入轨道或参数字段',
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: AkTypography.sm,
-                      color: c.fgMuted,
-                    ),
-                  )
-                : ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(vertical: 7),
-                    itemCount: assets.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 5),
-                    itemBuilder: (context, index) {
-                      final baseMaterial = assets[index];
-                      final details = _materialIndex?.describe(
-                        type: baseMaterial.type,
-                        key: baseMaterial.key,
-                        localAsset: baseMaterial.asset,
-                      );
-                      final displayLabel = details?.label ?? baseMaterial.label;
-                      final rawKey = details?.rawKey ?? baseMaterial.key;
-                      final subtitle = details?.subtitle ?? '';
-                      final material = TimelineMaterial(
-                        baseMaterial.type,
-                        rawKey,
-                        baseMaterial.asset,
-                        displayLabel,
-                      );
-                      final tooltip = [
-                        displayLabel,
-                        if (subtitle.isNotEmpty) subtitle,
-                        if (rawKey != displayLabel) '原始键：$rawKey',
-                        '拖放或右键操作',
-                      ].join('\n');
-                      final menuHeader = rawKey != displayLabel
-                          ? '$displayLabel ($rawKey)'
-                          : displayLabel;
-                      final chip = ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 170),
-                        child: AkChip(
-                          label: displayLabel,
-                          tooltip: tooltip,
+    final recent = <TimelineMaterial>[];
+    for (final key in widget.project.recentMaterials) {
+      final material = _materialFor(key);
+      if (material != null) recent.add(material);
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: 42,
+          child: Row(
+            children: [
+              const SizedBox(width: 8),
+              Text(
+                '素材箱',
+                style: TextStyle(
+                  fontSize: AkTypography.sm,
+                  fontWeight: FontWeight.w600,
+                  color: c.fgSecondary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              AkSelect<FieldType>(
+                value: _type,
+                size: AkControlSize.sm,
+                mobileSheetTitle: '素材类型',
+                onChanged: (value) {
+                  if (value != null) setState(() => _type = value);
+                },
+                items: [
+                  for (final entry in _types.entries)
+                    AkMenuEntry(value: entry.key, label: entry.value),
+                ],
+              ),
+              const SizedBox(width: 4),
+              AkIconButton(
+                size: AkControlSize.sm,
+                tooltip: '从目录或本地添加素材',
+                onPressed: _pick,
+                icon: Icons.add,
+              ),
+              const SizedBox(width: 6),
+              AkIconButton(
+                size: AkControlSize.sm,
+                tooltip: _showRecent ? '收起常用素材' : '展开常用素材',
+                onPressed: () => setState(() => _showRecent = !_showRecent),
+                icon: _showRecent ? Icons.expand_less : Icons.expand_more,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: assets.isEmpty
+                    ? Text(
+                        '添加素材后拖入轨道或参数字段',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: AkTypography.sm,
+                          color: c.fgMuted,
                         ),
-                      );
-                      final canReplace =
-                          widget.onReplaceSelected != null &&
-                          (widget.canReplaceSelected?.call(material.type) ??
-                              false);
-                      final isPicked = _picked.containsKey((
-                        material.type,
-                        material.key,
-                      ));
-                      return AkContextMenuRegion<String>(
-                        itemBuilder: (_, _) => [
-                          AkMenuEntry.header(menuHeader),
-                          if (widget.onInsertMaterial != null) ...[
-                            if (material.type == FieldType.character) ...[
-                              const AkMenuEntry(
-                                value: 'insert_l',
-                                label: '插入到左立绘（播放头后）',
-                                icon: Icons.align_horizontal_left,
-                              ),
-                              const AkMenuEntry(
-                                value: 'insert_m',
-                                label: '插入到中立绘（播放头后）',
-                                icon: Icons.align_horizontal_center,
-                              ),
-                              const AkMenuEntry(
-                                value: 'insert_r',
-                                label: '插入到右立绘（播放头后）',
-                                icon: Icons.align_horizontal_right,
-                              ),
-                            ] else
-                              AkMenuEntry(
-                                value: 'insert',
-                                label: '插入到${_types[material.type]}轨（播放头后）',
-                                icon: Icons.playlist_add,
-                              ),
-                          ],
-                          if (canReplace)
-                            const AkMenuEntry(
-                              value: 'replace',
-                              label: '替换当前选中片段素材',
-                              icon: Icons.swap_horiz,
+                      )
+                    : ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        itemCount: assets.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 5),
+                        itemBuilder: (context, index) {
+                          final baseMaterial = assets[index];
+                          final details = _materialIndex?.describe(
+                            type: baseMaterial.type,
+                            key: baseMaterial.key,
+                            localAsset: baseMaterial.asset,
+                          );
+                          final displayLabel =
+                              details?.label ?? baseMaterial.label;
+                          final rawKey = details?.rawKey ?? baseMaterial.key;
+                          final subtitle = details?.subtitle ?? '';
+                          final material = TimelineMaterial(
+                            baseMaterial.type,
+                            rawKey,
+                            baseMaterial.asset,
+                            displayLabel,
+                          );
+                          final tooltip = [
+                            displayLabel,
+                            if (subtitle.isNotEmpty) subtitle,
+                            if (rawKey != displayLabel) '原始键：$rawKey',
+                            '拖放或右键操作',
+                          ].join('\n');
+                          final menuHeader = rawKey != displayLabel
+                              ? '$displayLabel ($rawKey)'
+                              : displayLabel;
+                          final chip = ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 170),
+                            child: AkChip(
+                              label: displayLabel,
+                              tooltip: tooltip,
                             ),
-                          const AkMenuEntry(
-                            value: 'copy_key',
-                            label: '复制素材键名',
-                            icon: Icons.copy,
-                          ),
-                          if (isPicked) ...[
-                            const AkMenuEntry.divider(),
-                            const AkMenuEntry(
-                              value: 'remove_picked',
-                              label: '从常用箱移除',
-                              icon: Icons.close,
-                              danger: true,
-                            ),
-                          ],
-                        ],
-                        onSelected: (action) {
-                          switch (action) {
-                            case 'insert':
-                              widget.onInsertMaterial?.call(material);
-                            case 'insert_l':
-                              widget.onInsertMaterial?.call(
-                                material,
-                                characterSlot: 'l',
-                              );
-                            case 'insert_m':
-                              widget.onInsertMaterial?.call(
-                                material,
-                                characterSlot: 'm',
-                              );
-                            case 'insert_r':
-                              widget.onInsertMaterial?.call(
-                                material,
-                                characterSlot: 'r',
-                              );
-                            case 'replace':
-                              widget.onReplaceSelected?.call(material);
-                            case 'copy_key':
-                              unawaited(
-                                Clipboard.setData(
-                                  ClipboardData(text: material.key),
-                                ),
-                              );
-                              AkToast.show(context, '已复制素材键名：${material.key}');
-                            case 'remove_picked':
-                              setState(
-                                () => _picked.remove((
-                                  material.type,
-                                  material.key,
-                                )),
-                              );
-                          }
-                        },
-                        child: LongPressDraggable<TimelineMaterial>(
-                          key: ValueKey((
-                            'timeline-material',
+                          );
+                          final canReplace =
+                              widget.onReplaceSelected != null &&
+                              (widget.canReplaceSelected?.call(material.type) ??
+                                  false);
+                          final isPicked = _picked.containsKey((
                             material.type,
                             material.key,
-                          )),
-                          delay: const Duration(milliseconds: 150),
-                          data: material,
-                          dragAnchorStrategy: pointerDragAnchorStrategy,
-                          feedback: Material(
-                            color: Colors.transparent,
-                            child: chip,
-                          ),
-                          childWhenDragging: Opacity(opacity: .4, child: chip),
-                          child: MouseRegion(
-                            cursor: SystemMouseCursors.grab,
-                            child: chip,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                          ));
+                          return AkContextMenuRegion<String>(
+                            itemBuilder: (_, _) => [
+                              AkMenuEntry.header(menuHeader),
+                              if (widget.onInsertMaterial != null) ...[
+                                if (material.type == FieldType.character) ...[
+                                  const AkMenuEntry(
+                                    value: 'insert_l',
+                                    label: '插入到左立绘（播放头后）',
+                                    icon: Icons.align_horizontal_left,
+                                  ),
+                                  const AkMenuEntry(
+                                    value: 'insert_m',
+                                    label: '插入到中立绘（播放头后）',
+                                    icon: Icons.align_horizontal_center,
+                                  ),
+                                  const AkMenuEntry(
+                                    value: 'insert_r',
+                                    label: '插入到右立绘（播放头后）',
+                                    icon: Icons.align_horizontal_right,
+                                  ),
+                                ] else
+                                  AkMenuEntry(
+                                    value: 'insert',
+                                    label: '插入到${_types[material.type]}轨（播放头后）',
+                                    icon: Icons.playlist_add,
+                                  ),
+                              ],
+                              if (canReplace)
+                                const AkMenuEntry(
+                                  value: 'replace',
+                                  label: '替换当前选中片段素材',
+                                  icon: Icons.swap_horiz,
+                                ),
+                              const AkMenuEntry(
+                                value: 'copy_key',
+                                label: '复制素材键名',
+                                icon: Icons.copy,
+                              ),
+                              if (isPicked) ...[
+                                const AkMenuEntry.divider(),
+                                const AkMenuEntry(
+                                  value: 'remove_picked',
+                                  label: '从常用箱移除',
+                                  icon: Icons.close,
+                                  danger: true,
+                                ),
+                              ],
+                            ],
+                            onSelected: (action) {
+                              switch (action) {
+                                case 'insert':
+                                  widget.onInsertMaterial?.call(material);
+                                case 'insert_l':
+                                  widget.onInsertMaterial?.call(
+                                    material,
+                                    characterSlot: 'l',
+                                  );
+                                case 'insert_m':
+                                  widget.onInsertMaterial?.call(
+                                    material,
+                                    characterSlot: 'm',
+                                  );
+                                case 'insert_r':
+                                  widget.onInsertMaterial?.call(
+                                    material,
+                                    characterSlot: 'r',
+                                  );
+                                case 'replace':
+                                  widget.onReplaceSelected?.call(material);
+                                case 'copy_key':
+                                  unawaited(
+                                    Clipboard.setData(
+                                      ClipboardData(text: material.key),
+                                    ),
+                                  );
+                                  AkToast.show(
+                                    context,
+                                    '已复制素材键名：${material.key}',
+                                  );
+                                case 'remove_picked':
+                                  setState(
+                                    () => _picked.remove((
+                                      material.type,
+                                      material.key,
+                                    )),
+                                  );
+                              }
+                            },
+                            child: LongPressDraggable<TimelineMaterial>(
+                              key: ValueKey((
+                                'timeline-material',
+                                material.type,
+                                material.key,
+                              )),
+                              delay: const Duration(milliseconds: 150),
+                              data: material,
+                              dragAnchorStrategy: pointerDragAnchorStrategy,
+                              feedback: Material(
+                                color: Colors.transparent,
+                                child: chip,
+                              ),
+                              childWhenDragging: Opacity(
+                                opacity: .4,
+                                child: chip,
+                              ),
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.grab,
+                                child: chip,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
           ),
-        ],
-      ),
+        ),
+        if (_showRecent)
+          SizedBox(
+            height: 34,
+            child: Row(
+              children: [
+                const SizedBox(width: 8),
+                Text(
+                  '常用',
+                  style: TextStyle(
+                    fontSize: AkTypography.sm,
+                    fontWeight: FontWeight.w600,
+                    color: c.fgSecondary,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: recent.isEmpty
+                      ? Text(
+                          '插入或替换素材后会记录在这里，点击即可再次使用',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: AkTypography.sm,
+                            color: c.fgMuted,
+                          ),
+                        )
+                      : ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          itemCount: recent.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 5),
+                          itemBuilder: (context, index) {
+                            final material = recent[index];
+                            return AkChip(
+                              label: material.label,
+                              tooltip: '插入 ${material.key}',
+                              onTap: () => widget.onInsertMaterial?.call(
+                                material,
+                                characterSlot:
+                                    material.type == FieldType.character
+                                    ? 'm'
+                                    : null,
+                              ),
+                            );
+                          },
+                        ),
+                ),
+                const SizedBox(width: 8),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

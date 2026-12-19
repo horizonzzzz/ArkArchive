@@ -336,6 +336,74 @@ void main() {
       );
     });
 
+    test('editor_audio.json 校验键集合与字段合法性', () {
+      expect(
+        () => parseCuratedAudio(
+          {
+            r'$d_gen_dooropen': {'label': '开门'},
+          },
+          knownAudio: {r'$d_gen_walk_n'},
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => parseCuratedAudio(
+          {
+            r'$d_gen_walk_n': {'aliases': <String>[]},
+          },
+          knownAudio: {r'$d_gen_walk_n'},
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => parseCuratedAudio(
+          {
+            r'$d_gen_walk_n': {
+              'label': '脚步',
+              'aliases': [''],
+            },
+          },
+          knownAudio: {r'$d_gen_walk_n'},
+        ),
+        throwsFormatException,
+      );
+      final parsed = parseCuratedAudio(
+        {
+          r'$D_GEN_WALK_N': {
+            'label': '脚步·行走',
+            'category': '动作·脚步',
+            'aliases': ['走路', '步行'],
+          },
+        },
+        knownAudio: {r'$d_gen_walk_n'},
+      );
+      final entry = parsed.entries[r'$d_gen_walk_n']!;
+      expect(entry.label, '脚步·行走');
+      expect(entry.category, '动作·脚步');
+      expect(entry.aliases, ['走路', '步行']);
+    });
+
+    test('仓内 editor_audio.json 与 material_index.json 保持一致', () async {
+      final index =
+          jsonDecode(await File('assets/editor/material_index.json').readAsString())
+              as Map<String, dynamic>;
+      final knownAudio = (index['audio'] as Map<String, dynamic>).keys.toSet();
+      final curated = parseCuratedAudio(
+        jsonDecode(await File('tool/data/editor_audio.json').readAsString()),
+        knownAudio: knownAudio,
+      );
+      expect(curated.entries.length, greaterThanOrEqualTo(300));
+      final bgm = curated.entries.entries.where((e) => e.key.startsWith(r'$m'));
+      expect(bgm.length, greaterThanOrEqualTo(300));
+      expect(bgm.every((e) => e.value.category.isNotEmpty), isTrue);
+      for (final entry in curated.entries.entries) {
+        final merged = index['audio'][entry.key] as Map<String, dynamic>;
+        expect(merged['label'], entry.value.label);
+        expect(merged['category'], entry.value.category);
+        expect(merged['aliases'], entry.value.aliases);
+      }
+    });
+
     test('端到端构建、离线字节级复现、--export-candidates 与失败保留旧资产', () async {
       final root = await Directory.systemTemp.createTemp('editor-materials-test-');
       addTearDown(() => root.delete(recursive: true));
@@ -366,6 +434,15 @@ void main() {
       final dataDir = Directory('${root.path}/data');
       await dataDir.create(recursive: true);
       await File('${dataDir.path}/editor_art_overrides.json').writeAsString('{}');
+      await File('${dataDir.path}/editor_audio.json').writeAsString(
+        jsonEncode({
+          r'$d_gen_walk_n': {
+            'label': '脚步·行走',
+            'category': '动作·脚步',
+            'aliases': ['走路'],
+          },
+        }),
+      );
       await File('${dataDir.path}/editor_scenes.json').writeAsString(
         jsonEncode({
           'backgrounds': {
@@ -387,6 +464,7 @@ void main() {
 [charslot(slot="m", name="avg_003_kalts_1#1\$1")]
 [Character(name="char_003_kalts_1")]
 [PlayMusic(key="\$m_sys_title")]
+[PlaySound(key="\$d_gen_walk_n")]
 ''');
 
       final reviewFile = File('${root.path}/story_review_table.json');
@@ -601,6 +679,14 @@ void main() {
       }
       expect(audio.keys.any((k) => k.startsWith(r'$')), isTrue);
       expect(audio.containsKey(r'$d_gen_walk_n'), isTrue);
+      expect(
+        (audio[r'$d_gen_walk_n'] as Map<String, dynamic>)['label'],
+        '脚步·行走',
+      );
+      expect(
+        (audio[r'$d_gen_walk_n'] as Map<String, dynamic>)['category'],
+        '动作·脚步',
+      );
 
       // 校验无悬空 personId 及 avg_* 干员覆盖率 >= 94%。
       var avgOpTotal = 0;

@@ -15,6 +15,7 @@ import 'package:arknights_story_player/story_editor/export_video/video_export_ba
 import 'package:arknights_story_player/story_editor/export_video/video_export_dialog.dart';
 import 'package:arknights_story_player/story_editor/workspaces/editor_board.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_import.dart';
+import 'package:arknights_story_player/story_editor/panels/editor_material_cards.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_inspector.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_materials.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
