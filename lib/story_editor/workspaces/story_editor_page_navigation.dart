@@ -541,22 +541,22 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
   }
 
   Widget _timelineInheritance() {
-    final state = EditorTimeline.of(project, _scene).stateBeforeBeat(_beat);
-    if (state.isEmpty) return const SizedBox.shrink();
+    final inherited = resolveInheritedStageObjects(project, _scene, _beat);
+    if (inherited.isEmpty) return const SizedBox.shrink();
     return SizedBox(
       height: 36,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         children: [
-          for (final entry in state.entries)
+          for (final item in inherited)
             Padding(
               padding: const EdgeInsets.only(right: 6),
               child: Center(
                 child: AkChip(
-                  tooltip: '跳到继承来源：${entry.value.label}',
-                  label: '入镜继承 · ${trackSlotLabel(entry.key)}',
-                  onTap: () => _openTimelineAddress(entry.value.source),
+                  tooltip: '跳到继承来源：${item.value.label}',
+                  label: '入镜继承 · ${trackSlotLabel(item.slot)}',
+                  onTap: () => _openTimelineAddress(item.value.source),
                 ),
               ),
             ),

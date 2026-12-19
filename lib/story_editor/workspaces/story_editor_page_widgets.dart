@@ -1461,6 +1461,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                 selected: i == _command,
                 multiSelected: _selectedCommands.contains(i),
                 multiMode: multiMode,
+                skippedInBranch: _skippedCommands.contains(i),
                 titleText:
                     rawTagNames[entry.tag] ??
                     editorFields[entry.tag]?.$1 ??
@@ -1552,6 +1553,7 @@ class _HoverableCommandRow extends StatefulWidget {
     required this.selected,
     required this.multiSelected,
     required this.multiMode,
+    this.skippedInBranch = false,
     required this.titleText,
     required this.subtitleText,
     required this.onTap,
@@ -1567,6 +1569,7 @@ class _HoverableCommandRow extends StatefulWidget {
   final bool selected;
   final bool multiSelected;
   final bool multiMode;
+  final bool skippedInBranch;
   final String titleText;
   final String subtitleText;
   final VoidCallback onTap;
@@ -1638,7 +1641,23 @@ class _HoverableCommandRowState extends State<_HoverableCommandRow> {
           onLongPressStart: !widget.inlineInspector
               ? (details) => widget.onLongPressMenuAt(details.globalPosition)
               : null,
-          child: Text(widget.titleText),
+          child: Opacity(
+            opacity: widget.skippedInBranch ? 0.52 : 1,
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    widget.titleText,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (widget.skippedInBranch) ...[
+                  const SizedBox(width: 6),
+                  const AkTag('当前分支不执行', tone: AkTagTone.warningSoft),
+                ],
+              ],
+            ),
+          ),
         ),
         subtitle: GestureDetector(
           behavior: HitTestBehavior.translucent,
@@ -1646,10 +1665,13 @@ class _HoverableCommandRowState extends State<_HoverableCommandRow> {
           onLongPressStart: !widget.inlineInspector
               ? (details) => widget.onLongPressMenuAt(details.globalPosition)
               : null,
-          child: Text(
-            widget.subtitleText,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          child: Opacity(
+            opacity: widget.skippedInBranch ? 0.52 : 1,
+            child: Text(
+              widget.subtitleText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
         ),
         onTap: widget.onTap,

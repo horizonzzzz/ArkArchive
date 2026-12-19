@@ -506,6 +506,10 @@ class StoryEngine extends ChangeNotifier {
   int _selectedValue = 0;
   Set<int>? _predicates;
   List<int> _decisionValues = const [];
+  final Set<int> _skippedIndices = {};
+
+  /// 最近一次重放中被 `predicate` 门控跳过的脚本指令全局索引集合。
+  Set<int> get skippedIndices => Set.unmodifiable(_skippedIndices);
 
   // multiline 续接状态。
   String? _overlayLogSource;
@@ -652,6 +656,59 @@ class StoryEngine extends ChangeNotifier {
 
   /// 编辑器快照缓存用来避免保留仍在逐帧变化的引擎。
   bool get hasActiveTicker => _ticker?.isActive ?? false;
+
+  /// 当前是否仍有一次性动画、震动或特效在逐帧推进（供单条试放结束检测）。
+  bool get hasActivePreviewMotion =>
+      _animations.isNotEmpty ||
+      _shakePath != null ||
+      state.effects.any((e) => e.simulation.active);
+
+  /// 通知舞台层视觉属性已被就地修改（如编辑器跳过重放直接调整透明度/缩放/色罩）。
+  void markVisualDirty() => _changed();
+
+  /// 立即终止单条试放中的临时动画、震动与帧驱动。
+  void stopPreviewMotion() {
+    _epoch++;
+    _cancelAnimations();
+    _cancelShake();
+    _syncTicker();
+    _changed();
+  }
+
+  /// 在已完成前置状态重建后，不走 `_rebuilding` 跳过分支，单步试放指定指令的完整动画。
+  /// 试放副本会移除阻塞等待标记，避免 `Future.delayed` 挂起或切指令后残留后台任务。
+  Future<void> executeSingleForPreview(int commandIndex) async {
+    if (_disposed ||
+        commandIndex < 0 ||
+        commandIndex >= script.commands.length) {
+      return;
+    }
+    final source = script.commands[commandIndex];
+    final cleanedArgs = Map<String, String>.from(source.args)
+      ..remove('block')
+      ..remove('isblock')
+      ..remove('blok');
+    final command = StoryCommand(
+      source.tag,
+      Map.unmodifiable(cleanedArgs),
+      source.text,
+      source.line,
+      source.raw,
+    );
+    _rebuilding = false;
+    running = true;
+    cursor = commandIndex + 1;
+    final epoch = _epoch;
+    _changed();
+    try {
+      await _executeCommand(command);
+    } finally {
+      if (epoch == _epoch) {
+        running = false;
+        _changed();
+      }
+    }
+  }
 
   bool get _needsTicker {
     if (paused || _disposed || _rebuilding) return false;
@@ -1446,12 +1503,14 @@ class StoryEngine extends ChangeNotifier {
     bool resumeAudio = false,
     bool revealText = false,
     bool continueStaticPreview = false,
+    Map<int, String> choiceOverrides = const {},
   }) => _rebuildTo(
     nextIndex - 1,
     requireStop: false,
     resumeAudio: resumeAudio,
     revealText: revealText,
     continueStaticPreview: continueStaticPreview,
+    choiceOverrides: choiceOverrides,
   );
 
   void _resetStateForRebuild() {
@@ -1471,6 +1530,7 @@ class StoryEngine extends ChangeNotifier {
     _selectedValue = 0;
     _predicates = null;
     _decisionValues = const [];
+    _skippedIndices.clear();
     _slotDeadlines.clear();
     _itemSlotInUse = false;
     _resetMultiline();
@@ -1501,6 +1561,7 @@ class StoryEngine extends ChangeNotifier {
     // 分支跳转和动态演出继续走完整重放，保留原有定位规则。
     final continuePreview =
         continueStaticPreview &&
+        choiceOverrides.isEmpty &&
         !requireStop &&
         !resumeAudio &&
         revealText &&
@@ -1535,7 +1596,10 @@ class StoryEngine extends ChangeNotifier {
         if (++steps > maxSteps) break;
         // endtip 不在此过滤：_executeCommand 内部有 _rebuilding 宽免，
         // 与 restore 同路径，否则 default 模式下 seek 到 endtip 必然失败。
-        if (command.tag != 'predicate' && !_predicateActive()) continue;
+        if (command.tag != 'predicate' && !_predicateActive()) {
+          _skippedIndices.add(index);
+          continue;
+        }
 
         _waitingInput = false;
         _playbackTrace.add(index);
@@ -2093,6 +2157,7 @@ class StoryEngine extends ChangeNotifier {
     _selectedValue = 0;
     _predicates = null;
     _decisionValues = const [];
+    _skippedIndices.clear();
     _skipNodeIndex = 0;
     _currentSkipMode = 'skip';
     _slotDeadlines.clear();

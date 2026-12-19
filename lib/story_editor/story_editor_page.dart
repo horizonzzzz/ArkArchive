@@ -182,6 +182,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   bool _loaded = false;
   bool _playing = false, _loop = false;
   int _speed = 1;
+  Set<int> _skippedCommands = const {};
   _EditorWorkspace _workspace = _EditorWorkspace.stage;
   final _stageKey = GlobalKey();
   TrackAddress? _timelineSource;
@@ -1887,8 +1888,14 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         loop: _loop,
         speed: _speed,
         snapEnabled: widget.settings.editorStageSnap,
+        settings: widget.settings,
+        active: _workspace == _EditorWorkspace.stage,
         onPlayhead: _onPlayhead,
         onPlaybackEnded: () => setState(() => _playing = false),
+        onSkippedCommandsChanged: (indices) {
+          if (!mounted) return;
+          setState(() => _skippedCommands = indices);
+        },
         onSelectCommand: (index) {
           _selectCommand(index);
           if (_workspace == _EditorWorkspace.board &&

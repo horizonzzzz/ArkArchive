@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/gestures.dart';
 
 import 'package:flutter/services.dart';
@@ -8,10 +9,13 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
+import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
 import 'package:arknights_story_player/story_player/stage_state.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/timeline/editor_timeline.dart';
 
 typedef _Handle = ({
   int index,
@@ -39,12 +43,14 @@ class _StageSnapshot {
     required this.beat,
     required this.cursor,
     required this.textSignature,
+    required this.branchSignature,
     required this.stage,
   });
 
   final EditorProject project;
   final EditorPreviewResources resources;
   final int scene, beat, cursor, textSignature;
+  final String branchSignature;
   final PreparedStage stage;
 }
 
@@ -79,9 +85,12 @@ class EditorStage extends StatefulWidget {
     this.loop = false,
     this.speed = 1,
     this.snapEnabled = true,
+    this.settings = const PlaybackSettings(),
+    this.active = true,
     this.onPlayhead,
     this.onPlaybackEnded,
     this.onSelectCommand,
+    this.onSkippedCommandsChanged,
     this.onInheritedDrag,
     this.onGotoInheritedSource,
     this.onOverrideInherited,
@@ -113,6 +122,12 @@ class EditorStage extends StatefulWidget {
   /// 是否启用舞台拖动吸附对齐；关闭后不再吸附参考线与其他对象。
   final bool snapEnabled;
 
+  /// 用户播放偏好（博士称呼、打字速度、音量比例），与试播及播放器一致。
+  final PlaybackSettings settings;
+
+  /// 舞台是否处于当前激活工作区；切走时立即停止单条试放与临时音频。
+  final bool active;
+
   /// 播放推进时同步页面播放头高亮（分镜内指令索引）。
   final void Function(int index)? onPlayhead;
 
@@ -121,6 +136,9 @@ class EditorStage extends StatefulWidget {
 
   /// 点击舞台未选中对象或左上角对象列表时选中对应指令。
   final void Function(int index)? onSelectCommand;
+
+  /// 当前分支下被 `predicate` 门控跳过的本分镜指令索引集合变化回调。
+  final ValueChanged<Set<int>>? onSkippedCommandsChanged;
 
   /// 拖动继承自前序分镜的对象时通知页面弹出二选一（跳到来源/在当前分镜插入覆盖）。
   final Future<void> Function(StageInheritedRequest request)? onInheritedDrag;
@@ -144,9 +162,19 @@ class EditorStage extends StatefulWidget {
 }
 
 class _EditorStageState extends State<EditorStage> {
+  static const _maxStageSnapshots = 8;
+
   PreparedStage? _stage;
 
   final List<_StageSnapshot> _stageSnapshots = [];
+  final Map<(String, int, int), Map<int, String>> _branchChoices = {};
+  List<StageDecisionNode> _decisionNodes = const [];
+  Set<int> _skippedCommands = const {};
+  Set<int> _reportedSkippedCommands = const {};
+  bool _microPlaying = false;
+  int _microPlayToken = 0;
+  Timer? _microPlayTimeout;
+  StoryEngine? _microPlayEngine;
   EditorProject? _stageProject;
   EditorPreviewResources? _stageResources;
   int _stageScene = -1, _stageBeat = -1;
@@ -188,7 +216,85 @@ class _EditorStageState extends State<EditorStage> {
 
   /// 引擎构建时的文本签名；与 [_textSignature] 不一致说明脚本正文已落后。
   int _stageTextSignature = 0;
+  String _stageBranchSignature = '';
   bool _stageCanSnapshot = false;
+
+  static int _settingsSignature(PlaybackSettings settings) => Object.hash(
+    settings.master,
+    settings.bgm,
+    settings.sfx,
+    settings.typingMs,
+    settings.autoDelay,
+    settings.effectiveDoctorName,
+  );
+
+  static bool _hasAudioCommands(EditorStage stage) => _prefixCommands(stage).any(
+    (c) => const {
+      'playmusic',
+      'playsound',
+      'musicvolume',
+      'soundvolume',
+    }.contains(c.tag),
+  );
+
+  Map<int, String> _choicesForBeat(List<StageDecisionNode> nodes) {
+    final saved = _branchChoices[(widget.project.id, widget.scene, widget.beat)];
+    if (saved == null || saved.isEmpty || nodes.isEmpty) return const {};
+    final valid = <int, String>{};
+    for (final node in nodes) {
+      final preferred = saved[node.commandIndex];
+      if (preferred == null || preferred.isEmpty) continue;
+      final exists = node.options.any(
+        (opt) => !opt.disabled && opt.value == preferred,
+      );
+      if (exists) valid[node.commandIndex] = preferred;
+    }
+    return valid;
+  }
+
+  static String _branchSignature(Map<int, String> choices) {
+    if (choices.isEmpty) return '';
+    final keys = choices.keys.toList()..sort();
+    return [for (final k in keys) '$k=${choices[k]}'].join(';');
+  }
+
+  void _refreshBranchMetadata(CompiledProject compiled) {
+    final nodes = scanPrecedingDecisions(
+      widget.project,
+      compiled,
+      widget.scene,
+      widget.beat,
+    );
+    final choices = _choicesForBeat(nodes);
+    final skipped = computeSkippedBeatCommands(
+      compiled,
+      widget.scene,
+      widget.beat,
+      choices,
+    );
+    _decisionNodes = nodes;
+    _skippedCommands = skipped;
+    if (!setEquals(_reportedSkippedCommands, skipped)) {
+      _reportedSkippedCommands = Set.of(skipped);
+      final callback = widget.onSkippedCommandsChanged;
+      if (callback != null) {
+        final snapshot = Set<int>.unmodifiable(skipped);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) callback(snapshot);
+        });
+      }
+    }
+  }
+
+  void _selectBranchOption(int commandIndex, String value) {
+    _stopMicroPlay();
+    final key = (widget.project.id, widget.scene, widget.beat);
+    final next = Map<int, String>.from(_branchChoices[key] ?? const {});
+    next[commandIndex] = value;
+    _branchChoices[key] = next;
+    _discardStageSnapshots();
+    _prepare(immediate: true);
+  }
 
   @override
   void initState() {
@@ -203,11 +309,22 @@ class _EditorStageState extends State<EditorStage> {
     final projectChanged = oldWidget.project != widget.project;
     final positionChanged =
         oldWidget.scene != widget.scene || oldWidget.beat != widget.beat;
+    final settingsChanged =
+        _settingsSignature(oldWidget.settings) !=
+        _settingsSignature(widget.settings);
+    if (oldWidget.active != widget.active && !widget.active) {
+      _stopMicroPlay();
+      _pausePlayback();
+      if (_stage?.audio != null) unawaited(_stage!.audio!.pause());
+    }
     if (positionChanged ||
         oldWidget.resources != widget.resources ||
+        settingsChanged ||
         (projectChanged &&
             _assetSignature(oldWidget) != _assetSignature(widget))) {
+      _stopMicroPlay();
       if (oldWidget.resources != widget.resources ||
+          settingsChanged ||
           (projectChanged &&
               (_assetSignature(oldWidget) != _assetSignature(widget) ||
                   _replaySignature(oldWidget) != _replaySignature(widget)))) {
@@ -217,11 +334,15 @@ class _EditorStageState extends State<EditorStage> {
       return;
     }
     if (projectChanged) {
+      _stopMicroPlay();
       if (_replaySignature(oldWidget) != _replaySignature(widget)) {
         _discardStageSnapshots();
         // 参数/结构变化需要引擎执行新脚本：重建（100ms 防抖）。
         // 对白/舞台文字正文不在此列，走 [_syncTextsInPlace] 零重建。
-        if (_syncVisualEdit(oldWidget)) return;
+        if (_syncVisualEdit(oldWidget)) {
+          _refreshBranchMetadata(widget.project.compile());
+          return;
+        }
         _prepare();
         return;
       } else {
@@ -229,6 +350,7 @@ class _EditorStageState extends State<EditorStage> {
       }
     }
     if (oldWidget.selected != widget.selected) {
+      _stopMicroPlay();
       if (_syncedPlayhead == widget.selected) {
         _syncedPlayhead = null;
       } else {
@@ -236,7 +358,17 @@ class _EditorStageState extends State<EditorStage> {
       }
     }
     if (oldWidget.playing != widget.playing) {
-      widget.playing ? _startPlayback() : _pausePlayback();
+      _stopMicroPlay();
+      if (widget.playing) {
+        if (_hasAudioCommands(widget) && _stage?.audio == null) {
+          _prepare(immediate: true);
+        } else {
+          _startPlayback();
+        }
+      } else {
+        _pausePlayback();
+        if (_stage?.audio != null) unawaited(_stage!.audio!.pause());
+      }
     }
   }
 
@@ -321,9 +453,17 @@ class _EditorStageState extends State<EditorStage> {
       };
       if (changedKeys.isEmpty) continue;
       final allowed = switch (after.tag) {
-        'background' || 'image' => const {'x', 'y'},
-        'charslot' => const {'posto'},
-        'subtitle' => const {'x', 'y', 'width', 'size'},
+        'background' || 'image' => const {
+          'x',
+          'y',
+          'xscale',
+          'yscale',
+          'alpha',
+          'a',
+        },
+        'charslot' => const {'posto', 'alpha', 'a', 'xscale', 'yscale'},
+        'subtitle' => const {'x', 'y', 'width', 'size', 'alpha', 'a'},
+        'blocker' => const {'a', 'alpha'},
         _ => const <String>{},
       };
       if (changedIndex >= 0 ||
@@ -335,10 +475,6 @@ class _EditorStageState extends State<EditorStage> {
       changed = after;
     }
     if (changedIndex < 0 || changedIndex != widget.selected) return false;
-    final handle = _cachedHandles
-        ?.where((item) => item.index == changedIndex && item.tag == changed.tag)
-        .firstOrNull;
-    if (handle == null) return false;
     double? number(String key) {
       final value = double.tryParse(changed.value(key));
       return value != null && value.isFinite ? value : null;
@@ -347,25 +483,93 @@ class _EditorStageState extends State<EditorStage> {
     double? currentNumber(String key, double? current) =>
         changed.args.containsKey(key) ? number(key) : current;
 
-    if (changed.tag == 'charslot') {
-      final point = changed.value('posto').split(',');
-      if (point.length != 2) return false;
-      final x = double.tryParse(point[0]), y = double.tryParse(point[1]);
-      if (x == null || y == null || !x.isFinite || !y.isFinite) return false;
-      handle.update(Offset(x, y));
-    } else {
-      final x = currentNumber('x', handle.position.dx),
-          y = currentNumber('y', handle.position.dy);
-      if (x == null || y == null) return false;
-      handle.update(Offset(x, y));
-      if (changed.tag == 'subtitle') {
-        final width = currentNumber('width', handle.width);
-        final size = currentNumber('size', handle.fontSize);
-        if (width != null && size != null) {
-          handle.updateSubtitleBox?.call(width, size);
-        }
-      }
+    if (changed.tag == 'blocker') {
+      final raw = changed.args.containsKey('a')
+          ? number('a')
+          : number('alpha');
+      if (raw == null) return false;
+      stage.engine.state.blockerAlpha = raw.clamp(0.0, 1.0).toDouble();
+      stage.engine.markVisualDirty();
+      return true;
     }
+
+    final handle = _cachedHandles
+        ?.where((item) => item.index == changedIndex && item.tag == changed.tag)
+        .firstOrNull;
+    if (handle == null) return false;
+
+    if (changed.tag == 'background' || changed.tag == 'image') {
+      final layer =
+          (changed.tag == 'image'
+                  ? stage.engine.state.images
+                  : stage.engine.state.backgrounds)
+              .lastOrNull;
+      if (layer == null) return false;
+      final x = currentNumber('x', handle.position.dx);
+      final y = currentNumber('y', handle.position.dy);
+      final sx = currentNumber('xscale', layer.scaleX);
+      final sy = currentNumber('yscale', layer.scaleY);
+      final alpha = changed.args.containsKey('a')
+          ? number('a')
+          : currentNumber('alpha', layer.alpha);
+      if (x == null || y == null || sx == null || sy == null || alpha == null) {
+        return false;
+      }
+      handle.update(Offset(x, y));
+      layer.scaleX = sx;
+      layer.scaleY = sy;
+      layer.alpha = alpha.clamp(0.0, 1.0).toDouble();
+      _cacheDraggedHandle(handle, Offset(x, y));
+      stage.engine.markVisualDirty();
+      return true;
+    }
+
+    if (changed.tag == 'charslot') {
+      final slot = _slot(changed.value('slot'));
+      final node = stage.engine.state.characters
+          .where((item) => item.slot == slot)
+          .lastOrNull;
+      if (node == null) return false;
+      if (changed.args.containsKey('posto')) {
+        final point = changed.value('posto').split(',');
+        if (point.length != 2) return false;
+        final x = double.tryParse(point[0]), y = double.tryParse(point[1]);
+        if (x == null || y == null || !x.isFinite || !y.isFinite) return false;
+        handle.update(Offset(x, y));
+        _cacheDraggedHandle(handle, Offset(x, y));
+      }
+      final sx = currentNumber('xscale', node.scaleX);
+      final sy = currentNumber('yscale', node.scaleY);
+      final alpha = changed.args.containsKey('a')
+          ? number('a')
+          : currentNumber('alpha', node.contentAlpha);
+      if (sx == null || sy == null || alpha == null) return false;
+      node.scaleX = sx;
+      node.scaleY = sy;
+      node.contentAlpha = alpha.clamp(0.0, 1.0).toDouble();
+      stage.engine.markVisualDirty();
+      return true;
+    }
+
+    final x = currentNumber('x', handle.position.dx),
+        y = currentNumber('y', handle.position.dy);
+    if (x == null || y == null) return false;
+    final subtitle = stage.engine.state.subtitle;
+    final alpha = changed.args.containsKey('a')
+        ? number('a')
+        : (subtitle == null ? 1.0 : currentNumber('alpha', subtitle.alpha));
+    if (alpha == null) return false;
+    handle.update(Offset(x, y));
+    _cacheDraggedHandle(handle, Offset(x, y));
+    if (subtitle != null) {
+      final width = currentNumber('width', handle.width);
+      final size = currentNumber('size', handle.fontSize);
+      if (width != null && size != null) {
+        handle.updateSubtitleBox?.call(width, size);
+      }
+      subtitle.alpha = alpha.clamp(0.0, 1.0).toDouble();
+    }
+    stage.engine.markVisualDirty();
     return true;
   }
 
@@ -443,10 +647,11 @@ class _EditorStageState extends State<EditorStage> {
         beat: _stageBeat,
         cursor: stage.engine.cursor,
         textSignature: _stageTextSignature,
+        branchSignature: _stageBranchSignature,
         stage: stage,
       ),
     );
-    while (_stageSnapshots.length > 3) {
+    while (_stageSnapshots.length > _maxStageSnapshots) {
       _stageSnapshots.removeAt(0).stage.dispose();
     }
   }
@@ -457,6 +662,9 @@ class _EditorStageState extends State<EditorStage> {
     try {
       final textSignature = _textSignature(widget);
       final compiled = widget.project.compile();
+      _refreshBranchMetadata(compiled);
+      final branchChoices = _choicesForBeat(_decisionNodes);
+      final branchSignature = _branchSignature(branchChoices);
       _stashCurrentStage();
       final range = compiled.ranges[(widget.scene, widget.beat)]!;
       final beatEnd = range.$2;
@@ -465,7 +673,9 @@ class _EditorStageState extends State<EditorStage> {
           .where(
             (snapshot) =>
                 identical(snapshot.project, widget.project) &&
-                identical(snapshot.resources, widget.resources),
+                identical(snapshot.resources, widget.resources) &&
+                snapshot.branchSignature == branchSignature &&
+                snapshot.stage.audio == null,
           )
           .toList();
       final exactIndex = candidates.indexWhere(
@@ -476,12 +686,12 @@ class _EditorStageState extends State<EditorStage> {
             snapshot.textSignature == textSignature,
       );
       var reached = false;
-      if (exactIndex >= 0) {
+      if (!widget.playing && exactIndex >= 0) {
         final snapshot = candidates[exactIndex];
         _stageSnapshots.remove(snapshot);
         prepared = snapshot.stage;
         reached = true;
-      } else if (!widget.playing) {
+      } else if (!widget.playing && branchChoices.isEmpty) {
         candidates.sort((a, b) => b.cursor.compareTo(a.cursor));
         for (final snapshot in candidates) {
           final engine = snapshot.stage.engine;
@@ -510,13 +720,16 @@ class _EditorStageState extends State<EditorStage> {
           widget.project,
           compiled,
           end: beatEnd,
-          audible: false,
+          audible: widget.playing,
+          settings: widget.settings,
           active: active,
         );
         if (!active()) throw StateError('预览已取消');
         reached = await prepared.engine.rebuildBefore(
           target,
           revealText: !widget.playing,
+          resumeAudio: widget.playing,
+          choiceOverrides: branchChoices,
         );
       }
       if (!active()) throw StateError('预览已取消');
@@ -532,11 +745,14 @@ class _EditorStageState extends State<EditorStage> {
       _stageResources = widget.resources;
       _stageScene = widget.scene;
       _stageBeat = widget.beat;
-      // 记录引擎构建时的文本快照签名：此后就地编辑的正文不进脚本，
-      // 播放前按此检测落后并重建。
+      // 记录引擎构建时的文本与分支快照签名。
       _stageTextSignature = textSignature;
+      _stageBranchSignature = branchSignature;
       _stageCanSnapshot =
-          reached && !widget.playing && !prepared.engine.hasActiveTicker;
+          reached &&
+          !widget.playing &&
+          prepared.audio == null &&
+          !prepared.engine.hasActiveTicker;
       if (textSignature != _textSignature(widget)) {
         prepared = null;
         _prepare();
@@ -591,21 +807,110 @@ class _EditorStageState extends State<EditorStage> {
   Future<bool> _performSeek(int target, int revision) async {
     final stage = _stage;
     if (stage == null || revision != _seekRevision || !mounted) return false;
+    final branchChoices = _choicesForBeat(_decisionNodes);
     final canContinue =
         _stageCanSnapshot &&
         !widget.playing &&
+        branchChoices.isEmpty &&
         identical(_stageProject, widget.project);
     _stageCanSnapshot = false;
     final reached = await stage.engine.rebuildBefore(
       target,
       revealText: !widget.playing,
       continueStaticPreview: canContinue,
+      choiceOverrides: branchChoices,
     );
     if (revision != _seekRevision || !mounted) return false;
     _stageCanSnapshot =
-        reached && !widget.playing && !stage.engine.hasActiveTicker;
+        reached &&
+        !widget.playing &&
+        stage.audio == null &&
+        !stage.engine.hasActiveTicker;
     setState(() => _error = reached ? null : '无法重建此分镜的舞台');
     return reached;
+  }
+
+  // —— 单条演出即时试放（Micro-Play）—— //
+
+  EditCommand? get _selectedCommand {
+    final scenes = widget.project.scenes;
+    if (widget.scene < 0 || widget.scene >= scenes.length) return null;
+    final beats = scenes[widget.scene].beats;
+    if (widget.beat < 0 || widget.beat >= beats.length) return null;
+    final commands = beats[widget.beat].commands;
+    if (widget.selected < 0 || widget.selected >= commands.length) return null;
+    return commands[widget.selected];
+  }
+
+  bool get _canMicroPlay {
+    final command = _selectedCommand;
+    return command != null &&
+        !widget.playing &&
+        !_loading &&
+        _stage != null &&
+        !_skippedCommands.contains(widget.selected) &&
+        isDynamicPreviewCommand(command);
+  }
+
+  Future<void> _startMicroPlay() async {
+    final stage = _stage;
+    final command = _selectedCommand;
+    if (stage == null || command == null || !_canMicroPlay) return;
+    _stopMicroPlay();
+    final targetIndex = _beatStart + widget.selected;
+    if (targetIndex < _beatStart || targetIndex >= _beatEnd) return;
+    final token = ++_microPlayToken;
+    _stageCanSnapshot = false;
+    setState(() => _microPlaying = true);
+    final reached = await _enqueueSeek(targetIndex);
+    if (!mounted || token != _microPlayToken || !reached) {
+      if (token == _microPlayToken) _stopMicroPlay(restoreStatic: true);
+      return;
+    }
+    final engine = stage.engine;
+    _microPlayEngine = engine..addListener(_onMicroPlayTick);
+    _microPlayTimeout = Timer(
+      estimateMicroPlayDuration(command),
+      () => _finishMicroPlay(token),
+    );
+    unawaited(engine.executeSingleForPreview(targetIndex));
+  }
+
+  void _onMicroPlayTick() {
+    final engine = _microPlayEngine;
+    if (!_microPlaying || engine == null) return;
+    if (!engine.running && !engine.hasActivePreviewMotion) {
+      _finishMicroPlay(_microPlayToken);
+    }
+  }
+
+  void _finishMicroPlay(int token) {
+    if (token != _microPlayToken) return;
+    _stopMicroPlay(restoreStatic: true);
+  }
+
+  void _stopMicroPlay({bool restoreStatic = false}) {
+    _microPlayTimeout?.cancel();
+    _microPlayTimeout = null;
+    final engine = _microPlayEngine;
+    _microPlayEngine = null;
+    engine?.removeListener(_onMicroPlayTick);
+    _microPlayToken++;
+    final wasPlaying = _microPlaying;
+    if (wasPlaying) {
+      _microPlaying = false;
+      final activeStage = _stage;
+      activeStage?.engine.stopPreviewMotion();
+      if (activeStage?.audio != null && !widget.playing) {
+        unawaited(activeStage!.audio!.stop());
+      }
+      if (mounted) {
+        setState(() {});
+        if (restoreStatic) {
+          unawaited(_enqueueSeek(_targetEnd((_beatStart, _beatEnd))));
+        }
+      }
+    }
   }
 
   /// 表单正文变化（对白/舞台文字）：不重放，直接同步显示。
@@ -763,7 +1068,14 @@ class _EditorStageState extends State<EditorStage> {
   }
 
   @override
+  void deactivate() {
+    _stopMicroPlay();
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
+    _stopMicroPlay();
     _refresh?.cancel();
     _seekDebounce?.cancel();
     _playToken++;
@@ -803,33 +1115,25 @@ class _EditorStageState extends State<EditorStage> {
     final seen = <String>{};
     var clearedSlots = false;
 
-    // 从当前分镜倒序扫描到开头，包含继承自前序分镜但仍在舞台上显示的对象。
-    final ordered = <(int s, int b, int c, EditCommand cmd)>[];
-    for (var s = 0; s <= widget.scene; s++) {
-      final scene = widget.project.scenes[s];
-      for (var b = 0; b < scene.beats.length; b++) {
-        if (s == widget.scene && b > widget.beat) break;
-        final cmds = scene.beats[b].commands;
-        for (var c = 0; c < cmds.length; c++) {
-          ordered.add((s, b, c, cmds[c]));
-        }
-      }
-    }
-
-    for (var k = ordered.length - 1; k >= 0; k--) {
-      final (s, b, c, command) = ordered[k];
-      if (command.raw != null) continue;
-      final inherited = s != widget.scene || b != widget.beat;
-      final localIndex = inherited ? -(k + 1) : c;
-      switch (command.tag) {
+    void appendHandle({
+      required int localIndex,
+      required int s,
+      required int b,
+      required int c,
+      required bool inherited,
+      required String tag,
+      required String keyName,
+      String slotValue = '',
+      String subtitleText = '',
+    }) {
+      switch (tag) {
         case 'background':
         case 'image':
-          if (!seen.add(command.tag)) continue;
-          final layer =
-              (command.tag == 'image' ? state.images : state.backgrounds)
-                  .lastOrNull;
-          if (layer == null || layer.key != command.value('image')) continue;
-          final origin = command.tag == 'image'
+          if (!seen.add(tag)) return;
+          final layer = (tag == 'image' ? state.images : state.backgrounds)
+              .lastOrNull;
+          if (layer == null || layer.key != keyName) return;
+          final origin = tag == 'image'
               ? const Offset(690, 360)
               : const Offset(590, 360);
           handles.add((
@@ -838,9 +1142,9 @@ class _EditorStageState extends State<EditorStage> {
             sourceBeat: b,
             sourceCommand: c,
             inherited: inherited,
-            tag: command.tag,
-            label: editorFields[command.tag]!.$1,
-            keyName: command.value('image'),
+            tag: tag,
+            label: editorFields[tag]!.$1,
+            keyName: keyName,
             anchor: origin + Offset(layer.x, -layer.y),
             position: Offset(layer.x, layer.y),
             yUp: true,
@@ -853,16 +1157,17 @@ class _EditorStageState extends State<EditorStage> {
             updateSubtitleBox: null,
           ));
         case 'charslot':
-          final slot = _slot(command.value('slot'));
-          if (slot.isEmpty) clearedSlots = true;
-          if (clearedSlots || !seen.add(slot)) continue;
+          final slot = _slot(slotValue);
+          if (slot.isEmpty) {
+            clearedSlots = true;
+            return;
+          }
+          if (clearedSlots || !seen.add(slot)) return;
           final node = state.characters
               .where((node) => node.slot == slot)
               .lastOrNull;
-          if (node == null ||
-              (command.value('name').isNotEmpty &&
-                  node.name != command.value('name'))) {
-            continue;
+          if (node == null || (keyName.isNotEmpty && node.name != keyName)) {
+            return;
           }
           final art = stage.catalog.character(node.name);
           final x = switch (slot) {
@@ -898,9 +1203,9 @@ class _EditorStageState extends State<EditorStage> {
             updateSubtitleBox: null,
           ));
         case 'subtitle':
-          if (!seen.add(command.tag)) continue;
+          if (!seen.add(tag)) return;
           final subtitle = state.subtitle;
-          if (subtitle == null || command.value('text').isEmpty) continue;
+          if (subtitle == null || subtitleText.isEmpty) return;
           handles.add((
             index: localIndex,
             sourceScene: s,
@@ -909,7 +1214,7 @@ class _EditorStageState extends State<EditorStage> {
             inherited: inherited,
             tag: 'subtitle',
             label: '舞台文字',
-            keyName: command.value('text'),
+            keyName: subtitleText,
             anchor: Offset(subtitle.x, subtitle.y),
             position: Offset(subtitle.x, subtitle.y),
             yUp: false,
@@ -925,6 +1230,55 @@ class _EditorStageState extends State<EditorStage> {
             },
           ));
       }
+    }
+
+    // 1. 先倒序扫描当前分镜内已执行的命令，记录本地对象与清场槽位。
+    final currentCommands =
+        widget.project.scenes[widget.scene].beats[widget.beat].commands;
+    final localLimit = (engine.cursor - _beatStart).clamp(
+      0,
+      currentCommands.length,
+    );
+    for (var c = localLimit - 1; c >= 0; c--) {
+      final command = currentCommands[c];
+      if (command.raw != null) continue;
+      if (_skippedCommands.contains(c)) continue;
+      appendHandle(
+        localIndex: c,
+        s: widget.scene,
+        b: widget.beat,
+        c: c,
+        inherited: false,
+        tag: command.tag,
+        keyName: command.tag == 'charslot'
+            ? command.value('name')
+            : command.value('image'),
+        slotValue: command.value('slot'),
+        subtitleText: command.value('text'),
+      );
+    }
+
+    // 2. 跨分镜继承对象统一消费 resolveInheritedStageObjects（与编排台继承条单一真源）。
+    final inheritedObjects = resolveInheritedStageObjects(
+      widget.project,
+      widget.scene,
+      widget.beat,
+    );
+    for (var i = 0; i < inheritedObjects.length; i++) {
+      final item = inheritedObjects[i];
+      if (!item.isStageHandle) continue;
+      if (item.value.command.raw != null) continue;
+      appendHandle(
+        localIndex: -(i + 1),
+        s: item.sourceScene,
+        b: item.sourceBeat,
+        c: item.sourceCommand,
+        inherited: true,
+        tag: item.tag,
+        keyName: item.value.label,
+        slotValue: item.slot.kind == TrackKind.character ? item.slot.id : '',
+        subtitleText: item.value.label,
+      );
     }
     final result = handles.reversed.toList();
     if (cacheable) {
@@ -1644,14 +1998,165 @@ class _EditorStageState extends State<EditorStage> {
     });
   }
 
+  Widget _buildBranchSwitcher() {
+    const hud = AkSemantic.hudOverlay;
+    final activeChoices = _choicesForBeat(_decisionNodes);
+    final entries = <AkMenuEntry<String>>[];
+    String buttonLabel;
+    if (_decisionNodes.length == 1) {
+      final node = _decisionNodes.single;
+      final effective =
+          activeChoices[node.commandIndex] ??
+          node.options
+              .firstWhere(
+                (o) => !o.disabled,
+                orElse: () => const StageDecisionOption(label: '无', value: ''),
+              )
+              .value;
+      final activeOpt = node.options.firstWhere(
+        (o) => o.value == effective,
+        orElse: () => node.options.first,
+      );
+      final shortLabel = activeOpt.label.length > 8
+          ? '${activeOpt.label.substring(0, 8)}…'
+          : activeOpt.label;
+      buttonLabel = '分支路线：$shortLabel';
+      entries.add(
+        AkMenuEntry.header(
+          node.prompt.isEmpty
+              ? '分镜 ${node.beatIndex + 1} · 选择路线'
+              : '「${node.prompt}」',
+        ),
+      );
+      for (final opt in node.options) {
+        entries.add(
+          AkMenuEntry(
+            value: '${node.commandIndex}\u0001${opt.value}',
+            label: opt.label.isEmpty ? '选项 ${opt.value}' : opt.label,
+            selected: !opt.disabled && opt.value == effective,
+            enabled: !opt.disabled,
+          ),
+        );
+      }
+    } else {
+      buttonLabel = '分支路线（${_decisionNodes.length}）';
+      for (var i = 0; i < _decisionNodes.length; i++) {
+        final node = _decisionNodes[i];
+        if (i > 0) entries.add(const AkMenuEntry.divider());
+        final effective =
+            activeChoices[node.commandIndex] ??
+            node.options
+                .firstWhere(
+                  (o) => !o.disabled,
+                  orElse: () =>
+                      const StageDecisionOption(label: '无', value: ''),
+                )
+                .value;
+        entries.add(
+          AkMenuEntry.header(
+            node.prompt.isEmpty
+                ? '分镜 ${node.beatIndex + 1} · 分支 ${i + 1}'
+                : '分镜 ${node.beatIndex + 1} · ${node.prompt}',
+          ),
+        );
+        for (final opt in node.options) {
+          entries.add(
+            AkMenuEntry(
+              value: '${node.commandIndex}\u0001${opt.value}',
+              label: opt.label.isEmpty ? '选项 ${opt.value}' : opt.label,
+              selected: !opt.disabled && opt.value == effective,
+              enabled: !opt.disabled,
+            ),
+          );
+        }
+      }
+    }
+
+    return AkMenuButton<String>(
+      key: const ValueKey('stage-branch-switcher'),
+      tooltip: '切换分支路线预览',
+      size: AkControlSize.xs,
+      itemBuilder: (_) => entries,
+      onSelected: (encoded) {
+        final sep = encoded.indexOf('\u0001');
+        if (sep <= 0) return;
+        final cmdIndex = int.tryParse(encoded.substring(0, sep));
+        if (cmdIndex == null) return;
+        final value = encoded.substring(sep + 1);
+        _selectBranchOption(cmdIndex, value);
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: hud.bgCanvas,
+          borderRadius: AkRadius.none,
+          border: Border.all(
+            color: activeChoices.isNotEmpty ? hud.accent : hud.borderSubtle,
+          ),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.alt_route,
+              size: 14,
+              color: activeChoices.isNotEmpty ? hud.accent : hud.fg,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              buttonLabel,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: 11,
+                color: activeChoices.isNotEmpty ? hud.accent : hud.fg,
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.arrow_drop_down, size: 14, color: hud.fgMuted),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<(int index, String label)> _skippedObjectEntries() {
+    if (_skippedCommands.isEmpty) return const [];
+    final commands =
+        widget.project.scenes[widget.scene].beats[widget.beat].commands;
+    final items = <(int, String)>[];
+    final sorted = _skippedCommands.toList()..sort();
+    for (final index in sorted) {
+      if (index < 0 || index >= commands.length) continue;
+      final cmd = commands[index];
+      if (cmd.raw != null) continue;
+      final label = switch (cmd.tag) {
+        'background' => editorFields['background']!.$1,
+        'image' => editorFields['image']!.$1,
+        'charslot' =>
+          '立绘（${switch (_slot(cmd.value('slot'))) {
+            'l' => '左',
+            'r' => '右',
+            _ => '中',
+          }}）',
+        'subtitle' => '舞台文字',
+        _ => '',
+      };
+      if (label.isNotEmpty) items.add((index, label));
+    }
+    return items;
+  }
+
   Widget _hudOverlay(List<_Handle> handles) {
     const hud = AkSemantic.hudOverlay;
     final zoomPct = '${(_zoom * 100).round()}%';
+    final skippedObjects = _skippedObjectEntries();
+    final showObjectTrigger = handles.isNotEmpty || skippedObjects.isNotEmpty;
+    final showMicroPlay = _canMicroPlay || _microPlaying;
     return AkHudScope(
       child: Stack(
         children: [
-          // 左上角：舞台对象列表浮层按钮（P0-4）
-          if (handles.isNotEmpty)
+          // 左上角：舞台对象列表浮层按钮与分支路线选择器（P0-4 / L-02）
+          if (showObjectTrigger || _decisionNodes.isNotEmpty)
             Positioned(
               top: 6,
               left: 6,
@@ -1659,52 +2164,61 @@ class _EditorStageState extends State<EditorStage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      color: hud.bgCanvas,
-                      borderRadius: AkRadius.none,
-                      border: Border.all(color: hud.borderSubtle),
-                    ),
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        borderRadius: AkRadius.none,
-                        onTap: () =>
-                            setState(() => _showObjects = !_showObjects),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (showObjectTrigger)
+                        Container(
+                          decoration: BoxDecoration(
+                            color: hud.bgCanvas,
+                            borderRadius: AkRadius.none,
+                            border: Border.all(color: hud.borderSubtle),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.layers_outlined,
-                                size: 14,
-                                color: hud.fg,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                '对象 ${handles.length}',
-                                style: TextStyle(
-                                  fontFamily: AkTypography.sans,
-                                  fontSize: 11,
-                                  color: hud.fg,
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              borderRadius: AkRadius.none,
+                              onTap: () =>
+                                  setState(() => _showObjects = !_showObjects),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.layers_outlined,
+                                      size: 14,
+                                      color: hud.fg,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '对象 ${handles.length}',
+                                      style: TextStyle(
+                                        fontFamily: AkTypography.sans,
+                                        fontSize: 11,
+                                        color: hud.fg,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
+                            ),
                           ),
                         ),
-                      ),
-                    ),
+                      if (showObjectTrigger && _decisionNodes.isNotEmpty)
+                        const SizedBox(width: 6),
+                      if (_decisionNodes.isNotEmpty) _buildBranchSwitcher(),
+                    ],
                   ),
-                  if (_showObjects)
+                  if (_showObjects && showObjectTrigger)
                     Container(
                       margin: const EdgeInsets.only(top: 4),
                       constraints: const BoxConstraints(
-                        maxWidth: 210,
-                        maxHeight: 160,
+                        maxWidth: 240,
+                        maxHeight: 190,
                       ),
                       decoration: BoxDecoration(
                         color: hud.bgSurface,
@@ -1764,7 +2278,7 @@ class _EditorStageState extends State<EditorStage> {
                                               ? hud.accent
                                               : hud.fg,
                                         ),
-                                    ),
+                                      ),
                                     ),
                                     if (h.inherited &&
                                         _selectedInherited == h.index) ...[
@@ -1795,10 +2309,70 @@ class _EditorStageState extends State<EditorStage> {
                                 ),
                               ),
                             ),
+                          for (final item in skippedObjects)
+                            InkWell(
+                              onTap: () =>
+                                  widget.onSelectCommand?.call(item.$1),
+                              child: Opacity(
+                                opacity: 0.55,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 5,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(
+                                          color: hud.warning,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          item.$2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontFamily: AkTypography.sans,
+                                            fontSize: 11,
+                                            color: hud.fgMuted,
+                                          ),
+                                        ),
+                                      ),
+                                      const AkTag(
+                                        '当前分支不执行',
+                                        tone: AkTagTone.warningSoft,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     ),
                 ],
+              ),
+            ),
+          // 左下角：单条演出即时试放（Micro-Play）悬浮按钮（L-02）
+          if (showMicroPlay)
+            Positioned(
+              left: 6,
+              bottom: 6,
+              child: AkButton(
+                key: const ValueKey('stage-micro-play-button'),
+                size: AkControlSize.xs,
+                variant: _microPlaying
+                    ? AkButtonVariant.primary
+                    : AkButtonVariant.standard,
+                icon: _microPlaying ? Icons.stop : Icons.play_arrow,
+                label: _microPlaying ? '停止试放' : '试放本条动态',
+                onPressed: _microPlaying
+                    ? () => _stopMicroPlay(restoreStatic: true)
+                    : () => unawaited(_startMicroPlay()),
               ),
             ),
           // 右下角：50%–200% 缩放与适配控件（P0-4）
