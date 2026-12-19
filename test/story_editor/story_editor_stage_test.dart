@@ -4,6 +4,7 @@ import 'package:arknights_story_player/story_editor/project/editor_project.dart'
 import 'package:arknights_story_player/story_editor/workspaces/editor_stage.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 import 'package:flutter/services.dart';
@@ -796,5 +797,182 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('文字：序幕文字'), findsOneWidget);
+  });
+
+  testWidgets('分支路线切换重放舞台、记忆选择并标注当前分支不执行角标', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final project = EditorProject.create('分支控制器').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('选择', [
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '选哪边？'}),
+            EditCommand('decision', {'options': '路线甲;路线乙', 'values': '1;2'}),
+          ]),
+          StoryBeat('分支结果', [
+            EditCommand('predicate', {'references': '1'}),
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '甲线台词'}),
+            EditCommand('predicate', {'references': '2'}),
+            EditCommand('dialogue', {'name': '陈', 'text': '乙线台词'}),
+          ]),
+          StoryBeat('其他分镜', [
+            EditCommand('subtitle', {'text': '过场', 'x': '100', 'y': '100'}),
+          ]),
+        ]),
+      ],
+    );
+    await _open(tester, project);
+
+    await tester.tap(find.byKey(const ValueKey(('tree-beat', 0, 1))));
+    await tester.pumpAndSettle();
+
+    // 默认路线甲：乙线台词被跳过并显示「当前分支不执行」角标。
+    expect(find.byKey(const ValueKey('stage-branch-switcher')), findsOneWidget);
+    expect(find.text('分支路线：路线甲'), findsOneWidget);
+    expect(find.text('当前分支不执行'), findsOneWidget);
+    expect(_engineOf(tester).state.text, '甲线台词');
+
+    // 切换到路线乙。
+    await tester.tap(find.byKey(const ValueKey('stage-branch-switcher')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('路线乙').last);
+    await tester.pumpAndSettle();
+    expect(find.text('分支路线：路线乙'), findsOneWidget);
+    expect(_engineOf(tester).state.text, '乙线台词');
+    expect(find.text('当前分支不执行'), findsOneWidget);
+
+    // 切到其他分镜再切回，按 (project.id, scene, beat) 记忆路线乙。
+    await tester.tap(find.byKey(const ValueKey(('tree-beat', 0, 2))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey(('tree-beat', 0, 1))));
+    await tester.pumpAndSettle();
+    expect(find.text('分支路线：路线乙'), findsOneWidget);
+    expect(_engineOf(tester).state.text, '乙线台词');
+  });
+
+  testWidgets('单条动态指令试放支持启动并在切指令时立即清理', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final project = EditorProject.create('单条试放').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('分镜 1', [
+            EditCommand('subtitle', {'text': '起点', 'x': '100', 'y': '100'}),
+            EditCommand('blocker', {'a': '0.8', 'fadetime': '0.6'}),
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '结束'}),
+          ]),
+        ]),
+      ],
+    );
+    await _open(tester, project);
+
+    await tester.tap(find.text('blocker').last);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('stage-micro-play-button')), findsOneWidget);
+    expect(find.text('试放本条动态'), findsOneWidget);
+
+    // 点击试放：应进入试放态并显示「停止试放」。
+    await tester.tap(find.byKey(const ValueKey('stage-micro-play-button')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.text('停止试放'), findsOneWidget);
+
+    // 切换指令应立即终止试放并释放驱动，pumpAndSettle 不会挂起。
+    await tester.tap(find.text('对白：结束').last);
+    await tester.pumpAndSettle();
+    expect(find.text('停止试放'), findsNothing);
+    expect(_engineOf(tester).hasActivePreviewMotion, isFalse);
+  });
+
+  testWidgets('改色罩透明度就地同步不重建引擎', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final project = EditorProject.create('色罩就地更新').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('分镜 1', [
+            EditCommand('blocker', {'a': '0.4', 'fadetime': '0'}),
+          ]),
+        ]),
+      ],
+    );
+    await _open(tester, project);
+    await tester.tap(find.text('blocker').last);
+    await tester.pumpAndSettle();
+    final engine = _engineOf(tester);
+    expect(engine.state.blockerAlpha, closeTo(0.4, 0.001));
+
+    // 在检查器把色罩透明度改成 0.75。
+    final fields = find.byType(TextFormField);
+    var matched = false;
+    for (var i = 0; i < tester.widgetList(fields).length; i++) {
+      final widget = tester.widget<TextFormField>(fields.at(i));
+      final value = widget.controller?.text ?? widget.initialValue;
+      if (value == '0.4') {
+        await tester.enterText(fields.at(i), '0.75');
+        matched = true;
+        break;
+      }
+    }
+    expect(matched, isTrue);
+    await tester.pumpAndSettle();
+    expect(_engineOf(tester).state.blockerAlpha, closeTo(0.75, 0.001));
+    expect(identical(_engineOf(tester), engine), isTrue);
+  });
+
+  testWidgets('预览舞台接入 PlaybackSettings 替换博士称呼', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final project = EditorProject.create('设置同步').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('分镜 1', [
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '欢迎回来，{@nickname}'}),
+          ]),
+        ]),
+      ],
+    );
+    final storage = EditorStorageFake()..projects[project.id] = project;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(
+            storage: storage,
+            store: AssetStore(),
+            incoming: project,
+            settings: const PlaybackSettings(doctorName: '阿卡西亚'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_engineOf(tester).state.text, '欢迎回来，阿卡西亚');
+  });
+
+  testWidgets('静态舞台快照池上限提升至 8：跨 5 个分支分镜切换仍复用最早快照', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final project = EditorProject.create('快照池容量').copyWith(
+      scenes: [
+        EditorScene('第一幕', [
+          for (var i = 0; i < 6; i++)
+            StoryBeat('分镜 $i', [
+              const EditCommand('decision', {'options': '继续', 'values': '1'}),
+              EditCommand('dialogue', {'name': '阿米娅', 'text': '第 $i 镜'}),
+            ]),
+        ]),
+      ],
+    );
+    await _open(tester, project);
+    final firstEngine = _engineOf(tester);
+
+    for (var i = 1; i <= 5; i++) {
+      await tester.tap(find.byKey(ValueKey(('tree-beat', 0, i))));
+      await tester.pumpAndSettle();
+    }
+    expect(_engineOf(tester), isNot(same(firstEngine)));
+
+    await tester.tap(find.byKey(const ValueKey(('tree-beat', 0, 0))));
+    await tester.pumpAndSettle();
+    expect(_engineOf(tester), same(firstEngine));
   });
 }

@@ -7,6 +7,7 @@ import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.d
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -337,6 +338,175 @@ void main() {
         liveWarnings: const [],
       ).any((issue) => issue.locatable),
       isTrue,
+    );
+  });
+
+  test('resolveInheritedStageObjects 统一推导继承并遵守清场语义', () {
+    final project = EditorProject.create('继承真源').copyWith(
+      scenes: [
+        EditorScene('第一幕', [
+          StoryBeat('分镜 1', [
+            const EditCommand('background', {'image': 'bg_a'}),
+            const EditCommand('charslot', {'slot': 'l', 'name': 'char_a'}),
+            const EditCommand('subtitle', {'text': '前序字幕', 'x': '100', 'y': '100'}),
+          ]),
+          StoryBeat('分镜 2', [
+            const EditCommand('charslot', {}), // 清空全部立绘槽位
+          ]),
+          StoryBeat('分镜 3', [
+            const EditCommand('dialogue', {'name': '阿米娅', 'text': '继续'}),
+          ]),
+        ]),
+        EditorScene('第二幕', [
+          StoryBeat('分镜 1', [
+            const EditCommand('subtitle', {'text': ''}), // 清除字幕
+          ]),
+          StoryBeat('分镜 2', [
+            const EditCommand('dialogue', {'name': '阿米娅', 'text': '跨幕'}),
+          ]),
+        ]),
+      ],
+    );
+
+    final beat2 = resolveInheritedStageObjects(project, 0, 1);
+    expect(beat2.map((e) => e.tag).toSet(), {'background', 'charslot', 'subtitle'});
+    expect(beat2.firstWhere((e) => e.tag == 'background').sourceBeat, 0);
+
+    // 分镜 2 执行 charslot 清场后，分镜 3 不再继承立绘，但仍保留背景和字幕。
+    final beat3 = resolveInheritedStageObjects(project, 0, 2);
+    expect(beat3.map((e) => e.tag).toSet(), {'background', 'subtitle'});
+
+    // 第二幕分镜 1 清除字幕后，第二幕分镜 2 仅保留跨幕继承的背景。
+    final scene2Beat2 = resolveInheritedStageObjects(project, 1, 1);
+    expect(scene2Beat2.map((e) => e.tag).toList(), ['background']);
+    expect(scene2Beat2.single.sourceScene, 0);
+    expect(scene2Beat2.single.sourceBeat, 0);
+  });
+
+  test('scanPrecedingDecisions 与 computeSkippedBeatCommands 精确反映分支门控', () {
+    final project = EditorProject.create('分支预览').copyWith(
+      scenes: [
+        EditorScene('第一幕', [
+          StoryBeat('选择', [
+            const EditCommand('dialogue', {'name': '阿米娅', 'text': '你要走哪条路？'}),
+            const EditCommand('decision', {
+              'options': '左路;&禁用;右路',
+              'values': '1;2;3',
+            }),
+          ]),
+          StoryBeat('分支结果', [
+            const EditCommand('predicate', {'references': '1'}),
+            const EditCommand('dialogue', {'name': '阿米娅', 'text': '左路台词'}),
+            const EditCommand('predicate', {'references': '3'}),
+            const EditCommand('dialogue', {'name': '陈', 'text': '右路台词'}),
+            const EditCommand('predicate', {'references': '1;3'}),
+            const EditCommand('dialogue', {'name': '凯尔希', 'text': '汇合台词'}),
+          ]),
+        ]),
+      ],
+    );
+    final compiled = project.compile();
+    final decisions = scanPrecedingDecisions(project, compiled, 0, 1);
+    expect(decisions, hasLength(1));
+    expect(decisions.single.commandIndex, 1);
+    expect(decisions.single.prompt, '你要走哪条路？');
+    expect(decisions.single.options.map((o) => (o.label, o.value, o.disabled)), [
+      ('左路', '1', false),
+      ('禁用', '2', true),
+      ('右路', '3', false),
+    ]);
+
+    // 默认选第一项（左路=1）：跳过索引 3（右路台词）。
+    expect(computeSkippedBeatCommands(compiled, 0, 1, const {}), {3});
+    // 切换到右路=3：跳过索引 1（左路台词）。
+    expect(computeSkippedBeatCommands(compiled, 0, 1, {1: '3'}), {1});
+    // 选中禁用项=2 时回退到第一项未禁用选项（左路=1）。
+    expect(computeSkippedBeatCommands(compiled, 0, 1, {1: '2'}), {3});
+  });
+
+  test('prepare 透传 PlaybackSettings 且引擎支持 choiceOverrides 与单条试放', () async {
+    final store = AssetStore(
+      cache: MemoryCache(),
+      client: MockClient((request) async => http.Response('{}', 200)),
+    );
+    addTearDown(store.close);
+    final resources = EditorPreviewResources(store);
+    addTearDown(resources.dispose);
+    final project = EditorProject.create('设置与试放').copyWith(
+      scenes: [
+        EditorScene('第一幕', [
+          StoryBeat('分支', [
+            const EditCommand('decision', {'options': '甲;乙', 'values': '1;2'}),
+            const EditCommand('predicate', {'references': '1'}),
+            const EditCommand('dialogue', {'name': '阿米娅', 'text': '你好，{@nickname}'}),
+            const EditCommand('predicate', {'references': '2'}),
+            const EditCommand('dialogue', {'name': '陈', 'text': '这边，{@nickname}'}),
+            const EditCommand('blocker', {'a': '0.8', 'fadetime': '0.5'}),
+          ]),
+        ]),
+      ],
+    );
+    final compiled = project.compile();
+    final prepared = await resources.prepare(
+      project,
+      compiled,
+      end: compiled.script.commands.length,
+      audible: false,
+      settings: const PlaybackSettings(doctorName: '林博士', typingMs: 25),
+      active: () => true,
+    );
+    addTearDown(prepared.dispose);
+
+    expect(
+      await prepared.engine.rebuildBefore(
+        5,
+        revealText: true,
+        choiceOverrides: const {0: '2'},
+      ),
+      isTrue,
+    );
+    expect(prepared.engine.state.speaker, '陈');
+    expect(prepared.engine.state.text, '这边，林博士');
+    expect(prepared.engine.skippedIndices, contains(2));
+
+    // 单条试放 blocker（不走 _rebuilding 跳过分支）应激活动画并可立即终止。
+    await prepared.engine.executeSingleForPreview(5);
+    expect(prepared.engine.hasActivePreviewMotion, isTrue);
+    expect(prepared.engine.hasActiveTicker, isTrue);
+    prepared.engine.stopPreviewMotion();
+    expect(prepared.engine.hasActivePreviewMotion, isFalse);
+  });
+
+  test('isDynamicPreviewCommand 与 estimateMicroPlayDuration 覆盖动态指令', () {
+    expect(
+      isDynamicPreviewCommand(const EditCommand('effect', {'name': 'fx'})),
+      isTrue,
+    );
+    expect(
+      isDynamicPreviewCommand(
+        const EditCommand('camerashake', {'duration': '0.5'}),
+      ),
+      isTrue,
+    );
+    expect(
+      isDynamicPreviewCommand(
+        const EditCommand('camerashake', {'stop': 'true'}),
+      ),
+      isFalse,
+    );
+    expect(
+      isDynamicPreviewCommand(const EditCommand('dialogue', {'text': 'Hi'})),
+      isFalse,
+    );
+    expect(
+      estimateMicroPlayDuration(const EditCommand('bgeffect', {'name': 'fx'})),
+      const Duration(seconds: 3),
+    );
+    expect(
+      estimateMicroPlayDuration(
+        const EditCommand('backgroundtween', {'duration': '1.0', 'loop': 'true'}),
+      ),
+      const Duration(seconds: 3),
     );
   });
 }

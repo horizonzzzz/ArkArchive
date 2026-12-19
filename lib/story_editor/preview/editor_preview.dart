@@ -19,9 +19,328 @@ import 'package:arknights_story_player/story_editor/preview/editor_thumbnail_cac
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/timeline/editor_timeline.dart';
 
 const _imageFields = {FieldType.background, FieldType.cg, FieldType.character};
 const _audioFields = {FieldType.music, FieldType.sound};
+
+/// 支持在编辑舞台直接单条试放完整动画的动态指令集合。
+const dynamicPreviewTags = {
+  'effect',
+  'bgeffect',
+  'backgroundtween',
+  'imagetween',
+  'camerashake',
+  'curtain',
+  'blocker',
+  'cameraeffect',
+  'focusout',
+};
+
+/// 判断指令是否支持在舞台悬浮栏进行单条即时试放（Micro-Play）。
+bool isDynamicPreviewCommand(EditCommand command) {
+  if (command.raw != null) return false;
+  if (!dynamicPreviewTags.contains(command.tag)) return false;
+  if (command.tag == 'camerashake' &&
+      command.value('stop').trim().toLowerCase() == 'true') {
+    return false;
+  }
+  return true;
+}
+
+/// 估算单条动态指令试放时的超时上限，避免循环特效或持续震动常驻不退。
+Duration estimateMicroPlayDuration(EditCommand command) {
+  double numArg(String key, double fallback) {
+    final parsed = double.tryParse(command.value(key).trim());
+    return parsed != null && parsed.isFinite ? parsed : fallback;
+  }
+
+  final isLoop = command.value('loop').trim().toLowerCase() == 'true';
+  if (isLoop || command.tag == 'bgeffect') {
+    return const Duration(seconds: 3);
+  }
+  final delay = numArg('delay', 0).clamp(0.0, 4.0);
+  double seconds;
+  switch (command.tag) {
+    case 'backgroundtween':
+    case 'imagetween':
+    case 'focusout':
+      seconds = numArg('duration', 0.8);
+    case 'camerashake':
+      final raw = numArg('duration', -1);
+      seconds = raw < 0 ? 2.0 : raw;
+    case 'curtain':
+      seconds = numArg('fadetime', 0.4);
+    case 'blocker':
+    case 'cameraeffect':
+      seconds = numArg('fadetime', 0.4);
+    case 'effect':
+      seconds = numArg('fadetime', 0.3) + 1.5;
+    default:
+      seconds = 0.8;
+  }
+  final ms = ((seconds.clamp(0.0, 5.5) + delay) * 1000).round() + 300;
+  return Duration(milliseconds: ms.clamp(350, 6000));
+}
+
+/// 跨分镜继承的舞台对象描述（由 [resolveInheritedStageObjects] 统一推导）。
+class InheritedStageObject {
+  const InheritedStageObject({
+    required this.slot,
+    required this.value,
+    required this.tag,
+    required this.label,
+    required this.keyName,
+    required this.sourceScene,
+    required this.sourceBeat,
+    required this.sourceCommand,
+  });
+
+  final TrackSlot slot;
+  final TrackValue value;
+  final String tag;
+  final String label;
+  final String keyName;
+  final int sourceScene;
+  final int sourceBeat;
+  final int sourceCommand;
+
+  /// 是否对应舞台画布上可拖拽定位的可见对象句柄。
+  bool get isStageHandle => const {
+    'background',
+    'image',
+    'charslot',
+    'subtitle',
+  }.contains(tag);
+}
+
+/// 解析进入指定分镜 `(scene, beat)` 时继承自前序分镜的全部轨道对象（单一真源）。
+///
+/// 复用 [EditorTimeline.stateBeforeBeat] 的清场与跨幕继承语义，
+/// 供 `EditorStage._handles()` 与编排台 `_timelineInheritance()` 共同消费。
+List<InheritedStageObject> resolveInheritedStageObjects(
+  EditorProject project,
+  int scene,
+  int beat,
+) {
+  if (scene < 0 || scene >= project.scenes.length) return const [];
+  final targetScene = project.scenes[scene];
+  if (beat < 0 || beat >= targetScene.beats.length) return const [];
+  final state = EditorTimeline.of(project, scene).stateBeforeBeat(beat);
+  if (state.isEmpty) return const [];
+  final result = <InheritedStageObject>[];
+  for (final entry in state.entries) {
+    final slot = entry.key;
+    final value = entry.value;
+    final tag = switch (slot.kind) {
+      TrackKind.background => 'background',
+      TrackKind.cg => 'image',
+      TrackKind.character => 'charslot',
+      TrackKind.subtitle => 'subtitle',
+      _ => value.command.tag,
+    };
+    final label = switch (slot.kind) {
+      TrackKind.background => editorFields['background']!.$1,
+      TrackKind.cg => editorFields['image']!.$1,
+      TrackKind.character =>
+        '立绘（${switch (slot.id) {
+          'l' => '左',
+          'r' => '右',
+          _ => '中',
+        }}）',
+      TrackKind.subtitle => '舞台文字',
+      _ => trackSlotLabel(slot),
+    };
+    final keyName = slot.kind == TrackKind.character
+        ? '${slot.id}:${value.label}'
+        : value.label;
+    result.add(
+      InheritedStageObject(
+        slot: slot,
+        value: value,
+        tag: tag,
+        label: label,
+        keyName: keyName,
+        sourceScene: value.source.scene,
+        sourceBeat: value.source.beat,
+        sourceCommand: value.source.command,
+      ),
+    );
+  }
+  return result;
+}
+
+/// 分支节点的单个选项定义。
+class StageDecisionOption {
+  const StageDecisionOption({
+    required this.label,
+    required this.value,
+    this.disabled = false,
+  });
+
+  final String label;
+  final String value;
+  final bool disabled;
+}
+
+/// 当前分镜之前（含当前分镜前置）的 `decision` 分支节点。
+class StageDecisionNode {
+  const StageDecisionNode({
+    required this.commandIndex,
+    required this.sceneIndex,
+    required this.beatIndex,
+    required this.localIndex,
+    required this.prompt,
+    required this.options,
+  });
+
+  /// 在 `compiled.script.commands` 中的全局索引（直接作为 `choiceOverrides` 的键）。
+  final int commandIndex;
+  final int sceneIndex;
+  final int beatIndex;
+  final int localIndex;
+
+  /// 该分支之前最近一句对白摘要（无则为空），帮助创作者辨认路线语境。
+  final String prompt;
+  final List<StageDecisionOption> options;
+}
+
+List<StageDecisionOption> _parseDecisionOptions(StoryCommand command) {
+  final rawOptions = command.value('options');
+  if (rawOptions.isEmpty) return const [];
+  final options = rawOptions.split(';');
+  final values = command.value('values').split(';');
+  return [
+    for (var i = 0; i < options.length; i++)
+      StageDecisionOption(
+        label: (options[i].startsWith('&')
+                ? options[i].substring(1)
+                : options[i])
+            .trim(),
+        value: i < values.length && values[i].trim().isNotEmpty
+            ? values[i].trim()
+            : '0',
+        disabled: options[i].startsWith('&'),
+      ),
+  ];
+}
+
+/// 扫描当前分镜及之前全部 `decision` 节点，供舞台分支路线选择器展示。
+List<StageDecisionNode> scanPrecedingDecisions(
+  EditorProject project,
+  CompiledProject compiled,
+  int scene,
+  int beat,
+) {
+  final range = compiled.ranges[(scene, beat)];
+  if (range == null) return const [];
+  final commands = compiled.script.commands;
+  final endExclusive = range.$2.clamp(0, commands.length);
+  final nodes = <StageDecisionNode>[];
+  var lastPrompt = '';
+  for (var i = 0; i < endExclusive; i++) {
+    final c = commands[i];
+    if ((c.tag == 'dialogue' || c.tag == 'dialog' || c.tag == 'aside') &&
+        c.text.trim().isNotEmpty) {
+      final flat = c.text.replaceAll(r'\n', ' ').replaceAll('\n', ' ').trim();
+      lastPrompt = flat.length > 16 ? '${flat.substring(0, 16)}…' : flat;
+      continue;
+    }
+    if (c.tag != 'decision') continue;
+    final options = _parseDecisionOptions(c);
+    if (options.isEmpty) continue;
+    final loc = locateCommand(compiled, i);
+    if (loc == null) continue;
+    nodes.add(
+      StageDecisionNode(
+        commandIndex: i,
+        sceneIndex: loc.sceneIndex,
+        beatIndex: loc.beatIndex,
+        localIndex: loc.commandIndex,
+        prompt: lastPrompt,
+        options: options,
+      ),
+    );
+  }
+  return nodes;
+}
+
+/// 按给定 [choiceOverrides] 模拟分支门控，返回当前分镜中被 `predicate` 跳过的本地指令索引集合。
+Set<int> computeSkippedBeatCommands(
+  CompiledProject compiled,
+  int scene,
+  int beat,
+  Map<int, String> choiceOverrides,
+) {
+  final range = compiled.ranges[(scene, beat)];
+  if (range == null) return const {};
+  final (start, stop) = range;
+  final commands = compiled.script.commands;
+  final limit = stop.clamp(0, commands.length);
+  if (limit <= 0 || start >= limit) return const {};
+
+  var selectedValue = 0;
+  Set<int>? predicates;
+  bool predicateActive() =>
+      selectedValue == 0 ||
+      predicates == null ||
+      predicates.isEmpty ||
+      predicates.contains(selectedValue);
+
+  final skipped = <int>{};
+  final maxSteps = commands.length * 8;
+  var cursor = 0;
+  var steps = 0;
+  while (cursor < limit && ++steps <= maxSteps) {
+    final index = cursor++;
+    final command = commands[index];
+    if (command.tag != 'predicate' && !predicateActive()) {
+      if (index >= start && index < stop) {
+        skipped.add(index - start);
+      }
+      continue;
+    }
+    switch (command.tag) {
+      case 'decision':
+        final options = _parseDecisionOptions(command);
+        if (options.isEmpty) {
+          selectedValue = 0;
+          predicates = null;
+          break;
+        }
+        final preferred = choiceOverrides[index];
+        StageDecisionOption? chosen;
+        if (preferred != null && preferred.isNotEmpty) {
+          for (final opt in options) {
+            if (!opt.disabled && opt.value == preferred) {
+              chosen = opt;
+              break;
+            }
+          }
+        }
+        chosen ??= options.firstWhere(
+          (opt) => !opt.disabled,
+          orElse: () => const StageDecisionOption(label: '', value: '', disabled: true),
+        );
+        if (chosen.disabled) return skipped;
+        selectedValue = int.tryParse(chosen.value) ?? 0;
+        predicates = null;
+      case 'predicate':
+        final raw = command.value('references');
+        predicates = raw.isEmpty
+            ? <int>{}
+            : raw.split(';').map((s) => int.tryParse(s.trim()) ?? 0).toSet();
+      case 'warp':
+        final target = commands.indexWhere(
+          (x) => x.tag == 'label' && x.value('name') == command.value('name'),
+        );
+        if (target >= 0 && target < limit) {
+          cursor = target + 1;
+        }
+    }
+  }
+  return skipped;
+}
 
 bool isMediaField(FieldType type) =>
     _imageFields.contains(type) ||
