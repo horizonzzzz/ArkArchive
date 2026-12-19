@@ -68,11 +68,21 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     );
     if (kind == null || !mounted) return;
     try {
+      EditorMaterialIndex? materialIndex;
+      if (kind) {
+        try {
+          materialIndex = await _resources.materialIndex;
+        } catch (_) {
+          materialIndex = null;
+        }
+      }
+      if (!mounted) return;
       final next = kind
           ? await showAkDialog<EditorProject>(
               context: context,
               builder: (_) => EditorScriptImportDialog(
                 pickFile: widget.storage.pickScriptFile,
+                materialIndex: materialIndex,
               ),
             )
           : await widget.storage.importProject();

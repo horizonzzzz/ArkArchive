@@ -19,6 +19,7 @@ import 'package:arknights_story_player/story_editor/panels/editor_inspector.dart
 import 'package:arknights_story_player/story_editor/panels/editor_materials.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
 import 'package:arknights_story_player/story_editor/workspaces/editor_script.dart';

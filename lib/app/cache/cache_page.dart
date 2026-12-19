@@ -25,6 +25,7 @@ class CachePage extends StatefulWidget {
     required this.jobs,
     required this.onToggleJob,
     required this.onRemoveJob,
+    this.onToggleDerive,
     this.onToggleAllJobs,
     this.onCancelAllJobs,
     required this.onDeleteCached,
@@ -54,6 +55,7 @@ class CachePage extends StatefulWidget {
   final Map<String, CacheJob> jobs;
   final ValueChanged<CacheJob> onToggleJob;
   final ValueChanged<CacheJob> onRemoveJob;
+  final ValueChanged<CacheJob>? onToggleDerive;
   final VoidCallback? onToggleAllJobs;
   final VoidCallback? onCancelAllJobs;
   final ValueChanged<List<StoryEntry>> onDeleteCached;
@@ -480,6 +482,14 @@ class _CachePageState extends State<CachePage> {
               icon: job.control.paused ? Icons.play_arrow : Icons.pause,
               label: job.control.paused ? '恢复下载' : '暂停下载',
             ),
+          if (active && widget.onToggleDerive != null)
+            AkMenuEntry(
+              value: 'toggle_derive',
+              icon: Icons.edit_note,
+              label: job.deriveOnComplete && job.autoOpenOnDerive
+                  ? '取消完成后自动派生'
+                  : '完成后自动打开派生',
+            ),
           if (job.status == CacheJobStatus.failed)
             const AkMenuEntry(
               value: 'retry',
@@ -513,6 +523,7 @@ class _CachePageState extends State<CachePage> {
         ],
         onSelected: (action) => switch (action) {
           'toggle' => widget.onToggleJob(job),
+          'toggle_derive' => widget.onToggleDerive?.call(job),
           'retry' => widget.onRetry(job),
           'remove' => widget.onRemoveJob(job),
           'toggle_all' => widget.onToggleAllJobs?.call(),
@@ -527,13 +538,26 @@ class _CachePageState extends State<CachePage> {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      entry.title,
-                      style: TextStyle(
-                        fontSize: AkTypography.base,
-                        color: c.fg,
-                        height: 1.45,
-                      ),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          entry.title,
+                          style: TextStyle(
+                            fontSize: AkTypography.base,
+                            color: c.fg,
+                            height: 1.45,
+                          ),
+                        ),
+                        if (job.deriveOnComplete)
+                          AkTag(
+                            job.autoOpenOnDerive ? '完成后自动派生' : '完成后可派生',
+                            key: ValueKey('cache-derive-tag-${entry.path}'),
+                            tone: AkTagTone.accentSoft,
+                          ),
+                      ],
                     ),
                   ),
                   if (active)
@@ -577,6 +601,16 @@ class _CachePageState extends State<CachePage> {
                 ),
                 child: Text(status),
               ),
+              if (active && job.deriveOnComplete && widget.onToggleDerive != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: AkCheckbox(
+                    key: ValueKey('cache-auto-derive-${entry.path}'),
+                    value: job.autoOpenOnDerive,
+                    label: '完成后自动打开派生',
+                    onChanged: (_) => widget.onToggleDerive?.call(job),
+                  ),
+                ),
             ],
           ),
         ),

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
@@ -334,14 +335,90 @@ void main() {
     final script = StoryScript.parse(
       List.generate(61, (i) => '[name="阿米娅"] 台词 $i').join('\n'),
     );
-    final project = EditorProject.fromScript('长篇', script);
+    final sentenceProject = EditorProject.fromScript(
+      '长篇',
+      script,
+      splitMode: ScriptSplitMode.sentence,
+    );
 
-    expect(project.scenes.map((scene) => scene.beats.length), [30, 30, 1]);
-    expect(project.compile().script.commands, hasLength(61));
-    expect(project.validateIssues(), isEmpty);
-    expect(project.scenes.first.title, '第 1 幕');
-    expect(project.scenes.first.beats.first.title, '阿米娅：台词 0');
+    expect(sentenceProject.scenes.map((scene) => scene.beats.length), [30, 30, 1]);
+    expect(sentenceProject.compile().script.commands, hasLength(61));
+    expect(sentenceProject.validateIssues(), isEmpty);
+    expect(sentenceProject.scenes.first.title, '第 1 幕');
+    expect(sentenceProject.scenes.first.beats.first.title, '阿米娅：台词 0');
+
+    // 默认按段合并模式：每 6 句合并一镜，避免碎片化拆镜和强劈多幕。
+    final paragraphProject = EditorProject.fromScript('长篇', script);
+    expect(paragraphProject.scenes, hasLength(1));
+    expect(
+      paragraphProject.scenes.single.beats.map((beat) => beat.commands.length),
+      [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 1],
+    );
+    expect(paragraphProject.compile().script.commands, hasLength(61));
+    expect(paragraphProject.validateIssues(), isEmpty);
   });
+
+  test('paragraph split mode respects scene limit, visual/branch breaks and materialIndex labels', () {
+    // 61 次背景切换形成 61 镜，验证单幕上限放宽至 60 镜。
+    final manyBg = StoryScript.parse([
+      for (var i = 0; i < 61; i++) '[Background(image="bg_$i")]\n[name="阿米娅"] 第 $i 句',
+    ].join('\n'));
+    final capped = EditorProject.fromScript('多场景', manyBg);
+    expect(capped.scenes.map((scene) => scene.beats.length), [60, 1]);
+
+    // 验证 image 切换、黑幕、decision 与中文场景名。
+    final index = EditorMaterialIndex(
+      data: const EditorMaterialIndexData(
+        backgrounds: {
+          'bg_act5side': MaterialMetadata(label: '龙门近卫局', category: '城邦·街景'),
+          'bg_corridor': MaterialMetadata(label: '罗德岛走廊', category: '室内·建筑'),
+        },
+        cgs: {
+          'cg_01': MaterialMetadata(label: '初次相遇', category: '主线'),
+        },
+      ),
+    );
+    final mixed = StoryScript.parse([
+      '[Background(image="bg_act5side")]',
+      '[name="阿米娅"] 句 1',
+      '[name="阿米娅"] 句 2',
+      '[Image(image="cg_01")]',
+      '[name="博士"] 看这里',
+      '[Decision(options="继续;返回", values="1;2")]',
+      '[blocker(a=1, r=0, g=0, b=0)]',
+      '[Background(image="bg_corridor")]',
+      '[name="凯尔希"] 欢迎回来。',
+      '[label(name="ending")]',
+      '[Background(image="bg_act5side")]',
+      '[name="阿米娅"] 结束。',
+    ].join('\n'));
+    final project = EditorProject.fromScript(
+      '按段拆镜',
+      mixed,
+      materialIndex: index,
+    );
+    expect(project.scenes.map((scene) => scene.title), [
+      '第 1 幕 · 龙门近卫局',
+      '第 2 幕 · 罗德岛走廊',
+      '第 3 幕 · ending',
+    ]);
+    expect(project.scenes[0].beats.length, 4);
+    expect(project.scenes[0].beats[2].title, '选项 · 继续');
+    expect(project.compile().script.commands.length, mixed.commands.length);
+  });
+
+  test('non-black blocker does not trigger black transition scene split', () {
+    final project = EditorProject.fromScript(
+      '白闪',
+      StoryScript.parse(
+        '[Background(image="room_a")]\n[name="阿米娅"] 开始\n'
+        '[blocker(a=1, r=1, g=1, b=1)]\n[Background(image="room_b")]\n[name="阿米娅"] 继续',
+      ),
+    );
+    expect(project.scenes, hasLength(1));
+    expect(project.scenes.single.beats, hasLength(2));
+  });
+
   test('official import keeps command order when splitting on background', () {
     final script = StoryScript.parse(
       [
@@ -351,7 +428,11 @@ void main() {
         '[name="阿米娅"] 新背景',
       ].join('\n'),
     );
-    final project = EditorProject.fromScript('背景切换', script);
+    final project = EditorProject.fromScript(
+      '背景切换',
+      script,
+      splitMode: ScriptSplitMode.sentence,
+    );
 
     expect(project.scenes.map((scene) => scene.beats.length), [8, 1]);
     expect(project.scenes.map((scene) => scene.title), [
