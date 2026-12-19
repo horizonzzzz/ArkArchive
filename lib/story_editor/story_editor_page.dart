@@ -198,6 +198,14 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   final ValueNotifier<int> _splitRevision = ValueNotifier<int>(0);
   double _dragStartBoardH = 0;
   double _dragStartPanelW = 0;
+  // P1-15：结构树宽度/折叠状态只保存在页面内，窄屏改为侧边抽屉。
+  static const double _structureMinWidth = 180;
+  static const double _structureMaxWidth = 340;
+  static const double _structureDefaultWidth = 228;
+  double _structureWidth = _structureDefaultWidth;
+  double _dragStartStructureW = 0;
+  bool _structureCollapsed = false;
+  bool _structureDrawerOpen = false;
 
   Future<void> _saveLayoutSettings({bool clearPanelWidth = false}) {
     final current = widget.store.playbackSettings;
@@ -616,7 +624,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     if (!mounted || hit == null) return;
     final size = MediaQuery.sizeOf(context);
     final isCompact =
-        size.width < 1100 && !(size.width >= 580 && size.height < 530);
+        size.width < 960 && !(size.width >= 580 && size.height < 530);
     String? switchNotice;
     _EditorWorkspace? targetWorkspace;
     if (isCompact &&
@@ -1874,7 +1882,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   Widget _editorBody() => LayoutBuilder(
     builder: (context, size) {
-      final wide = size.maxWidth >= 1100;
+      final wide = size.maxWidth >= 960;
       final landscape = !wide && size.maxWidth >= 580 && size.maxHeight < 530;
       final issues = _validationCache;
       final stage = EditorStage(
@@ -1939,19 +1947,23 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         ).then((outcome) => outcome.proceed),
       );
       final transport = _transportBar(compact: !wide && !landscape);
-      final structureTree = EditorStructureTree(
+      // 桌面常驻与窄屏抽屉共用同一份结构树定义，点击分镜后由调用方决定是否关闭抽屉。
+      Widget structureTreeOf({VoidCallback? onSelected}) => EditorStructureTree(
         project: project,
         activeScene: _scene,
         activeBeat: _beat,
         issues: issues,
-        onSelectBeat: (si, bi) => _navigateTo(
-          si,
-          bi,
-          commandIndex: -1,
-          workspace: _workspace == _EditorWorkspace.board
-              ? _EditorWorkspace.stage
-              : null,
-        ),
+        onSelectBeat: (si, bi) {
+          onSelected?.call();
+          _navigateTo(
+            si,
+            bi,
+            commandIndex: -1,
+            workspace: _workspace == _EditorWorkspace.board
+                ? _EditorWorkspace.stage
+                : null,
+          );
+        },
         onSceneAction: _sceneActionAt,
         onBeatAction: _beatActionAt,
         onMarkScene: _markScene,
@@ -1960,6 +1972,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         onOpenSearch: _openGlobalSearch,
         onPreviewFromBeat: _previewFromBeat,
       );
+      final structureTree = structureTreeOf();
 
       Widget centerContent;
       if (_workspace == _EditorWorkspace.board) {
@@ -2389,7 +2402,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             _outline(vertical: false, showScene: false),
             const AkDivider(),
             _commandHeader(showBeatActions: true),
-            if (_selectedCommands.length > 1) _batchBar(compact: true),
+            if (_selectedCommands.isNotEmpty) _batchBar(compact: true),
             // 窄屏指令同样支持拖动重排（P0-6）。
             ReorderableListView(
               shrinkWrap: true,
@@ -2411,30 +2424,126 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             )
           : centerContent;
 
-      return Column(
+      return Stack(
+        fit: StackFit.expand,
         children: [
-          _toolbar(wide: wide, compact: !wide && !landscape),
-          if (wide) _breadcrumbBar(),
-          if (_busy)
-            const AkProgress(value: null, height: 2)
-          else
-            const AkDivider(),
-          Expanded(
-            child: wide
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SizedBox(width: 228, child: structureTree),
-                      const AkDivider(vertical: true),
-                      Expanded(child: workspaceContent),
-                    ],
-                  )
-                : workspaceContent,
+          Column(
+            children: [
+              _toolbar(wide: wide, compact: !wide && !landscape),
+              if (wide) _breadcrumbBar(),
+              if (_busy)
+                const AkProgress(value: null, height: 2)
+              else
+                const AkDivider(),
+              Expanded(
+                child: wide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (!_structureCollapsed) ...[
+                            SizedBox(
+                              width: _structureWidth,
+                              child: structureTree,
+                            ),
+                            EditorSplitHandle(
+                              key: const ValueKey('structure-tree-splitter'),
+                              axis: Axis.horizontal,
+                              tooltip: '拖拽调整结构树宽度（180–340px）',
+                              onDragStart: () =>
+                                  _dragStartStructureW = _structureWidth,
+                              onDragDelta: (totalDx) {
+                                final next = (_dragStartStructureW + totalDx)
+                                    .clamp(
+                                      _structureMinWidth,
+                                      _structureMaxWidth,
+                                    )
+                                    .toDouble();
+                                if (next != _structureWidth) {
+                                  setState(() => _structureWidth = next);
+                                }
+                              },
+                            ),
+                          ],
+                          const AkDivider(vertical: true),
+                          Expanded(child: workspaceContent),
+                        ],
+                      )
+                    : workspaceContent,
+              ),
+            ],
           ),
+          if (_structureDrawerOpen && !wide)
+            _structureDrawerOverlay(
+              structureTreeOf(
+                onSelected: () => setState(() => _structureDrawerOpen = false),
+              ),
+            ),
         ],
       );
     },
   );
+  /// 窄屏结构树侧边抽屉（P1-15）：直接用页面内覆盖层，不引入 Material Drawer。
+  Widget _structureDrawerOverlay(Widget tree) {
+    final c = AkControlTheme.colorsOf(context);
+    final width = math.min(320.0, MediaQuery.sizeOf(context).width * 0.86);
+    return Positioned.fill(
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => _structureDrawerOpen = false),
+              child: ColoredBox(color: c.bgOverlay),
+            ),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              width: width,
+              decoration: BoxDecoration(
+                color: c.bgSurface,
+                border: Border(right: BorderSide(color: c.border)),
+              ),
+              child: SafeArea(
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                            child: Text(
+                              '结构树',
+                              style: TextStyle(
+                                fontFamily: AkTypography.sans,
+                                fontSize: AkTypography.md,
+                                fontWeight: FontWeight.w700,
+                                color: c.fg,
+                              ),
+                            ),
+                          ),
+                        ),
+                        AkIconButton(
+                          tooltip: '关闭结构树',
+                          size: AkControlSize.sm,
+                          onPressed: () =>
+                              setState(() => _structureDrawerOpen = false),
+                          icon: Icons.close,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                    ),
+                    const AkDivider(),
+                    Expanded(child: tree),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _CommandChooserDialog extends StatefulWidget {

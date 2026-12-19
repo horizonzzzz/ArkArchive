@@ -495,6 +495,55 @@ void main() {
     );
   });
 
+  testWidgets('窄屏长按行体只进入多选，不触发拖拽重排', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final storage = EditorStorageFake();
+    final project = _stageProject();
+    storage.projects[project.id] = project;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(
+            storage: storage,
+            store: AssetStore(),
+            incoming: project,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 行体长按 = 进入多选并显示底部批量操作条。
+    expect(find.byKey(const ValueKey('editor-batch-bar')), findsNothing);
+    await tester.longPress(find.textContaining('第一句台词'));
+    await tester.pumpAndSettle();
+    // 单次长按即进入多选：出现勾选框与底部批量操作条，而不是启动拖拽。
+    expect(find.byKey(const ValueKey('editor-batch-bar')), findsOneWidget);
+    expect(find.text('已选 1 条'), findsOneWidget);
+    expect(find.byKey(const ValueKey('command-checkbox-0')), findsOneWidget);
+
+    // 长按不启动拖拽：指令顺序与内容保持原样。
+    await tester.pump(const Duration(milliseconds: 700));
+    final commands = storage
+        .projects
+        .values
+        .single
+        .scenes
+        .single
+        .beats
+        .single
+        .commands;
+    expect(commands.map((c) => c.tag).toList(), [
+      'subtitle',
+      'dialogue',
+      'subtitle',
+      'dialogue',
+    ]);
+    expect(commands.first.value('text'), '序章');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('旧草稿保存失败不会覆盖已排队的新版本', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
