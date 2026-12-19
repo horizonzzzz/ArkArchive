@@ -79,7 +79,7 @@ void main() {
     );
     final lane = find.byKey(ValueKey(('timeline-drop', background)));
     final laneRect = tester.getRect(lane);
-    final dropPoint = Offset(laneRect.left + 180, laneRect.center.dy);
+    final dropPoint = Offset(laneRect.left + 38 * 6.5, laneRect.center.dy);
     final drag = await tester.startGesture(tester.getCenter(trayItem));
     await tester.pump(const Duration(milliseconds: 250));
     await drag.moveTo(dropPoint);
@@ -87,11 +87,7 @@ void main() {
     final insertion = find.byKey(
       ValueKey(('timeline-insertion', background, false)),
     );
-    final playhead = tester.widget<EditorTimelineView>(timeline).playhead;
-    expect(
-      tester.getRect(insertion).right,
-      laneRect.left + 38 * (playhead + 1),
-    );
+    expect(tester.getRect(insertion).left, laneRect.left + 38 * 6);
     await drag.up();
     await tester.pump(const Duration(milliseconds: 600));
     // 图片解码依赖宿主线程，加载指示器持续调度帧。
@@ -105,6 +101,8 @@ void main() {
     expect(
       saved.scenes.single.beats[2].commands.last.value('image'),
       asset.key,
+      reason:
+          'b2=${saved.scenes.single.beats[2].commands.map((c) => '${c.tag}:${c.args}')} b3=${saved.scenes.single.beats[3].commands.map((c) => '${c.tag}:${c.args}')}',
     );
     expect(storage.contentWrites, 2);
 
@@ -163,7 +161,10 @@ void main() {
     final rejectedDrag = await tester.startGesture(tester.getCenter(trayItem));
     await tester.pump(const Duration(milliseconds: 250));
     await rejectedDrag.moveTo(
-      Offset(occupiedLaneRect.left + 38 * 1.5, occupiedLaneRect.center.dy),
+      Offset(
+        occupiedLaneRect.left + 38 * (occupiedView.playhead + .5),
+        occupiedLaneRect.center.dy,
+      ),
     );
     await tester.pump();
     expect(
@@ -172,6 +173,10 @@ void main() {
     );
     await rejectedDrag.up();
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('替换该片段素材（保留原位置与过渡）'), findsOneWidget);
+    await tester.tapAt(const Offset(2, 2));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(
       tester.widget<EditorTimelineView>(timeline).project,
       same(occupiedView.project),
@@ -191,7 +196,9 @@ void main() {
       const ValueKey(('timeline-lane', (kind: TrackKind.character, id: 'r'))),
     );
     final roleFilter = find.byWidgetPredicate(
-      (widget) => widget is AkSelect<String> && widget.items.any((e) => e.label == '全部角色'),
+      (widget) =>
+          widget is AkSelect<String> &&
+          widget.items.any((e) => e.label == '全部角色'),
     );
     final stopMusic = find.text('停止 BGM');
 
@@ -236,7 +243,7 @@ void main() {
               onSplit: (_, _) {},
               onResize: (_) {},
               onReplace: (_, _, _) {},
-              onFreeze: () {},
+              onFreeze: (_) {},
             ),
           ),
         ),
@@ -343,7 +350,12 @@ void main() {
     );
     final store = AssetStore();
     addTearDown(store.close);
-    await pumpStoryEditor(tester, project, size: const Size(2560, 1440), store: store);
+    await pumpStoryEditor(
+      tester,
+      project,
+      size: const Size(2560, 1440),
+      store: store,
+    );
     await tester.tap(find.text('编排台'));
     await tester.pumpAndSettle();
 
@@ -389,13 +401,19 @@ void main() {
     await microDrag.moveBy(const Offset(-6, 0));
     await microDrag.moveBy(const Offset(-6, 0));
     await tester.pump();
-    expect(tester.getRect(panel).width, closeTo(initialPanelRect.width + 12, 0.5));
+    expect(
+      tester.getRect(panel).width,
+      closeTo(initialPanelRect.width + 12, 0.5),
+    );
     await microDrag.up();
     await tester.pumpAndSettle();
 
     await tester.drag(vSplitter, const Offset(-68, 0));
     await tester.pumpAndSettle();
-    expect(tester.getRect(panel).width, closeTo(initialPanelRect.width + 80, 1.0));
+    expect(
+      tester.getRect(panel).width,
+      closeTo(initialPanelRect.width + 80, 1.0),
+    );
     expect(store.playbackSettings.editorTimelinePanelWidth, isNotNull);
 
     // 双击垂直分割条恢复自适应宽度。
@@ -451,9 +469,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('轨道双柄自由拖长/缩短、1 列恢复拉长、调起点、Esc 取消与保持选中态', (
-    tester,
-  ) async {
+  testWidgets('轨道双柄自由拖长/缩短、1 列恢复拉长、调起点、Esc 取消与保持选中态', (tester) async {
     final project = EditorProject.create('双柄轨道交互').copyWith(
       scenes: const [
         EditorScene('第一幕', [
@@ -475,7 +491,9 @@ void main() {
     final timelineFinder = find.byType(EditorTimelineView);
 
     // 初始 subtitle 仅 1 列（列 1..2），紧跟清除指令（列 2）：右柄依然可见且可向右拉长
-    final rightHandle = find.byKey(const ValueKey(('timeline-trim', subtitle, 1)));
+    final rightHandle = find.byKey(
+      const ValueKey(('timeline-trim', subtitle, 1)),
+    );
     await tester.ensureVisible(rightHandle);
     await tester.pump();
     expect(rightHandle.hitTestable(), findsOneWidget);
@@ -484,7 +502,10 @@ void main() {
     final dragExtend = await tester.startGesture(tester.getCenter(rightHandle));
     await dragExtend.moveBy(const Offset(38 * 2, 0));
     await tester.pump();
-    expect(find.byKey(const ValueKey('timeline-resize-preview')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('timeline-resize-preview')),
+      findsOneWidget,
+    );
     expect(find.byKey(const ValueKey('timeline-resize-badge')), findsOneWidget);
     await dragExtend.up();
     await tester.pumpAndSettle();
@@ -494,19 +515,15 @@ void main() {
       afterExtend.project.scenes.single.beats.single.commands.map(
         (c) => '${c.tag}:${c.value('text')}',
       ),
-      [
-        'dialogue:前导',
-        'subtitle:标题',
-        'dialogue:中段',
-        'subtitle:',
-        'dialogue:尾声',
-      ],
+      ['dialogue:前导', 'subtitle:标题', 'dialogue:中段', 'subtitle:', 'dialogue:尾声'],
     );
     // 4-A：右柄调整后保持选中当前片段来源（索引 1）
     expect(afterExtend.source, (scene: 0, beat: 0, command: 1));
 
     // 继续向右拖到幕尾（列 5）：自动移除退场指令
-    final rightHandle2 = find.byKey(const ValueKey(('timeline-trim', subtitle, 1)));
+    final rightHandle2 = find.byKey(
+      const ValueKey(('timeline-trim', subtitle, 1)),
+    );
     final dragToEnd = await tester.startGesture(tester.getCenter(rightHandle2));
     await dragToEnd.moveBy(const Offset(38 * 2, 0));
     await tester.pump();
@@ -544,12 +561,19 @@ void main() {
     expect(afterStartMove.source, (scene: 0, beat: 0, command: 0));
 
     // 拖动右柄途中按 Esc 取消，项目保持不变
-    final rightHandle3 = find.byKey(const ValueKey(('timeline-trim', subtitle, 0)));
+    final rightHandle3 = find.byKey(
+      const ValueKey(('timeline-trim', subtitle, 0)),
+    );
     final beforeEsc = afterStartMove.project;
-    final dragCancel = await tester.startGesture(tester.getCenter(rightHandle3));
+    final dragCancel = await tester.startGesture(
+      tester.getCenter(rightHandle3),
+    );
     await dragCancel.moveBy(const Offset(-38 * 2, 0));
     await tester.pump();
-    expect(find.byKey(const ValueKey('timeline-resize-preview')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('timeline-resize-preview')),
+      findsOneWidget,
+    );
     await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
     await tester.pump();
