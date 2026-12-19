@@ -890,10 +890,11 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     );
   }
 
-  /// P0-3 多选批量操作条（桌面端保留批量改说话人，复制/副本/删除/取消多选归口至右键菜单；移动端保留完整触控按钮）。
+  /// P0-3 / P1-3 / S-05 多选批量操作条（桌面与移动端均提供复制/副本/删除/取消多选，桌面另附剧本台跳转引导）。
   Widget _batchBar({bool compact = false}) {
     final c = AkControlTheme.colorsOf(context);
     final count = _selectedCommands.length;
+    final anchorIndex = _effectiveSelectedSorted().lastOrNull ?? 0;
     return AkBatchActionBar(
       key: const ValueKey('editor-batch-bar'),
       child: Wrap(
@@ -926,6 +927,59 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               size: AkControlSize.sm,
               onPressed: () => _applyBatchSpeaker(_batchSpeakerController.text),
               label: '应用',
+            ),
+            AkButton(
+              variant: AkButtonVariant.standard,
+              size: AkControlSize.sm,
+              onPressed: () =>
+                  unawaited(_handleCommandContextAction(anchorIndex, 'copy')),
+              icon: Icons.copy,
+              label: '复制',
+            ),
+            AkButton(
+              variant: AkButtonVariant.standard,
+              size: AkControlSize.sm,
+              onPressed: () => unawaited(
+                _handleCommandContextAction(anchorIndex, 'duplicate'),
+              ),
+              icon: Icons.copy_all,
+              label: '创建副本',
+            ),
+            AkButton(
+              variant: AkButtonVariant.danger,
+              size: AkControlSize.sm,
+              onPressed: () =>
+                  unawaited(_handleCommandContextAction(anchorIndex, 'delete')),
+              icon: Icons.delete_outline,
+              label: '删除',
+            ),
+            AkButton(
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.sm,
+              onPressed: () => unawaited(
+                _handleCommandContextAction(anchorIndex, 'clear_selection'),
+              ),
+              label: '取消多选',
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '跨分镜批量改台词请使用剧本台',
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.overline,
+                    color: c.fgMuted,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                AkButton(
+                  variant: AkButtonVariant.ghost,
+                  size: AkControlSize.xs,
+                  onPressed: () => _selectWorkspace(_EditorWorkspace.script),
+                  label: '前往剧本台',
+                ),
+              ],
             ),
           ] else ...[
             AkButton(
@@ -1401,72 +1455,35 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               itemBuilder: (_, _) => _commandContextEntries(i),
               onSelected: (action) =>
                   unawaited(_handleCommandContextAction(i, action)),
-              child: AkListItem(
-                dense: true,
+              child: _HoverableCommandRow(
+                index: i,
+                inlineInspector: inlineInspector,
                 selected: i == _command,
-                backgroundColor:
-                    _selectedCommands.contains(i) && i != _command
-                    ? c.accentSubtle
-                    : null,
-                leading: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (multiMode) ...[
-                      AkCheckbox(
-                        value: _selectedCommands.contains(i),
-                        onChanged: (_) => _toggleMultiCommand(i),
-                      ),
-                      const SizedBox(width: 4),
-                    ],
-                    ReorderableDragStartListener(
-                      index: i,
-                      child: Icon(Icons.drag_handle, color: c.fgSubtle),
-                    ),
-                  ],
-                ),
-                title: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onLongPress: inlineInspector
-                      ? () => _toggleMultiCommand(i)
-                      : null,
-                  onLongPressStart: !inlineInspector
-                      ? (details) => unawaited(
-                          _openCommandContextMenuAt(
-                            i,
-                            details.globalPosition,
-                            fromLongPress: true,
-                          ),
-                        )
-                      : null,
-                  child: Text(
+                multiSelected: _selectedCommands.contains(i),
+                multiMode: multiMode,
+                titleText:
                     rawTagNames[entry.tag] ??
-                        editorFields[entry.tag]?.$1 ??
-                        '原始指令',
-                  ),
-                ),
-                subtitle: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onLongPress: inlineInspector
-                      ? () => _toggleMultiCommand(i)
-                      : null,
-                  onLongPressStart: !inlineInspector
-                      ? (details) => unawaited(
-                          _openCommandContextMenuAt(
-                            i,
-                            details.globalPosition,
-                            fromLongPress: true,
-                          ),
-                        )
-                      : null,
-                  child: Text(
-                    entry.raw ?? _commandSummary(entry),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
+                    editorFields[entry.tag]?.$1 ??
+                    '原始指令',
+                subtitleText: entry.raw ?? _commandSummary(entry),
                 onTap: () => _onTapCommandRow(i),
-                // 桌面宽屏使用右键菜单替代每行常驻的「更多」按钮；窄屏保留触控菜单入口。
-                trailing: inlineInspector
+                onToggleMulti: () => _toggleMultiCommand(i),
+                onInsertAfter: () => unawaited(_insertCommand(i)),
+                onOpenMenuAt: (globalPosition) => unawaited(
+                  _openCommandContextMenuAt(
+                    i,
+                    globalPosition,
+                    fromLongPress: false,
+                  ),
+                ),
+                onLongPressMenuAt: (globalPosition) => unawaited(
+                  _openCommandContextMenuAt(
+                    i,
+                    globalPosition,
+                    fromLongPress: true,
+                  ),
+                ),
+                mobileTrailing: inlineInspector
                     ? AkMenuButton<String>(
                         tooltip: '指令操作 ${i + 1}',
                         size: AkControlSize.xs,
@@ -1520,6 +1537,147 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       expandAdvancedByDefault: widget.settings.editorExpandAdvanced,
       onContinueDialogue: _continueDialogue,
       onResetCommand: _resetCurrentCommand,
+    );
+  }
+}
+
+/// 宽屏指令行悬停包装：悬停或选中态显现 `+` 与 `⋯` 快捷入口，悬停或多选态显现左侧 `AkCheckbox`（S-05）。
+class _HoverableCommandRow extends StatefulWidget {
+  const _HoverableCommandRow({
+    required this.index,
+    required this.inlineInspector,
+    required this.selected,
+    required this.multiSelected,
+    required this.multiMode,
+    required this.titleText,
+    required this.subtitleText,
+    required this.onTap,
+    required this.onToggleMulti,
+    required this.onInsertAfter,
+    required this.onOpenMenuAt,
+    required this.onLongPressMenuAt,
+    this.mobileTrailing,
+  });
+
+  final int index;
+  final bool inlineInspector;
+  final bool selected;
+  final bool multiSelected;
+  final bool multiMode;
+  final String titleText;
+  final String subtitleText;
+  final VoidCallback onTap;
+  final VoidCallback onToggleMulti;
+  final VoidCallback onInsertAfter;
+  final ValueChanged<Offset> onOpenMenuAt;
+  final ValueChanged<Offset> onLongPressMenuAt;
+  final Widget? mobileTrailing;
+
+  @override
+  State<_HoverableCommandRow> createState() => _HoverableCommandRowState();
+}
+
+class _HoverableCommandRowState extends State<_HoverableCommandRow> {
+  bool _hovered = false;
+  final _moreKey = GlobalKey();
+
+  void _openTrailingMenu() {
+    final box = _moreKey.currentContext?.findRenderObject() as RenderBox?;
+    final anchor = box == null
+        ? Offset.zero
+        : box.localToGlobal(Offset(box.size.width, box.size.height));
+    widget.onOpenMenuAt(anchor);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final i = widget.index;
+    final showCheckbox =
+        widget.multiMode || (!widget.inlineInspector && _hovered);
+    final showDesktopTrailing =
+        !widget.inlineInspector && (_hovered || widget.selected);
+
+    return MouseRegion(
+      onEnter: (_) {
+        if (!_hovered) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (_hovered) setState(() => _hovered = false);
+      },
+      child: AkListItem(
+        dense: true,
+        selected: widget.selected,
+        backgroundColor: widget.multiSelected && !widget.selected
+            ? c.accentSubtle
+            : null,
+        leading: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (showCheckbox) ...[
+              AkCheckbox(
+                key: ValueKey('command-checkbox-$i'),
+                value: widget.multiSelected,
+                semanticLabel: '勾选指令 ${i + 1}',
+                onChanged: (_) => widget.onToggleMulti(),
+              ),
+              const SizedBox(width: 4),
+            ],
+            ReorderableDragStartListener(
+              index: i,
+              child: Icon(Icons.drag_handle, color: c.fgSubtle),
+            ),
+          ],
+        ),
+        title: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onLongPress: widget.inlineInspector ? widget.onToggleMulti : null,
+          onLongPressStart: !widget.inlineInspector
+              ? (details) => widget.onLongPressMenuAt(details.globalPosition)
+              : null,
+          child: Text(widget.titleText),
+        ),
+        subtitle: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onLongPress: widget.inlineInspector ? widget.onToggleMulti : null,
+          onLongPressStart: !widget.inlineInspector
+              ? (details) => widget.onLongPressMenuAt(details.globalPosition)
+              : null,
+          child: Text(
+            widget.subtitleText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        onTap: widget.onTap,
+        trailing: widget.inlineInspector
+            ? widget.mobileTrailing
+            : showDesktopTrailing
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AkIconButton(
+                    key: ValueKey('command-insert-$i'),
+                    tooltip: '在此之后插入指令',
+                    size: AkControlSize.xs,
+                    icon: Icons.add,
+                    onPressed: widget.onInsertAfter,
+                  ),
+                  const SizedBox(width: 2),
+                  KeyedSubtree(
+                    key: _moreKey,
+                    child: AkIconButton(
+                      key: ValueKey('command-more-$i'),
+                      tooltip: '指令操作 ${i + 1}',
+                      size: AkControlSize.xs,
+                      icon: Icons.more_horiz,
+                      onPressed: _openTrailingMenu,
+                    ),
+                  ),
+                ],
+              )
+            : null,
+      ),
     );
   }
 }

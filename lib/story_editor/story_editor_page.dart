@@ -152,6 +152,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   final _navBack = <EditorPosition>[];
   final _navForward = <EditorPosition>[];
   final _positions = <String, EditorPosition>{};
+  final List<String> _recentCommandTags = [];
   EditorPosition get _position =>
       EditorPosition(scene: _scene, beat: _beat, command: _command);
   Timer? _validationTimer;
@@ -514,160 +515,186 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     }
   }
 
-  /// 全局搜索弹窗（P1-4：按标题/台词/角色/素材 key/标记过滤并直达）。
+  /// 全局搜索弹窗（S-09：支持前缀过滤、150ms 防抖、总数提示、键盘 ↑/↓/Enter 与保留当前工作区跳转）。
   Future<void> _openGlobalSearch() async {
-    final controller = TextEditingController();
     final hit = await showAkDialog<EditorSearchHit>(
       context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final c = AkControlTheme.colorsOf(context);
-          final hits = searchProjectContent(project, controller.text);
-          return AkDialog(
-            title: '全局搜索',
-            size: AkDialogSize.lg,
-            content: SizedBox(
-              height: math.min(420, MediaQuery.sizeOf(context).height - 200),
-              child: Column(
-                children: [
-                  AkInput(
-                    key: const ValueKey('global-search-input'),
-                    controller: controller,
-                    autofocus: true,
-                    compact: true,
-                    prefixIcon: Icons.search,
-                    hintText: '搜索幕、分镜、说话人、台词、素材 key 或标记备注…',
-                    onChanged: (_) => setDialogState(() {}),
-                  ),
-                  const SizedBox(height: 10),
-                  Expanded(
-                    child: controller.text.trim().isEmpty
-                        ? Center(
-                            child: Text(
-                              '输入关键词快速定位幕、分镜或指令',
-                              style: TextStyle(
-                                fontFamily: AkTypography.sans,
-                                fontSize: AkTypography.sm,
-                                color: c.fgMuted,
-                              ),
-                            ),
-                          )
-                        : hits.isEmpty
-                        ? Center(
-                            child: Text(
-                              '没有找到匹配内容',
-                              style: TextStyle(
-                                fontFamily: AkTypography.sans,
-                                fontSize: AkTypography.sm,
-                                color: c.fgMuted,
-                              ),
-                            ),
-                          )
-                        : ListView.builder(
-                            itemCount: hits.length,
-                            itemBuilder: (_, i) {
-                              final item = hits[i];
-                              return AkListItem(
-                                dense: true,
-                                leading: AkTag(
-                                  item.kind,
-                                  tone: AkTagTone.accentSoft,
-                                ),
-                                title: Text(
-                                  item.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                subtitle: Text(
-                                  item.subtitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                onTap: () => Navigator.pop(dialog, item),
-                              );
-                            },
-                          ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              AkButton(
-                onPressed: () => Navigator.pop(dialog),
-                label: '关闭',
-                variant: AkButtonVariant.ghost,
-                size: AkControlSize.sm,
-              ),
-            ],
-          );
-        },
-      ),
+      builder: (_) => _GlobalSearchDialog(project: project),
     );
-    WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
     if (!mounted || hit == null) return;
+    final size = MediaQuery.sizeOf(context);
+    final isCompact =
+        size.width < 1100 && !(size.width >= 580 && size.height < 530);
+    String? switchNotice;
+    _EditorWorkspace? targetWorkspace;
+    if (isCompact &&
+        _workspace == _EditorWorkspace.board &&
+        hit.commandIndex >= 0) {
+      targetWorkspace = _EditorWorkspace.stage;
+      switchNotice = '已切换到演出台以定位该指令';
+    } else if (_workspace == _EditorWorkspace.script && hit.commandIndex >= 0) {
+      final cmd = project
+          .scenes[hit.sceneIndex]
+          .beats[hit.beatIndex]
+          .commands[hit.commandIndex];
+      if (cmd.tag != 'dialogue' && cmd.tag != 'subtitle') {
+        targetWorkspace = _EditorWorkspace.stage;
+        switchNotice = '该指令不在剧本台中，已切换到演出台';
+      }
+    }
     _navigateTo(
       hit.sceneIndex,
       hit.beatIndex,
       commandIndex: hit.commandIndex,
-      workspace: _EditorWorkspace.stage,
+      workspace: targetWorkspace,
     );
+    if (switchNotice != null) {
+      _toast(switchNotice);
+    }
   }
 
-  /// 命令面板（P0-3：Ctrl+K 快捷执行所有编辑、切换与导出操作）。
+  /// 命令面板（P0-3 / S-09：Ctrl+K 快捷执行编辑、切换与导出操作，按上下文置灰不可用条目）。
   Future<void> _openCommandPalette() async {
-    final actions = <({String label, String hint, VoidCallback run})>[
-      (
-        label: '切换到演出台',
-        hint: '工作区',
-        run: () => _selectWorkspace(_EditorWorkspace.stage),
-      ),
-      (
-        label: '切换到编排台（故事板）',
-        hint: '工作区',
-        run: () => _selectWorkspace(_EditorWorkspace.board),
-      ),
-      (
-        label: '切换到剧本台（对白表格）',
-        hint: '工作区',
-        run: () => _selectWorkspace(_EditorWorkspace.script),
-      ),
-      (label: '全局搜索', hint: '导航', run: _openGlobalSearch),
-      (label: '添加演出指令', hint: '编辑', run: _showCommandChooser),
-      (label: '新建分镜', hint: '结构', run: () => _beatAction('add')),
-      (label: '新建幕', hint: '结构', run: () => _sceneAction('add')),
-      (label: '全选当前分镜指令', hint: 'Ctrl+A', run: _selectAllCommands),
-      (label: '反选当前分镜指令', hint: '选择集', run: _invertCommandSelection),
-      (label: '复制选中指令', hint: 'Ctrl+C', run: () => _copySelectedCommands()),
-      (
-        label: '剪切选中指令',
-        hint: 'Ctrl+X',
-        run: () => _copySelectedCommands(cut: true),
-      ),
-      (label: '粘贴指令到播放头后', hint: 'Ctrl+V', run: _pasteClipboardCommands),
-      (label: '快速副本（选中指令）', hint: 'Ctrl+D', run: _duplicateSelectedCommands),
-      (label: '删除选中指令', hint: 'Delete', run: _deleteSelectedCommands),
-      (label: '标记当前分镜', hint: '标记', run: () => _markBeat(_scene, _beat)),
-      (
-        label: '全屏试播：仅当前分镜',
-        hint: '试播',
-        run: () => _preview(EditorPreviewRange.beat),
-      ),
-      (
-        label: '全屏试播：从当前分镜开始',
-        hint: '试播',
-        run: () => _preview(EditorPreviewRange.fromBeat),
-      ),
-      (
-        label: '全屏试播：从头播放',
-        hint: '试播',
-        run: () => _preview(EditorPreviewRange.full),
-      ),
-      (label: '导出 TXT 台本', hint: '台本', run: () => _exportScriptFormat('txt')),
-      (label: '导出 CSV 台本', hint: '台本', run: () => _exportScriptFormat('csv')),
-      (label: '导出 SRT 字幕', hint: '台本', run: () => _exportScriptFormat('srt')),
-      (label: '作品素材管理', hint: '素材', run: _assets),
-      (label: '作品校验检查', hint: '检查', run: _checkProjectIssues),
-    ];
+    final hasBeatCommands = beat.commands.isNotEmpty;
+    final hasSelection = _effectiveSelectedSorted().isNotEmpty;
+    final hasClipboard = _sharedCommandClipboard.isNotEmpty;
+    final hasAnyBeat = project.beatCount > 0;
+    final actions =
+        <({String label, String hint, bool enabled, VoidCallback run})>[
+          (
+            label: '切换到演出台',
+            hint: '工作区',
+            enabled: _workspace != _EditorWorkspace.stage,
+            run: () => _selectWorkspace(_EditorWorkspace.stage),
+          ),
+          (
+            label: '切换到编排台（故事板）',
+            hint: '工作区',
+            enabled: _workspace != _EditorWorkspace.board,
+            run: () => _selectWorkspace(_EditorWorkspace.board),
+          ),
+          (
+            label: '切换到剧本台（对白表格）',
+            hint: '工作区',
+            enabled: _workspace != _EditorWorkspace.script,
+            run: () => _selectWorkspace(_EditorWorkspace.script),
+          ),
+          (
+            label: '全局搜索',
+            hint: '导航',
+            enabled: true,
+            run: _openGlobalSearch,
+          ),
+          (
+            label: '添加演出指令',
+            hint: '编辑',
+            enabled: true,
+            run: _showCommandChooser,
+          ),
+          (
+            label: '新建分镜',
+            hint: '结构',
+            enabled: true,
+            run: () => _beatAction('add'),
+          ),
+          (
+            label: '新建幕',
+            hint: '结构',
+            enabled: true,
+            run: () => _sceneAction('add'),
+          ),
+          (
+            label: '全选当前分镜指令',
+            hint: 'Ctrl+A',
+            enabled: hasBeatCommands,
+            run: _selectAllCommands,
+          ),
+          (
+            label: '反选当前分镜指令',
+            hint: '选择集',
+            enabled: hasBeatCommands,
+            run: _invertCommandSelection,
+          ),
+          (
+            label: '复制选中指令',
+            hint: 'Ctrl+C',
+            enabled: hasSelection,
+            run: () => _copySelectedCommands(),
+          ),
+          (
+            label: '剪切选中指令',
+            hint: 'Ctrl+X',
+            enabled: hasSelection,
+            run: () => _copySelectedCommands(cut: true),
+          ),
+          (
+            label: '粘贴指令到播放头后',
+            hint: 'Ctrl+V',
+            enabled: hasClipboard,
+            run: _pasteClipboardCommands,
+          ),
+          (
+            label: '快速副本（选中指令）',
+            hint: 'Ctrl+D',
+            enabled: hasSelection,
+            run: _duplicateSelectedCommands,
+          ),
+          (
+            label: '删除选中指令',
+            hint: 'Delete',
+            enabled: hasSelection,
+            run: _deleteSelectedCommands,
+          ),
+          (
+            label: '标记当前分镜',
+            hint: '标记',
+            enabled: true,
+            run: () => _markBeat(_scene, _beat),
+          ),
+          (
+            label: '全屏试播：仅当前分镜',
+            hint: '试播',
+            enabled: hasAnyBeat,
+            run: () => _preview(EditorPreviewRange.beat),
+          ),
+          (
+            label: '全屏试播：从当前分镜开始',
+            hint: '试播',
+            enabled: hasAnyBeat,
+            run: () => _preview(EditorPreviewRange.fromBeat),
+          ),
+          (
+            label: '全屏试播：从头播放',
+            hint: '试播',
+            enabled: hasAnyBeat,
+            run: () => _preview(EditorPreviewRange.full),
+          ),
+          (
+            label: '导出 TXT 台本',
+            hint: '台本',
+            enabled: true,
+            run: () => _exportScriptFormat('txt'),
+          ),
+          (
+            label: '导出 CSV 台本',
+            hint: '台本',
+            enabled: true,
+            run: () => _exportScriptFormat('csv'),
+          ),
+          (
+            label: '导出 SRT 字幕',
+            hint: '台本',
+            enabled: true,
+            run: () => _exportScriptFormat('srt'),
+          ),
+          (label: '作品素材管理', hint: '素材', enabled: true, run: _assets),
+          (
+            label: '作品校验检查',
+            hint: '检查',
+            enabled: true,
+            run: _checkProjectIssues,
+          ),
+        ];
     final controller = TextEditingController();
     final chosen = await showAkDialog<VoidCallback>(
       context: context,
@@ -705,9 +732,15 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                         final item = filtered[i];
                         return AkListItem(
                           dense: true,
+                          enabled: item.enabled,
                           title: Text(item.label),
-                          trailing: AkTag(item.hint, tone: AkTagTone.subtle),
-                          onTap: () => Navigator.pop(dialog, item.run),
+                          trailing: AkTag(
+                            item.enabled ? item.hint : '不可用',
+                            tone: AkTagTone.subtle,
+                          ),
+                          onTap: item.enabled
+                              ? () => Navigator.pop(dialog, item.run)
+                              : null,
                         );
                       },
                     ),
@@ -850,79 +883,22 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     }
   }
 
-  Future<void> _showCommandChooser({int? insertAt}) async {
-    final groups = <String, List<MapEntry<String, dynamic>>>{
-      '文字': [],
-      '画面': [],
-      '镜头': [],
-      '音频': [],
-      '流程': [],
-      '效果': [],
-    };
-    for (final entry in editorFields.entries) {
-      final group = switch (entry.key) {
-        'dialogue' || 'dialog' || 'aside' || 'subtitle' => '文字',
-        'background' ||
-        'image' ||
-        'charslot' ||
-        'character' ||
-        'charactercutin' => '画面',
-        'backgroundtween' ||
-        'imagetween' ||
-        'cameraeffect' ||
-        'camerashake' ||
-        'focusout' ||
-        'focusparam' ||
-        'curtain' => '镜头',
-        'playmusic' ||
-        'stopmusic' ||
-        'musicvolume' ||
-        'playsound' ||
-        'stopsound' ||
-        'soundvolume' => '音频',
-        'delay' ||
-        'decision' ||
-        'predicate' ||
-        'label' ||
-        'warp' ||
-        'blocker' => '流程',
-        _ => '效果',
-      };
-      groups.putIfAbsent(group, () => []).add(entry);
+  void _recordRecentCommand(String tag) {
+    if (!editorFields.containsKey(tag)) return;
+    _recentCommandTags.remove(tag);
+    _recentCommandTags.insert(0, tag);
+    if (_recentCommandTags.length > 8) {
+      _recentCommandTags.removeRange(8, _recentCommandTags.length);
     }
-    groups.removeWhere((_, items) => items.isEmpty);
+  }
+
+  Future<void> _showCommandChooser({int? insertAt}) async {
     final tag = await showAkDialog<String>(
       context: context,
-      builder: (context) {
-        final c = AkControlTheme.colorsOf(context);
-        return AkDialog(
-          title: insertAt == null ? '添加演出指令' : '在此之后插入',
-          size: AkDialogSize.md,
-          content: ListView(
-            shrinkWrap: true,
-            children: [
-              for (final group in groups.entries) ...[
-                Padding(
-                  padding: const EdgeInsets.only(top: 8, bottom: 4),
-                  child: Text(
-                    group.key,
-                    style: AkTypography.overlineStyle.copyWith(
-                      color: c.fgMuted,
-                    ),
-                  ),
-                ),
-                for (final entry in group.value)
-                  AkListItem(
-                    dense: true,
-                    title: Text(entry.value.$1),
-                    subtitle: Text(entry.key),
-                    onTap: () => Navigator.pop(context, entry.key),
-                  ),
-              ],
-            ],
-          ),
-        );
-      },
+      builder: (_) => _CommandChooserDialog(
+        insertAt: insertAt,
+        recentTags: List.unmodifiable(_recentCommandTags),
+      ),
     );
     if (!mounted || tag == null) return;
     _addCommandAt(tag, insertAt);
@@ -931,6 +907,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   void _addCommandAt(String tag, int? index) {
     final definition = editorFields[tag];
     if (definition == null) return;
+    _recordRecentCommand(tag);
     final next = EditCommand(tag, {
       for (final field in definition.$2)
         if (field.initial.isNotEmpty) field.key: field.initial,
@@ -1620,7 +1597,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             handler: (_) => _selectAllCommands(),
           ),
           _CommandPaletteIntent: _GuardedAction<_CommandPaletteIntent>(
-            blocked: () => _busy,
+            blocked: () => _busy || focusInTextField(),
             handler: (_) => _openCommandPalette(),
           ),
           _NavHistoryIntent: _GuardedAction<_NavHistoryIntent>(
@@ -2182,4 +2159,527 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       );
     },
   );
+}
+
+class _CommandChooserDialog extends StatefulWidget {
+  const _CommandChooserDialog({
+    required this.insertAt,
+    required this.recentTags,
+  });
+
+  final int? insertAt;
+  final List<String> recentTags;
+
+  @override
+  State<_CommandChooserDialog> createState() => _CommandChooserDialogState();
+}
+
+class _CommandChooserDialogState extends State<_CommandChooserDialog> {
+  final _controller = TextEditingController();
+  late final FocusNode _focusNode;
+  int _highlightIndex = 0;
+  final _itemKeys = <String, GlobalKey>{};
+
+  static const _groupOrder = ['文字', '画面', '镜头', '音频', '流程', '效果'];
+
+  static String _groupOf(String tag) => switch (tag) {
+    'dialogue' || 'dialog' || 'aside' || 'subtitle' => '文字',
+    'background' ||
+    'image' ||
+    'charslot' ||
+    'character' ||
+    'charactercutin' => '画面',
+    'backgroundtween' ||
+    'imagetween' ||
+    'cameraeffect' ||
+    'camerashake' ||
+    'focusout' ||
+    'focusparam' ||
+    'curtain' => '镜头',
+    'playmusic' ||
+    'stopmusic' ||
+    'musicvolume' ||
+    'playsound' ||
+    'stopsound' ||
+    'soundvolume' => '音频',
+    'delay' ||
+    'decision' ||
+    'predicate' ||
+    'label' ||
+    'warp' ||
+    'blocker' => '流程',
+    _ => '效果',
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode = FocusNode(onKeyEvent: _handleKeyEvent);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool get _isComposing {
+    final c = _controller.value.composing;
+    return c.isValid && !c.isCollapsed;
+  }
+
+  (Map<String, List<MapEntry<String, (String, List<EditorField>)>>>, List<String>)
+  _filteredGroups(String raw) {
+    final q = raw.trim().toLowerCase();
+    final groups =
+        <String, List<MapEntry<String, (String, List<EditorField>)>>>{
+          for (final g in _groupOrder) g: [],
+        };
+    for (final entry in editorFields.entries) {
+      if (q.isNotEmpty) {
+        final label = entry.value.$1.toLowerCase();
+        final tag = entry.key.toLowerCase();
+        final desc = (editorCommandDescriptions[entry.key] ?? '').toLowerCase();
+        final pinyin = (editorCommandPinyin[entry.key] ?? '').toLowerCase();
+        if (!label.contains(q) &&
+            !tag.contains(q) &&
+            !desc.contains(q) &&
+            !pinyin.contains(q)) {
+          continue;
+        }
+      }
+      groups.putIfAbsent(_groupOf(entry.key), () => []).add(entry);
+    }
+    groups.removeWhere((_, items) => items.isEmpty);
+    final flat = [
+      for (final items in groups.values)
+        for (final entry in items) entry.key,
+    ];
+    return (groups, flat);
+  }
+
+  void _ensureVisible(String tag) {
+    final ctx = _itemKeys[tag]?.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(ctx, alignment: 0.5);
+    }
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (_isComposing) return KeyEventResult.ignored;
+    final (_, flat) = _filteredGroups(_controller.text);
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      Navigator.pop(context);
+      return KeyEventResult.handled;
+    }
+    if (flat.isEmpty) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.arrowDown) {
+      setState(() {
+        _highlightIndex = (_highlightIndex + 1) % flat.length;
+      });
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _ensureVisible(flat[_highlightIndex.clamp(0, flat.length - 1)]),
+      );
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      setState(() {
+        _highlightIndex = (_highlightIndex - 1 + flat.length) % flat.length;
+      });
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _ensureVisible(flat[_highlightIndex.clamp(0, flat.length - 1)]),
+      );
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      final index = _highlightIndex.clamp(0, flat.length - 1);
+      Navigator.pop(context, flat[index]);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _confirmHighlighted() {
+    final (_, flat) = _filteredGroups(_controller.text);
+    if (flat.isEmpty) return;
+    final index = _highlightIndex.clamp(0, flat.length - 1);
+    Navigator.pop(context, flat[index]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final query = _controller.text.trim();
+    final (groups, flat) = _filteredGroups(_controller.text);
+    final activeIndex = flat.isEmpty ? -1 : _highlightIndex.clamp(0, flat.length - 1);
+    final activeTag = activeIndex >= 0 ? flat[activeIndex] : null;
+    final showRecent = query.isEmpty && widget.recentTags.isNotEmpty;
+
+    return AkDialog(
+      title: widget.insertAt == null ? '添加演出指令' : '在此之后插入',
+      size: AkDialogSize.md,
+      content: SizedBox(
+        height: math.min(460, MediaQuery.sizeOf(context).height - 200),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AkSearch(
+              key: const ValueKey('command-chooser-search'),
+              controller: _controller,
+              focusNode: _focusNode,
+              compact: true,
+              hintText: '搜索名称、描述、tag 或拼音首字母…',
+              onChanged: (_) => setState(() => _highlightIndex = 0),
+              onSubmitted: (_) => _confirmHighlighted(),
+            ),
+            if (showRecent) ...[
+              const SizedBox(height: 10),
+              Text(
+                '最近使用',
+                style: AkTypography.overlineStyle.copyWith(color: c.fgMuted),
+              ),
+              const SizedBox(height: 6),
+              SingleChildScrollView(
+                key: const ValueKey('command-chooser-recent'),
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final tag in widget.recentTags)
+                      if (editorFields.containsKey(tag))
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: AkChip(
+                            label: editorFields[tag]!.$1,
+                            tooltip:
+                                '$tag · ${editorCommandDescriptions[tag] ?? ''}',
+                            onTap: () => Navigator.pop(context, tag),
+                          ),
+                        ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 6),
+            Expanded(
+              child: flat.isEmpty
+                  ? Center(
+                      child: Text(
+                        '没有匹配的指令',
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.sm,
+                          color: c.fgMuted,
+                        ),
+                      ),
+                    )
+                  : ListView(
+                      children: [
+                        for (final group in groups.entries) ...[
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8, bottom: 4),
+                            child: Text(
+                              group.key,
+                              style: AkTypography.overlineStyle.copyWith(
+                                color: c.fgMuted,
+                              ),
+                            ),
+                          ),
+                          for (final entry in group.value)
+                            Builder(
+                              builder: (_) {
+                                final description =
+                                    editorCommandDescriptions[entry.key] ??
+                                    entry.value.$1;
+                                final itemKey = _itemKeys.putIfAbsent(
+                                  entry.key,
+                                  GlobalKey.new,
+                                );
+                                return Tooltip(
+                                  message: '${entry.key} · $description',
+                                  waitDuration: const Duration(
+                                    milliseconds: 400,
+                                  ),
+                                  child: AkListItem(
+                                    key: itemKey,
+                                    dense: true,
+                                    selected: entry.key == activeTag,
+                                    title: Text(entry.value.$1),
+                                    subtitle: Text(
+                                      description,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    onTap: () =>
+                                        Navigator.pop(context, entry.key),
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
+                      ],
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        AkButton(
+          onPressed: () => Navigator.pop(context),
+          label: '取消',
+          variant: AkButtonVariant.ghost,
+          size: AkControlSize.sm,
+        ),
+      ],
+    );
+  }
+}
+
+class _GlobalSearchDialog extends StatefulWidget {
+  const _GlobalSearchDialog({required this.project});
+
+  final EditorProject project;
+
+  @override
+  State<_GlobalSearchDialog> createState() => _GlobalSearchDialogState();
+}
+
+class _GlobalSearchDialogState extends State<_GlobalSearchDialog> {
+  final _controller = TextEditingController();
+  late final FocusNode _focusNode;
+  final _scrollController = ScrollController();
+  Timer? _debounce;
+  String _debouncedQuery = '';
+  EditorSearchResult _result = const EditorSearchResult(
+    hits: [],
+    totalCount: 0,
+    truncated: false,
+  );
+  int _highlightIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode = FocusNode(onKeyEvent: _handleKeyEvent);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _scrollController.dispose();
+    _focusNode.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool get _isComposing {
+    final c = _controller.value.composing;
+    return c.isValid && !c.isCollapsed;
+  }
+
+  void _onQueryChanged(String value) {
+    _debounce?.cancel();
+    if (value.trim().isEmpty) {
+      setState(() {
+        _debouncedQuery = '';
+        _result = const EditorSearchResult(
+          hits: [],
+          totalCount: 0,
+          truncated: false,
+        );
+        _highlightIndex = 0;
+      });
+      return;
+    }
+    _debounce = Timer(const Duration(milliseconds: 150), () {
+      if (!mounted) return;
+      setState(() {
+        _debouncedQuery = value;
+        _result = searchProjectContent(widget.project, value);
+        _highlightIndex = 0;
+      });
+    });
+  }
+
+  void _scrollToHighlight() {
+    if (!_scrollController.hasClients) return;
+    const approxExtent = 54.0;
+    final target = (_highlightIndex * approxExtent).clamp(
+      0.0,
+      _scrollController.position.maxScrollExtent,
+    );
+    _scrollController.jumpTo(target);
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (_isComposing) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      Navigator.pop(context);
+      return KeyEventResult.handled;
+    }
+    final hits = _result.hits;
+    if (hits.isEmpty) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.arrowDown) {
+      setState(() {
+        _highlightIndex = (_highlightIndex + 1) % hits.length;
+      });
+      _scrollToHighlight();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      setState(() {
+        _highlightIndex = (_highlightIndex - 1 + hits.length) % hits.length;
+      });
+      _scrollToHighlight();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      final index = _highlightIndex.clamp(0, hits.length - 1);
+      Navigator.pop(context, hits[index]);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _confirmHighlighted() {
+    final raw = _controller.text;
+    if (raw != _debouncedQuery) {
+      _debounce?.cancel();
+      _debouncedQuery = raw;
+      _result = searchProjectContent(widget.project, raw);
+      _highlightIndex = 0;
+    }
+    if (_result.hits.isEmpty) return;
+    Navigator.pop(
+      context,
+      _result.hits[_highlightIndex.clamp(0, _result.hits.length - 1)],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final hits = _result.hits;
+    final activeIndex = hits.isEmpty
+        ? -1
+        : _highlightIndex.clamp(0, hits.length - 1);
+    return AkDialog(
+      title: '全局搜索',
+      size: AkDialogSize.lg,
+      content: SizedBox(
+        height: math.min(440, MediaQuery.sizeOf(context).height - 200),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AkSearch(
+              key: const ValueKey('global-search-input'),
+              controller: _controller,
+              focusNode: _focusNode,
+              compact: true,
+              hintText: '搜索内容，支持 说话人: / tag: / 备注: 前缀…',
+              onChanged: _onQueryChanged,
+              onSubmitted: (_) => _confirmHighlighted(),
+            ),
+            if (_debouncedQuery.trim().isNotEmpty && hits.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  _result.truncated
+                      ? '显示前 ${hits.length} 条 / 共 ${_result.totalCount} 处匹配'
+                      : '共 ${_result.totalCount} 处匹配',
+                  key: const ValueKey('global-search-summary'),
+                  style: AkTypography.tabular.copyWith(
+                    fontSize: AkTypography.overline,
+                    color: _result.truncated ? c.warning : c.fgMuted,
+                  ),
+                ),
+              ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: _controller.text.trim().isEmpty
+                  ? Center(
+                      child: Text(
+                        '输入关键词快速定位幕、分镜或指令',
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.sm,
+                          color: c.fgMuted,
+                        ),
+                      ),
+                    )
+                  : _debouncedQuery.trim().isEmpty
+                  ? Center(
+                      child: Text(
+                        '搜索中…',
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.sm,
+                          color: c.fgMuted,
+                        ),
+                      ),
+                    )
+                  : hits.isEmpty
+                  ? Center(
+                      child: Text(
+                        '没有找到匹配内容',
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.sm,
+                          color: c.fgMuted,
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: _scrollController,
+                      itemCount: hits.length,
+                      itemBuilder: (_, i) {
+                        final item = hits[i];
+                        return AkListItem(
+                          dense: true,
+                          selected: i == activeIndex,
+                          leading: AkTag(item.kind, tone: AkTagTone.accentSoft),
+                          title: Text(
+                            item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            item.subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () => Navigator.pop(context, item),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        AkButton(
+          onPressed: () => Navigator.pop(context),
+          label: '关闭',
+          variant: AkButtonVariant.ghost,
+          size: AkControlSize.sm,
+        ),
+      ],
+    );
+  }
 }

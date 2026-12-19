@@ -4,6 +4,7 @@ import 'package:arknights_story_player/story_editor/story_editor_page.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -281,5 +282,75 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('删除失败，请稍后重试'), findsNothing);
     expect(storage.projects, hasLength(1));
+  });
+
+  testWidgets('指令选择器支持搜索过滤、拼音首字母、键盘导航、中文说明与最近使用置顶（S-04）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final storage = EditorStorageFake(roundTripJsonImport: true);
+    final project = EditorProject.create('选择器测试');
+    storage.projects[project.id] = project;
+    final store = AssetStore();
+    addTearDown(store.close);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(
+            storage: storage,
+            store: store,
+            incoming: project,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 打开选择器，验证显示创作者中文说明而非原始 tag
+    await tester.tap(find.byTooltip('添加演出指令'));
+    await tester.pumpAndSettle();
+    expect(find.text('在对话框显示角色名与台词文本'), findsOneWidget);
+    expect(find.byKey(const ValueKey('command-chooser-recent')), findsNothing);
+
+    // 按拼音首字母过滤“bj”（背景）并按回车插入
+    final searchField = find.descendant(
+      of: find.byKey(const ValueKey('command-chooser-search')),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(searchField, 'bj');
+    await tester.pumpAndSettle();
+    expect(find.text('背景'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      storage.projects.values.single.scenes[0].beats[0].commands.map(
+        (c) => c.tag,
+      ),
+      ['background'],
+    );
+
+    // 再次打开选择器，无搜索词时置顶「最近使用」分区，并支持 ↓ + 回车选择第二项
+    await tester.tap(find.byTooltip('添加演出指令'));
+    await tester.pumpAndSettle();
+    final recentBar = find.byKey(const ValueKey('command-chooser-recent'));
+    expect(recentBar, findsOneWidget);
+    expect(
+      find.descendant(of: recentBar, matching: find.byType(AkChip)),
+      findsOneWidget,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      storage.projects.values.single.scenes[0].beats[0].commands,
+      hasLength(2),
+    );
+    expect(
+      storage.projects.values.single.scenes[0].beats[0].commands[1].tag,
+      'dialog',
+    );
   });
 }
