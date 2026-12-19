@@ -239,12 +239,16 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
                           color: c.fgMuted,
                         ),
                       )
-                    : ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(vertical: 7),
-                        itemCount: assets.length,
-                        separatorBuilder: (_, _) => const SizedBox(width: 5),
-                        itemBuilder: (context, index) {
+                    : AkHorizontalScroll(
+                        // 素材卡支持长按拖入轨道，禁用鼠标拖拽滚条避免与拖放冲突，保留滚轮与左右翻页按钮。
+                        enableMouseDrag: false,
+                        builder: (_, controller) => ListView.separated(
+                          controller: controller,
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          itemCount: assets.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 5),
+                          itemBuilder: (context, index) {
                           final baseMaterial = assets[index];
                           final details = _materialIndex?.describe(
                             type: baseMaterial.type,
@@ -398,6 +402,7 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
                           );
                         },
                       ),
+                    ),
               ),
             ],
           ),
@@ -427,25 +432,29 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
                             color: c.fgMuted,
                           ),
                         )
-                      : ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          itemCount: recent.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 5),
-                          itemBuilder: (context, index) {
-                            final material = recent[index];
-                            return AkChip(
-                              label: material.label,
-                              tooltip: '插入 ${material.key}',
-                              onTap: () => widget.onInsertMaterial?.call(
-                                material,
-                                characterSlot:
-                                    material.type == FieldType.character
-                                    ? 'm'
-                                    : null,
-                              ),
-                            );
-                          },
+                      : AkHorizontalScroll(
+                          builder: (_, controller) => ListView.separated(
+                            controller: controller,
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            itemCount: recent.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 5),
+                            itemBuilder: (context, index) {
+                              final material = recent[index];
+                              return AkChip(
+                                label: material.label,
+                                tooltip: '插入 ${material.key}',
+                                onTap: () => widget.onInsertMaterial?.call(
+                                  material,
+                                  characterSlot:
+                                      material.type == FieldType.character
+                                      ? 'm'
+                                      : null,
+                                ),
+                              );
+                            },
+                          ),
                         ),
                 ),
                 const SizedBox(width: 8),

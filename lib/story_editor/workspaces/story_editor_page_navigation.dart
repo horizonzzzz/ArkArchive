@@ -571,22 +571,25 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
     if (inherited.isEmpty) return const SizedBox.shrink();
     return SizedBox(
       height: 36,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        children: [
-          for (final item in inherited)
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: Center(
-                child: AkChip(
-                  tooltip: '跳到继承来源：${item.value.label}',
-                  label: '入镜继承 · ${trackSlotLabel(item.slot)}',
-                  onTap: () => _openTimelineAddress(item.value.source),
+      child: AkHorizontalScroll(
+        builder: (_, controller) => ListView(
+          controller: controller,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          children: [
+            for (final item in inherited)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Center(
+                  child: AkChip(
+                    tooltip: '跳到继承来源：${item.value.label}',
+                    label: '入镜继承 · ${trackSlotLabel(item.slot)}',
+                    onTap: () => _openTimelineAddress(item.value.source),
+                  ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -639,33 +639,36 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
         if (_recent.isNotEmpty)
           SizedBox(
             height: 32,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                Center(
-                  child: Text(
-                    '最近使用',
-                    style: TextStyle(
-                      fontFamily: AkTypography.sans,
-                      fontSize: AkTypography.sm,
-                      color: c.fgSecondary,
+            child: AkHorizontalScroll(
+              builder: (_, controller) => ListView(
+                controller: controller,
+                scrollDirection: Axis.horizontal,
+                children: [
+                  Center(
+                    child: Text(
+                      '最近使用',
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.sm,
+                        color: c.fgSecondary,
+                      ),
                     ),
                   ),
-                ),
-                for (final recent in _recent) ...[
-                  const SizedBox(width: 6),
-                  AkChip(
-                    label: recent.label,
-                    tooltip: recent.key,
-                    selected:
-                        _hasCurrent &&
-                        recent.key.toLowerCase() ==
-                            _normalizedCurrent.toLowerCase(),
-                    onTap: () =>
-                        _choose(recent.key, recent.label, recent.asset),
-                  ),
+                  for (final recent in _recent) ...[
+                    const SizedBox(width: 6),
+                    AkChip(
+                      label: recent.label,
+                      tooltip: recent.key,
+                      selected:
+                          _hasCurrent &&
+                          recent.key.toLowerCase() ==
+                              _normalizedCurrent.toLowerCase(),
+                      onTap: () =>
+                          _choose(recent.key, recent.label, recent.asset),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         if (_recent.isNotEmpty) const SizedBox(height: AkSpacing.s2),
@@ -674,21 +677,25 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
           child: Row(
             children: [
               Expanded(
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _categories.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 6),
-                  itemBuilder: (_, index) {
-                    final value = _categories[index];
-                    return AkChip(
-                      label: value,
-                      selected: _category == value,
-                      onTap: () => setState(() {
-                        _category = value;
-                        _rebuildFiltered(resetPage: true);
-                      }),
-                    );
-                  },
+                child: AkHorizontalScroll(
+                  key: const ValueKey('material-category-scroll'),
+                  builder: (_, controller) => ListView.separated(
+                    controller: controller,
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _categories.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (_, index) {
+                      final value = _categories[index];
+                      return AkChip(
+                        label: value,
+                        selected: _category == value,
+                        onTap: () => setState(() {
+                          _category = value;
+                          _rebuildFiltered(resetPage: true);
+                        }),
+                      );
+                    },
+                  ),
                 ),
               ),
               const SizedBox(width: 6),

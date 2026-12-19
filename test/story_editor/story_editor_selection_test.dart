@@ -114,9 +114,25 @@ void main() {
       await mouse.addPointer(location: Offset.zero);
       await tester.pump();
 
+      // 悬停第 0 行前先记录手柄与标题坐标，验证悬停显示多选框时零 UI 跳动。
+      final row0 = find.byKey(const ValueKey('command-0'));
+      final handleFinder = find.descendant(
+        of: row0,
+        matching: find.byIcon(Icons.drag_handle),
+      );
+      final titleFinder = find
+          .descendant(of: row0, matching: find.byType(Text))
+          .first;
+      final handleBefore = tester.getTopLeft(handleFinder);
+      final titleBefore = tester.getTopLeft(titleFinder);
+
       // 悬停第 0 行并勾选左侧 AkCheckbox
-      await mouse.moveTo(tester.getCenter(find.byKey(const ValueKey('command-0'))));
+      await mouse.moveTo(tester.getCenter(row0));
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('command-checkbox-0')), findsOneWidget);
+      expect(tester.getTopLeft(handleFinder), handleBefore);
+      expect(tester.getTopLeft(titleFinder), titleBefore);
+
       await tester.tap(find.byKey(const ValueKey('command-checkbox-0')));
       await tester.pumpAndSettle();
 

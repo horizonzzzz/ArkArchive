@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -928,5 +929,111 @@ void main() {
     );
     await tester.tap(find.text('重试'));
     expect(retries, 1);
+  });
+
+  testWidgets('分类筛选 tag 溢出时支持翻页箭头、鼠标滚轮与鼠标拖拽向右滚动', (tester) async {
+    final store = _createStore();
+    addTearDown(store.close);
+    final categories = <String>[
+      '剧情·氛围',
+      '战斗·紧张',
+      '日常·舒缓',
+      '环境·自然',
+      '情绪·悲伤',
+      '轻松·诙谐',
+      '特殊·演出',
+      '仪式·庄严',
+      '悬疑·潜伏',
+      '尾声·余韵',
+    ];
+    final variables = <String, String>{};
+    final audioMeta = <String, MaterialMetadata>{};
+    for (var i = 0; i < categories.length; i++) {
+      final key = 'm_bgm_$i';
+      variables[key] = 'sound_beta_2/music/$key';
+      audioMeta['\$$key'] = MaterialMetadata(
+        label: '测试曲目 $i',
+        category: categories[i],
+        scriptCount: 50 - i,
+      );
+    }
+    final index = EditorMaterialIndex(
+      characters: _buildCharacters(),
+      data: EditorMaterialIndexData(audio: audioMeta),
+    );
+    final catalog = MediaCatalog(
+      variables: variables,
+      characters: const {},
+      backgroundPpu: const {},
+    );
+    final resources = _FakePickerResources(
+      store,
+      materialIndex: Future.value(index),
+      initialCatalog: catalog,
+    );
+    addTearDown(resources.dispose);
+
+    await _openPicker(
+      tester,
+      field: const EditorField('key', 'BGM', FieldType.music),
+      current: '',
+      resources: resources,
+    );
+
+    final categoryStrip = find.byKey(const ValueKey('material-category-scroll'));
+    expect(categoryStrip, findsOneWidget);
+    final scrollableFinder = find.descendant(
+      of: categoryStrip,
+      matching: find.byType(Scrollable),
+    );
+    ScrollPosition position() =>
+        tester.state<ScrollableState>(scrollableFinder).position;
+
+    expect(position().maxScrollExtent, greaterThan(0));
+    expect(position().pixels, 0);
+    expect(
+      find.descendant(of: categoryStrip, matching: find.byTooltip('向右滚动')),
+      findsOneWidget,
+    );
+
+    // 1) 点击右侧翻页箭头可以向右滚动，并出现向左翻页箭头。
+    await tester.tap(
+      find.descendant(of: categoryStrip, matching: find.byTooltip('向右滚动')),
+    );
+    await tester.pumpAndSettle();
+    final afterArrow = position().pixels;
+    expect(afterArrow, greaterThan(0));
+    expect(
+      find.descendant(of: categoryStrip, matching: find.byTooltip('向左滚动')),
+      findsOneWidget,
+    );
+
+    // 2) 在桌面端把鼠标悬停在分类条上滚垂直滚轮，自动映射为横向滚动。
+    final center = tester.getCenter(scrollableFinder);
+    tester.binding.handlePointerEvent(
+      PointerScrollEvent(
+        position: center,
+        scrollDelta: const Offset(0, 120),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final afterWheel = position().pixels;
+    expect(afterWheel, greaterThan(afterArrow));
+
+    // 3) 鼠标左键按住向右拖动也可以水平滚动。
+    final mouse = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kPrimaryMouseButton,
+    );
+    addTearDown(mouse.removePointer);
+    await mouse.down(center);
+    await tester.pump();
+    for (var i = 0; i < 5; i++) {
+      await mouse.moveBy(const Offset(24, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(position().pixels, lessThan(afterWheel));
   });
 }

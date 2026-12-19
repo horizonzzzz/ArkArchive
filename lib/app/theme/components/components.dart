@@ -4,6 +4,7 @@ export 'ak_decor.dart';
 export 'ak_dialog.dart';
 export 'ak_editor_widgets.dart';
 export 'ak_feedback.dart';
+export 'ak_horizontal_scroll.dart';
 export 'ak_input.dart';
 export 'ak_list_item.dart';
 export 'ak_menu.dart';

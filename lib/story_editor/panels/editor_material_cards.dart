@@ -665,25 +665,28 @@ class EditorCharacterDetailView extends StatelessWidget {
           const SizedBox(height: AkSpacing.s2),
           SizedBox(
             height: 32,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: character.appearances.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, index) {
-                final appearance = character.appearances[index];
-                final isSelected = appearance.key == activeAppearance.key;
-                final containsCurrent =
-                    hasCurrent && appearance.containsKey(current);
-                return AkChip(
-                  label: '${appearance.label} (${appearance.variants.length})',
-                  icon: !isSelected && containsCurrent
-                      ? Icons.check_circle_outline
-                      : null,
-                  selected: isSelected,
-                  tooltip: _appearanceTooltip(appearance),
-                  onTap: () => onSelectAppearance(appearance),
-                );
-              },
+            child: AkHorizontalScroll(
+              builder: (_, controller) => ListView.separated(
+                controller: controller,
+                scrollDirection: Axis.horizontal,
+                itemCount: character.appearances.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (_, index) {
+                  final appearance = character.appearances[index];
+                  final isSelected = appearance.key == activeAppearance.key;
+                  final containsCurrent =
+                      hasCurrent && appearance.containsKey(current);
+                  return AkChip(
+                    label: '${appearance.label} (${appearance.variants.length})',
+                    icon: !isSelected && containsCurrent
+                        ? Icons.check_circle_outline
+                        : null,
+                    selected: isSelected,
+                    tooltip: _appearanceTooltip(appearance),
+                    onTap: () => onSelectAppearance(appearance),
+                  );
+                },
+              ),
             ),
           ),
         ],

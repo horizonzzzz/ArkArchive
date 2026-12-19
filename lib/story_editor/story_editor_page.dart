@@ -2934,23 +2934,26 @@ class _CommandChooserDialogState extends State<_CommandChooserDialog> {
                 style: AkTypography.overlineStyle.copyWith(color: c.fgMuted),
               ),
               const SizedBox(height: 6),
-              SingleChildScrollView(
-                key: const ValueKey('command-chooser-recent'),
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final tag in widget.recentTags)
-                      if (editorFields.containsKey(tag))
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: AkChip(
-                            label: editorFields[tag]!.$1,
-                            tooltip:
-                                '$tag · ${editorCommandDescriptions[tag] ?? ''}',
-                            onTap: () => Navigator.pop(context, tag),
+              AkHorizontalScroll(
+                builder: (_, controller) => SingleChildScrollView(
+                  key: const ValueKey('command-chooser-recent'),
+                  controller: controller,
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final tag in widget.recentTags)
+                        if (editorFields.containsKey(tag))
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: AkChip(
+                              label: editorFields[tag]!.$1,
+                              tooltip:
+                                  '$tag · ${editorCommandDescriptions[tag] ?? ''}',
+                              onTap: () => Navigator.pop(context, tag),
+                            ),
                           ),
-                        ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ],

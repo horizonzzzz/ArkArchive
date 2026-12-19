@@ -416,26 +416,30 @@ class _CollectionsPageState extends State<CollectionsPage> {
               ),
               if (allTags.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      AkChip(
-                        label: '全部标签',
-                        selected: _selectedTag.isEmpty,
-                        onTap: () => setState(() => _selectedTag = ''),
-                      ),
-                      for (final tag in allTags) ...[
-                        const SizedBox(width: 6),
+                AkHorizontalScroll(
+                  builder: (_, controller) => SingleChildScrollView(
+                    controller: controller,
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
                         AkChip(
-                          label: '# $tag',
-                          selected: _selectedTag == tag,
-                          onTap: () => setState(
-                            () => _selectedTag = _selectedTag == tag ? '' : tag,
-                          ),
+                          label: '全部标签',
+                          selected: _selectedTag.isEmpty,
+                          onTap: () => setState(() => _selectedTag = ''),
                         ),
+                        for (final tag in allTags) ...[
+                          const SizedBox(width: 6),
+                          AkChip(
+                            label: '# $tag',
+                            selected: _selectedTag == tag,
+                            onTap: () => setState(
+                              () =>
+                                  _selectedTag = _selectedTag == tag ? '' : tag,
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ],

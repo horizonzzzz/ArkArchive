@@ -1845,13 +1845,36 @@ class _HoverableCommandRowState extends State<_HoverableCommandRow> {
       child: AkListItem(
         dense: true,
         selected: widget.selected,
+        padding: widget.inlineInspector
+            ? null
+            : const EdgeInsets.fromLTRB(AkSpacing.s2, 7, AkSpacing.s3, 7),
         backgroundColor: widget.multiSelected && !widget.selected
             ? c.accentSubtle
             : null,
         leading: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (showCheckbox) ...[
+            if (!widget.inlineInspector) ...[
+              // 桌面端固定保留勾选框占位宽度，避免悬停出现多选框时推动手柄与标题造成 UI 跳动。
+              SizedBox(
+                width: AkSizing.checkboxSize,
+                height: AkSizing.checkboxSize,
+                child: showCheckbox
+                    ? AkCheckbox(
+                        key: ValueKey('command-checkbox-$i'),
+                        value: widget.multiSelected,
+                        semanticLabel: '勾选指令 ${i + 1}',
+                        onChanged: (_) => widget.onToggleMulti(),
+                      )
+                    : null,
+              ),
+              const SizedBox(width: 6),
+              ReorderableDragStartListener(
+                index: i,
+                child: Icon(Icons.drag_handle, color: c.fgSubtle),
+              ),
+            ] else if (showCheckbox) ...[
+              // 窄屏无悬停态，仅在整列进入多选模式时统一展示勾选框，不额外侵占常态宽度。
               AkCheckbox(
                 key: ValueKey('command-checkbox-$i'),
                 value: widget.multiSelected,
@@ -1860,12 +1883,6 @@ class _HoverableCommandRowState extends State<_HoverableCommandRow> {
               ),
               const SizedBox(width: 4),
             ],
-            // 窄屏把拖拽手柄移到行尾：行体长按只负责多选，避免拖拽与菜单手势冲突（P1-15）。
-            if (!widget.inlineInspector)
-              ReorderableDragStartListener(
-                index: i,
-                child: Icon(Icons.drag_handle, color: c.fgSubtle),
-              ),
           ],
         ),
         title: GestureDetector(
@@ -1922,31 +1939,36 @@ class _HoverableCommandRowState extends State<_HoverableCommandRow> {
                   ),
                 ],
               )
-            : showDesktopTrailing
-            ? Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AkIconButton(
-                    key: ValueKey('command-insert-$i'),
-                    tooltip: '在此之后插入指令',
-                    size: AkControlSize.xs,
-                    icon: Icons.add,
-                    onPressed: widget.onInsertAfter,
-                  ),
-                  const SizedBox(width: 2),
-                  KeyedSubtree(
-                    key: _moreKey,
-                    child: AkIconButton(
-                      key: ValueKey('command-more-$i'),
-                      tooltip: '指令操作 ${i + 1}',
-                      size: AkControlSize.xs,
-                      icon: Icons.more_horiz,
-                      onPressed: _openTrailingMenu,
-                    ),
-                  ),
-                ],
-              )
-            : null,
+            : SizedBox(
+                // 桌面端同样固定右侧快捷按钮区宽度，防止悬停时右侧长副标题截断位置跳动。
+                width: AkSizing.iconButtonSize(AkControlSize.xs) * 2 + 2,
+                height: AkSizing.iconButtonSize(AkControlSize.xs),
+                child: showDesktopTrailing
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          AkIconButton(
+                            key: ValueKey('command-insert-$i'),
+                            tooltip: '在此之后插入指令',
+                            size: AkControlSize.xs,
+                            icon: Icons.add,
+                            onPressed: widget.onInsertAfter,
+                          ),
+                          const SizedBox(width: 2),
+                          KeyedSubtree(
+                            key: _moreKey,
+                            child: AkIconButton(
+                              key: ValueKey('command-more-$i'),
+                              tooltip: '指令操作 ${i + 1}',
+                              size: AkControlSize.xs,
+                              icon: Icons.more_horiz,
+                              onPressed: _openTrailingMenu,
+                            ),
+                          ),
+                        ],
+                      )
+                    : null,
+              ),
       ),
     );
   }
