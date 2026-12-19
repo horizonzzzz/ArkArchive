@@ -252,6 +252,34 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     );
   }
 
+  /// 跨分镜批量替换说话人（P1-15）：不依赖桌面剧本台，选中原说话人、新说话人与作用域后一次写入撤销栈。
+  Future<void> _openBatchSpeakerDialog() async {
+    final speakers = <String>{
+      for (final row in collectScriptRows(project))
+        if (row.isDialogue && row.speaker.isNotEmpty) row.speaker,
+    }.toList();
+    if (speakers.isEmpty) {
+      _toast('当前作品还没有可替换的对白说话人');
+      return;
+    }
+    final result = await showAkDialog<_SpeakerReplacement>(
+      context: context,
+      builder: (_) => _BatchSpeakerDialog(
+        project: project,
+        activeScene: _scene,
+        speakers: speakers,
+      ),
+    );
+    if (!mounted || result == null) return;
+    final rows = collectScriptRows(
+      project,
+      sceneIndex: result.scope == ScriptReplaceScope.currentScene
+          ? _scene
+          : null,
+    ).where((row) => row.isDialogue && row.speaker == result.from).toList();
+    _batchReplaceScriptSpeaker(rows, result.to);
+  }
+
   Map<String, int> _assetUsage(EditorProject value) {
     final usage = {for (final key in value.assets.keys) key: 0};
     for (final scene in value.scenes) {
@@ -639,7 +667,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       // 移动端轻量化：仅保留演出台与分镜切换，不上桌面式剧本表格。
       workspaceTabs = AkTabs(
         style: AkTabStyle.pill,
-        scrollable: false,
+        scrollable: true,
         selectedIndex: _workspace == _EditorWorkspace.board ? 1 : 0,
         onSelected: (i) => _selectWorkspace(
           i == 0 ? _EditorWorkspace.stage : _EditorWorkspace.board,
@@ -738,9 +766,18 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             ),
           ),
         ),
-        workspaceTabs,
+        // 极窄屏让标签优先于标题，标签可横向滚动，避免顶栏溢出。
+        if (wide) workspaceTabs else Flexible(flex: 4, child: workspaceTabs),
         if (wide) ...[
           const SizedBox(width: 8),
+          AkIconButton(
+            tooltip: '结构树',
+            size: AkControlSize.sm,
+            selected: !_structureCollapsed,
+            onPressed: () =>
+                setState(() => _structureCollapsed = !_structureCollapsed),
+            icon: Icons.account_tree_outlined,
+          ),
           AkIconButton(
             tooltip: '全局搜索',
             size: AkControlSize.sm,
@@ -753,8 +790,15 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             onPressed: _busy ? null : _openCommandPalette,
             icon: Icons.bolt,
           ),
-        ] else if (!compact) ...[
+        ] else ...[
           const SizedBox(width: 4),
+          AkIconButton(
+            tooltip: '结构树',
+            size: AkControlSize.sm,
+            selected: _structureDrawerOpen,
+            onPressed: () => setState(() => _structureDrawerOpen = true),
+            icon: Icons.account_tree_outlined,
+          ),
           AkIconButton(
             tooltip: '全局搜索',
             size: AkControlSize.sm,
@@ -819,6 +863,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                     await _assets();
                   case 'replace_material':
                     await _replaceMaterials();
+                  case 'speaker':
+                    await _openBatchSpeakerDialog();
                   case 'export_menu':
                     await _openExportMenu();
                   case 'duplicate':
@@ -849,6 +895,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                 ),
                 const AkMenuEntry(value: 'assets', label: '作品素材管理'),
                 const AkMenuEntry(value: 'replace_material', label: '批量替换素材'),
+                const AkMenuEntry(value: 'speaker', label: '批量替换对白说话人'),
                 const AkMenuEntry(value: 'export_menu', label: '导出…'),
                 const AkMenuEntry(value: 'duplicate', label: '复制作品'),
                 const AkMenuEntry(value: 'check', label: '检查作品'),
@@ -1367,7 +1414,10 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
   Widget _commands({required bool inlineInspector}) => Column(
     children: [
       _commandHeader(showBeatActions: inlineInspector),
-      if (_selectedCommands.length > 1) _batchBar(compact: inlineInspector),
+      // 窄屏内联检查器单条即进入多选；宽屏保持多选 ≥2 条，避免单条选中弹出批量条。
+      if (_selectedCommands.isNotEmpty &&
+          (inlineInspector || _selectedCommands.length > 1))
+        _batchBar(compact: inlineInspector),
       Expanded(
         child: AkContextMenuRegion<String>(
           key: const ValueKey('commands-empty-context'),
@@ -1568,7 +1618,10 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
   /// 避免检查器成为独立拖动单位导致索引错位。
   List<Widget> _commandRows({required bool inlineInspector}) {
     final c = AkControlTheme.colorsOf(context);
-    final multiMode = _selectedCommands.length > 1;
+    // 窄屏单条长按即进入多选；宽屏仍以 ≥2 条进入多选。
+    final multiMode =
+        _selectedCommands.isNotEmpty &&
+        (inlineInspector || _selectedCommands.length > 1);
     return [
       if (beat.commands.isEmpty)
         Padding(
@@ -1807,10 +1860,12 @@ class _HoverableCommandRowState extends State<_HoverableCommandRow> {
               ),
               const SizedBox(width: 4),
             ],
-            ReorderableDragStartListener(
-              index: i,
-              child: Icon(Icons.drag_handle, color: c.fgSubtle),
-            ),
+            // 窄屏把拖拽手柄移到行尾：行体长按只负责多选，避免拖拽与菜单手势冲突（P1-15）。
+            if (!widget.inlineInspector)
+              ReorderableDragStartListener(
+                index: i,
+                child: Icon(Icons.drag_handle, color: c.fgSubtle),
+              ),
           ],
         ),
         title: GestureDetector(
@@ -1854,7 +1909,19 @@ class _HoverableCommandRowState extends State<_HoverableCommandRow> {
         ),
         onTap: widget.onTap,
         trailing: widget.inlineInspector
-            ? widget.mobileTrailing
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (widget.mobileTrailing != null) widget.mobileTrailing!,
+                  ReorderableDragStartListener(
+                    index: i,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Icon(Icons.drag_handle, color: c.fgSubtle),
+                    ),
+                  ),
+                ],
+              )
             : showDesktopTrailing
             ? Row(
                 mainAxisSize: MainAxisSize.min,
@@ -1881,6 +1948,146 @@ class _HoverableCommandRowState extends State<_HoverableCommandRow> {
               )
             : null,
       ),
+    );
+  }
+}
+
+/// 批量替换说话人的确认结果：原说话人、新说话人与作用域。
+typedef _SpeakerReplacement = ({
+  String from,
+  String to,
+  ScriptReplaceScope scope,
+});
+
+/// 跨分镜批量替换说话人弹窗（P1-15）：列出已有说话人，实时预览影响句数。
+class _BatchSpeakerDialog extends StatefulWidget {
+  const _BatchSpeakerDialog({
+    required this.project,
+    required this.activeScene,
+    required this.speakers,
+  });
+
+  final EditorProject project;
+  final int activeScene;
+  final List<String> speakers;
+
+  @override
+  State<_BatchSpeakerDialog> createState() => _BatchSpeakerDialogState();
+}
+
+class _BatchSpeakerDialogState extends State<_BatchSpeakerDialog> {
+  final _from = TextEditingController();
+  final _to = TextEditingController();
+  ScriptReplaceScope _scope = ScriptReplaceScope.project;
+
+  @override
+  void initState() {
+    super.initState();
+    _from.text = widget.speakers.first;
+  }
+
+  @override
+  void dispose() {
+    _from.dispose();
+    _to.dispose();
+    super.dispose();
+  }
+
+  int get _affected {
+    final from = _from.text.trim();
+    if (from.isEmpty) return 0;
+    return collectScriptRows(
+      widget.project,
+      sceneIndex: _scope == ScriptReplaceScope.currentScene
+          ? widget.activeScene
+          : null,
+    ).where((row) => row.isDialogue && row.speaker == from).length;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final affected = _affected;
+    final to = _to.text.trim();
+    return AkDialog(
+      title: '批量替换说话人',
+      size: AkDialogSize.md,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AkTabs(
+            style: AkTabStyle.pill,
+            scrollable: false,
+            selectedIndex: _scope.index,
+            onSelected: (i) =>
+                setState(() => _scope = ScriptReplaceScope.values[i]),
+            items: const [
+              AkTabItem(label: '整部作品'),
+              AkTabItem(label: '当前幕'),
+            ],
+          ),
+          const SizedBox(height: AkSpacing.s3),
+          AkInput(
+            controller: _from,
+            labelText: '原说话人',
+            hintText: '要替换的说话人',
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          Wrap(
+            spacing: AkSpacing.s2,
+            runSpacing: AkSpacing.s2,
+            children: [
+              for (final speaker in widget.speakers.take(6))
+                AkButton(
+                  variant: AkButtonVariant.ghost,
+                  size: AkControlSize.sm,
+                  onPressed: () => setState(() => _from.text = speaker),
+                  label: speaker,
+                ),
+            ],
+          ),
+          const SizedBox(height: AkSpacing.s3),
+          AkInput(
+            controller: _to,
+            labelText: '新说话人',
+            hintText: '替换为',
+            autofocus: true,
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: AkSpacing.s3),
+          Text(
+            affected == 0
+                ? '当前范围内没有该说话人的对白'
+                : '将替换 $affected 句对白（${_scope == ScriptReplaceScope.project ? '整部作品' : '当前幕'}）',
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.sm,
+              color: affected == 0 ? c.fgMuted : c.fg,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        AkButton(
+          size: AkControlSize.sm,
+          label: '取消',
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        AkButton(
+          variant: AkButtonVariant.primary,
+          size: AkControlSize.sm,
+          label: '替换',
+          onPressed: to.isEmpty || affected == 0
+              ? null
+              : () => Navigator.of(context).pop<_SpeakerReplacement>((
+                  from: _from.text.trim(),
+                  to: to,
+                  scope: _scope,
+                )),
+        ),
+      ],
     );
   }
 }
