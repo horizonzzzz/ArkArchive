@@ -11,7 +11,9 @@ import 'package:flutter_test/flutter_test.dart';
 import '../helpers/editor_storage_fake.dart';
 
 void main() {
-  testWidgets('空作品列表可打开并保存三镜对白示例', (tester) async {
+  testWidgets('空作品列表可打开三镜对白示例，修改后落盘保存（S-07）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final storage = EditorStorageFake(roundTripJsonImport: true);
     await tester.pumpWidget(
       MaterialApp(
@@ -25,7 +27,31 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
 
-    expect(find.text('三镜对白示例'), findsOneWidget);
+    expect(find.text('三镜对白示例'), findsAtLeastNWidgets(1));
+    // S-07：三镜示例以临时态打开，未修改前不主动写入作品列表。
+    expect(storage.projects, isEmpty);
+
+    // 发生首次修改后自动落盘保存。
+    await tester.tap(find.byTooltip('添加演出指令'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.enterText(
+      find.byKey(const ValueKey('command-chooser-search')),
+      '等待',
+    );
+    await tester.pump();
+    await tester.tap(
+      find.descendant(
+        of: find.descendant(
+          of: find.byType(AkDialog),
+          matching: find.byType(AkListItem),
+        ),
+        matching: find.text('等待'),
+      ).first,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
     expect(storage.projects.values.single.beatCount, 3);
   });
 
@@ -281,7 +307,12 @@ void main() {
     await tester.tap(find.text('删除'));
     await tester.pumpAndSettle();
     expect(find.text('删除失败，请稍后重试'), findsNothing);
-    expect(storage.projects, hasLength(1));
+    // S-07：删除先移入「最近删除」软删除区，活跃作品剩余 1 项，软删除 1 项。
+    final active = storage.projects.values.where((p) => p.deletedAt == null);
+    final trashed = storage.projects.values.where((p) => p.deletedAt != null);
+    expect(active, hasLength(1));
+    expect(trashed, hasLength(1));
+    expect(find.textContaining('最近删除'), findsOneWidget);
   });
 
   testWidgets('指令选择器支持搜索过滤、拼音首字母、键盘导航、中文说明与最近使用置顶（S-04）', (tester) async {

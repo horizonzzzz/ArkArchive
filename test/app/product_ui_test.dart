@@ -1231,8 +1231,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('创作').last);
     await tester.pumpAndSettle();
+    // S-07：切回创作页自动恢复上次编辑作品，顶栏保留返回作品列表入口。
+    expect(find.text('演出台'), findsOneWidget);
+    expect(find.byTooltip('本地作品'), findsOneWidget);
+    await tester.tap(find.byTooltip('本地作品'));
+    await tester.pumpAndSettle();
     expect(find.text('我的作品'), findsOneWidget);
-
     expect(find.byTooltip('本地作品'), findsNothing);
     expect(tester.takeException(), isNull);
   });

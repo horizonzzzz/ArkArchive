@@ -14,6 +14,7 @@ class _Track {
   StreamSubscription<int?>? indexSubscription;
   StreamSubscription<PlayerState>? stateSubscription;
   int fade = 0;
+  double currentVolume = 0;
   bool released = false;
 }
 
@@ -36,7 +37,7 @@ class JustAudioOutput implements StoryAudio {
   final Set<_Track> _tracks = {};
   final Map<String, _Track> _channels = {};
   final Map<String, int> _requests = {};
-  bool _paused = false, _disposed = false;
+  bool _paused = false, _disposed = false, _muted = false;
   int _epoch = 0;
 
   @override
@@ -168,7 +169,7 @@ class JustAudioOutput implements StoryAudio {
     bool release = false,
   }) async {
     final token = ++track.fade;
-    final from = track.player.volume;
+    final from = track.currentVolume;
     target =
         target.clamp(0.0, 1.0) *
         masterVolume *
@@ -181,9 +182,10 @@ class JustAudioOutput implements StoryAudio {
           await Future<void>.delayed(const Duration(milliseconds: 20));
         }
         if (track.released || token != track.fade) return;
-        await track.player.setVolume(
-          (from + (target.clamp(0.0, 1.0) - from) * i / steps).clamp(0.0, 1.0),
-        );
+        final next = (from + (target.clamp(0.0, 1.0) - from) * i / steps)
+            .clamp(0.0, 1.0);
+        track.currentVolume = next;
+        await track.player.setVolume(_muted ? 0.0 : next);
       }
       if (release) await _release(track);
     } catch (e) {
@@ -224,6 +226,16 @@ class JustAudioOutput implements StoryAudio {
     _requests.clear();
     _channels.clear();
     await Future.wait(_tracks.toList().map(_release));
+  }
+
+  @override
+  Future<void> setMuted(bool muted) async {
+    _muted = muted;
+    await Future.wait(
+      _tracks.toList().where((t) => !t.released).map(
+        (t) => t.player.setVolume(muted ? 0.0 : t.currentVolume),
+      ),
+    );
   }
 
   @override

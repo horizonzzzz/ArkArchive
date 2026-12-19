@@ -214,9 +214,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   void _returnToWorks() {
     _scriptKey.currentState?.commitPendingEdits();
-    final leaving = _project?.id;
     _flush();
-    _rememberProject(leaving);
+    _rememberProject(null);
     _dropTransientDrafts();
     setState(() {
       _project = null;
@@ -377,7 +376,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   void _toast(String text) => _message(text);
 
-  void _open(EditorProject next, {bool save = false}) {
+  void _open(EditorProject next, {bool save = false, bool transient = false}) {
     _scriptKey.currentState?.commitPendingEdits();
     _flush();
     // P1-4：重开作品恢复上次停留的幕/分镜/指令位置。
@@ -408,8 +407,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     });
     if (save) {
       _queueSave(next);
-    } else {
+    } else if (transient) {
       _transientIds.add(next.id);
+    } else {
+      _transientIds.remove(next.id);
     }
     _scheduleValidation(next);
   }
@@ -1133,8 +1134,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       );
       var autoPlay = true;
       var stopped = false;
-      final waitDuration = Duration(
-        milliseconds: (widget.settings.autoDelay * 1000).round(),
+      var speed = 1.0;
+      var muted = false;
+      Duration currentWaitDuration() => Duration(
+        milliseconds: ((widget.settings.autoDelay * 1000) / speed)
+            .round()
+            .clamp(100, 60000),
       );
       Future<void> runAutoPlay() async {
         while (!stopped && autoPlay && !stage.engine.finished && mounted) {
@@ -1142,7 +1147,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           if (stopped || !autoPlay || stage.engine.finished || !mounted) break;
           final waiter = Completer<void>();
           autoWaiter = waiter;
-          autoTimer = Timer(waitDuration, () {
+          autoTimer = Timer(currentWaitDuration(), () {
             autoWaiter = null;
             if (!waiter.isCompleted) waiter.complete();
           });
@@ -1182,6 +1187,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                         warnings: const [],
                         liveWarnings: stage.engine.warnings,
                       );
+                      final maxIndex = math.max(start, end - 1);
+                      final activeCursor = (stage.engine.cursor - 1)
+                          .clamp(start, maxIndex);
+                      final loc = locateCommand(compiled, activeCursor);
+                      final displayScene = (loc?.sceneIndex ?? _scene) + 1;
+                      final displayBeat = (loc?.beatIndex ?? _beat) + 1;
                       return AkTransportBar(
                         child: Row(
                           children: [
@@ -1242,12 +1253,42 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                                   : stage.engine.advance,
                               icon: Icons.skip_next,
                             ),
+                            const SizedBox(width: 4),
+                            AkButton(
+                              variant: AkButtonVariant.ghost,
+                              size: AkControlSize.xs,
+                              label: speed == 1.0
+                                  ? '1x'
+                                  : speed == 1.5
+                                  ? '1.5x'
+                                  : '2x',
+                              tooltip: '切换试播倍速',
+                              onPressed: () => setDialogState(() {
+                                speed = speed == 1.0
+                                    ? 1.5
+                                    : speed == 1.5
+                                    ? 2.0
+                                    : 1.0;
+                              }),
+                            ),
+                            const SizedBox(width: 2),
+                            AkIconButton(
+                              tooltip: muted ? '取消静音' : '静音',
+                              size: AkControlSize.sm,
+                              icon: muted
+                                  ? Icons.volume_off
+                                  : Icons.volume_up,
+                              onPressed: () {
+                                setDialogState(() => muted = !muted);
+                                unawaited(stage.engine.audio.setMuted(muted));
+                              },
+                            ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 stage.engine.finished
                                     ? '播放完毕'
-                                    : '第${_scene + 1}幕 / 第${_beat + 1}镜 · '
+                                    : '第$displayScene幕 / 第$displayBeat镜 · '
                                           '${(stage.engine.cursor + 1).clamp(start + 1, end)}/$end',
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -1614,7 +1655,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           size: AkControlSize.md,
         ),
         AkButton(
-          onPressed: () => _open(EditorProject.example(), save: false),
+          onPressed: () =>
+              _open(EditorProject.example(), save: false, transient: true),
           icon: Icons.auto_stories_outlined,
           label: '体验三镜示例',
           variant: AkButtonVariant.standard,

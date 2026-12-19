@@ -254,12 +254,17 @@ void main() {
       // 3. 新增「跳转标签」命名后，新增「跳转至标签」并通过快捷芯片一键选择
       await tester.tap(find.byTooltip('添加演出指令'));
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('跳转标签'),
-        120,
-        scrollable: find.byType(Scrollable).last,
+      await tester.enterText(
+        find.byKey(const ValueKey('command-chooser-search')),
+        '跳转标签',
       );
-      await tester.tap(find.text('跳转标签'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AkListItem),
+          matching: find.text('跳转标签'),
+        ).first,
+      );
       await tester.pumpAndSettle();
       await tester.enterText(
         find.widgetWithText(TextFormField, '标签名称'),
@@ -270,12 +275,17 @@ void main() {
 
       await tester.tap(find.byTooltip('添加演出指令'));
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('跳转至标签'),
-        120,
-        scrollable: find.byType(Scrollable).last,
+      await tester.enterText(
+        find.byKey(const ValueKey('command-chooser-search')),
+        '跳转至标签',
       );
-      await tester.tap(find.text('跳转至标签'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AkListItem),
+          matching: find.text('跳转至标签'),
+        ).first,
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(AkChip, 'route_end'));
       await tester.pumpAndSettle();
@@ -287,12 +297,17 @@ void main() {
       // 4. 新增「立绘切入」并点击「水平展开」预设
       await tester.tap(find.byTooltip('添加演出指令'));
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('立绘切入'),
-        120,
-        scrollable: find.byType(Scrollable).last,
+      await tester.enterText(
+        find.byKey(const ValueKey('command-chooser-search')),
+        '立绘切入',
       );
-      await tester.tap(find.text('立绘切入'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AkListItem),
+          matching: find.text('立绘切入'),
+        ).first,
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(AkChip, '水平展开'));
       await tester.pumpAndSettle();
@@ -306,16 +321,16 @@ void main() {
       // 5. 新增「立绘」并点击「拉近 1.2×」预设
       await tester.tap(find.byTooltip('添加演出指令'));
       await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('command-chooser-search')),
+        'charslot',
+      );
+      await tester.pumpAndSettle();
       final charslotInDialog = find.descendant(
-        of: find.byType(AkDialog),
-        matching: find.text('charslot'),
+        of: find.byType(AkListItem),
+        matching: find.text('立绘'),
       );
-      await tester.scrollUntilVisible(
-        charslotInDialog,
-        120,
-        scrollable: find.byType(Scrollable).last,
-      );
-      await tester.tap(charslotInDialog);
+      await tester.tap(charslotInDialog.first);
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(AkChip, '拉近 1.2×'));
       await tester.pumpAndSettle();
@@ -339,18 +354,20 @@ void main() {
       // 6. 新增「遮罩」并点击「左滑黑幕」预设
       await tester.tap(find.byTooltip('添加演出指令'));
       await tester.pumpAndSettle();
-      final blockerInDialog = find.descendant(
-        of: find.byType(AkDialog),
-        matching: find.text('blocker'),
+      await tester.enterText(
+        find.byKey(const ValueKey('command-chooser-search')),
+        'blocker',
       );
-      await tester.scrollUntilVisible(
-        blockerInDialog,
-        120,
-        scrollable: find.byType(Scrollable).last,
-      );
-      await tester.ensureVisible(blockerInDialog);
       await tester.pumpAndSettle();
-      await tester.tap(blockerInDialog);
+      await tester.tap(
+        find.descendant(
+          of: find.descendant(
+            of: find.byType(AkDialog),
+            matching: find.byType(AkListItem),
+          ),
+          matching: find.text('遮罩'),
+        ).first,
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(AkChip, '左滑黑幕'));
       await tester.pumpAndSettle();
@@ -365,12 +382,20 @@ void main() {
       // 7. 新增「方向幕布」并点「清除全部」，direction 键应省略且检查器回显为「清除全部」。
       await tester.tap(find.byTooltip('添加演出指令'));
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('方向幕布'),
-        120,
-        scrollable: find.byType(Scrollable).last,
+      await tester.enterText(
+        find.byKey(const ValueKey('command-chooser-search')),
+        '方向幕布',
       );
-      await tester.tap(find.text('方向幕布'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.descendant(
+            of: find.byType(AkDialog),
+            matching: find.byType(AkListItem),
+          ),
+          matching: find.text('方向幕布'),
+        ).first,
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(AkChip, '清除全部'));
       await tester.pumpAndSettle();
@@ -855,12 +880,17 @@ void main() {
       final storage = await pumpStoryEditor(tester, phase2SampleProject());
       await tester.tap(find.byTooltip('添加演出指令'));
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('方向幕布'),
-        120,
-        scrollable: find.byType(Scrollable).last,
+      await tester.enterText(
+        find.byKey(const ValueKey('command-chooser-search')),
+        '方向幕布',
       );
-      await tester.tap(find.text('方向幕布'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AkListItem),
+          matching: find.text('方向幕布'),
+        ).first,
+      );
       await tester.pumpAndSettle();
 
       // 点击 3×3 方位按钮「↓」（方向 4）。
@@ -877,12 +907,17 @@ void main() {
       // 添加镜头震动并切换「持续震动」开关。
       await tester.tap(find.byTooltip('添加演出指令'));
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('镜头震动'),
-        120,
-        scrollable: find.byType(Scrollable).last,
+      await tester.enterText(
+        find.byKey(const ValueKey('command-chooser-search')),
+        '镜头震动',
       );
-      await tester.tap(find.text('镜头震动'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AkListItem),
+          matching: find.text('镜头震动'),
+        ).first,
+      );
       await tester.pumpAndSettle();
 
       expect(find.byType(AkSlider), findsOneWidget);

@@ -146,5 +146,8 @@ class AudioTimelineRecorder implements StoryAudio {
   }
 
   @override
+  Future<void> setMuted(bool muted) async {}
+
+  @override
   Future<void> dispose() async {}
 }
