@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart';
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 
@@ -163,13 +164,16 @@ class VideoExportPresetSpec {
 String formatPresetBatchFileName(
   String sanitizedTitle,
   VideoExportPresetSpec spec,
-  DateTime timestamp,
-) {
+  DateTime timestamp, {
+  VideoExportFormat? format,
+}) {
   String two(int n) => n.toString().padLeft(2, '0');
   final stamp =
       '${timestamp.year}${two(timestamp.month)}${two(timestamp.day)}-'
       '${two(timestamp.hour)}${two(timestamp.minute)}';
-  final ext = spec.format == VideoExportFormat.mp4 ? 'mp4' : 'webm';
+  final ext = (format ?? spec.format) == VideoExportFormat.mp4
+      ? 'mp4'
+      : 'webm';
   return '${sanitizedTitle}_${spec.shortFileTag}_$stamp.$ext';
 }
 
@@ -633,6 +637,10 @@ class VideoExportBackgroundController extends ChangeNotifier {
     required this.baseConfig,
     required this.outputTarget,
     required this.isBatch,
+    this.projectId = '',
+    this.projectSnapshot,
+    this.sceneIndex = -1,
+    this.beatIndex = -1,
     this.onCompleted,
     this.onFailed,
   });
@@ -642,6 +650,24 @@ class VideoExportBackgroundController extends ChangeNotifier {
   final VideoExportConfig baseConfig;
   final String outputTarget;
   final bool isBatch;
+
+  /// 启动导出时固化的任务上下文快照。召回弹窗与「原地重试」只认这份快照，
+  /// 避免最小化后切换到别的作品或分镜时导出错内容、写进旧路径。
+  final String projectId;
+  final EditorProject? projectSnapshot;
+  final int sceneIndex;
+  final int beatIndex;
+
+  /// 当前打开的内容是否仍是本任务启动时的那一份。
+  bool matchesContext({
+    required String projectId,
+    required int sceneIndex,
+    required int beatIndex,
+  }) {
+    if (this.projectId != projectId) return false;
+    if (this.sceneIndex < 0 || this.beatIndex < 0) return true;
+    return this.sceneIndex == sceneIndex && this.beatIndex == beatIndex;
+  }
   final void Function(VideoExportBackgroundController controller)? onCompleted;
   final void Function(VideoExportBackgroundController controller)? onFailed;
 

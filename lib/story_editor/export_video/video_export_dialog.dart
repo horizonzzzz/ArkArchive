@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
-
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
@@ -164,8 +165,11 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   // 实时构图预览的代表帧状态（1–2 帧：首个对白/立绘帧、首个分支选项帧）。
   List<VideoExportPreviewFrameTarget> _previewTargets = const [];
   int _activePreviewIndex = 0;
-  final Map<int, StageState> _previewStates = {};
-  final MediaCatalog _previewCatalog = MediaCatalog(
+  final Map<int, _PreviewFrame> _previewFrames = {};
+  final Map<Uri, ui.Image> _previewTextures = {};
+  final Set<Uri> _missingPreviewTextures = {};
+  MediaCatalog? _catalog;
+  static final MediaCatalog _emptyCatalog = MediaCatalog(
     variables: const {},
     characters: const {},
     backgroundPpu: const {},
@@ -326,6 +330,11 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     }
     _preflightCancelToken?.cancel();
     _installCancelToken?.cancel();
+    for (final image in _previewTextures.values) {
+      image.dispose();
+    }
+    _previewTextures.clear();
+    _missingPreviewTextures.clear();
     super.dispose();
   }
 
@@ -345,7 +354,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     if (_activePreviewIndex >= _previewTargets.length) {
       _activePreviewIndex = 0;
     }
-    _previewStates.clear();
+    _previewFrames.clear();
     if (_previewTargets.isNotEmpty) {
       unawaited(_loadPreviewFrame(_activePreviewIndex));
     }
@@ -353,22 +362,38 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
 
   Future<void> _loadPreviewFrame(int index) async {
     if (index < 0 || index >= _previewTargets.length) return;
-    if (_previewStates.containsKey(index)) return;
+    if (_previewFrames.containsKey(index)) return;
     final target = _previewTargets[index];
     setState(() => _loadingPreview = true);
+    StoryEngine? engine;
     try {
+      final catalog = await _ensurePreviewCatalog();
       final commands = _compiled.script.commands;
       final end = math.min(commands.length, target.commandIndex + 1);
       final sliced = StoryScript(commands.take(end).toList(growable: false));
-      final engine = StoryEngine(
+      engine = StoryEngine(
         sliced,
         audio: SilentStoryAudio(),
+        variables: catalog.variables,
+        typingInterval: Duration(milliseconds: _config.typingMs.round()),
+        autoWaitSeconds: _config.autoWaitSeconds,
         doctorName: widget.settings.effectiveDoctorName,
+        characterArtSize: (key) {
+          final art = catalog.character(key);
+          return art == null ? null : Offset(art.size.width, art.size.height);
+        },
+        imageNaturalWidth: (key) =>
+            _previewTextures[catalog.image(key, cg: true)]?.width.toDouble(),
         manualClock: true,
         randomSeed: _config.randomSeed,
       );
       try {
-        await engine.rebuildBefore(target.commandIndex, revealText: true);
+        // 与成片一致地套用当前配置的分支选择，预览不再固定走默认分支。
+        await engine.rebuildBefore(
+          target.commandIndex,
+          revealText: true,
+          choiceOverrides: _config.choiceSelections,
+        );
         unawaited(engine.advance());
         await engine.drainMicrotasks();
         // 完整显示对白文本，便于评估构图与字数安全区。
@@ -376,9 +401,10 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
         if (snap.dialogueVisible && snap.text.isNotEmpty) {
           snap.revealed = snap.text.length;
         }
+        final missing = await _loadPreviewTextures(catalog, snap);
         if (!mounted) return;
         setState(() {
-          _previewStates[index] = snap;
+          _previewFrames[index] = _PreviewFrame(state: snap, missing: missing);
           _loadingPreview = false;
         });
       } finally {
@@ -386,8 +412,100 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
       }
     } catch (_) {
       if (!mounted) return;
-      setState(() => _loadingPreview = false);
+      setState(() {
+        _previewFrames[index] = _PreviewFrame(
+          state: StageState(),
+          missing: true,
+        );
+        _loadingPreview = false;
+      });
     }
+  }
+
+  /// 分支路线变化后代表帧内容会改变，丢弃缓存后重新构图。
+  void _invalidatePreviewFrames() {
+    _previewFrames.clear();
+    if (_previewTargets.isNotEmpty) {
+      unawaited(_loadPreviewFrame(_activePreviewIndex));
+    }
+  }
+
+  Future<MediaCatalog> _ensurePreviewCatalog() async {
+    final cached = _catalog;
+    if (cached != null) return cached;
+    MediaCatalog? base;
+    try {
+      base = await widget.resources.pickerCatalog();
+    } catch (_) {
+      base = null;
+    }
+    // 与播放器共用同一份编辑器目录，预览才能解析真实素材 URI 与立绘尺寸。
+    final catalog = EditorCatalog(
+      base,
+      widget.project.assets,
+      embedded: widget.project.prtsAssets,
+    );
+    _catalog = catalog;
+    return catalog;
+  }
+
+  /// 加载代表帧当前实际引用的素材纹理；任一素材缺失即退回「示意图」。
+  Future<bool> _loadPreviewTextures(
+    MediaCatalog catalog,
+    StageState state,
+  ) async {
+    final uris = <Uri>{};
+    for (final layer in state.backgrounds) {
+      uris.add(catalog.image(layer.key, cg: layer.cg));
+    }
+    for (final scene in state.largeScenes) {
+      for (final tile in scene.tiles) {
+        uris.add(catalog.image(tile.key, cg: tile.cg));
+      }
+    }
+    for (final item in state.images) {
+      uris.add(catalog.image(item.key, cg: item.cg));
+    }
+    for (final character in state.characters) {
+      final art = catalog.character(character.name);
+      if (art == null) continue;
+      uris.add(art.body);
+      final face = art.face;
+      if (face != null) uris.add(face);
+    }
+    if (state.blockerImage.isNotEmpty) {
+      uris.add(catalog.image(state.blockerImage, cg: true));
+    }
+    var missing = false;
+    for (final uri in uris) {
+      if (_previewTextures.containsKey(uri)) continue;
+      if (_missingPreviewTextures.contains(uri)) {
+        missing = true;
+        continue;
+      }
+      try {
+        final bytes = await _readPreviewBytes(
+          uri,
+        ).timeout(const Duration(seconds: 6));
+        final codec = await ui.instantiateImageCodec(bytes);
+        try {
+          _previewTextures[uri] = (await codec.getNextFrame()).image;
+        } finally {
+          codec.dispose();
+        }
+      } catch (_) {
+        _missingPreviewTextures.add(uri);
+        missing = true;
+      }
+    }
+    return missing;
+  }
+
+  Future<Uint8List> _readPreviewBytes(Uri uri) async {
+    final local = widget.project.assets[uri.toString()];
+    final bytes = local?.bytes ?? widget.project.prtsAssets[uri]?.bytes;
+    if (bytes != null && bytes.isNotEmpty) return bytes;
+    return widget.store.loadTransient(uri, story: widget.project.derivedFrom);
   }
 
   void _refreshDecisions() {
@@ -545,16 +663,21 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
 
   bool get _exporting => _view == _ExportDialogView.exporting;
 
-  List<VideoExportConfig> _buildSelectedConfigs() {
-    if (_isAndroid || _selectedPresets.length <= 1) {
-      return [_config];
+  List<VideoExportConfig> _buildSelectedConfigs({
+    VideoExportConfig? config,
+    Set<VideoExportPreset>? presets,
+  }) {
+    final baseConfig = config ?? _config;
+    final selected = presets ?? _selectedPresets;
+    if (_isAndroid || selected.length <= 1) {
+      return [baseConfig];
     }
     return [
       for (final spec in VideoExportPresetSpec.all)
-        if (_selectedPresets.contains(spec.preset))
-          spec.preset == _config.preset
-              ? _config
-              : _config.copyWith(
+        if (selected.contains(spec.preset))
+          spec.preset == baseConfig.preset
+              ? baseConfig
+              : baseConfig.copyWith(
                   preset: spec.preset,
                   format: spec.format,
                   layout: spec.layout,
@@ -566,21 +689,27 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     ];
   }
 
-  List<VideoExportPresetTarget> _buildBatchTargets(String outputDirectory) {
+  List<VideoExportPresetTarget> _buildBatchTargets(
+    String outputDirectory, {
+    EditorProject? project,
+    VideoExportConfig? config,
+    Set<VideoExportPreset>? presets,
+  }) {
     final sep = defaultTargetPlatform == TargetPlatform.windows ? '\\' : '/';
     final cleanDir = outputDirectory.endsWith('/') ||
             outputDirectory.endsWith('\\')
         ? outputDirectory.substring(0, outputDirectory.length - 1)
         : outputDirectory;
-    final safeTitle = sanitizeFileName(widget.project.title);
+    final safeTitle = sanitizeFileName((project ?? widget.project).title);
     final now = DateTime.now();
     return [
-      for (final cfg in _buildSelectedConfigs())
+      for (final cfg in _buildSelectedConfigs(config: config, presets: presets))
         VideoExportPresetTarget(
           preset: cfg.preset,
           config: cfg,
+          // 扩展名跟随最终生效配置的封装格式，避免切换 MP4/WebM 后名实不符。
           outputPath:
-              '$cleanDir$sep${formatPresetBatchFileName(safeTitle, VideoExportPresetSpec.of(cfg.preset), now)}',
+              '$cleanDir$sep${formatPresetBatchFileName(safeTitle, VideoExportPresetSpec.of(cfg.preset), now, format: cfg.format)}',
         ),
     ];
   }
@@ -590,10 +719,10 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     setState(() {
       _crfHint = null;
       if (_isAndroid) {
+        // 移动端只有一个导出目标，点卡片即选定该预设。
         _selectedPresets = {preset};
-      } else {
-        _selectedPresets.add(preset);
       }
+      // 桌面端点卡片只切换当前预览与配置，批量集合由卡片复选框决定。
       _config = _config.copyWith(
         preset: preset,
         format: spec.format,
@@ -785,34 +914,107 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     }
   }
 
+  /// 原地重试始终使用任务绑定的快照，避免切作品/切镜后导错内容或覆盖旧路径。
   Future<void> _retryInPlace() async {
     if (!_canRetryInPlace) return;
-    if (_isBatchMode) {
-      await _runExportWithTarget(outputDirectory: _lastOutputDirectory);
+    final bound = _bgController;
+    final isBatch = bound?.isBatch ?? _isBatchMode;
+    if (isBatch) {
+      await _runExportWithTarget(
+        outputDirectory: _lastOutputDirectory,
+        useBoundSnapshot: bound != null,
+      );
     } else {
-      await _runExportWithTarget(outputPath: _lastOutputPath);
+      await _runExportWithTarget(
+        outputPath: _lastOutputPath,
+        useBoundSnapshot: bound != null,
+      );
     }
+  }
+
+  /// 后台任务是否属于另一个作品或分镜。
+  bool get _hasTaskContextMismatch {
+    final ctrl = _bgController;
+    if (ctrl == null) return false;
+    return !ctrl.matchesContext(
+      projectId: widget.project.id,
+      sceneIndex: widget.sceneIndex,
+      beatIndex: widget.beatIndex,
+    );
+  }
+
+  /// 后台任务归属范围的可读描述，例如「第 3 幕 · 第 12 分镜」。
+  String get _taskContextLabel {
+    final ctrl = _bgController;
+    if (ctrl == null) return '';
+    return switch (ctrl.baseConfig.scope) {
+      VideoExportScope.full => '整部作品',
+      VideoExportScope.currentScene => '第 ${ctrl.sceneIndex + 1} 幕',
+      _ => '第 ${ctrl.sceneIndex + 1} 幕 · 第 ${ctrl.beatIndex + 1} 分镜',
+    };
+  }
+
+  /// 放弃旧任务的路径与结果，按当前打开的作品/分镜重新配置并预检。
+  void _rebaseToCurrentContext() {
+    _bgController?.removeListener(_syncFromBackgroundController);
+    _bgController = null;
+    _preflightReport = null;
+    _progress = null;
+    _result = null;
+    _batchResult = null;
+    _cancelling = false;
+    _cancelToken = null;
+    setState(() {
+      _lastOutputPath = null;
+      _lastOutputDirectory = null;
+      _savedGalleryLocation = null;
+      _error = null;
+      _view = _ExportDialogView.config;
+    });
+    _refreshPreviewTargets();
+    unawaited(_startPreflight());
   }
 
   Future<void> _runExportWithTarget({
     String? outputPath,
     String? outputDirectory,
+    bool useBoundSnapshot = false,
   }) async {
-    final isBatch = _isBatchMode && outputDirectory != null;
+    // 后台任务一旦启动就绑定作品、分镜、配置与预设快照；重试沿用同一份快照。
+    final bound = useBoundSnapshot ? _bgController : null;
+    final project = bound?.projectSnapshot ?? widget.project;
+    final sceneIndex = bound != null && bound.sceneIndex >= 0
+        ? bound.sceneIndex
+        : widget.sceneIndex;
+    final beatIndex = bound != null && bound.beatIndex >= 0
+        ? bound.beatIndex
+        : widget.beatIndex;
+    final config = bound?.baseConfig ?? _config;
+    final presets = bound?.selectedPresets.toSet() ?? _selectedPresets;
+    final isBatch = bound?.isBatch ?? (_isBatchMode && outputDirectory != null);
     final target = isBatch ? outputDirectory : outputPath;
     if (target == null || target.isEmpty) return;
 
-    final controller = VideoExportBackgroundController(
-      projectTitle: widget.project.title,
-      selectedPresets: _selectedPresets.toList(growable: false),
-      baseConfig: _config,
-      outputTarget: target,
-      isBatch: isBatch,
-    );
-    _bgController?.removeListener(_syncFromBackgroundController);
-    _bgController = controller;
-    controller.addListener(_syncFromBackgroundController);
-    widget.onBackgroundStarted?.call(controller);
+    final keepBound = bound != null;
+    final controller =
+        bound ??
+        VideoExportBackgroundController(
+            projectTitle: project.title,
+            selectedPresets: presets.toList(growable: false),
+            baseConfig: config,
+            outputTarget: target,
+            isBatch: isBatch,
+            projectId: project.id,
+            projectSnapshot: project,
+            sceneIndex: sceneIndex,
+            beatIndex: beatIndex,
+          );
+    if (!keepBound) {
+      _bgController?.removeListener(_syncFromBackgroundController);
+      _bgController = controller;
+      controller.addListener(_syncFromBackgroundController);
+      widget.onBackgroundStarted?.call(controller);
+    }
 
     final token = controller.cancelToken;
     setState(() {
@@ -833,19 +1035,24 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
         stepIndex: 1,
         totalSteps: 4,
         label: isBatch
-            ? '正在准备批量导出（${_selectedPresets.length} 个预设）…'
+            ? '正在准备批量导出（${presets.length} 个预设）…'
             : '正在准备导出环境…',
         detail: '初始化舞台与素材队列',
         fraction: 0.01,
         presetIndex: 1,
-        totalPresets: isBatch ? _selectedPresets.length : 1,
+        totalPresets: isBatch ? presets.length : 1,
       );
     });
     controller.updateProgress(_progress!);
 
     try {
       if (isBatch) {
-        final targets = _buildBatchTargets(target);
+        final targets = _buildBatchTargets(
+          target,
+          project: project,
+          config: config,
+          presets: presets,
+        );
         final batch = widget.batchExportRunner != null
             ? await widget.batchExportRunner!(
                 targets,
@@ -854,15 +1061,15 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
                 controller.updateProgress,
               )
             : await DesktopVideoExporter.exportBatch(
-                project: widget.project,
+                project: project,
                 resources: widget.resources,
                 store: widget.store,
                 settings: widget.settings,
                 targets: targets,
                 outputDirectory: target,
                 ffmpeg: _ffmpeg!,
-                sceneIndex: widget.sceneIndex,
-                beatIndex: widget.beatIndex,
+                sceneIndex: sceneIndex,
+                beatIndex: beatIndex,
                 cancelToken: token,
                 onProgress: controller.updateProgress,
               );
@@ -870,21 +1077,21 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
       } else {
         final res = widget.exportRunner != null
             ? await widget.exportRunner!(
-                _config,
+                config,
                 target,
                 token,
                 controller.updateProgress,
               )
             : await DesktopVideoExporter.export(
-                project: widget.project,
+                project: project,
                 resources: widget.resources,
                 store: widget.store,
                 settings: widget.settings,
-                config: _config,
+                config: config,
                 ffmpeg: _ffmpeg,
                 outputPath: target,
-                sceneIndex: widget.sceneIndex,
-                beatIndex: widget.beatIndex,
+                sceneIndex: sceneIndex,
+                beatIndex: beatIndex,
                 cancelToken: token,
                 onProgress: controller.updateProgress,
               );
@@ -1317,6 +1524,34 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
                   : null,
             ),
           ],
+          if (_hasTaskContextMismatch) ...[
+            const SizedBox(height: AkSpacing.s3),
+            AkNotice(
+              text:
+                  '该后台任务属于其他作品或分镜（$_taskContextLabel）。按原任务重试会沿用它的作品、分镜与输出位置；改用当前打开内容会清除旧路径并重新预检。',
+              trailing: Wrap(
+                spacing: AkSpacing.s2,
+                runSpacing: AkSpacing.s1,
+                children: [
+                  if (_canRetryInPlace && ready)
+                    AkButton(
+                      variant: AkButtonVariant.standard,
+                      size: AkControlSize.xs,
+                      icon: Icons.refresh,
+                      onPressed: _retryInPlace,
+                      label: '按原任务重试',
+                    ),
+                  AkButton(
+                    variant: AkButtonVariant.standard,
+                    size: AkControlSize.xs,
+                    icon: Icons.edit_note,
+                    onPressed: _rebaseToCurrentContext,
+                    label: '改用当前内容',
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: AkSpacing.s4),
           Row(
             children: [
@@ -1379,8 +1614,9 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
                 showFanmadeNotice: _config.showFanmadeNotice,
                 targets: _previewTargets,
                 activeIndex: _activePreviewIndex,
-                previewState: _previewStates[_activePreviewIndex],
-                catalog: _previewCatalog,
+                frame: _previewFrames[_activePreviewIndex],
+                textures: _previewTextures,
+                catalog: _catalog ?? _emptyCatalog,
                 loading: _loadingPreview,
                 onSelectTarget: (idx) {
                   setState(() => _activePreviewIndex = idx);
@@ -2069,6 +2305,7 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
                               choiceSelections: next,
                             ),
                           );
+                          _invalidatePreviewFrames();
                         },
                   label: choice.label,
                 ),
@@ -2692,6 +2929,14 @@ class _MetricBox extends StatelessWidget {
   }
 }
 
+/// 代表帧的舞台状态与素材缺失标记：缺失时预览角标退化为「示意图」。
+class _PreviewFrame {
+  const _PreviewFrame({required this.state, required this.missing});
+
+  final StageState state;
+  final bool missing;
+}
+
 class _CompositionPreviewCard extends StatelessWidget {
   const _CompositionPreviewCard({
     required this.projectTitle,
@@ -2700,7 +2945,8 @@ class _CompositionPreviewCard extends StatelessWidget {
     required this.showFanmadeNotice,
     required this.targets,
     required this.activeIndex,
-    required this.previewState,
+    required this.frame,
+    required this.textures,
     required this.catalog,
     required this.loading,
     required this.onSelectTarget,
@@ -2712,7 +2958,8 @@ class _CompositionPreviewCard extends StatelessWidget {
   final bool showFanmadeNotice;
   final List<VideoExportPreviewFrameTarget> targets;
   final int activeIndex;
-  final StageState? previewState;
+  final _PreviewFrame? frame;
+  final Map<Uri, ui.Image> textures;
   final MediaCatalog catalog;
   final bool loading;
   final ValueChanged<int> onSelectTarget;
@@ -2731,6 +2978,7 @@ class _CompositionPreviewCard extends StatelessWidget {
       VideoCanvasLayout.portrait3x4 => '3:4 卡片构图',
     };
     final note = resolveVideoExportCompositionHint(layout);
+    final isApproximate = !loading && (frame == null || frame!.missing);
 
     return Container(
       key: const ValueKey('video-export-composition-preview'),
@@ -2776,8 +3024,9 @@ class _CompositionPreviewCard extends StatelessWidget {
                     children: [
                       CustomPaint(
                         painter: _StageCompositionPainter(
-                          state: previewState ?? StageState(),
+                          state: frame?.state ?? StageState(),
                           catalog: catalog,
+                          textures: textures,
                           layout: layout,
                           headerTitle: projectTitle,
                           headerSubtitle: headerSubtitle,
@@ -2789,7 +3038,15 @@ class _CompositionPreviewCard extends StatelessWidget {
                           alignment: Alignment.topRight,
                           child: Padding(
                             padding: EdgeInsets.all(6),
-                            child: AkSpinner(size: 12),
+                            child: AkTag('构图加载中', tone: AkTagTone.subtle),
+                          ),
+                        ),
+                      if (isApproximate)
+                        const Align(
+                          alignment: Alignment.bottomLeft,
+                          child: Padding(
+                            padding: EdgeInsets.all(6),
+                            child: AkTag('示意图', tone: AkTagTone.subtle),
                           ),
                         ),
                     ],
@@ -2828,6 +3085,7 @@ class _StageCompositionPainter extends CustomPainter {
   const _StageCompositionPainter({
     required this.state,
     required this.catalog,
+    required this.textures,
     required this.layout,
     required this.headerTitle,
     required this.headerSubtitle,
@@ -2836,6 +3094,7 @@ class _StageCompositionPainter extends CustomPainter {
 
   final StageState state;
   final MediaCatalog catalog;
+  final Map<Uri, ui.Image> textures;
   final VideoCanvasLayout layout;
   final String headerTitle;
   final String headerSubtitle;
@@ -2845,118 +3104,173 @@ class _StageCompositionPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
+    final painter = StageFramePainter(
+      catalog: catalog,
+      textures: textures,
+      fontFamily: AkTypography.sans,
+    );
     canvas.drawRect(
       Rect.fromLTWH(0, 0, w, h),
       Paint()..color = const Color(0xFF0A0C10),
     );
 
-    final painter = StageFramePainter(
-      catalog: catalog,
-      textures: const {},
-      fontFamily: AkTypography.sans,
+    if (layout == VideoCanvasLayout.landscape16x9) {
+      _paintStageInto(
+        canvas,
+        Rect.fromLTWH(0, 0, w, h),
+        painter,
+      );
+      if (showFanmadeNotice) {
+        _paintFanmadeNotice(canvas, Size(w, h), h * 0.05);
+      }
+      return;
+    }
+
+    // 与成片竖屏渲染保持同一构图：模糊氛围底 + 居中 16:9 主舞台 + 标题与角标。
+    final bgScale = math.max(w / StoryStageLayout.width, h / StoryStageLayout.height);
+    final bgW = StoryStageLayout.width * bgScale;
+    final bgH = StoryStageLayout.height * bgScale;
+    canvas.saveLayer(
+      Rect.fromLTWH(0, 0, w, h),
+      Paint()..imageFilter = ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+    );
+    _paintStageInto(
+      canvas,
+      Rect.fromLTWH((w - bgW) / 2, (h - bgH) / 2, bgW, bgH),
+      painter,
+    );
+    canvas.restore();
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, w, h),
+      Paint()
+        ..shader = ui.Gradient.linear(
+          Offset.zero,
+          Offset(0, h),
+          const [Color(0xCC090B0F), Color(0x9E090B0F), Color(0xD8090B0F)],
+          const [0.0, 0.5, 1.0],
+        ),
     );
 
-    if (layout == VideoCanvasLayout.landscape16x9) {
-      canvas.save();
-      canvas.scale(w / StoryStageLayout.width, h / StoryStageLayout.height);
-      painter.paintStageFrame(canvas, state, showDialogue: true);
-      canvas.restore();
-    } else {
-      // 上下氛围延伸渐变底（模拟高斯模糊氛围边，零 CPU readback）。
-      canvas.drawRect(
-        Rect.fromLTWH(0, 0, w, h),
-        Paint()
-          ..shader = const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Color(0xFF151C26),
-              Color(0xFF202A38),
-              Color(0xFF0B0E14),
-            ],
-            stops: [0.0, 0.45, 1.0],
-          ).createShader(Rect.fromLTWH(0, 0, w, h)),
-      );
-      final stageH = w * 9 / 16;
-      final stageTop = layout == VideoCanvasLayout.portrait9x16
-          ? (h - stageH) * 0.44
-          : (h - stageH) * 0.50;
-      final stageRect = Rect.fromLTWH(0, stageTop, w, stageH);
+    final stageDstH = w * 9 / 16;
+    final stageTop = layout == VideoCanvasLayout.portrait9x16
+        ? (h - stageDstH) * 0.44
+        : (h - stageDstH) * 0.50;
+    final stageDst = Rect.fromLTWH(0, stageTop, w, stageDstH);
+    canvas.drawRect(stageDst.inflate(1), Paint()..color = const Color(0xFF000000));
+    _paintStageInto(canvas, stageDst, painter);
+    final borderPaint = Paint()
+      ..color = const Color(0x3DFFFFFF)
+      ..strokeWidth = 1;
+    canvas.drawLine(Offset(0, stageTop), Offset(w, stageTop), borderPaint);
+    canvas.drawLine(
+      Offset(0, stageTop + stageDstH),
+      Offset(w, stageTop + stageDstH),
+      borderPaint,
+    );
 
-      canvas.save();
-      canvas.translate(0, stageTop);
-      canvas.scale(w / StoryStageLayout.width, stageH / StoryStageLayout.height);
-      painter.paintStageFrame(canvas, state, showDialogue: true);
-      canvas.restore();
-
-      final borderPaint = Paint()
-        ..color = const Color(0x55FFFFFF)
-        ..strokeWidth = 1;
-      canvas.drawLine(
-        Offset(0, stageRect.top),
-        Offset(w, stageRect.top),
-        borderPaint,
-      );
-      canvas.drawLine(
-        Offset(0, stageRect.bottom),
-        Offset(w, stageRect.bottom),
-        borderPaint,
-      );
-
-      if (headerTitle.trim().isNotEmpty || headerSubtitle.trim().isNotEmpty) {
-        final padX = w * 0.08;
-        final text = TextPainter(
-          text: TextSpan(
-            text: headerSubtitle.trim().isNotEmpty
-                ? '${headerTitle.trim()}\n${headerSubtitle.trim()}'
-                : headerTitle.trim(),
-            style: TextStyle(
-              fontFamily: AkTypography.sans,
-              fontSize: (w * 0.065).clamp(7.0, 13.0),
-              fontWeight: FontWeight.w700,
-              color: const Color(0xE6F4F7FB),
-              height: 1.25,
-            ),
-          ),
-          maxLines: 2,
-          ellipsis: '…',
-          textDirection: TextDirection.ltr,
-        )..layout(maxWidth: w - padX * 2);
-        final top = math.max(4.0, stageTop - text.height - 8);
-        canvas.drawRect(
-          Rect.fromLTWH(padX - 4, top, 2, text.height),
-          Paint()..color = const Color(0xFF00B4F0),
-        );
-        text.paint(canvas, Offset(padX, top));
-        text.dispose();
-      }
-    }
-
+    _paintHeader(canvas, Size(w, h), stageTop);
     if (showFanmadeNotice) {
-      final notice = TextPainter(
-        text: TextSpan(
-          text: '同人二创演出',
-          style: TextStyle(
-            fontFamily: AkTypography.sans,
-            fontSize: (w * 0.04).clamp(6.0, 10.0),
-            fontWeight: FontWeight.w600,
-            color: const Color(0xD9E6EDF5),
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      notice.paint(
+      _paintFanmadeNotice(
         canvas,
-        Offset(w - notice.width - 5, h - notice.height - 4),
+        Size(w, h),
+        layout == VideoCanvasLayout.portrait9x16 ? h * 0.14 : h * 0.05,
       );
-      notice.dispose();
     }
+  }
+
+  /// 将 1280×720 逻辑舞台等比铺入给定矩形。
+  void _paintStageInto(Canvas canvas, Rect dst, StageFramePainter painter) {
+    canvas.save();
+    canvas.translate(dst.left, dst.top);
+    canvas.scale(
+      dst.width / StoryStageLayout.width,
+      dst.height / StoryStageLayout.height,
+    );
+    canvas.clipRect(
+      Rect.fromLTWH(0, 0, StoryStageLayout.width, StoryStageLayout.height),
+    );
+    painter.paintStageFrame(canvas, state, showDialogue: true);
+    canvas.restore();
+  }
+
+  /// 顶部作品标题与幕名区，比例沿用成片竖屏渲染。
+  void _paintHeader(Canvas canvas, Size size, double stageTop) {
+    final title = headerTitle.trim();
+    final subtitle = headerSubtitle.trim();
+    if (title.isEmpty && subtitle.isEmpty) return;
+    final padX = size.width * 0.065;
+    final bottom = stageTop - size.height * 0.035;
+    final titlePainter = TextPainter(
+      text: TextSpan(
+        text: title,
+        style: TextStyle(
+          fontFamily: AkTypography.sans,
+          fontSize: (size.width * 0.037).clamp(9.0, 14.0),
+          fontWeight: FontWeight.w700,
+          color: const Color(0xFFF4F7FB),
+          height: 1.25,
+        ),
+      ),
+      maxLines: 1,
+      ellipsis: '…',
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: size.width - padX * 2 - 10);
+    final subtitlePainter = subtitle.isEmpty
+        ? null
+        : (TextPainter(
+            text: TextSpan(
+              text: subtitle,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: (size.width * 0.022).clamp(7.0, 11.0),
+                fontWeight: FontWeight.w500,
+                color: const Color(0xCCCFD6E0),
+              ),
+            ),
+            maxLines: 1,
+            ellipsis: '…',
+            textDirection: TextDirection.ltr,
+          )..layout(maxWidth: size.width - padX * 2 - 10));
+    final blockH =
+        titlePainter.height + (subtitlePainter == null ? 0 : 2) +
+        (subtitlePainter?.height ?? 0);
+    final top = math.max(2.0, bottom - blockH);
+    canvas.drawRect(
+      Rect.fromLTWH(padX, top + 2, 2, math.max(10, blockH - 4)),
+      Paint()..color = const Color(0xFF22BBFF),
+    );
+    titlePainter.paint(canvas, Offset(padX + 8, top));
+    subtitlePainter?.paint(canvas, Offset(padX + 8, top + titlePainter.height + 2));
+    titlePainter.dispose();
+    subtitlePainter?.dispose();
+  }
+
+  void _paintFanmadeNotice(Canvas canvas, Size size, double bottomPadding) {
+    final notice = TextPainter(
+      text: TextSpan(
+        text: '同人二创演出',
+        style: TextStyle(
+          fontFamily: AkTypography.sans,
+          fontSize: (size.width * 0.04).clamp(6.0, 10.0),
+          fontWeight: FontWeight.w600,
+          color: const Color(0xD9E6EDF5),
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    notice.paint(
+      canvas,
+      Offset(size.width - notice.width - 5, size.height - bottomPadding),
+    );
+    notice.dispose();
   }
 
   @override
   bool shouldRepaint(covariant _StageCompositionPainter oldDelegate) {
     return oldDelegate.state != state ||
         oldDelegate.layout != layout ||
+        oldDelegate.textures != textures ||
+        oldDelegate.catalog != catalog ||
         oldDelegate.headerTitle != headerTitle ||
         oldDelegate.headerSubtitle != headerSubtitle ||
         oldDelegate.showFanmadeNotice != showFanmadeNotice;

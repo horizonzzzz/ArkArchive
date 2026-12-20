@@ -45,6 +45,76 @@ bool get isVideoExportSupported =>
 
 const _androidVideoChannel = MethodChannel('story_editor/video_export');
 
+
+/// 按选定分支路线模拟 `decision` 门控，返回 `[0, limit)` 中不会执行的指令索引。
+///
+/// 预检需要排除未选中分支里的素材，否则会把玩家根本看不到的资源报成缺失。
+Set<int> _resolveBranchSkippedCommands(
+  List<StoryCommand> commands,
+  int limit,
+  Map<int, String> choiceOverrides,
+) {
+  final skipped = <int>{};
+  var selectedValue = 0;
+  Set<int>? predicates;
+  var cursor = 0;
+  // `warp` 会让游标回跳，循环上限防止脚本成环时死循环。
+  final stepLimit = commands.length * 8;
+  var steps = 0;
+  while (cursor < limit && cursor < commands.length && steps++ < stepLimit) {
+    final index = cursor++;
+    final command = commands[index];
+    final gated = command.tag != 'predicate' &&
+        selectedValue != 0 &&
+        predicates != null &&
+        predicates.isNotEmpty &&
+        !predicates.contains(selectedValue);
+    if (gated) {
+      skipped.add(index);
+      continue;
+    }
+    switch (command.tag) {
+      case 'decision':
+        final values = command.value('values').split(';');
+        final options = command.value('options').split(';');
+        final enabled = <int>[];
+        for (var i = 0; i < options.length; i++) {
+          if (!options[i].startsWith('&')) enabled.add(i);
+        }
+        final overridden = choiceOverrides[index];
+        if (overridden != null &&
+            values.contains(overridden) &&
+            enabled.any((i) => values[i].trim() == overridden)) {
+          selectedValue = int.tryParse(overridden) ?? 0;
+        } else if (enabled.isNotEmpty) {
+          selectedValue = int.tryParse(values[enabled.first].trim()) ?? 0;
+        } else {
+          selectedValue = 0;
+        }
+        predicates = null;
+      case 'predicate':
+        final raw = command.value('references').trim();
+        predicates = raw.isEmpty
+            ? null
+            : raw
+                .split(';')
+                .map((e) => int.tryParse(e.trim()))
+                .whereType<int>()
+                .toSet();
+      case 'warp':
+        final label = command.value('label').trim();
+        if (label.isEmpty) break;
+        for (var i = 0; i < commands.length; i++) {
+          if (commands[i].tag == 'label' &&
+              commands[i].value('name').trim() == label) {
+            cursor = i;
+            break;
+          }
+        }
+    }
+  }
+  return skipped;
+}
 /// 探测本机 FFmpeg 可执行文件及支持的编码器列表（仅桌面端使用）。
 class FfmpegLocator {
   /// 应用内一键安装 FFmpeg 的托管可执行文件路径；在无 path_provider 绑定的纯单测中安全返回 null。
@@ -294,6 +364,12 @@ class DesktopVideoExporter {
     final checkedKeys = <String>{};
     final warnings = <String>[];
     final commands = compiled.script.commands;
+    // 只对选中分支路线下真正会执行的指令做依赖检查，未选分支不得误报。
+    final routeSkipped = _resolveBranchSkippedCommands(
+      commands,
+      range.end,
+      primaryConfig.choiceSelections,
+    );
 
     Future<void> checkUriAsset({
       required String kind,
@@ -358,8 +434,111 @@ class DesktopVideoExporter {
       }
     }
 
+    // 进入选区时仍然生效的继承依赖：背景、CG、立绘槽位与 BGM。
+    // 这些资源不在当前分镜区间内，但成片画面/声音会直接用到。
+    String? inheritedBackground;
+    var inheritedBackgroundAt = -1;
+    String? inheritedCg;
+    var inheritedCgAt = -1;
+    final inheritedCharacters = <String, (String, int)>{};
+    String? inheritedBgm;
+    var inheritedBgmAt = -1;
+    String? inheritedBgmIntro;
+    var inheritedBgmIntroAt = -1;
+    for (var i = 0; i < range.start; i++) {
+      if (routeSkipped.contains(i)) continue;
+      final cmd = commands[i];
+      switch (cmd.tag) {
+        case 'background':
+        case 'backgroundtween':
+          inheritedBackground = cmd.value('image').trim();
+          inheritedBackgroundAt = i;
+        case 'image':
+        case 'imagetween':
+          inheritedCg = cmd.value('image').trim();
+          inheritedCgAt = i;
+        case 'charslot':
+          final slot = cmd.value('slot').trim();
+          final name = cmd.value('name').trim();
+          if (slot.isEmpty) {
+            inheritedCharacters.clear();
+          } else if (name.isEmpty || name == 'char_empty') {
+            inheritedCharacters.remove(slot);
+          } else {
+            inheritedCharacters[slot] = (name, i);
+          }
+        case 'character':
+          final first = cmd.value('name').trim();
+          final second = cmd.value('name2').trim();
+          if (first.isEmpty && second.isEmpty) {
+            inheritedCharacters.clear();
+          } else if (second.isEmpty) {
+            inheritedCharacters.remove('l');
+            inheritedCharacters.remove('r');
+            if (first.isNotEmpty) inheritedCharacters['m'] = (first, i);
+          } else {
+            inheritedCharacters.remove('m');
+            inheritedCharacters.remove('l');
+            inheritedCharacters.remove('r');
+            if (first.isNotEmpty) inheritedCharacters['l'] = (first, i);
+            inheritedCharacters['r'] = (second, i);
+          }
+        case 'playmusic':
+          final key = cmd.value('key').trim();
+          final intro = cmd.value('intro').trim();
+          inheritedBgm = key.isEmpty ? null : key;
+          inheritedBgmAt = key.isEmpty ? -1 : i;
+          inheritedBgmIntro = intro.isEmpty ? null : intro;
+          inheritedBgmIntroAt = intro.isEmpty ? -1 : i;
+      }
+    }
+    if (inheritedBackground != null && inheritedBackgroundAt >= 0) {
+      checkCancelled();
+      await checkUriAsset(
+        kind: '背景图',
+        rawKey: inheritedBackground,
+        uri: catalog.image(inheritedBackground),
+        compiledIndex: inheritedBackgroundAt,
+      );
+    }
+    if (inheritedCg != null && inheritedCgAt >= 0) {
+      checkCancelled();
+      await checkUriAsset(
+        kind: 'CG/插画',
+        rawKey: inheritedCg,
+        uri: catalog.image(inheritedCg, cg: true),
+        compiledIndex: inheritedCgAt,
+      );
+    }
+    for (final entry in inheritedCharacters.entries) {
+      final key = entry.value.$1;
+      checkCancelled();
+      await checkUriAsset(
+        kind: '立绘',
+        rawKey: key,
+        uri: catalog.character(key)?.body ?? project.assets[key]?.uri,
+        compiledIndex: entry.value.$2,
+      );
+    }
+    if (primaryConfig.includeAudio) {
+      final inheritedAudio = <String, int>{};
+      if (inheritedBgmIntro != null) {
+        inheritedAudio[inheritedBgmIntro] = inheritedBgmIntroAt;
+      }
+      if (inheritedBgm != null) inheritedAudio[inheritedBgm] = inheritedBgmAt;
+      for (final entry in inheritedAudio.entries) {
+        checkCancelled();
+        await checkUriAsset(
+          kind: '音频',
+          rawKey: entry.key,
+          uri: catalog.audio(entry.key),
+          compiledIndex: entry.value,
+        );
+      }
+    }
     for (var i = range.start; i < range.end; i++) {
       checkCancelled();
+      if (routeSkipped.contains(i)) continue;
       final cmd = commands[i];
       switch (cmd.tag) {
         case 'background':
@@ -385,14 +564,26 @@ class DesktopVideoExporter {
             );
           }
         case 'charslot':
-        case 'character':
           final key = cmd.value('name').trim();
-          if (key.isNotEmpty) {
-            final art = catalog.character(key);
+          if (key.isNotEmpty && key != 'char_empty') {
             await checkUriAsset(
               kind: '立绘',
               rawKey: key,
-              uri: art?.body ?? project.assets[key]?.uri,
+              uri: catalog.character(key)?.body ?? project.assets[key]?.uri,
+              compiledIndex: i,
+            );
+          }
+        case 'character':
+          // 双人立绘分占 l/r 两个槽位，任一缺失都要报出。
+          for (final key in [
+            cmd.value('name').trim(),
+            cmd.value('name2').trim(),
+          ]) {
+            if (key.isEmpty || key == 'char_empty') continue;
+            await checkUriAsset(
+              kind: '立绘',
+              rawKey: key,
+              uri: catalog.character(key)?.body ?? project.assets[key]?.uri,
               compiledIndex: i,
             );
           }

@@ -1560,6 +1560,16 @@ void main() {
       );
       expect(name1, '我的剧情_bilibili-1080p_20261219-2305.mp4');
       expect(name2, '我的剧情_xhs-9x16_20261219-2305.mp4');
+      // 扩展名跟随最终生效的封装格式，而不是预设默认值。
+      expect(
+        formatPresetBatchFileName(
+          '我的剧情',
+          VideoExportPresetSpec.of(VideoExportPreset.bilibili1080p),
+          stamp,
+          format: VideoExportFormat.webm,
+        ),
+        '我的剧情_bilibili-1080p_20261219-2305.webm',
+      );
 
       final t1 = VideoExportPresetTarget(
         preset: VideoExportPreset.compact720pMp4,
@@ -1672,6 +1682,72 @@ void main() {
       expect(report.estimatedBytes, greaterThan(0));
       expect(report.estimatedRenderSeconds, greaterThan(0));
       expect(report.firstLocatableIssue, isNotNull);
+    });
+
+    test('preflight 检出当前镜继承的背景与左右立绘，且忽略未选中分支素材', () async {
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient((_) async => http.Response.bytes(Uint8List(0), 200)),
+      );
+      addTearDown(store.close);
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '继承依赖测试',
+        scenes: const [
+          EditorScene('第 1 幕', [
+            StoryBeat('前镜', [
+              EditCommand('background', {'image': 'bg_inherited'}),
+              EditCommand('character', {'name': 'char_left', 'name2': 'char_right'}),
+              EditCommand('dialogue', {'name': '阿米娅', 'text': '前镜结束。'}),
+            ]),
+            StoryBeat('当前镜', [
+              EditCommand('decision', {'options': '路线甲;路线乙', 'values': '1;2'}),
+              EditCommand('predicate', {'references': '1'}),
+              EditCommand('background', {'image': 'bg_unselected_branch'}),
+              EditCommand('predicate', {'references': '2'}),
+              EditCommand('character', {'name': 'char_selected', 'name2': ''}),
+              EditCommand('dialogue', {'name': '阿米娅', 'text': '当前镜。'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+
+      final report = await DesktopVideoExporter.preflight(
+        project: project,
+        resources: EditorPreviewResources(store),
+        store: store,
+        settings: const PlaybackSettings(),
+        // 第 3 条指令是当前镜的 decision，显式走「路线乙」。
+        configs: [
+          VideoExportConfig.fromPreset(
+            VideoExportPreset.bilibili1080p,
+            choiceSelections: const {3: '2'},
+          ).copyWith(maxDurationSeconds: 1.0),
+        ],
+        sceneIndex: 0,
+        beatIndex: 1,
+        catalogOverride: MediaCatalog(
+          variables: const {},
+          characters: const {},
+          backgroundPpu: const {},
+        ),
+      );
+
+      final missingKeys =
+          report.missingAssets.map((a) => a.resourceKey).toSet();
+      // 进入当前镜时仍然生效的背景与左右双立绘都要报出。
+      expect(missingKeys, contains('bg_inherited'));
+      expect(missingKeys, contains('char_left'));
+      expect(missingKeys, contains('char_right'));
+      expect(missingKeys, contains('char_selected'));
+      // 未选中分支里的素材不得误报。
+      expect(missingKeys, isNot(contains('bg_unselected_branch')));
+      // 继承缺失项定位到设置它的原指令所在分镜，便于跳转修复。
+      final inheritedBg =
+          report.missingAssets.firstWhere((a) => a.resourceKey == 'bg_inherited');
+      expect(inheritedBg.beatIndex, 0);
+      expect(inheritedBg.commandIndex, 0);
     });
 
     test('VideoExportBackgroundController 管理最小化、恢复、完成与取消状态', () {

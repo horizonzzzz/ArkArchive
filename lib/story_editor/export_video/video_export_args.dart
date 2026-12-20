@@ -540,6 +540,8 @@ class ExportFrameDriver {
         startCommandIndex,
         resumeAudio: true,
         revealText: true,
+        // 与配置中的分支选择保持一致，避免预览/预检/成片走出不同路线。
+        choiceOverrides: config.choiceSelections,
       );
       if (!ok) {
         throw const FormatException('无法定位到所选导出起点，请检查当前分镜是否位于不可达分支');
