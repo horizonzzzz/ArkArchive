@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/workspaces/editor_stage.dart';
+import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
+import 'package:arknights_story_player/story_player/runtime/story_audio.dart';
+import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
@@ -85,6 +88,105 @@ StoryEngine _engineOf(WidgetTester tester) => tester
       ),
     )
     .engine;
+
+/// 记录音频生命周期：暂停期间的新音轨排队，resume 时统一起播，stop 释放全部音轨。
+class _StageAudioSpy extends SilentStoryAudio {
+  bool paused = false;
+  int resumes = 0;
+  int stops = 0;
+  final List<String> started = [];
+  final List<String> pending = [];
+
+  @override
+  Future<void> execute(StoryCommand c) async {
+    final id = '${c.tag}:${c.value('key')}';
+    (paused ? pending : started).add(id);
+  }
+
+  @override
+  Future<void> pause() async => paused = true;
+
+  @override
+  Future<void> resume() async {
+    paused = false;
+    resumes++;
+    started.addAll(pending);
+    pending.clear();
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    started.clear();
+    pending.clear();
+  }
+}
+
+class _StageAudioResources extends EditorPreviewResources {
+  _StageAudioResources(super.store, this.spy);
+
+  final _StageAudioSpy spy;
+
+  @override
+  Future<PreparedStage> prepare(
+    EditorProject project,
+    CompiledProject compiled, {
+    required int end,
+    required bool audible,
+    required bool Function() active,
+    PlaybackSettings settings = const PlaybackSettings(),
+    void Function(int, int)? onProgress,
+  }) async {
+    final engine = StoryEngine(
+      StoryScript(compiled.script.commands.take(end).toList(growable: false)),
+      audio: audible ? spy : null,
+    );
+    return PreparedStage(
+      engine,
+      EditorCatalog(null, project.assets),
+      const {},
+      audible ? spy : null,
+      null,
+    );
+  }
+}
+
+class _StageAudioHarness extends StatefulWidget {
+  const _StageAudioHarness({required this.project, required this.resources});
+
+  final EditorProject project;
+  final EditorPreviewResources resources;
+
+  @override
+  State<_StageAudioHarness> createState() => _StageAudioHarnessState();
+}
+
+class _StageAudioHarnessState extends State<_StageAudioHarness> {
+  bool playing = false;
+  int selected = -1;
+
+  void play(bool value) => setState(() => playing = value);
+
+  void select(int index) => setState(() => selected = index);
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    home: Scaffold(
+      body: EditorStage(
+        project: widget.project,
+        scene: 0,
+        beat: 0,
+        selected: selected,
+        resources: widget.resources,
+        playing: playing,
+        onMove: (_, _) {},
+        onIssues: (_, {String title = '', bool allowExport = false}) async =>
+            false,
+        onPlaybackEnded: () => setState(() => playing = false),
+      ),
+    ),
+  );
+}
 
 void main() {
   testWidgets('清空和恢复字幕后重新定位使用当前脚本', (tester) async {
@@ -525,15 +627,8 @@ void main() {
 
     // 长按不启动拖拽：指令顺序与内容保持原样。
     await tester.pump(const Duration(milliseconds: 700));
-    final commands = storage
-        .projects
-        .values
-        .single
-        .scenes
-        .single
-        .beats
-        .single
-        .commands;
+    final commands =
+        storage.projects.values.single.scenes.single.beats.single.commands;
     expect(commands.map((c) => c.tag).toList(), [
       'subtitle',
       'dialogue',
@@ -917,7 +1012,10 @@ void main() {
 
     await tester.tap(find.text('blocker').last);
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('stage-micro-play-button')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('stage-micro-play-button')),
+      findsOneWidget,
+    );
     expect(find.text('试放本条动态'), findsOneWidget);
 
     // 点击试放：应进入试放态并显示「停止试放」。
@@ -975,7 +1073,10 @@ void main() {
       scenes: const [
         EditorScene('第一幕', [
           StoryBeat('分镜 1', [
-            EditCommand('dialogue', {'name': '阿米娅', 'text': '欢迎回来，{@nickname}'}),
+            EditCommand('dialogue', {
+              'name': '阿米娅',
+              'text': '欢迎回来，{@nickname}',
+            }),
           ]),
         ]),
       ],
@@ -1023,5 +1124,145 @@ void main() {
     await tester.tap(find.byKey(const ValueKey(('tree-beat', 0, 0))));
     await tester.pumpAndSettle();
     expect(_engineOf(tester), same(firstEngine));
+  });
+
+  testWidgets('同分镜内切换乙线后，静态预览、播放与续播都沿乙线', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final project = EditorProject.create('同分镜分支').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('同镜分支', [
+            EditCommand('predicate', {'references': '1'}),
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '甲线第一句'}),
+            EditCommand('predicate', {'references': '2'}),
+            EditCommand('dialogue', {'name': '陈', 'text': '乙线第一句'}),
+            EditCommand('decision', {'options': '路线甲;路线乙', 'values': '1;2'}),
+            EditCommand('predicate', {'references': '1'}),
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '甲线第二句'}),
+            EditCommand('predicate', {'references': '2'}),
+            EditCommand('dialogue', {'name': '陈', 'text': '乙线第二句'}),
+          ]),
+        ]),
+      ],
+    );
+    await _open(tester, project);
+
+    expect(_engineOf(tester).state.text, '甲线第二句');
+
+    await tester.tap(find.byKey(const ValueKey('stage-branch-switcher')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('路线乙').last);
+    await tester.pumpAndSettle();
+    expect(find.text('分支路线：路线乙'), findsOneWidget);
+    expect(_engineOf(tester).state.text, '乙线第二句');
+
+    final engine = _engineOf(tester);
+    final seen = <String>{};
+    Future<void> playAndCollect() async {
+      await tester.tap(find.byTooltip('播放（空格）'));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 250));
+        seen.add(engine.state.text);
+        if (find.byTooltip('播放（空格）').evaluate().isNotEmpty) break;
+      }
+    }
+
+    await playAndCollect();
+    expect(seen, contains('乙线第一句'));
+    expect(seen, contains('乙线第二句'));
+    expect(seen, isNot(contains('甲线第二句')));
+
+    // 播放自然结束后从分镜开头续播（同一次跳转重放），仍沿乙线。
+    expect(find.byTooltip('播放（空格）'), findsOneWidget);
+    seen.clear();
+    await playAndCollect();
+    expect(seen, contains('乙线第二句'));
+    expect(seen, isNot(contains('甲线第二句')));
+  });
+
+  testWidgets('暂停后继续播放恢复原 BGM，新音效可听且跳转循环音轨只起播一次', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final project = EditorProject.create('有声续播').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('分镜 1', [
+            EditCommand('playmusic', {'key': 'bgm_loop'}),
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '第一句'}),
+            EditCommand('playsound', {'key': 'sfx_hit'}),
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '第二句'}),
+          ]),
+        ]),
+      ],
+    );
+    final spy = _StageAudioSpy();
+    final resources = _StageAudioResources(AssetStore(), spy);
+    addTearDown(resources.dispose);
+    await tester.pumpWidget(
+      _StageAudioHarness(project: project, resources: resources),
+    );
+    await tester.pumpAndSettle();
+    final harness = tester.state<_StageAudioHarnessState>(
+      find.byType(_StageAudioHarness),
+    );
+    // 静态预览不载入音频，播放时才启用音频输出。
+    expect(spy.started, isEmpty);
+
+    StoryEngine? liveEngine() {
+      final finder = find.descendant(
+        of: find.byType(EditorStage),
+        matching: find.byType(StoryStage),
+      );
+      if (finder.evaluate().isEmpty) return null;
+      return tester.widget<StoryStage>(finder).engine;
+    }
+
+    harness.play(true);
+    for (var i = 0; i < 20 && liveEngine()?.state.text != '第一句'; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    final live = liveEngine();
+    expect(live, isNotNull);
+    final engine = live!;
+    expect(engine.state.text, '第一句');
+    expect(spy.started, contains('playmusic:bgm_loop'));
+
+    // 暂停：音频输出进入暂停态。
+    harness.play(false);
+    await tester.pump();
+    expect(spy.paused, isTrue);
+
+    // 继续播放：必须清除暂停标记，原 BGM 保持可听，后续新音效也能起播。
+    harness.play(true);
+    await tester.pump();
+    expect(spy.paused, isFalse);
+    for (var i = 0; i < 10 && !spy.started.contains('playsound:sfx_hit'); i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(engine.state.text, '第二句');
+    expect(spy.started, contains('playsound:sfx_hit'));
+    expect(spy.started.where((id) => id == 'playmusic:bgm_loop'), hasLength(1));
+
+    // 暂停后跳转：旧的循环音轨先释放，重建时重新排队，续播只起播一次。
+    harness.play(false);
+    await tester.pump();
+    harness.select(0);
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
+    expect(spy.stops, greaterThan(0));
+    expect(spy.pending, ['playmusic:bgm_loop']);
+    expect(spy.started, isEmpty);
+
+    harness.play(true);
+    await tester.pump();
+    expect(spy.paused, isFalse);
+    expect(spy.pending, isEmpty);
+    expect(spy.started.where((id) => id == 'playmusic:bgm_loop'), hasLength(1));
+    for (var i = 0; i < 10 && engine.state.text != '第二句'; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(engine.state.text, '第二句');
+    expect(spy.started.where((id) => id == 'playmusic:bgm_loop'), hasLength(1));
   });
 }

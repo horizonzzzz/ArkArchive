@@ -817,6 +817,8 @@ class _EditorStageState extends State<EditorStage> {
     final reached = await stage.engine.rebuildBefore(
       target,
       revealText: !widget.playing,
+      // 跳转重放需恢复循环音轨；音频处于暂停态时由输出只加载不起播，续播再统一激活。
+      resumeAudio: true,
       continueStaticPreview: canContinue,
       choiceOverrides: branchChoices,
     );
@@ -991,6 +993,9 @@ class _EditorStageState extends State<EditorStage> {
       _prepare();
       return;
     }
+    // 暂停只置了音频暂停标记；复用同一舞台续播时必须显式清除，否则后续音效一并静音。
+    final stage = _stage;
+    if (stage?.audio != null) unawaited(stage!.audio!.resume());
     final token = ++_playToken;
     unawaited(_playLoop(token));
   }
@@ -1042,8 +1047,8 @@ class _EditorStageState extends State<EditorStage> {
       firstIteration = false;
       await engine.advance();
       if (token != _playToken || !mounted) return;
-      // 常驻监视器为无声预览：遇分支沿定位（rebuildBefore）的默认分支规则
-      // 自动选择，避免卡在选项等待；分支交互保留给全屏试播。
+      // 常驻监视器为无声预览：遇分支沿静态定位相同的 choiceOverrides 选路线，
+      // 避免同分镜内「静态预览乙线、播放却走甲线」；分支交互保留给全屏试播。
       if (engine.state.choices.isNotEmpty) {
         final enabled = engine.state.choices
             .where((choice) => !choice.disabled)
@@ -1053,7 +1058,18 @@ class _EditorStageState extends State<EditorStage> {
           widget.onPlaybackEnded?.call();
           return;
         }
-        await engine.choose(enabled.first.value);
+        // advance 停在 decision 后 cursor 恰好是决策索引 +1，与静态定位共用全局索引。
+        final preferred =
+            _branchChoices[(
+              widget.project.id,
+              widget.scene,
+              widget.beat,
+            )]?[engine.cursor - 1];
+        final chosen = preferred == null
+            ? enabled.first
+            : enabled.where((choice) => choice.value == preferred).firstOrNull ??
+                  enabled.first;
+        await engine.choose(chosen.value);
         if (token != _playToken || !mounted) return;
       }
       final played = (engine.cursor - 1).clamp(_beatStart, _beatEnd - 1);

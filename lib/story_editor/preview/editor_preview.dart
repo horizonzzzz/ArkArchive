@@ -12,6 +12,7 @@ import 'package:arknights_story_player/story_player/data/playback_settings.dart'
 import 'package:arknights_story_player/story_player/fx/fx_asset.dart';
 import 'package:arknights_story_player/story_player/fx/fx_loader.dart';
 import 'package:arknights_story_player/story_player/runtime/just_audio_output.dart';
+import 'package:arknights_story_player/story_player/runtime/story_audio.dart';
 import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
@@ -501,7 +502,7 @@ class PreparedStage {
   final StoryEngine engine;
   final EditorCatalog catalog;
   final Map<Uri, ui.Image> textures;
-  final JustAudioOutput? audio;
+  final StoryAudio? audio;
   final EditorAudioFiles? audioFiles;
   final List<StageWarning> warnings;
 
