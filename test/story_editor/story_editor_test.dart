@@ -3,9 +3,14 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
-import 'package:arknights_story_player/story_editor/project/editor_project.dart';
-import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/story_editor_page.dart';
+import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/script.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../helpers/editor_storage_fake.dart';
 
 void main() {
   test('PRTS assets embed and survive draft blob round-trip', () async {
@@ -785,4 +790,189 @@ void main() {
     final restored = EditorProject.decode(imported.export());
     expect(restored.compile().source, isNot(contains('=""')));
   });
+
+  test('批量替换素材按字段类型隔离同键背景与 CG（P1 #05）', () {
+    final project = EditorProject.fromScript(
+      '同键隔离',
+      StoryScript.parse(
+        '[Background(image="shared.png")]\n'
+        '[name="阿米娅"] 背景镜头\n'
+        '[Image(image="shared.png")]\n'
+        '[name="阿米娅"] CG 镜头',
+      ),
+    );
+    final references = project
+        .referencedMaterials()
+        .where((reference) => reference.key == 'shared.png');
+    expect(references.map((reference) => reference.type).toSet(), {
+      FieldType.background,
+      FieldType.cg,
+    });
+
+    final backgroundPreview = project.previewMaterialReplace(
+      from: 'shared.png',
+      to: 'bg_new.png',
+      type: FieldType.background,
+    );
+    expect(backgroundPreview.commandCount, 1);
+    final backgroundOnly = project.applyMaterialReplace(backgroundPreview);
+    expect(
+      backgroundOnly
+          .referencedMaterials()
+          .singleWhere((reference) => reference.type == FieldType.background)
+          .key,
+      'bg_new.png',
+    );
+    expect(
+      backgroundOnly
+          .referencedMaterials()
+          .singleWhere((reference) => reference.type == FieldType.cg)
+          .key,
+      'shared.png',
+    );
+
+    // 本地素材「替换文件」不限定类型，需要迁移同键的全部引用。
+    final allPreview = project.previewMaterialReplace(
+      from: 'shared.png',
+      to: 'replaced.png',
+    );
+    expect(allPreview.commandCount, 2);
+    final migrated = project.applyMaterialReplace(allPreview);
+    expect(
+      migrated.referencedMaterials().where(
+        (reference) => reference.key == 'replaced.png',
+      ),
+      hasLength(2),
+    );
+  });
+
+  testWidgets('软删除写盘失败保留原分组，重试成功后才移入最近删除（P1 #06）', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var failSaves = true;
+    final storage = EditorStorageFake(
+      beforeSave: (_) async {
+        if (failSaves) throw StateError('disk full');
+      },
+    );
+    final project = EditorProject.create('待删除作品');
+    storage.projects[project.id] = project;
+    final store = AssetStore();
+    addTearDown(store.close);
+
+    await _pumpEditor(tester, storage, store);
+    await _deleteFirstProject(tester);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.textContaining('删除失败'), findsOneWidget);
+    expect(storage.projects[project.id]!.deletedAt, isNull);
+    expect(find.text('待删除作品'), findsOneWidget);
+
+    failSaves = false;
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(storage.projects[project.id]!.deletedAt, isNotNull);
+    expect(find.text('待删除作品'), findsNothing);
+    expect(find.text('最近删除（保留 30 天）'), findsOneWidget);
+
+    // 模拟重启：新的页面实例应从磁盘读回软删除标记。
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    final reopenedStore = AssetStore();
+    addTearDown(reopenedStore.close);
+    await _pumpEditor(tester, storage, reopenedStore);
+    expect(find.text('最近删除（保留 30 天）'), findsOneWidget);
+    await tester.tap(find.text('最近删除（保留 30 天）'));
+    await tester.pumpAndSettle();
+    expect(find.text('待删除作品'), findsOneWidget);
+  });
+
+  testWidgets('恢复写盘失败保持最近删除，重试成功后才恢复（P1 #06）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var failSaves = true;
+    final storage = EditorStorageFake(
+      beforeSave: (_) async {
+        if (failSaves) throw StateError('disk full');
+      },
+    );
+    final project = EditorProject.create('待恢复作品').copyWith(
+      deletedAt: DateTime.now().subtract(const Duration(days: 1)),
+    );
+    storage.projects[project.id] = project;
+    final store = AssetStore();
+    addTearDown(store.close);
+
+    await _pumpEditor(tester, storage, store);
+    await tester.tap(find.textContaining('最近删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('恢复'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.textContaining('恢复失败'), findsOneWidget);
+    expect(storage.projects[project.id]!.deletedAt, isNotNull);
+    expect(find.text('待恢复作品'), findsOneWidget);
+
+    failSaves = false;
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(storage.projects[project.id]!.deletedAt, isNull);
+    expect(find.text('待恢复作品'), findsOneWidget);
+  });
+
+  testWidgets('最近删除超过 30 天时在启动阶段清理（P1 #06）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final storage = EditorStorageFake();
+    final stale = EditorProject.create('过期作品').copyWith(
+      deletedAt: DateTime.now().subtract(const Duration(days: 31)),
+    );
+    final recent = EditorProject.create('保留作品').copyWith(
+      deletedAt: DateTime.now().subtract(const Duration(days: 5)),
+    );
+    storage.projects[stale.id] = stale;
+    storage.projects[recent.id] = recent;
+    final store = AssetStore();
+    addTearDown(store.close);
+
+    await _pumpEditor(tester, storage, store);
+
+    expect(storage.projects.containsKey(stale.id), isFalse);
+    expect(storage.projects.containsKey(recent.id), isTrue);
+    await tester.tap(find.textContaining('最近删除'));
+    await tester.pumpAndSettle();
+    expect(find.text('过期作品'), findsNothing);
+    expect(find.text('保留作品'), findsOneWidget);
+  });
+}
+
+Future<void> _pumpEditor(
+  WidgetTester tester,
+  EditorStorageFake storage,
+  AssetStore store,
+) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: StoryEditorPage(storage: storage, store: store),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _deleteFirstProject(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('作品操作').first);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('删除'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('删除'));
 }

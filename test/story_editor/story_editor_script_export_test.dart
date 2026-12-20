@@ -1,7 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_export_name.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/story_editor_page.dart';
+import 'package:arknights_story_player/story_player/data/asset_store.dart';
 
+import '../helpers/editor_storage_fake.dart';
 import '../helpers/story_editor_fixtures.dart';
 
 void main() {
@@ -108,5 +112,39 @@ void main() {
       DateTime(2026, 12, 19, 21, 5),
     );
     expect(name, '第二期_测试作品_20261219-2105.json');
+  });
+
+  testWidgets('导出菜单按发布分享与数据格式分组（P2 S-08）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final storage = EditorStorageFake();
+    final project = EditorProject.create('导出菜单作品');
+    storage.projects[project.id] = project;
+    final store = AssetStore();
+    addTearDown(store.close);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(storage: storage, store: store),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('导出菜单作品'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('作品操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('导出…'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('发布与分享'), findsOneWidget);
+    expect(find.text('导出阅读台本（.txt）'), findsOneWidget);
+    expect(find.text('纯对白文稿，适合阅读与校对'), findsOneWidget);
+    expect(find.text('数据与高级格式'), findsOneWidget);
+    expect(find.text('导出指令源码（.txt）'), findsOneWidget);
+    expect(find.text('原版引擎指令格式，用于重新导入编辑器'), findsOneWidget);
+    expect(find.text('导出台本 TXT'), findsNothing);
+    expect(find.text('导出纯脚本'), findsNothing);
   });
 }

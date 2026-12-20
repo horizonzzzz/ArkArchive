@@ -1656,8 +1656,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
     return '派生缓存失败：$joined';
   }
 
-  Future<void> _ensureEditorMaterialIndex() {
-    if (_editorMaterialIndex != null) return Future.value();
+  Future<EditorMaterialIndex?> _ensureEditorMaterialIndex() {
+    if (_editorMaterialIndex != null) {
+      return Future.value(_editorMaterialIndex);
+    }
     return _editorMaterialIndexFuture ??= EditorMaterialRepository()
         .load()
         .then<EditorMaterialIndex?>((index) {
@@ -1684,11 +1686,13 @@ class _StoryLauncherState extends State<StoryLauncher> {
   Future<void> _openDerivedProject(StoryEntry entry) async {
     try {
       final document = await _repository.loadEntry(entry);
+      final materialIndex = await _ensureEditorMaterialIndex();
+      if (!mounted) return;
       final derived = EditorProject.fromScript(
         entry.title,
         document.script,
         splitMode: ScriptSplitMode.paragraph,
-        materialIndex: _editorMaterialIndex,
+        materialIndex: materialIndex,
       ).copyWith(derivedFrom: entry.path);
       if (!mounted) return;
       setState(() {

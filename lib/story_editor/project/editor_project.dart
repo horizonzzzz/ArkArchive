@@ -866,6 +866,7 @@ class EditorProject {
     required String to,
     bool characterBase = false,
     Set<String> knownCharacters = const {},
+    FieldType? type,
   }) {
     final target = to.trim();
     final source = characterBase
@@ -904,6 +905,7 @@ class EditorProject {
           for (final field
               in editorFields[command.tag]?.$2 ?? const <EditorField>[]) {
             if (!field.isAsset) continue;
+            if (type != null && field.type != type) continue;
             final next = map(command.value(field.key));
             if (next != null) changes[field.key] = next;
           }

@@ -92,6 +92,43 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     }
   }
 
+  /// 先写盘再返回 true；调用方只有拿到成功结果后才更新内存分组。
+  Future<bool> _persistProjectChange(EditorProject next) async {
+    // 只丢弃同一作品的待写快照，避免旧版本覆盖删除或恢复后的新状态。
+    if (_pending?.id == next.id) {
+      _saveTimer?.cancel();
+      _pending = null;
+    }
+    if (_pendingPosition?.$1 == next.id) _pendingPosition = null;
+    final generation = (_saveGenerations[next.id] ?? 0) + 1;
+    _saveGenerations[next.id] = generation;
+    await _writes;
+    try {
+      await widget.storage.save(next);
+    } catch (_) {
+      return false;
+    }
+    if (!mounted) return true;
+    // 写盘期间产生的同作品编辑不再回写，作品已处于删除或恢复后的新状态。
+    if (_pending?.id == next.id) {
+      _saveTimer?.cancel();
+      _pending = null;
+    }
+    _saveGenerations[next.id] = generation + 1;
+    if (_failedSave?.id == next.id) _failedSave = null;
+    return true;
+  }
+
+  void _persistFailureToast(String message, VoidCallback retry) {
+    AkToast.show(
+      context,
+      message,
+      tone: AkToastTone.danger,
+      actionLabel: '重试',
+      onAction: retry,
+    );
+  }
+
   Future<void> _deleteProject([EditorProject? target]) async {
     final current = target ?? _project;
     if (current == null) return;
@@ -121,43 +158,63 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       ),
     );
     if (!mounted || confirmed != true) return;
+    await _applySoftDelete(current);
+  }
+
+  Future<void> _applySoftDelete(EditorProject target) async {
+    final current = _drafts[target.id] ?? target;
+    if (!mounted) return;
     setState(() => _busy = true);
     try {
       final deleted = current.copyWith(deletedAt: DateTime.now());
-      _drafts[current.id] = deleted;
-      _queueSave(deleted);
-      _flush();
-      await _writes;
+      if (!await _persistProjectChange(deleted)) {
+        if (!mounted) return;
+        _persistFailureToast(
+          '删除失败：存储未写入，作品仍在原分组',
+          () => unawaited(_applySoftDelete(current)),
+        );
+        return;
+      }
       if (!mounted) return;
-      if (current.id == _project?.id) {
-        _rememberProject(null);
-        setState(() {
+      setState(() {
+        _drafts[current.id] = deleted;
+        if (current.id == _project?.id) {
+          _rememberProject(null);
           _project = null;
           _playing = false;
           _scene = _beat = 0;
           _command = -1;
           _status = '';
-        });
-      } else {
-        setState(() {});
-      }
+        }
+      });
       _message('已移入最近删除，30 天内可恢复');
-    } catch (e) {
-      _message('删除失败，请稍后重试');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _restoreProject(EditorProject draft) async {
-    final restored = draft.copyWith(clearDeletedAt: true);
-    _drafts[draft.id] = restored;
-    _queueSave(restored);
-    _flush();
-    await _writes;
+  Future<void> _restoreProject(EditorProject draft) => _applyRestore(draft);
+
+  Future<void> _applyRestore(EditorProject draft) async {
+    final latest = _drafts[draft.id] ?? draft;
     if (!mounted) return;
-    setState(() {});
-    _message('已恢复「${draft.title}」');
+    setState(() => _busy = true);
+    try {
+      final restored = latest.copyWith(clearDeletedAt: true);
+      if (!await _persistProjectChange(restored)) {
+        if (!mounted) return;
+        _persistFailureToast(
+          '恢复失败：存储未写入，作品仍留在最近删除',
+          () => unawaited(_applyRestore(latest)),
+        );
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _drafts[draft.id] = restored);
+      _message('已恢复「${draft.title}」');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _purgeProject(EditorProject draft) async {
@@ -238,11 +295,17 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
                     : null,
               ),
               AkListItem(
-                showBottomBorder: false,
+                showBottomBorder: true,
                 leading: const Icon(Icons.folder_zip_outlined),
                 title: const Text('导出作品（含上传素材）'),
                 subtitle: const Text('完整工程 .json，可跨设备继续编辑或分享'),
                 onTap: () => Navigator.pop(dialog, 'project'),
+              ),
+              AkListItem(
+                leading: const Icon(Icons.description_outlined),
+                title: const Text('导出阅读台本（.txt）'),
+                subtitle: const Text('纯对白文稿，适合阅读与校对'),
+                onTap: () => Navigator.pop(dialog, 'txt'),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
@@ -258,16 +321,9 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
               AkListItem(
                 showBottomBorder: true,
                 leading: const Icon(Icons.code),
-                title: const Text('导出纯脚本'),
-                subtitle: const Text('原版剧情指令文本 .txt'),
+                title: const Text('导出指令源码（.txt）'),
+                subtitle: const Text('原版引擎指令格式，用于重新导入编辑器'),
                 onTap: () => Navigator.pop(dialog, 'script'),
-              ),
-              AkListItem(
-                showBottomBorder: true,
-                leading: const Icon(Icons.description_outlined),
-                title: const Text('导出台本 TXT'),
-                subtitle: const Text('适合阅读和校对的对白文稿'),
-                onTap: () => Navigator.pop(dialog, 'txt'),
               ),
               AkListItem(
                 showBottomBorder: true,
@@ -760,6 +816,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
         to: toKey!,
         characterBase: characterBase,
         knownCharacters: characterBase ? knownCharacters : const {},
+        type: type,
       );
     }
 
