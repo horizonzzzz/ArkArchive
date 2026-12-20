@@ -45,76 +45,6 @@ bool get isVideoExportSupported =>
 
 const _androidVideoChannel = MethodChannel('story_editor/video_export');
 
-
-/// 按选定分支路线模拟 `decision` 门控，返回 `[0, limit)` 中不会执行的指令索引。
-///
-/// 预检需要排除未选中分支里的素材，否则会把玩家根本看不到的资源报成缺失。
-Set<int> _resolveBranchSkippedCommands(
-  List<StoryCommand> commands,
-  int limit,
-  Map<int, String> choiceOverrides,
-) {
-  final skipped = <int>{};
-  var selectedValue = 0;
-  Set<int>? predicates;
-  var cursor = 0;
-  // `warp` 会让游标回跳，循环上限防止脚本成环时死循环。
-  final stepLimit = commands.length * 8;
-  var steps = 0;
-  while (cursor < limit && cursor < commands.length && steps++ < stepLimit) {
-    final index = cursor++;
-    final command = commands[index];
-    final gated = command.tag != 'predicate' &&
-        selectedValue != 0 &&
-        predicates != null &&
-        predicates.isNotEmpty &&
-        !predicates.contains(selectedValue);
-    if (gated) {
-      skipped.add(index);
-      continue;
-    }
-    switch (command.tag) {
-      case 'decision':
-        final values = command.value('values').split(';');
-        final options = command.value('options').split(';');
-        final enabled = <int>[];
-        for (var i = 0; i < options.length; i++) {
-          if (!options[i].startsWith('&')) enabled.add(i);
-        }
-        final overridden = choiceOverrides[index];
-        if (overridden != null &&
-            values.contains(overridden) &&
-            enabled.any((i) => values[i].trim() == overridden)) {
-          selectedValue = int.tryParse(overridden) ?? 0;
-        } else if (enabled.isNotEmpty) {
-          selectedValue = int.tryParse(values[enabled.first].trim()) ?? 0;
-        } else {
-          selectedValue = 0;
-        }
-        predicates = null;
-      case 'predicate':
-        final raw = command.value('references').trim();
-        predicates = raw.isEmpty
-            ? null
-            : raw
-                .split(';')
-                .map((e) => int.tryParse(e.trim()))
-                .whereType<int>()
-                .toSet();
-      case 'warp':
-        final label = command.value('label').trim();
-        if (label.isEmpty) break;
-        for (var i = 0; i < commands.length; i++) {
-          if (commands[i].tag == 'label' &&
-              commands[i].value('name').trim() == label) {
-            cursor = i;
-            break;
-          }
-        }
-    }
-  }
-  return skipped;
-}
 /// 探测本机 FFmpeg 可执行文件及支持的编码器列表（仅桌面端使用）。
 class FfmpegLocator {
   /// 应用内一键安装 FFmpeg 的托管可执行文件路径；在无 path_provider 绑定的纯单测中安全返回 null。
@@ -364,12 +294,60 @@ class DesktopVideoExporter {
     final checkedKeys = <String>{};
     final warnings = <String>[];
     final commands = compiled.script.commands;
-    // 只对选中分支路线下真正会执行的指令做依赖检查，未选分支不得误报。
-    final routeSkipped = _resolveBranchSkippedCommands(
-      commands,
-      range.end,
-      primaryConfig.choiceSelections,
+
+    // 先由真实 StoryEngine 按选定分支与跳转规则演练一遍，直接复用引擎实际执行轨迹，
+    // 彻底避免预检自行模拟 decision/predicate/warp 与播放器产生漂移。
+    final slicedScript = StoryScript(
+      compiled.script.commands.take(range.end).toList(growable: false),
     );
+    late final StoryEngine simEngine;
+    final recorder = AudioTimelineRecorder(
+      catalog: catalog,
+      nowSeconds: () => simEngine.playbackMicros / 1e6,
+      onWarning: (msg) {
+        if (!warnings.contains(msg)) warnings.add(msg);
+      },
+    );
+    simEngine = StoryEngine(
+      slicedScript,
+      audio: recorder,
+      variables: catalog.variables,
+      typingInterval: Duration(milliseconds: primaryConfig.typingMs.round()),
+      autoWaitSeconds: primaryConfig.autoWaitSeconds,
+      doctorName: settings.effectiveDoctorName,
+      manualClock: true,
+      randomSeed: primaryConfig.randomSeed,
+    );
+    final driver = ExportFrameDriver(
+      engine: simEngine,
+      config: primaryConfig,
+      startCommandIndex: range.start,
+    );
+    final simClock = Stopwatch()..start();
+    var lastYieldMs = 0;
+    late final List<int> allExecuted;
+    try {
+      await driver.initialize();
+      while (await driver.stepNextFrame()) {
+        if (simClock.elapsedMilliseconds - lastYieldMs >= 25) {
+          lastYieldMs = simClock.elapsedMilliseconds;
+          checkCancelled();
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+      allExecuted = simEngine.executedCommandIndices.toList(growable: false);
+    } finally {
+      simEngine.dispose();
+    }
+    // initialize() 在 rebuildBefore 后就会推进首帧指令，因此按索引边界拆分继承段与当前导出段。
+    final executedBeforeStart = [
+      for (final i in allExecuted)
+        if (i < range.start) i,
+    ];
+    final executedInRange = [
+      for (final i in allExecuted)
+        if (i >= range.start) i,
+    ];
 
     Future<void> checkUriAsset({
       required String kind,
@@ -445,8 +423,7 @@ class DesktopVideoExporter {
     var inheritedBgmAt = -1;
     String? inheritedBgmIntro;
     var inheritedBgmIntroAt = -1;
-    for (var i = 0; i < range.start; i++) {
-      if (routeSkipped.contains(i)) continue;
+    for (final i in executedBeforeStart) {
       final cmd = commands[i];
       switch (cmd.tag) {
         case 'background':
@@ -553,9 +530,8 @@ class DesktopVideoExporter {
         );
       }
     }
-    for (var i = range.start; i < range.end; i++) {
+    for (final i in executedInRange) {
       checkCancelled();
-      if (routeSkipped.contains(i)) continue;
       final cmd = commands[i];
       switch (cmd.tag) {
         case 'background':
@@ -638,47 +614,6 @@ class DesktopVideoExporter {
             }
           }
       }
-    }
-
-    final slicedScript = StoryScript(
-      compiled.script.commands.take(range.end).toList(growable: false),
-    );
-    late final StoryEngine simEngine;
-    final recorder = AudioTimelineRecorder(
-      catalog: catalog,
-      nowSeconds: () => simEngine.playbackMicros / 1e6,
-      onWarning: (msg) {
-        if (!warnings.contains(msg)) warnings.add(msg);
-      },
-    );
-    simEngine = StoryEngine(
-      slicedScript,
-      audio: recorder,
-      variables: catalog.variables,
-      typingInterval: Duration(milliseconds: primaryConfig.typingMs.round()),
-      autoWaitSeconds: primaryConfig.autoWaitSeconds,
-      doctorName: settings.effectiveDoctorName,
-      manualClock: true,
-      randomSeed: primaryConfig.randomSeed,
-    );
-    final driver = ExportFrameDriver(
-      engine: simEngine,
-      config: primaryConfig,
-      startCommandIndex: range.start,
-    );
-    final simClock = Stopwatch()..start();
-    var lastYieldMs = 0;
-    try {
-      await driver.initialize();
-      while (await driver.stepNextFrame()) {
-        if (simClock.elapsedMilliseconds - lastYieldMs >= 25) {
-          lastYieldMs = simClock.elapsedMilliseconds;
-          checkCancelled();
-          await Future<void>.delayed(Duration.zero);
-        }
-      }
-    } finally {
-      simEngine.dispose();
     }
 
     final totalFrames = driver.frameIndex;

@@ -418,19 +418,35 @@ class EditorScriptViewState extends State<EditorScriptView> {
         .offset;
   }
 
+  /// 判断指定行是否真正位于当前列表可视区域内（排除懒加载未构建及仅留在 cacheExtent 中的屏外行）。
+  bool _isEntryInViewport(String entryId) {
+    final ctx = _entryKeys[entryId]?.currentContext;
+    if (ctx == null || !ctx.mounted) return false;
+    final box = ctx.findRenderObject();
+    if (box is! RenderBox || !box.hasSize || !box.attached) return false;
+    final viewport = RenderAbstractViewport.maybeOf(box);
+    if (viewport == null || !_listScroll.hasClients) return true;
+    final itemTop = viewport.getOffsetToReveal(box, 0.0).offset;
+    final itemBottom = itemTop + box.size.height;
+    final scrollOffset = _listScroll.offset;
+    final viewportEnd = scrollOffset + _listScroll.position.viewportDimension;
+    return itemBottom > scrollOffset + 1 && itemTop < viewportEnd - 1;
+  }
+
   void _replaceCurrentMatch(List<ScriptReplaceMatch> matches) {
     if (matches.isEmpty) return;
     final idx = _state.activeMatchIndex.clamp(0, matches.length - 1);
     final match = matches[idx];
-    // 只在命中行确实位于当前可见列表时执行替换，避免盲改被筛选隐藏的行。
-    if (!_visibleRowIds().contains(match.rowKey)) {
+    // 只在命中行位于当前筛选列表且真正处于视口内时才执行替换，避免盲改隐藏行或滚出屏幕的行。
+    if (!_visibleRowIds().contains(match.rowKey) ||
+        !_isEntryInViewport(match.rowKey)) {
       final relaxed = _releaseHiddenFilters(match);
       setState(() {});
       _scrollToEntryKey(match.rowKey);
       AkToast.show(
         context,
         relaxed.isEmpty
-            ? '命中行当前不可见，已滚动定位'
+            ? '命中行不在当前视口，已滚动定位，请确认后再点替换当前'
             : '命中行被${relaxed.join('、')}隐藏，已解除筛选并定位',
       );
       return;

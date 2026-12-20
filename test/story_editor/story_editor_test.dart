@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:arknights_story_player/story_editor/panels/editor_inspector.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
@@ -951,6 +953,84 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('过期作品'), findsNothing);
     expect(find.text('保留作品'), findsOneWidget);
+  });
+
+  testWidgets('删除慢写盘期间禁止继续编辑，已改台词在删除前落盘且旧自动保存不会覆盖删除标记', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final project = EditorProject.create('慢写删除').copyWith(
+      scenes: const [
+        EditorScene('幕', [
+          StoryBeat('镜', [
+            EditCommand('dialogue', {'name': '甲', 'text': '原台词'}),
+          ]),
+        ]),
+      ],
+    );
+    final gate = Completer<void>();
+    var deleteStarted = false;
+    final storage = EditorStorageFake(
+      beforeSave: (next) async {
+        if (next.deletedAt != null) {
+          deleteStarted = true;
+          await gate.future;
+        }
+      },
+    )..projects[project.id] = project;
+    final store = AssetStore();
+    addTearDown(store.close);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(
+            storage: storage,
+            store: store,
+            incoming: project,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 删除前先修改台词（此时自动保存计时器已挂起但尚未落盘），紧接着触发删除作品。
+    await tester.tap(find.text('对白：原台词'));
+    await tester.pumpAndSettle();
+    final textField = find
+        .descendant(
+          of: find.byType(EditorInspector),
+          matching: find.byType(TextFormField),
+        )
+        .last;
+    await tester.enterText(textField, '删除前已改台词');
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('作品操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除作品'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(deleteStarted, isTrue);
+
+    // 写盘期间界面已锁定且释放焦点：再次点击检查器无法进入输入态。
+    await tester.tap(textField, warnIfMissed: false);
+    await tester.pump();
+    expect(tester.testTextInput.isVisible, isFalse);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 800));
+
+    // 删除完成后作品位于最近删除，磁盘保留 deletedAt 且保留删除前最新台词。
+    expect(find.text('最近删除（保留 30 天）'), findsOneWidget);
+    final stored = storage.projects[project.id]!;
+    expect(stored.deletedAt, isNotNull);
+    expect(
+      stored.scenes.first.beats.first.commands.first.value('text'),
+      '删除前已改台词',
+    );
   });
 }
 

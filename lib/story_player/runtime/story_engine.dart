@@ -478,6 +478,10 @@ class StoryEngine extends ChangeNotifier {
       ? _playbackTrace.length + 1
       : 0;
 
+  /// 当前运行周期内引擎实际执行过的指令索引轨迹（按执行顺序，不含内部负数事件）。
+  Iterable<int> get executedCommandIndices =>
+      _playbackTrace.where((step) => step >= 0);
+
   PlaybackCheckpoint? get checkpoint {
     if (_rebuilding || finished) return null;
     if (running && cursor == 0 && _playbackTrace.isEmpty) {

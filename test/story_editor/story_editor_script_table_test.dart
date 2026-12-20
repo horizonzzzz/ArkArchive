@@ -616,5 +616,64 @@ void main() {
         '切换后保留台词',
       );
     });
+
+    testWidgets('剧本台手动滚走后，替换当前先滚回视口高亮而不盲改，确认可见后再替换', (tester) async {
+      final project = EditorProject.create('视口替换保护').copyWith(
+        scenes: [
+          EditorScene('幕一', [
+            StoryBeat('镜一', [
+              for (var i = 0; i < 85; i++)
+                EditCommand('dialogue', {'name': '甲', 'text': '关键词$i'}),
+            ]),
+          ]),
+        ],
+      );
+      final storage = await pumpStoryEditor(tester, project);
+      await tester.tap(find.text('剧本台'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('script-replace-toggle')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('script-search')), '关键词');
+      await tester.enterText(
+        find.byKey(const ValueKey('script-replace-input')),
+        '改了',
+      );
+      await tester.pumpAndSettle();
+
+      // 手动将列表滚离第一行，使首条命中完全离开屏幕视口。
+      await tester.drag(
+        find.byKey(const ValueKey('script-table-list')),
+        const Offset(0, -2000),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey(('script-match', '0:0:0'))).hitTestable(),
+        findsNothing,
+      );
+
+      // 第一次点「替换当前」：只滚动回视口并高亮，不修改台词。
+      await tester.tap(find.byKey(const ValueKey('script-replace-one')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(
+        storage.projects[project.id]!.scenes.first.beats.first.commands.first
+            .value('text'),
+        '关键词0',
+      );
+      expect(
+        find.byKey(const ValueKey(('script-match', '0:0:0'))).hitTestable(),
+        findsOneWidget,
+      );
+
+      // 目标行已在视口内可见后，再次点击「替换当前」才真正执行替换。
+      await tester.tap(find.byKey(const ValueKey('script-replace-one')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(
+        storage.projects[project.id]!.scenes.first.beats.first.commands.first
+            .value('text'),
+        '改了0',
+      );
+    });
   });
 }

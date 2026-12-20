@@ -170,9 +170,20 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
   }
 
   Future<void> _applySoftDelete(EditorProject target) async {
-    final current = _drafts[target.id] ?? target;
+    if (_mutatingProjectIds.contains(target.id)) return;
+    if (target.id == _project?.id) {
+      // 删除前先提交检查器/剧本台尚未失焦的编辑并释放焦点，既不丢失已输入内容，也阻止写盘期间继续编辑。
+      _commitPendingEdits();
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
+    final current = target.id == _project?.id
+        ? (_project ?? _drafts[target.id] ?? target)
+        : (_drafts[target.id] ?? target);
     if (!mounted) return;
-    setState(() => _busy = true);
+    setState(() {
+      _mutatingProjectIds.add(current.id);
+      _busy = true;
+    });
     try {
       final deleted = current.copyWith(deletedAt: DateTime.now());
       if (!await _persistProjectChange(deleted)) {
@@ -197,6 +208,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       });
       _message('已移入最近删除，30 天内可恢复');
     } finally {
+      _mutatingProjectIds.remove(current.id);
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -204,9 +216,13 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
   Future<void> _restoreProject(EditorProject draft) => _applyRestore(draft);
 
   Future<void> _applyRestore(EditorProject draft) async {
+    if (_mutatingProjectIds.contains(draft.id)) return;
     final latest = _drafts[draft.id] ?? draft;
     if (!mounted) return;
-    setState(() => _busy = true);
+    setState(() {
+      _mutatingProjectIds.add(draft.id);
+      _busy = true;
+    });
     try {
       final restored = latest.copyWith(clearDeletedAt: true);
       if (!await _persistProjectChange(restored)) {
@@ -221,6 +237,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       setState(() => _drafts[draft.id] = restored);
       _message('已恢复「${draft.title}」');
     } finally {
+      _mutatingProjectIds.remove(draft.id);
       if (mounted) setState(() => _busy = false);
     }
   }

@@ -175,6 +175,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   /// 只存在内存、尚未落盘的作品（如「体验三镜示例」），返回列表时丢弃。
   final _transientIds = <String>{};
+  /// 正在执行软删除、恢复或彻底删除写盘的作品 ID；写盘期间禁止继续编辑或入队自动保存。
+  final _mutatingProjectIds = <String>{};
   final _saveGenerations = <String, int>{};
   Timer? _saveTimer;
   Future<void> _writes = Future.value();
@@ -459,6 +461,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _playing = false;
   }
 
+  bool _isProjectMutating(String? id) =>
+      id != null && _mutatingProjectIds.contains(id);
+
   void _change(
     EditorProject next, {
     int? sceneIndex,
@@ -468,6 +473,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     String? typing,
     TrackAddress? timelineSource,
   }) {
+    if (_isProjectMutating(next.id) || _isProjectMutating(_project?.id)) {
+      return;
+    }
     if (typing == null || _typing != typing) {
       _undo.add(_selection);
       if (_undo.length > 60) _undo.removeAt(0);
@@ -507,6 +515,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   void _history({required bool redo}) {
+    if (_isProjectMutating(_project?.id)) return;
     _multiFormKey.currentState?.save();
     final from = redo ? _redo : _undo;
     final to = redo ? _undo : _redo;
@@ -519,6 +528,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   void _queueSave(EditorProject next) {
+    if (_isProjectMutating(next.id)) return;
     _transientIds.remove(next.id);
     _positions[next.id] = _position;
     _drafts[next.id] = next;
@@ -561,6 +571,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     if (snapshot == null || stored == null) return;
     final storage = widget.storage;
     _writes = _writes.then((_) async {
+      // 删除/恢复等操作已接管或已有更新代数时，跳过旧自动保存，避免覆盖删除标记。
+      if (_mutatingProjectIds.contains(snapshot.id) ||
+          _saveGenerations[snapshot.id] != generation) {
+        return;
+      }
       try {
         await storage.save(stored);
         if (mounted && identical(_project, snapshot)) {
@@ -2648,7 +2663,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       return Stack(
         fit: StackFit.expand,
         children: [
-          Column(
+          AbsorbPointer(
+            absorbing: _isProjectMutating(_project?.id),
+            child: Column(
             children: [
               _toolbar(wide: wide, compact: !wide && !landscape),
               if (wide) _breadcrumbBar(),
@@ -2692,6 +2709,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                     : workspaceContent,
               ),
             ],
+          ),
           ),
           if (_videoExportController != null &&
               _videoExportController!.minimized)

@@ -1722,8 +1722,9 @@ void main() {
         configs: [
           VideoExportConfig.fromPreset(
             VideoExportPreset.bilibili1080p,
+            scope: VideoExportScope.currentBeat,
             choiceSelections: const {3: '2'},
-          ).copyWith(maxDurationSeconds: 1.0),
+          ),
         ],
         sceneIndex: 0,
         beatIndex: 1,
@@ -1790,6 +1791,47 @@ void main() {
         ],
         sceneIndex: 0,
         beatIndex: 1,
+        catalogOverride: MediaCatalog(
+          variables: const {},
+          characters: const {},
+          backgroundPpu: const {},
+        ),
+      );
+
+      expect(report.missingAssets, isEmpty);
+    });
+
+    test('preflight 依据引擎实际执行轨迹跳过 warp 绕过的不可达背景', () async {
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient((_) async => http.Response.bytes(Uint8List(0), 200)),
+      );
+      addTearDown(store.close);
+      final resources = EditorPreviewResources(store);
+      addTearDown(resources.dispose);
+      final project = EditorProject.create('跳转预检').copyWith(
+        scenes: const [
+          EditorScene('幕', [
+            StoryBeat('镜', [
+              EditCommand('warp', {'name': 'end'}),
+              EditCommand('background', {'image': 'local_unreachable'}),
+              EditCommand('label', {'name': 'end'}),
+              EditCommand('dialogue', {'name': '甲', 'text': '到达'}),
+            ]),
+          ]),
+        ],
+      );
+
+      final report = await DesktopVideoExporter.preflight(
+        project: project,
+        resources: resources,
+        store: store,
+        settings: const PlaybackSettings(),
+        configs: [
+          VideoExportConfig.fromPreset(VideoExportPreset.bilibili1080p),
+        ],
+        sceneIndex: 0,
+        beatIndex: 0,
         catalogOverride: MediaCatalog(
           variables: const {},
           characters: const {},
