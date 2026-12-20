@@ -28,6 +28,172 @@ import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart'
 import '../helpers/memory_cache.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('视频导出文件保护', () {
+    late Directory directory;
+    late AssetStore store;
+    late EditorPreviewResources resources;
+    late List<VideoExportPresetTarget> targets;
+    final project = EditorProject.create('同名作品').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('开场', [
+            EditCommand('dialogue', {'name': '甲', 'text': '一句话'}),
+          ]),
+        ]),
+      ],
+    );
+    const unavailable = FfmpegEnvironment(
+      executablePath: 'missing-ffmpeg-for-test',
+      versionLine: '',
+      encoders: {'libx264'},
+    );
+
+    setUp(() async {
+      directory = await Directory.systemTemp.createTemp('ark-video-output-');
+      addTearDown(() => directory.delete(recursive: true));
+      store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      resources = EditorPreviewResources(store);
+      addTearDown(resources.dispose);
+      targets = [
+        for (final preset in [
+          VideoExportPreset.bilibili1080p,
+          VideoExportPreset.compact720pMp4,
+        ])
+          VideoExportPresetTarget(
+            preset: preset,
+            config: VideoExportConfig(
+              preset: preset,
+              width: 320,
+              height: 180,
+              fps: 10,
+              maxDurationSeconds: 0.5,
+              includeAudio: false,
+            ),
+            outputPath: '${directory.path}/${preset.name}.mp4',
+          ),
+      ];
+      for (final target in targets) {
+        await File(target.outputPath)
+            .writeAsString('旧成片 ${target.preset.name}');
+      }
+    });
+
+    Future<VideoExportBatchResult> batch(
+      FfmpegEnvironment ffmpeg, {
+      VideoExportPhase? cancelAt,
+      int cancelPreset = 1,
+    }) {
+      final token = VideoExportCancelToken();
+      return DesktopVideoExporter.exportBatch(
+        project: project,
+        resources: resources,
+        store: store,
+        settings: const PlaybackSettings(),
+        targets: targets,
+        outputDirectory: directory.path,
+        ffmpeg: ffmpeg,
+        sceneIndex: 0,
+        beatIndex: 0,
+        cancelToken: token,
+        onProgress: (progress) {
+          if (progress.phase == cancelAt && progress.presetIndex == cancelPreset) {
+            token.cancel();
+          }
+        },
+      );
+    }
+
+    Future<void> checkOldFiles({int newFiles = 0}) async {
+      for (final target in targets) {
+        expect(
+          await File(target.outputPath).readAsString(),
+          '旧成片 ${target.preset.name}',
+        );
+      }
+      expect(await directory.list().length, targets.length + newFiles);
+    }
+
+    test('批量导出在预演时取消，保留所有同名旧文件', () async {
+      await expectLater(
+        batch(unavailable, cancelAt: VideoExportPhase.simulating),
+        throwsA(isA<VideoExportCancelledException>()),
+      );
+      await checkOldFiles();
+    });
+
+    test('单文件和批量导出启动编码失败，保留旧文件并清理临时输出', () async {
+      await expectLater(batch(unavailable), throwsA(isA<ProcessException>()));
+      await checkOldFiles();
+      await expectLater(
+        DesktopVideoExporter.export(
+          project: project,
+          resources: resources,
+          store: store,
+          settings: const PlaybackSettings(),
+          config: targets.first.config,
+          ffmpeg: unavailable,
+          outputPath: targets.first.outputPath,
+          sceneIndex: 0,
+          beatIndex: 0,
+          cancelToken: VideoExportCancelToken(),
+        ),
+        throwsA(isA<ProcessException>()),
+      );
+      await checkOldFiles();
+    });
+
+    test('有 FFmpeg 时验证渲染中取消和重复批量导出均保护旧成片', () async {
+      final ffmpeg = await FfmpegLocator.detect();
+      if (ffmpeg == null || !ffmpeg.supportsMp4) {
+        markTestSkipped('未安装支持 MP4 的 FFmpeg');
+        return;
+      }
+      await expectLater(
+        batch(ffmpeg, cancelAt: VideoExportPhase.renderingFrames),
+        throwsA(isA<VideoExportCancelledException>()),
+      );
+      await checkOldFiles();
+      final first = await batch(ffmpeg);
+      final second = await batch(ffmpeg);
+      final paths = {
+        for (final item in [...first.items, ...second.items]) item.outputPath,
+      };
+      expect(paths, hasLength(4));
+      for (final path in paths) {
+        expect(await File(path).length(), greaterThan(0));
+      }
+      await checkOldFiles(newFiles: 4);
+    });
+
+    test('取消第二组编码时保留已完成的第一组和两份同名旧文件', () async {
+      final ffmpeg = await FfmpegLocator.detect();
+      if (ffmpeg == null || !ffmpeg.supportsMp4) {
+        markTestSkipped('未安装支持 MP4 的 FFmpeg');
+        return;
+      }
+      final last = targets.last;
+      targets.last = VideoExportPresetTarget(
+        preset: last.preset,
+        config: last.config.copyWith(width: 640, height: 360),
+        outputPath: last.outputPath,
+      );
+      await expectLater(
+        batch(
+          ffmpeg,
+          cancelAt: VideoExportPhase.renderingFrames,
+          cancelPreset: 2,
+        ),
+        throwsA(isA<VideoExportCancelledException>()),
+      );
+      await checkOldFiles(newFiles: 1);
+      final first = File('${directory.path}/${targets.first.preset.name} (1).mp4');
+      expect(await first.length(), greaterThan(0));
+    });
+  }, skip: !isDesktopVideoExportSupported);
+
   group('StoryEngine 确定性手动步进', () {
     test('manualClock 下按虚拟时间逐帧推进并在静止期保持 visualRevision 稳定', () async {
       final script = StoryScript.parse('''

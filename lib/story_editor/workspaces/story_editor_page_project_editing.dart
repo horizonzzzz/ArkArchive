@@ -150,6 +150,7 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
   }
 
   Future<void> _sceneActionAt(int si, String action) async {
+    _commitPendingEdits();
     if (si < 0 || si >= project.scenes.length) return;
     if (action == 'add_beat') {
       _addBeatToScene(si);
@@ -215,6 +216,7 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
   }
 
   Future<void> _beatActionAt(int si, int bi, String action) async {
+    _commitPendingEdits();
     if (si < 0 || si >= project.scenes.length) return;
     final targetScene = project.scenes[si];
     if (bi < 0 || bi >= targetScene.beats.length) return;
@@ -285,6 +287,7 @@ extension _StoryEditorPageProjectEditing on _StoryEditorPageState {
   }
 
   void _moveBeatTo(BeatRef from, int toScene, int toBeat) {
+    _commitPendingEdits();
     if (from.scene < 0 ||
         from.scene >= project.scenes.length ||
         toScene < 0 ||

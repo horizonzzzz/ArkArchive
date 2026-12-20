@@ -3,10 +3,84 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/story_editor/panels/editor_inspector.dart';
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/story_editor_page.dart';
+
 import '../helpers/story_editor_fixtures.dart';
 
 void main() {
   group('选择集、批量条、剪贴板与命令面板', () {
+    for (final target in ['剧本台', '分镜二', '取消多选', '本地作品', '打开另一作品']) {
+      testWidgets('多选输入后直接操作「$target」只修改原分镜', (tester) async {
+        final project = EditorProject.create('多选提交').copyWith(
+          scenes: const [
+            EditorScene('第一幕', [
+              StoryBeat('分镜一', [
+                EditCommand('dialogue', {'name': '甲', 'text': '第一句'}),
+                EditCommand('dialogue', {'name': '乙', 'text': '第二句'}),
+              ]),
+              StoryBeat('分镜二', [
+                EditCommand('dialogue', {'name': '丙', 'text': '第三句'}),
+              ]),
+            ]),
+          ],
+        );
+        final storage = await pumpStoryEditor(tester, project);
+        await tester.tap(find.byTooltip('选择与批量'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('全选指令（Ctrl+A）'));
+        await tester.pumpAndSettle();
+        final fields = find.descendant(
+          of: find.byType(EditorInspector),
+          matching: find.byType(TextFormField),
+        );
+        await tester.enterText(fields.first, '新说话人');
+        await tester.pump();
+        if (target == '打开另一作品') {
+          final page = tester.widget<StoryEditorPage>(
+            find.byType(StoryEditorPage),
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: StoryEditorPage(
+                  storage: storage,
+                  store: page.store,
+                  incoming: phase2SampleProject(),
+                ),
+              ),
+            ),
+          );
+        } else {
+          await tester.tap(
+            target == '本地作品' ? find.byTooltip(target) : find.text(target).first,
+          );
+        }
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 600));
+
+        List<String> speakers() => [
+          for (final beat in storage.projects[project.id]!.scenes.single.beats)
+            for (final command in beat.commands) command.value('name'),
+        ];
+        expect(speakers(), ['新说话人', '新说话人', '丙']);
+        if (target == '打开另一作品') {
+          final other = storage.projects[phase2SampleProject().id]!;
+          expect(
+            other.scenes.first.beats.first.commands[1].value('name'),
+            '阿米娅',
+          );
+          return;
+        }
+        if (target == '本地作品') return;
+        await tester.tap(find.byTooltip('撤销'));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(speakers(), ['甲', '乙', '丙']);
+      });
+    }
+
     testWidgets('全选 → 批量条改说话人 + 复制跨分镜粘贴 + 快捷键撤销', (tester) async {
       final storage = await pumpStoryEditor(tester, phase2SampleProject());
 

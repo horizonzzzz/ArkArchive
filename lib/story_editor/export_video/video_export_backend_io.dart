@@ -696,6 +696,7 @@ class DesktopVideoExporter {
     );
     StageBundleResources? bundleResources;
     Directory? tempDir;
+    Directory? outputTemp;
     Process? encodeProcess;
     var androidSessionActive = false;
     var outputCompleted = false;
@@ -854,6 +855,10 @@ class DesktopVideoExporter {
       }
       checkCancelled();
 
+      // 在目标盘暂存，只有完整成片才会替换用户在保存框中指定的文件。
+      outputTemp = await File(outputPath).parent.createTemp('.ark-video-');
+      final staged = File('${outputTemp.path}/video.${config.format.name}');
+      checkCancelled();
       // 步骤 4/4（30% → 98%）：离屏渲染帧并编码输出。
       final renderEngine = createOfflineEngine(SilentStoryAudio());
       final renderDriver = ExportFrameDriver(
@@ -914,7 +919,7 @@ class DesktopVideoExporter {
           config.crf,
         );
         await _androidVideoChannel.invokeMethod<bool>('startSession', {
-          'outputPath': outputPath,
+          'outputPath': staged.path,
           'width': config.width,
           'height': config.height,
           'fps': config.fps,
@@ -1009,7 +1014,7 @@ class DesktopVideoExporter {
         final encodeArgs = buildFfmpegEncodeArgs(
           config: config,
           videoEncoder: desktopEncoder!,
-          outputPath: outputPath,
+          outputPath: staged.path,
           audioWavPath: mixedWavPath,
         );
         final process = await Process.start(
@@ -1146,11 +1151,12 @@ class DesktopVideoExporter {
         }
       }
 
-      final outFile = File(outputPath);
-      if (!await outFile.exists()) {
+      final fileBytes = await staged.exists() ? await staged.length() : 0;
+      if (fileBytes == 0) {
         throw const FormatException('编码已结束，但未生成输出视频文件');
       }
-      final fileBytes = await outFile.length();
+      checkCancelled();
+      await staged.rename(outputPath);
       outputCompleted = true;
 
       onProgress?.call(
@@ -1189,20 +1195,57 @@ class DesktopVideoExporter {
         }
         try {
           encodeProcess?.kill();
-        } catch (_) {}
-        try {
-          final partial = File(outputPath);
-          if (await partial.exists()) {
-            await partial.delete();
-          }
+          await encodeProcess?.exitCode;
         } catch (_) {}
       }
+      await _cleanExportTemp(outputTemp);
       bundleResources?.dispose();
       prepared.dispose();
-      if (tempDir != null) {
+      await _cleanExportTemp(tempDir);
+    }
+  }
+
+  static Future<void> _cleanExportTemp(Directory? directory) async {
+    if (directory == null) return;
+    try {
+      await directory.delete(recursive: true);
+    } on FileSystemException {
+      // 清理失败不能掩盖原始的编码异常或取消结果。
+    }
+  }
+
+  /// 自动命名的批量导出没有覆盖确认。排他创建占位文件，防止并发任务抢到同名路径。
+  static Future<File> _publishBatchFile(
+    File staged,
+    String path,
+    void Function() checkCancelled,
+  ) async {
+    final dot = path.lastIndexOf('.');
+    final split = dot > math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+        ? dot
+        : path.length;
+    for (var i = 0; ; i++) {
+      checkCancelled();
+      final candidate = File(
+        i == 0
+            ? path
+            : '${path.substring(0, split)} ($i)${path.substring(split)}',
+      );
+      try {
+        await candidate.create(exclusive: true);
+      } on PathExistsException {
+        continue;
+      }
+      try {
+        checkCancelled();
+        return await staged.rename(candidate.path);
+      } catch (_) {
         try {
-          await tempDir.delete(recursive: true);
-        } catch (_) {}
+          await candidate.delete();
+        } on FileSystemException {
+          // 保留移动失败的原始错误。
+        }
+        rethrow;
       }
     }
   }
@@ -1229,27 +1272,6 @@ class DesktopVideoExporter {
     }
     if (targets.isEmpty) {
       throw const FormatException('请至少选择一个导出预设');
-    }
-    if (targets.length == 1) {
-      final only = targets.first;
-      final res = await export(
-        project: project,
-        resources: resources,
-        store: store,
-        settings: settings,
-        config: only.config,
-        ffmpeg: ffmpeg,
-        outputPath: only.outputPath,
-        sceneIndex: sceneIndex,
-        beatIndex: beatIndex,
-        cancelToken: cancelToken,
-        onProgress: onProgress,
-      );
-      return VideoExportBatchResult(
-        outputDirectory: outputDirectory,
-        items: [res],
-        warnings: res.warnings,
-      );
     }
 
     // 预校验全部目标所需的编码器，避免跑完半途才发现某格式缺编码器。
@@ -1288,8 +1310,6 @@ class DesktopVideoExporter {
 
     final warnings = <String>[];
     final activeProcesses = <Process>[];
-    final partialPaths = <String>{for (final t in targets) t.outputPath};
-    final completedPaths = <String>{};
 
     void killAllProcesses() {
       for (final proc in activeProcesses.toList()) {
@@ -1298,8 +1318,6 @@ class DesktopVideoExporter {
         } catch (_) {}
       }
     }
-
-    cancelToken.addListener(killAllProcesses);
 
     // 步骤 1/4（0% → 10%）：只加载一次素材与内置着色器/贴图/字体。
     onProgress?.call(
@@ -1343,6 +1361,7 @@ class DesktopVideoExporter {
 
     StageBundleResources? bundleResources;
     Directory? tempDir;
+    Directory? outputTemp;
     final results = <VideoExportResult>[];
 
     try {
@@ -1512,6 +1531,8 @@ class DesktopVideoExporter {
       checkCancelled();
 
       // 步骤 4/4（30% → 99%）：按 (layout, width, height, fps) 分组，同组复用离屏渲染帧。
+      outputTemp = await Directory(outputDirectory).createTemp('.ark-video-');
+      cancelToken.addListener(killAllProcesses);
       final groups = groupPresetTargetsByLayout(targets);
       final framePainter = StageFramePainter(
         catalog: prepared.catalog,
@@ -1541,6 +1562,7 @@ class DesktopVideoExporter {
 
         final sessions = <({
           VideoExportPresetTarget target,
+          File staged,
           String encoder,
           Process process,
           StringBuffer stderrBuffer,
@@ -1550,14 +1572,18 @@ class DesktopVideoExporter {
         final stdinBrokenFlags = List<bool>.filled(group.length, false);
 
         for (var i = 0; i < group.length; i++) {
+          checkCancelled();
           final target = group[i];
           final targetIdx = targets.indexOf(target);
           final encoder = encoderByTarget[targetIdx] ??
               ffmpeg.selectVideoEncoder(target.config)!;
+          final staged = File(
+            '${outputTemp.path}/${groupIdx}_$i.${target.config.format.name}',
+          );
           final args = buildFfmpegEncodeArgs(
             config: target.config,
             videoEncoder: encoder,
-            outputPath: target.outputPath,
+            outputPath: staged.path,
             audioWavPath: target.config.includeAudio ? mixedWavPath : null,
           );
           final proc = await Process.start(
@@ -1580,6 +1606,7 @@ class DesktopVideoExporter {
           );
           sessions.add((
             target: target,
+            staged: staged,
             encoder: encoder,
             process: proc,
             stderrBuffer: errBuf,
@@ -1731,16 +1758,21 @@ class DesktopVideoExporter {
           if (renderedFrames == 0) {
             throw FormatException('预设「$presetTitle」未渲染到任何视频帧，导出中止');
           }
-          final outFile = File(session.target.outputPath);
-          if (!await outFile.exists()) {
+          final fileBytes = await session.staged.exists()
+              ? await session.staged.length()
+              : 0;
+          if (fileBytes == 0) {
             throw FormatException('预设「$presetTitle」未生成输出视频文件');
           }
-          final fileBytes = await outFile.length();
-          completedPaths.add(session.target.outputPath);
+          final output = await _publishBatchFile(
+            session.staged,
+            session.target.outputPath,
+            checkCancelled,
+          );
           completedPresetCount++;
           results.add(
             VideoExportResult(
-              outputPath: session.target.outputPath,
+              outputPath: output.path,
               durationSeconds: renderedFrames / session.target.config.fps,
               totalFrames: renderedFrames,
               staticFramesReused: staticFramesReused,
@@ -1775,23 +1807,11 @@ class DesktopVideoExporter {
     } finally {
       cancelToken.removeListener(killAllProcesses);
       killAllProcesses();
-      for (final path in partialPaths) {
-        if (!completedPaths.contains(path)) {
-          try {
-            final partial = File(path);
-            if (await partial.exists()) {
-              await partial.delete();
-            }
-          } catch (_) {}
-        }
-      }
+      await Future.wait(activeProcesses.map((process) => process.exitCode));
+      await _cleanExportTemp(outputTemp);
       bundleResources?.dispose();
       prepared.dispose();
-      if (tempDir != null) {
-        try {
-          await tempDir.delete(recursive: true);
-        } catch (_) {}
-      }
+      await _cleanExportTemp(tempDir);
     }
   }
 

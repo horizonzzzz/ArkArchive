@@ -32,8 +32,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               items: [
                 (
                   label: project.title,
-                  onTap: () =>
-                      setState(() => _workspace = _EditorWorkspace.board),
+                  onTap: () => _selectWorkspace(_EditorWorkspace.board),
                 ),
                 (
                   label: scene.title,
@@ -233,6 +232,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
 
   /// 移动端底部检查器抽屉（peek / half / full 可拖拽抽屉）。
   Future<void> _openMobileInspectorSheet() async {
+    _multiFormKey.currentState?.save();
+    final sheetFormKey = GlobalKey<FormState>();
     await showAkBottomSheet<void>(
       context: context,
       builder: (sheetContext) => DraggableScrollableSheet(
@@ -245,11 +246,12 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           padding: const EdgeInsets.fromLTRB(14, 8, 14, 16),
           child: ListView(
             controller: scrollController,
-            children: [_buildInspectorWidget()],
+            children: [_buildInspectorWidget(formKey: sheetFormKey)],
           ),
         ),
       ),
     );
+    if (mounted) sheetFormKey.currentState?.save();
   }
 
   /// 跨分镜批量替换说话人（P1-15）：不依赖桌面剧本台，选中原说话人、新说话人与作用域后一次写入撤销栈。
@@ -1246,6 +1248,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
   }
 
   void _reorderCommands(int oldIndex, int newIndex) {
+    _commitPendingEdits();
     // material_ui 的 onReorderItem 已按「移除旧项后的位置」调整 newIndex，
     // 直接按新位置插入即可。
     final commands = [...beat.commands];
@@ -1744,8 +1747,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     ];
   }
 
-  Widget _buildInspectorWidget() {
-    return EditorInspector(
+  Widget _buildInspectorWidget({GlobalKey<FormState>? formKey}) {
+    final inspector = EditorInspector(
       materialIndex: _resources.materialIndex,
       mediaCatalog: _mediaCatalog,
       project: project,
@@ -1773,6 +1776,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       onContinueDialogue: _continueDialogue,
       onResetCommand: _resetCurrentCommand,
     );
+    if (_selectedCommands.length < 2) return inspector;
+    return Form(key: formKey ?? _multiFormKey, child: inspector);
   }
 }
 

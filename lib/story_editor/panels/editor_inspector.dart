@@ -2637,6 +2637,7 @@ class _MultiTextFieldState extends State<_MultiTextField> {
         border: const OutlineInputBorder(borderRadius: AkRadius.input),
         isDense: true,
       ),
+      onSaved: (_) => _commitIfChanged(),
       onFieldSubmitted: (_) => _commitIfChanged(),
     );
   }

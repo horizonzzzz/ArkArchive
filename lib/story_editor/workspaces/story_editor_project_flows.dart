@@ -344,7 +344,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       await _recallVideoExportDialog();
       return;
     }
-    _scriptKey.currentState?.commitPendingEdits();
+    _commitPendingEdits();
     final current = project;
     final issues = _validateNow(current);
     if (issues.isNotEmpty) {
@@ -398,7 +398,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
   }
 
   Future<void> _export({required bool scriptOnly}) async {
-    _scriptKey.currentState?.commitPendingEdits();
+    _commitPendingEdits();
     try {
       final current = project;
       final issues = _validateNow(current);

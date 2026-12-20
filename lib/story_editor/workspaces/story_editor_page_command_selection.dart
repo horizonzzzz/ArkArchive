@@ -30,6 +30,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
 
   void _selectCommand(int index) {
     if (_beatLength == 0) return;
+    _commitPendingEdits();
     final clamped = index.clamp(-1, _beatLength - 1);
     setState(() {
       _command = clamped;
@@ -54,6 +55,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
         keys.contains(LogicalKeyboardKey.metaLeft) ||
         keys.contains(LogicalKeyboardKey.metaRight);
     if (shift && _selectionAnchor != null) {
+      _commitPendingEdits();
       final start = math.min(_selectionAnchor!, index);
       final end = math.max(_selectionAnchor!, index);
       setState(() {
@@ -76,6 +78,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
   /// 长按或 Ctrl 点击增减选中（含移动端轻量多选）。
   void _toggleMultiCommand(int index) {
     if (index < 0 || index >= _beatLength) return;
+    _commitPendingEdits();
     setState(() {
       if (_selectedCommands.contains(index)) {
         _selectedCommands.remove(index);
@@ -94,6 +97,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
 
   void _selectAllCommands() {
     if (_beatLength == 0) return;
+    _commitPendingEdits();
     setState(() {
       _selectedCommands
         ..clear()
@@ -107,6 +111,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
 
   void _invertCommandSelection() {
     if (_beatLength == 0) return;
+    _commitPendingEdits();
     setState(() {
       final next = <int>{
         for (var i = 0; i < _beatLength; i++)
@@ -123,6 +128,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
   }
 
   void _clearMultiSelection() {
+    _commitPendingEdits();
     setState(() {
       _selectedCommands.clear();
       if (_command >= 0 && _command < _beatLength) {
@@ -145,6 +151,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
   }
 
   void _copySelectedCommands({bool cut = false}) {
+    _commitPendingEdits();
     final indices = _effectiveSelectedSorted();
     if (indices.isEmpty) return;
     _sharedCommandClipboard = [for (final i in indices) beat.commands[i]];
@@ -165,6 +172,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
   }
 
   void _pasteClipboardCommands({int? after}) {
+    _commitPendingEdits();
     if (_sharedCommandClipboard.isEmpty) {
       _toast('剪贴板为空');
       return;
@@ -187,6 +195,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
   }
 
   void _duplicateSelectedCommands() {
+    _commitPendingEdits();
     final indices = _effectiveSelectedSorted();
     if (indices.isEmpty) return;
     var contiguous = true;
@@ -231,6 +240,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
   }
 
   void _deleteSelectedCommands() {
+    _commitPendingEdits();
     final indices = _effectiveSelectedSorted();
     if (indices.isEmpty) return;
     final removeSet = indices.toSet();
@@ -246,6 +256,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
   }
 
   void _applyBatchSpeaker(String speaker) {
+    _commitPendingEdits();
     final indices = _effectiveSelectedSorted();
     if (indices.isEmpty) return;
     final next = [...beat.commands];

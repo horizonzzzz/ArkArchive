@@ -36,7 +36,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
     bool recordHistory = true,
     _EditorWorkspace? workspace,
   }) {
-    _scriptKey.currentState?.commitPendingEdits();
+    _commitPendingEdits();
     if (sceneIndex < 0 || sceneIndex >= project.scenes.length) return;
     final targetBeats = project.scenes[sceneIndex].beats;
     if (beatIndex < 0 || beatIndex >= targetBeats.length) return;

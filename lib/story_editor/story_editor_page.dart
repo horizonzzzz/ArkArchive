@@ -220,13 +220,21 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     );
   }
 
-  void _selectWorkspace(_EditorWorkspace target) {
+  final _multiFormKey = GlobalKey<FormState>();
+
+  // 触屏切换可能先移除输入框，必须在改变作品、分镜或选择集之前写回。
+  void _commitPendingEdits() {
+    _multiFormKey.currentState?.save();
     _scriptKey.currentState?.commitPendingEdits();
+  }
+
+  void _selectWorkspace(_EditorWorkspace target) {
+    _commitPendingEdits();
     setState(() => _workspace = target);
   }
 
   void _returnToWorks() {
-    _scriptKey.currentState?.commitPendingEdits();
+    _commitPendingEdits();
     _flush();
     _rememberProject(null);
     _dropTransientDrafts();
@@ -323,7 +331,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   void didUpdateWidget(StoryEditorPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.active && !widget.active) {
-      _scriptKey.currentState?.commitPendingEdits();
+      _commitPendingEdits();
       _flush();
       _rememberProject(_project?.id);
       _dropTransientDrafts();
@@ -395,7 +403,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   void _toast(String text) => _message(text);
 
   void _open(EditorProject next, {bool save = false, bool transient = false}) {
-    _scriptKey.currentState?.commitPendingEdits();
+    _commitPendingEdits();
     _flush();
     // P1-4：重开作品恢复上次停留的幕/分镜/指令位置。
     final pos = _positions[next.id] ?? next.lastPosition;
@@ -496,6 +504,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   void _history({required bool redo}) {
+    _multiFormKey.currentState?.save();
     final from = redo ? _redo : _undo;
     final to = redo ? _undo : _redo;
     if (from.isEmpty) return;
@@ -788,7 +797,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   /// 处理拖动前序分镜继承对象时的轻量二选一（P0-4）。
 
   Future<void> _exportScriptFormat(String format) async {
-    _scriptKey.currentState?.commitPendingEdits();
+    _commitPendingEdits();
     final content = switch (format) {
       'csv' => exportScriptCsv(project),
       'srt' => exportScriptSrt(project),
@@ -1090,6 +1099,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   });
 
   Future<void> _sceneAction(String action) async {
+    _commitPendingEdits();
     final original = project;
     if (action == 'add' || action == 'rename') {
       final name = await _title(
@@ -1133,6 +1143,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   Future<void> _beatAction(String action) async {
+    _commitPendingEdits();
     final beats = [...scene.beats];
     if (action == 'add' || action == 'duplicate') {
       final index = _beat + 1;
@@ -1193,6 +1204,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   void _addCommandAt(String tag, int? index) {
+    _commitPendingEdits();
     final definition = editorFields[tag];
     if (definition == null) return;
     _recordRecentCommand(tag);
@@ -1296,6 +1308,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   Future<void> _preview(EditorPreviewRange mode) async {
     if (_busy) return;
+    _commitPendingEdits();
     setState(() => _busy = true);
     PreparedStage? prepared;
     Timer? autoTimer;
