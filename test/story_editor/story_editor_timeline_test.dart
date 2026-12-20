@@ -221,7 +221,11 @@ void main() {
           StoryBeat('继承与清除', [
             EditCommand('camerashake', {'stop': 'true'}),
             EditCommand('camerashake', {'duration': '0.5', 'xstrength': '20'}),
-            EditCommand('focusout', {'type': 'bg', 'to': '0', 'duration': '0.3'}),
+            EditCommand('focusout', {
+              'type': 'bg',
+              'to': '0',
+              'duration': '0.3',
+            }),
             EditCommand('curtain', {'fadetime': '0.4'}),
           ]),
         ]),
@@ -345,11 +349,11 @@ void main() {
     expect(timeline.spanAt(cutin2, 1), isNull);
 
     // clearTrack 与 trackMaterialCommand
-    expect(clearTrack(cutin1)!.args, {
-      'widgetid': '1',
-      'fadetime': '0',
-    });
-    expect(trackMaterialCommand(cutin1, 'char_002_amiya')!.tag, 'charactercutin');
+    expect(clearTrack(cutin1)!.args, {'widgetid': '1', 'fadetime': '0'});
+    expect(
+      trackMaterialCommand(cutin1, 'char_002_amiya')!.tag,
+      'charactercutin',
+    );
 
     // 固化在列 1：切入 1 保留且 fadetime=0，切入 2 输出关闭指令，
     // charslot 移除非 zoom 动作参数并把 afrom 固化为 ato，blocker 移除 afrom。
@@ -591,6 +595,12 @@ void main() {
       timeline.resizeBounds(legacySpan, TimelineResizeEdge.start).canResize,
       isFalse,
     );
+
+    // 双人指令右轨的来源槽位必须是 name2，替换右轨时不能写回左侧 name。
+    final legacyRight =
+        timeline.tracks[(kind: TrackKind.character, id: 'r')]!.single;
+    expect(legacyRight.initial.mediaOrigin?.$2, 'name2');
+    expect(legacySpan.initial.mediaOrigin?.$2, 'name');
   });
 
   test('跨越分支与跳转节点时标记 crossesBranch 警告', () {

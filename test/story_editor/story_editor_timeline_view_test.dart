@@ -586,4 +586,97 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('旧版双人 Character 右轨替换只改 name2，左侧 name 不被覆盖', (tester) async {
+    final project = EditorProject.create('双人右轨替换').copyWith(
+      scenes: const [
+        EditorScene('测试幕', [
+          StoryBeat('双人镜', [
+            EditCommand('character', {'name': 'actor_a', 'name2': 'actor_b'}),
+          ]),
+          StoryBeat('换装镜', [
+            EditCommand('charslot', {'slot': 'l', 'name': 'actor_c'}),
+          ]),
+        ]),
+      ],
+    );
+    final resources = EditorPreviewResources(AssetStore());
+    addTearDown(resources.dispose);
+    (TrackAddress, String, TimelineMaterial)? replaced;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EditorTimelineView(
+            timeline: EditorTimeline.of(project, 0),
+            project: project,
+            playhead: 0,
+            source: null,
+            affectedCount: 0,
+            missing: (_, _) => false,
+            monitor: const SizedBox(),
+            materials: TimelineMaterialBox(
+              project: project,
+              resources: resources,
+              storage: EditorStorageFake(),
+            ),
+            inspector: const SizedBox(),
+            onSeek: (_) {},
+            onSelectSource: (_, _) {},
+            onOpen: (_) {},
+            onInsert: (_, _, [asset]) {},
+            onSplit: (_, _) {},
+            onResize: (_) {},
+            onReplace: (address, field, material) =>
+                replaced = (address, field, material),
+            onFreeze: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 素材箱默认展示背景，切到立绘类型才能拖出角色素材。
+    final typeFilter = find.byWidgetPredicate(
+      (widget) => widget is AkSelect<FieldType>,
+    );
+    // 素材箱只保留四种持续轨类型，不再暴露音效/特效入口。
+    expect(
+      tester.widget<AkSelect<FieldType>>(typeFilter).items.map((e) => e.value),
+      [
+        FieldType.background,
+        FieldType.cg,
+        FieldType.character,
+        FieldType.music,
+      ],
+    );
+    await tester.tap(typeFilter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('立绘').last);
+    await tester.pumpAndSettle();
+    final right = (kind: TrackKind.character, id: 'r');
+    final lane = find.byKey(ValueKey(('timeline-drop', right)));
+    final trayItem = find.byKey(
+      const ValueKey(('timeline-material', FieldType.character, 'actor_c')),
+    );
+    final laneRect = tester.getRect(lane);
+    final drag = await tester.startGesture(tester.getCenter(trayItem));
+    await tester.pump(const Duration(milliseconds: 250));
+    await drag.moveTo(Offset(laneRect.left + 38 * 0.5, laneRect.center.dy));
+    await tester.pump();
+    await drag.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('替换该片段素材（保留原位置与过渡）'));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // 右轨来源槽位是 name2；替换只改 name2，左侧 name 与其他参数不受影响。
+    expect(replaced?.$1, (scene: 0, beat: 0, command: 0));
+    expect(replaced?.$2, 'name2');
+    expect(replaced?.$3.key, 'actor_c');
+    final next = project.scenes[0].beats[0].commands[0].withArgs({
+      replaced!.$2: replaced!.$3.key,
+    });
+    expect(next.value('name'), 'actor_a');
+    expect(next.value('name2'), 'actor_c');
+  });
 }

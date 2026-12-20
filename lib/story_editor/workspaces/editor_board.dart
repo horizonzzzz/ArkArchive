@@ -309,6 +309,20 @@ class _EditorBoardViewState extends State<EditorBoardView> {
     });
   }
 
+  void _handleCardTap(BeatRef ref, int sceneIndex, int beatIndex) {
+    final additive =
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    if (additive) {
+      _toggleSelect(ref);
+      return;
+    }
+    setState(() => _selected
+      ..clear()
+      ..add(ref));
+    widget.onPreviewBeat?.call(sceneIndex, beatIndex);
+  }
+
   Iterable<BeatRef> _intersections(Rect rect) sync* {
     final box = _boardAreaKey.currentContext?.findRenderObject();
     if (box is! RenderBox || !box.hasSize || !_scroll.hasClients) return;
@@ -1152,8 +1166,8 @@ class _EditorBoardViewState extends State<EditorBoardView> {
         active: active,
         selected: selected,
         affected: widget.affectedBeats.contains(ref),
-        // 桌面单击仅选中，双击进入演出台；预览交给悬停播放按钮与右键菜单。
-        onTap: () => _toggleSelect(ref),
+        // 单击定位右侧监视器并单选，Ctrl/Meta 单击多选，双击进入演出台。
+        onTap: () => _handleCardTap(ref, sceneIndex, beatIndex),
         onDoubleTap: () => widget.onOpenBeat(sceneIndex, beatIndex),
         onToggleSelect: () => _toggleSelect(ref),
       ),
@@ -1373,7 +1387,6 @@ class _BeatCardState extends State<_BeatCard> {
   VoidCallback get onTap => widget.onTap;
   VoidCallback? get onDoubleTap => widget.onDoubleTap;
   VoidCallback? get onToggleSelect => widget.onToggleSelect;
-  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
@@ -1387,8 +1400,6 @@ class _BeatCardState extends State<_BeatCard> {
     final markerColor = AkMarkerColors.resolve(beat.marker.color, c);
 
     return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
       child: Container(
       key: ValueKey(('board-card', sceneIndex, beatIndex)),
       clipBehavior: Clip.antiAlias,
@@ -1646,28 +1657,6 @@ class _BeatCardState extends State<_BeatCard> {
               left: 0,
               top: 0,
               child: AkCornerMark(size: 10, color: c.accent),
-            ),
-          if (_hovered && onDoubleTap != null)
-            Positioned(
-              top: 26,
-              right: 4,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: AkSemantic.hudOverlay.bgCanvas,
-                  borderRadius: AkRadius.none,
-                  border: Border.all(
-                    color: AkSemantic.hudOverlay.borderStrong,
-                  ),
-                ),
-                child: AkIconButton(
-                  tooltip: '进入演出台播放',
-                  size: AkControlSize.xs,
-                  iconSize: 16,
-                  color: AkSemantic.hudOverlay.accent,
-                  icon: Icons.play_arrow,
-                  onPressed: onDoubleTap,
-                ),
-              ),
             ),
         ],
       ),

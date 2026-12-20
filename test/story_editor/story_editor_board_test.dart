@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -66,24 +67,46 @@ void main() {
     });
   });
 
-    testWidgets('桌面单击仅选中，双击才进入演出台', (tester) async {
-      await pumpStoryEditor(tester, phase2SampleProject());
-      await tester.tap(find.text('编排台'));
-      await tester.pumpAndSettle();
+  testWidgets('桌面单击定位监视器并单选，Ctrl 单击累加，双击进入演出台', (tester) async {
+    final project = phase2SampleProject();
+    final storage = await pumpStoryEditor(tester, project);
+    await tester.tap(find.text('编排台'));
+    await tester.pumpAndSettle();
 
-      final card = find.byKey(const ValueKey(('board-card', 0, 0)));
-      await tester.tap(card);
-      await tester.pump(kDoubleTapTimeout);
-      await tester.pumpAndSettle();
-      expect(find.text('已选 1 镜'), findsOneWidget);
-      expect(find.byType(EditorBoardView), findsOneWidget);
+    final card1 = find.byKey(const ValueKey(('board-card', 0, 1)));
+    // 悬停不再渲染右上角「进入演出台播放」按钮。
+    final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await hover.addPointer(location: tester.getCenter(card1));
+    await tester.pump();
+    await hover.moveTo(tester.getCenter(card1));
+    await tester.pump();
+    expect(find.byTooltip('进入演出台播放'), findsNothing);
+    await hover.removePointer();
 
-      await tester.tap(card);
-      await tester.pump(const Duration(milliseconds: 50));
-      await tester.tap(card);
-      await tester.pumpAndSettle();
-      expect(find.byType(EditorBoardView), findsNothing);
-    });
+    // 单击卡片主体：单选并同步右侧监视器位置。
+    await tester.tap(card1);
+    await tester.pump(kDoubleTapTimeout);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('已选 1 镜'), findsOneWidget);
+    expect(storage.positions[project.id]?.beat, 1);
+    expect(find.byType(EditorBoardView), findsOneWidget);
+
+    // Ctrl 单击另一张卡片：累加多选且不改变监视器位置。
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.tap(find.byKey(const ValueKey(('board-card', 0, 0))));
+    await tester.pump(kDoubleTapTimeout);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('已选 2 镜'), findsOneWidget);
+    expect(storage.positions[project.id]?.beat, 1);
+
+    // 双击卡片才进入演出台。
+    await tester.tap(card1);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(card1);
+    await tester.pumpAndSettle();
+    expect(find.byType(EditorBoardView), findsNothing);
+  });
 
   group('编排台框选批量与拖拽重排验收', () {
     testWidgets('鼠标空白处框选分镜 → 批量删除可一次撤销，点空白清除选择', (tester) async {

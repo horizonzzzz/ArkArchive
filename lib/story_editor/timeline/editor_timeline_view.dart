@@ -345,13 +345,9 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
     Offset anchor,
   ) async {
     final origin = span.at(column).mediaOrigin ?? span.initial.mediaOrigin;
-    final field = switch (slot.kind) {
-      TrackKind.background || TrackKind.cg => 'image',
-      TrackKind.character || TrackKind.cutin => 'name',
-      TrackKind.music => 'key',
-      _ => null,
-    };
-    final canReplace = origin != null && field != null;
+    // 旧版双人 Character 的右轨字段是 name2，必须沿用片段来源槽位，不能硬编码 name。
+    final field = origin?.$2;
+    final canReplace = field != null;
     final picked = await showAkMenu<String>(
       context: context,
       anchorOffset: anchor,
@@ -1056,7 +1052,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
         children: [
           _legendRow(Icons.content_copy, '斜纹：状态从上一幕继承而来，本幕没有重新入场。'),
           _legendRow(Icons.change_circle_outlined, '圆点：片段内的状态更新点，点击可定位到对应指令。'),
-          _legendRow(Icons.push_pin, '图钉：固化状态的写入位置，音乐与循环音效会从这里重新起播。'),
+          _legendRow(Icons.push_pin, '图钉：可能的状态重置点（固化或全量重置），音乐与循环音效会从这里重新起播。'),
         ],
       ),
       actions: [
@@ -1171,7 +1167,7 @@ class _EditorTimelineViewState extends State<EditorTimelineView> {
                 top: 1,
                 child: IgnorePointer(
                   child: Tooltip(
-                    message: '固化点',
+                    message: '可能的状态重置点（固化或全量重置）',
                     child: Icon(Icons.push_pin, size: 12, color: c.accent),
                   ),
                 ),

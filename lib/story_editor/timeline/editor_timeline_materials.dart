@@ -51,8 +51,6 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
     FieldType.cg: 'CG',
     FieldType.character: '立绘',
     FieldType.music: 'BGM',
-    FieldType.sound: '音效',
-    FieldType.fx: '特效',
   };
   static const _imageTypes = {
     FieldType.background,
