@@ -62,3 +62,7 @@ app.*.map.json
 *.jks
 *.keystore
 key.properties
+
+# 本地游戏资源与 ArkUnpacker 解包工作区（体积过大不入库，仅保留说明）
+/tool/game_assets/*
+!/tool/game_assets/README.md
