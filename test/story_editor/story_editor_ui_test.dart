@@ -1,4 +1,6 @@
 import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/story_editor/panels/editor_inspector.dart';
+import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
@@ -9,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/editor_storage_fake.dart';
+import '../helpers/story_editor_fixtures.dart';
 
 void main() {
   testWidgets('空作品列表可打开三镜对白示例，修改后落盘保存（S-07）', (tester) async {
@@ -383,5 +386,97 @@ void main() {
       storage.projects.values.single.scenes[0].beats[0].commands[1].tag,
       'dialog',
     );
+  });
+
+  testWidgets('全屏试播正常退出与退出并定位都不提示失败，定位回当前指令', (tester) async {
+    final project = phase2SampleProject();
+    await pumpStoryEditor(tester, project);
+
+    await tester.tap(find.text('全屏试播'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byTooltip('退出试播'), findsOneWidget);
+    await tester.tap(find.byTooltip('退出试播'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('退出试播'), findsNothing);
+    expect(find.textContaining('试播失败'), findsNothing);
+
+    // 暂停自动播放后推进三步，「退出并定位到当前指令」应把编辑器选中项落到该指令。
+    await tester.tap(find.text('全屏试播'));
+    await tester.pump(const Duration(seconds: 1));
+    final pause = find.byTooltip('暂停');
+    if (pause.evaluate().isNotEmpty) {
+      await tester.tap(pause);
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.byTooltip('下一步'));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    final cursor = tester
+        .widget<StoryStage>(find.byType(StoryStage).last)
+        .engine
+        .cursor;
+    final place = locateCommand(project.compile(), cursor - 1);
+    await tester.tap(find.byTooltip('退出并定位到当前指令'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('退出试播'), findsNothing);
+    expect(find.textContaining('试播失败'), findsNothing);
+    expect(place, isNotNull);
+    expect(
+      tester
+          .widget<EditorInspector>(find.byType(EditorInspector).first)
+          .activeIndex,
+      place!.commandIndex,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('试播警告弹窗点「前往」关闭试播并定位到问题指令', (tester) async {
+    final base = phase2SampleProject();
+    final firstBeat = base.scenes.first.beats.first;
+    final project = base.copyWith(
+      scenes: [
+        base.scenes.first.copyWith(
+          beats: [
+            firstBeat.copyWith(
+              commands: [
+                for (final command in firstBeat.commands)
+                  // 清空音乐键制造一条可定位的校验警告。
+                  command.tag == 'playmusic'
+                      ? command.withArgs({'key': ''})
+                      : command,
+              ],
+            ),
+            ...base.scenes.first.beats.skip(1),
+          ],
+        ),
+        ...base.scenes.skip(1),
+      ],
+    );
+    await pumpStoryEditor(tester, project);
+
+    await tester.tap(find.text('全屏试播'));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.byIcon(Icons.warning_amber));
+    // 试播舞台的自动播放计时器让 pumpAndSettle 永不收敛，改用有界 pump。
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('前往'), findsOneWidget);
+    await tester.tap(find.text('前往'));
+    // 试播舞台的计时器仍在收尾，用有界 pump 代替 pumpAndSettle。
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('前往'), findsNothing);
+    expect(find.byTooltip('退出试播'), findsNothing);
+    expect(find.textContaining('试播失败'), findsNothing);
+    expect(
+      tester
+          .widget<EditorInspector>(find.byType(EditorInspector).first)
+          .activeIndex,
+      3,
+    );
+    expect(tester.takeException(), isNull);
   });
 }

@@ -38,6 +38,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
         ..clear()
         ..addAll(clamped >= 0 ? [clamped] : const []);
       _selectionAnchor = clamped >= 0 ? clamped : null;
+      _multiSelect = false;
       _typing = null;
       _formVersion++;
     });
@@ -63,6 +64,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
           ..clear()
           ..addAll([for (var i = start; i <= end; i++) i]);
         _command = index;
+        _multiSelect = true;
         _typing = null;
         _formVersion++;
       });
@@ -80,10 +82,22 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
     if (index < 0 || index >= _beatLength) return;
     _commitPendingEdits();
     setState(() {
-      if (_selectedCommands.contains(index)) {
+      if (!_multiSelect) {
+        // 首次长按/勾选：从单条选中切换进多选，保留该行并纳入选择集。
+        _multiSelect = true;
+        _command = index;
+        _selectedCommands
+          ..clear()
+          ..add(index);
+        _selectionAnchor = index;
+      } else if (_selectedCommands.contains(index)) {
         _selectedCommands.remove(index);
-        if (_command == index) {
-          _command = _selectedCommands.isEmpty ? -1 : _selectedCommands.last;
+        if (_multiSelect = _selectedCommands.isNotEmpty) {
+          if (_command == index) {
+            _command = _selectedCommands.last;
+          }
+        } else if (_command == index) {
+          _command = -1;
         }
       } else {
         _selectedCommands.add(index);
@@ -104,6 +118,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
         ..addAll([for (var i = 0; i < _beatLength; i++) i]);
       _command = _beatLength - 1;
       _selectionAnchor = 0;
+      _multiSelect = true;
       _typing = null;
       _formVersion++;
     });
@@ -122,6 +137,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
         ..addAll(next);
       _command = next.isEmpty ? -1 : next.last;
       _selectionAnchor = next.isEmpty ? null : next.first;
+      _multiSelect = next.isNotEmpty;
       _typing = null;
       _formVersion++;
     });
@@ -135,6 +151,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
         _selectedCommands.add(_command);
       }
       _selectionAnchor = _command >= 0 ? _command : null;
+      _multiSelect = false;
       _formVersion++;
     });
   }
@@ -255,26 +272,6 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
     _toast('已删除 ${indices.length} 条指令');
   }
 
-  void _applyBatchSpeaker(String speaker) {
-    _commitPendingEdits();
-    final indices = _effectiveSelectedSorted();
-    if (indices.isEmpty) return;
-    final next = [...beat.commands];
-    var changed = 0;
-    for (final i in indices) {
-      final cmd = next[i];
-      if (cmd.raw == null && (cmd.tag == 'dialogue' || cmd.tag == 'dialog')) {
-        next[i] = cmd.withArgs({'name': speaker});
-        changed++;
-      }
-    }
-    if (changed == 0) {
-      _toast('所选指令中没有可修改说话人的对白');
-      return;
-    }
-    _change(_withCommands(next), selectedSet: indices.toSet());
-    _toast('已更新 $changed 条对白的说话人');
-  }
 
   void _updateManyCommands(Set<int> indices, Map<String, String> values) {
     if (indices.isEmpty) return;

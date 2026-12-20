@@ -1083,7 +1083,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               enabled: _sharedCommandClipboard.isNotEmpty,
               label: '粘贴到播放头后（${_sharedCommandClipboard.length}）',
             ),
-            if (_selectedCommands.length > 1)
+            if (_multiSelect)
               const AkMenuEntry(value: 'clear', label: '取消多选'),
           ],
         ),
@@ -1122,11 +1122,9 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     );
   }
 
-  /// P0-3 / P1-3 / S-05 多选批量操作条（桌面与移动端均提供复制/副本/删除/取消多选，桌面另附剧本台跳转引导）。
-  Widget _batchBar({bool compact = false}) {
+  /// P0-3 / P1-3 / S-05 多选批量操作条：桌面与移动端统一为一排批量操作。
+  Widget _batchBar() {
     final c = AkControlTheme.colorsOf(context);
-    final count = _selectedCommands.length;
-    final anchorIndex = _effectiveSelectedSorted().lastOrNull ?? 0;
     return AkBatchActionBar(
       key: const ValueKey('editor-batch-bar'),
       child: Wrap(
@@ -1135,7 +1133,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(
-            '已选 $count 条',
+            '已选 ${_selectedCommands.length} 条',
             style: TextStyle(
               fontFamily: AkTypography.sans,
               fontSize: AkTypography.sm,
@@ -1143,105 +1141,33 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               fontWeight: FontWeight.w700,
             ),
           ),
-          if (!compact) ...[
-            SizedBox(
-              width: 150,
-              child: AkInput(
-                key: const ValueKey('batch-speaker-input'),
-                controller: _batchSpeakerController,
-                hintText: '批量修改说话人…',
-                compact: true,
-                onSubmitted: (v) => _applyBatchSpeaker(v),
-              ),
-            ),
-            AkButton(
-              variant: AkButtonVariant.primary,
-              size: AkControlSize.sm,
-              onPressed: () => _applyBatchSpeaker(_batchSpeakerController.text),
-              label: '应用',
-            ),
-            AkButton(
-              variant: AkButtonVariant.standard,
-              size: AkControlSize.sm,
-              onPressed: () =>
-                  unawaited(_handleCommandContextAction(anchorIndex, 'copy')),
-              icon: Icons.copy,
-              label: '复制',
-            ),
-            AkButton(
-              variant: AkButtonVariant.standard,
-              size: AkControlSize.sm,
-              onPressed: () => unawaited(
-                _handleCommandContextAction(anchorIndex, 'duplicate'),
-              ),
-              icon: Icons.copy_all,
-              label: '创建副本',
-            ),
-            AkButton(
-              variant: AkButtonVariant.danger,
-              size: AkControlSize.sm,
-              onPressed: () =>
-                  unawaited(_handleCommandContextAction(anchorIndex, 'delete')),
-              icon: Icons.delete_outline,
-              label: '删除',
-            ),
-            AkButton(
-              variant: AkButtonVariant.ghost,
-              size: AkControlSize.sm,
-              onPressed: () => unawaited(
-                _handleCommandContextAction(anchorIndex, 'clear_selection'),
-              ),
-              label: '取消多选',
-            ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '跨分镜批量改台词请使用剧本台',
-                  style: TextStyle(
-                    fontFamily: AkTypography.sans,
-                    fontSize: AkTypography.overline,
-                    color: c.fgMuted,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                AkButton(
-                  variant: AkButtonVariant.ghost,
-                  size: AkControlSize.xs,
-                  onPressed: () => _selectWorkspace(_EditorWorkspace.script),
-                  label: '前往剧本台',
-                ),
-              ],
-            ),
-          ] else ...[
-            AkButton(
-              variant: AkButtonVariant.standard,
-              size: AkControlSize.sm,
-              onPressed: _copySelectedCommands,
-              icon: Icons.copy,
-              label: '复制',
-            ),
-            AkButton(
-              variant: AkButtonVariant.standard,
-              size: AkControlSize.sm,
-              onPressed: _duplicateSelectedCommands,
-              icon: Icons.copy_all,
-              label: '创建副本',
-            ),
-            AkButton(
-              variant: AkButtonVariant.danger,
-              size: AkControlSize.sm,
-              onPressed: _deleteSelectedCommands,
-              icon: Icons.delete_outline,
-              label: '删除',
-            ),
-            AkButton(
-              variant: AkButtonVariant.ghost,
-              size: AkControlSize.sm,
-              onPressed: _clearMultiSelection,
-              label: '取消选择',
-            ),
-          ],
+          AkButton(
+            variant: AkButtonVariant.standard,
+            size: AkControlSize.sm,
+            onPressed: _copySelectedCommands,
+            icon: Icons.copy,
+            label: '复制',
+          ),
+          AkButton(
+            variant: AkButtonVariant.standard,
+            size: AkControlSize.sm,
+            onPressed: _duplicateSelectedCommands,
+            icon: Icons.copy_all,
+            label: '创建副本',
+          ),
+          AkButton(
+            variant: AkButtonVariant.danger,
+            size: AkControlSize.sm,
+            onPressed: _deleteSelectedCommands,
+            icon: Icons.delete_outline,
+            label: '删除',
+          ),
+          AkButton(
+            variant: AkButtonVariant.ghost,
+            size: AkControlSize.sm,
+            onPressed: _clearMultiSelection,
+            label: '取消多选',
+          ),
         ],
       ),
     );
@@ -1417,10 +1343,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
   Widget _commands({required bool inlineInspector}) => Column(
     children: [
       _commandHeader(showBeatActions: inlineInspector),
-      // 窄屏内联检查器单条即进入多选；宽屏保持多选 ≥2 条，避免单条选中弹出批量条。
-      if (_selectedCommands.isNotEmpty &&
-          (inlineInspector || _selectedCommands.length > 1))
-        _batchBar(compact: inlineInspector),
+      // 只有显式多选态（长按/Ctrl/勾选）才显示批量条，轻点单行不进入多选。
+      if (_multiSelect && _selectedCommands.isNotEmpty) _batchBar(),
       Expanded(
         child: AkContextMenuRegion<String>(
           key: const ValueKey('commands-empty-context'),
@@ -1480,8 +1404,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
   );
 
   List<AkMenuEntry<String>> _commandContextEntries(int index) {
-    final isMulti =
-        _selectedCommands.contains(index) && _selectedCommands.length > 1;
+    final isMulti = _multiSelect && _selectedCommands.contains(index);
     final entry = beat.commands[index];
     final title =
         rawTagNames[entry.tag] ?? editorFields[entry.tag]?.$1 ?? '原始指令';
@@ -1621,10 +1544,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
   /// 避免检查器成为独立拖动单位导致索引错位。
   List<Widget> _commandRows({required bool inlineInspector}) {
     final c = AkControlTheme.colorsOf(context);
-    // 窄屏单条长按即进入多选；宽屏仍以 ≥2 条进入多选。
-    final multiMode =
-        _selectedCommands.isNotEmpty &&
-        (inlineInspector || _selectedCommands.length > 1);
+    final multiMode = _multiSelect && _selectedCommands.isNotEmpty;
+    // 只有显式多选态才显示勾选框，轻点单行不影响多选，长按一行才进入多选。
     return [
       if (beat.commands.isEmpty)
         Padding(

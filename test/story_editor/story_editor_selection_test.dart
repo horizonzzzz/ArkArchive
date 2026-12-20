@@ -81,7 +81,7 @@ void main() {
       });
     }
 
-    testWidgets('全选 → 批量条改说话人 + 复制跨分镜粘贴 + 快捷键撤销', (tester) async {
+    testWidgets('全选 → 批量条内容 + 复制跨分镜粘贴 + 快捷键撤销', (tester) async {
       final storage = await pumpStoryEditor(tester, phase2SampleProject());
 
       // 通过「选择与批量」菜单全选当前分镜指令
@@ -94,26 +94,10 @@ void main() {
       expect(find.byKey(const ValueKey('editor-batch-bar')), findsOneWidget);
       expect(find.text('已选 5 条'), findsWidgets);
 
-      // 批量替换说话人并应用
-      await tester.enterText(
-        find.byKey(const ValueKey('batch-speaker-input')),
-        '罗德岛通讯员',
-      );
-      await tester.tap(find.text('应用'));
-      await tester.pumpAndSettle();
-      await tester.pump(const Duration(milliseconds: 600));
-
-      final afterBatch = storage.projects.values.single;
-      final beat0Dialogues = afterBatch.scenes[0].beats[0].commands
-          .where((c) => c.tag == 'dialogue')
-          .toList();
-      expect(beat0Dialogues, hasLength(2));
-      expect(beat0Dialogues.every((c) => c.value('name') == '罗德岛通讯员'), isTrue);
-
       // 多选状态下检查器进入多选编辑模式
       expect(find.textContaining('批量属性'), findsOneWidget);
 
-      // 桌面宽屏批量条补全复制、创建副本、删除、取消多选与剧本台跳转引导（S-05）。
+      // 批量条统一为复制、创建副本、删除、取消多选；不再内置说话人输入与剧本台引导（E1）。
       final batchBar = find.byKey(const ValueKey('editor-batch-bar'));
       expect(
         find.descendant(of: batchBar, matching: find.text('复制')),
@@ -131,10 +115,8 @@ void main() {
         find.descendant(of: batchBar, matching: find.text('取消多选')),
         findsOneWidget,
       );
-      expect(
-        find.descendant(of: batchBar, matching: find.text('前往剧本台')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('batch-speaker-input')), findsNothing);
+      expect(find.text('前往剧本台'), findsNothing);
 
       // 右键已选指令行复制所选，切换到分镜二并粘贴
       await tester.tapAt(

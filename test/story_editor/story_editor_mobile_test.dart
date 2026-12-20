@@ -131,5 +131,112 @@ void main() {
       );
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('390×844 轻点指令行只选中当前指令，长按才进入多选且取消后批量条立即消失', (tester) async {
+      await pumpStoryEditor(
+        tester,
+        phase2SampleProject(),
+        size: const Size(390, 844),
+      );
+
+      const first = '对白：博士，天快亮了。';
+      const second = '对白：保持冷静，注意航线。';
+      final batchBar = find.byKey(const ValueKey('editor-batch-bar'));
+
+      // 轻点一行只切换当前指令，不进入多选、不显示批量条与勾选框。
+      await tester.tap(find.text(first));
+      await tester.pumpAndSettle();
+      expect(batchBar, findsNothing);
+      expect(find.byKey(const ValueKey('command-checkbox-1')), findsNothing);
+      expect(find.byType(TextFormField), findsWidgets);
+
+      // 第二行在窄屏初次展开检查器后落到折叠线以下，先滚入视口。
+      await tester.ensureVisible(find.text(second));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(second));
+      await tester.pumpAndSettle();
+      expect(batchBar, findsNothing);
+      expect(find.byKey(const ValueKey('command-checkbox-2')), findsNothing);
+
+      // 长按同一行进入多选，保留该行并显示精简批量条。
+      await tester.ensureVisible(find.text(second));
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text(second));
+      await tester.pumpAndSettle();
+      expect(batchBar, findsOneWidget);
+      expect(find.text('已选 1 条'), findsOneWidget);
+      expect(find.byKey(const ValueKey('command-checkbox-2')), findsOneWidget);
+      for (final label in ['复制', '创建副本', '删除', '取消多选']) {
+        expect(
+          find.descendant(of: batchBar, matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
+
+      // 取消多选立即隐藏批量条，但当前选中指令仍保留（内联检查器继续显示）。
+      await tester.tap(
+        find.descendant(of: batchBar, matching: find.text('取消多选')),
+      );
+      await tester.pumpAndSettle();
+      expect(batchBar, findsNothing);
+      expect(find.byKey(const ValueKey('command-checkbox-2')), findsNothing);
+      expect(find.text(second), findsOneWidget);
+      expect(find.byType(TextFormField), findsWidgets);
+      // 行尾拖拽手柄仍保留，可继续排序。
+      expect(find.byIcon(Icons.drag_handle), findsNWidgets(5));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('320×780 有警告的试播控制栏零溢出，切倍速后退出按钮中心点仍可点击', (tester) async {
+      final base = phase2SampleProject();
+      final firstBeat = base.scenes.first.beats.first;
+      final project = base.copyWith(
+        scenes: [
+          base.scenes.first.copyWith(
+            beats: [
+              firstBeat.copyWith(
+                commands: [
+                  for (final command in firstBeat.commands)
+                    // 清空音乐键让试播前校验产生一条可定位警告。
+                    command.tag == 'playmusic'
+                        ? command.withArgs({'key': ''})
+                        : command,
+                ],
+              ),
+              ...base.scenes.first.beats.skip(1),
+            ],
+          ),
+          ...base.scenes.skip(1),
+        ],
+      );
+      await pumpStoryEditor(tester, project, size: const Size(320, 780));
+
+      await tester.tap(find.byTooltip('全屏试播'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byTooltip('退出试播'), findsOneWidget);
+      expect(find.byIcon(Icons.warning_amber), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 播放/暂停按钮中心点可点击：暂停后按钮切换为「继续播放」。
+      await tester.tapAt(tester.getCenter(find.byTooltip('暂停')));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byTooltip('继续播放'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      // 连续切换倍速，布局仍不溢出。
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(find.byTooltip('切换试播倍速'));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.takeException(), isNull);
+      }
+
+      // 退出按钮完整落在屏内，中心点可点击并正常关闭试播。
+      final exitCenter = tester.getCenter(find.byTooltip('退出试播'));
+      expect(exitCenter.dx, lessThanOrEqualTo(320));
+      await tester.tapAt(exitCenter);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('退出试播'), findsNothing);
+      expect(find.textContaining('试播失败'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

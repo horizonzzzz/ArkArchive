@@ -160,6 +160,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   int _scene = 0, _beat = 0, _command = -1, _formVersion = 0;
   final Set<int> _selectedCommands = {};
   int? _selectionAnchor;
+  /// 显式多选态：与「当前指令」分开，轻点单行只切换当前指令，长按/勾选才进入多选。
+  bool _multiSelect = false;
   final _undo = <_Selection>[];
   final _redo = <_Selection>[];
   final _navBack = <EditorPosition>[];
@@ -173,7 +175,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   /// 只存在内存、尚未落盘的作品（如「体验三镜示例」），返回列表时丢弃。
   final _transientIds = <String>{};
-  final _batchSpeakerController = TextEditingController();
   final _saveGenerations = <String, int>{};
   Timer? _saveTimer;
   Future<void> _writes = Future.value();
@@ -452,6 +453,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       ..clear()
       ..addAll(_command >= 0 ? [_command] : const []);
     _selectionAnchor = _command >= 0 ? _command : null;
+    _multiSelect = false;
     _formVersion++;
     _typing = null;
     _playing = false;
@@ -491,6 +493,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           ..clear()
           ..addAll(targetCmd >= 0 ? [targetCmd] : const []);
         _selectionAnchor = targetCmd >= 0 ? targetCmd : null;
+        _multiSelect = false;
       } else {
         final len = next.scenes[targetScene].beats[targetBeat].commands.length;
         _selectedCommands.removeWhere((i) => i < 0 || i >= len);
@@ -599,7 +602,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _videoExportController?.cancelToken.cancel();
     _flush();
     _validationTimer?.cancel();
-    _batchSpeakerController.dispose();
     _splitRevision.dispose();
     _scriptState.dispose();
     _resources.dispose();
@@ -1415,7 +1417,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                       final displayScene = (loc?.sceneIndex ?? _scene) + 1;
                       final displayBeat = (loc?.beatIndex ?? _beat) + 1;
                       return AkTransportBar(
-                        child: Row(
+                        // 窄屏下自动换行：进度与退出按钮不占满整行，避免 320 宽向右溢出。
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             AkIconButton(
                               tooltip: autoPlay ? '暂停' : '继续播放',
@@ -1430,7 +1436,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                               },
                               icon: autoPlay ? Icons.pause : Icons.play_arrow,
                             ),
-                            const SizedBox(width: 4),
                             AkIconButton(
                               tooltip: '重播',
                               size: AkControlSize.sm,
@@ -1465,7 +1470,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                                     },
                               icon: Icons.skip_previous,
                             ),
-                            const SizedBox(width: 4),
                             AkIconButton(
                               tooltip: '下一步',
                               size: AkControlSize.sm,
@@ -1474,7 +1478,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                                   : stage.engine.advance,
                               icon: Icons.skip_next,
                             ),
-                            const SizedBox(width: 4),
                             AkButton(
                               variant: AkButtonVariant.ghost,
                               size: AkControlSize.xs,
@@ -1492,7 +1495,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                                     : 1.0;
                               }),
                             ),
-                            const SizedBox(width: 2),
                             AkIconButton(
                               tooltip: muted ? '取消静音' : '静音',
                               size: AkControlSize.sm,
@@ -1502,19 +1504,16 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                                 unawaited(stage.engine.audio.setMuted(muted));
                               },
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                stage.engine.finished
-                                    ? '播放完毕'
-                                    : '第$displayScene幕 / 第$displayBeat镜 · '
-                                          '${(stage.engine.cursor + 1).clamp(start + 1, end)}/$end',
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontFamily: AkTypography.sans,
-                                  fontSize: AkTypography.md,
-                                  color: c.fgSecondary,
-                                ),
+                            Text(
+                              stage.engine.finished
+                                  ? '播放完毕'
+                                  : '第$displayScene幕 / 第$displayBeat镜 · '
+                                        '${(stage.engine.cursor + 1).clamp(start + 1, end)}/$end',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: AkTypography.sans,
+                                fontSize: AkTypography.md,
+                                color: c.fgSecondary,
                               ),
                             ),
                             if (issues.isNotEmpty) ...[
@@ -1523,9 +1522,17 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                                 size: AkControlSize.sm,
                                 color: c.warning,
                                 icon: Icons.warning_amber,
-                                onPressed: () => _issues(issues),
+                                onPressed: () async {
+                                  final goto = (await _issues(issues)).goto;
+                                  if (goto == null || !mounted || !dialog.mounted) {
+                                    return;
+                                  }
+                                  // 警告弹窗叠在试播弹窗之上：消费定位坐标后关闭试播，才能跳回编辑器。
+                                  stopped = true;
+                                  cancelAutoWait();
+                                  Navigator.pop(dialog, goto.commandIndex);
+                                },
                               ),
-                              const SizedBox(width: 4),
                             ],
                             AkIconButton(
                               tooltip: '退出试播',
@@ -1537,7 +1544,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                               },
                               icon: Icons.close,
                             ),
-                            const SizedBox(width: 4),
                             AkIconButton(
                               tooltip: '退出并定位到当前指令',
                               size: AkControlSize.sm,
@@ -1576,7 +1582,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         }
       }
       cancelAutoWait();
-      _message('试播失败，请检查脚本和素材后重试');
+    } on Object catch (error, stack) {
+      // 正常关闭试播弹窗走上面的成功路径，只有真实异常才提示失败。
+      debugPrint('试播失败：$error\n$stack');
+      if (mounted) _message('试播失败，请检查脚本和素材后重试');
     } finally {
       cancelAutoWait();
       prepared?.dispose();
@@ -2608,7 +2617,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             _outline(vertical: false, showScene: false),
             const AkDivider(),
             _commandHeader(showBeatActions: true),
-            if (_selectedCommands.isNotEmpty) _batchBar(compact: true),
+            if (_multiSelect && _selectedCommands.isNotEmpty) _batchBar(),
             // 窄屏指令同样支持拖动重排（P0-6）。
             ReorderableListView(
               shrinkWrap: true,
