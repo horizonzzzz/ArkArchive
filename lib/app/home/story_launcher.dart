@@ -38,6 +38,7 @@ import 'package:arknights_story_player/app/story_index/story_search_hub.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/update/app_update.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
+import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
@@ -538,20 +539,15 @@ class _StoryLauncherState extends State<StoryLauncher> {
   }
 
   Future<void> _playEditorProject(EditorProject project) async {
-    PreparedStory? prepared;
+    EditorAudioFiles? audioFiles;
     try {
-      final compiled = project.compile();
-      final document = StoryDocument(
-        title: project.title,
-        script: compiled.script,
-        sourceHash: project.id,
-      );
-      prepared = await _repository.prepare(document);
+      final prepared = await prepareEditorPlayback(project, _repository.store);
+      audioFiles = prepared.audioFiles;
       if (!mounted) return;
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => StoryPlayer(
-            story: prepared!,
+            story: prepared.story,
             settings: _repository.store.playbackSettings,
             resumable: null,
             onProgress: null,
@@ -562,6 +558,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
       if (mounted) {
         AkToast.show(context, '作品播放失败，请检查脚本后重试', tone: AkToastTone.danger);
       }
+    } finally {
+      await audioFiles?.dispose();
     }
   }
 

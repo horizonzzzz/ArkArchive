@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
+import 'package:arknights_story_player/story_player/data/story_repository.dart';
 import 'package:arknights_story_player/story_player/fx/fx_asset.dart';
 import 'package:arknights_story_player/story_player/fx/fx_loader.dart';
 import 'package:arknights_story_player/story_player/runtime/just_audio_output.dart';
@@ -360,6 +361,79 @@ bool needsPrts(StoryCommand c) {
         key.startsWith(r'$') ||
         (_imageFields.contains(f.type) && !key.startsWith('local_'));
   });
+}
+
+/// 为正式播放器准备创作作品：复用 [EditorCatalog] 与本地/内嵌素材字节，
+/// 远端依赖仍交由 [store] 预加载。调用方须在播放结束后调用返回的
+/// `audioFiles.dispose()` 释放临时音频文件。
+Future<({PreparedStory story, EditorAudioFiles audioFiles})>
+prepareEditorPlayback(
+  EditorProject project,
+  AssetStore store, {
+  Future<MediaCatalog> Function()? loadCatalog,
+}) async {
+  final compiled = project.compile();
+  final document = StoryDocument(
+    title: project.title,
+    script: compiled.script,
+    sourceHash: project.id,
+  );
+  final warnings = <String>[];
+  MediaCatalog? base;
+  if (compiled.script.commands.any(needsPrts)) {
+    try {
+      base = await (loadCatalog?.call() ?? MediaCatalog.load(store));
+    } catch (_) {
+      warnings.add('PRTS 素材目录暂不可用，请检查资源目录后重试');
+    }
+  }
+  final catalog = EditorCatalog(
+    base,
+    project.assets,
+    embedded: project.prtsAssets,
+  );
+  final localBytes = <Uri, Uint8List>{
+    for (final entry in project.prtsAssets.entries)
+      if (entry.value.bytes != null) entry.key: entry.value.bytes!,
+    for (final asset in project.assets.values) asset.uri: asset.bytes,
+  };
+  final remoteAssets = <Uri>{};
+  catalog.collect(
+    compiled.script,
+    warnings,
+    onReference: (_, ref) {
+      if (ref.kind == AssetKind.video) return;
+      for (final file in ref.files) {
+        if (!localBytes.containsKey(file.uri)) {
+          remoteAssets.add(file.uri);
+        }
+      }
+    },
+  );
+  if (remoteAssets.isNotEmpty) {
+    warnings.addAll(await store.preload(remoteAssets));
+  }
+  final audioFiles = EditorAudioFiles();
+  Future<Uri> resolveAudio(Uri uri) async {
+    final bytes = localBytes[uri];
+    if (bytes != null) {
+      return audioFiles.resolve(uri, () async => bytes);
+    }
+    await store.load(uri);
+    return store.playableUri(uri);
+  }
+
+  return (
+    story: PreparedStory(
+      document,
+      catalog,
+      store,
+      warnings,
+      localBytes: localBytes,
+      audioResolver: resolveAudio,
+    ),
+    audioFiles: audioFiles,
+  );
 }
 
 class EditorCatalog extends MediaCatalog {

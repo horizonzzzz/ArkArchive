@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:html/parser.dart' as html;
@@ -694,9 +695,23 @@ class StoryRepository {
 }
 
 class PreparedStory {
-  const PreparedStory(this.document, this.catalog, this.assets, this.warnings);
+  const PreparedStory(
+    this.document,
+    this.catalog,
+    this.assets,
+    this.warnings, {
+    this.localBytes = const {},
+    this.audioResolver,
+  });
   final StoryDocument document;
   final MediaCatalog catalog;
   final AssetStore assets;
   final List<String> warnings;
+
+  /// 本次播放专属的本地或内嵌素材字节，优先于 [AssetStore.peek] 读取，
+  /// 避免草稿素材进入全局缓存。
+  final Map<Uri, Uint8List> localBytes;
+
+  /// 可选音频播放地址解析器，供播放器透传给 JustAudioOutput。
+  final Future<Uri> Function(Uri uri)? audioResolver;
 }

@@ -2,12 +2,18 @@ import 'package:arknights_story_player/story_editor/project/editor_material_inde
 
 import 'dart:convert';
 
+import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
+import 'package:arknights_story_player/story_player/data/story_repository.dart';
+import 'package:arknights_story_player/story_player/runtime/story_audio.dart';
+import 'package:arknights_story_player/story_player/ui/story_player.dart';
+import 'package:arknights_story_player/story_player/ui/story_stage.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -508,5 +514,151 @@ void main() {
       ),
       const Duration(seconds: 3),
     );
+  });
+
+  testWidgets(
+    'prepareEditorPlayback 与 StoryPlayer 可直接播放本地上传立绘、非 png 图片与音频',
+    (tester) async {
+      late EditorAsset portrait;
+      late EditorAsset bg;
+      late EditorAsset bgm;
+      late ({PreparedStory story, EditorAudioFiles audioFiles}) prepared;
+      final requests = <Uri>[];
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient((request) async {
+          requests.add(request.url);
+          return http.Response('unexpected request', 500);
+        }),
+      );
+      addTearDown(store.close);
+
+      await tester.runAsync(() async {
+        final png = Uint8List.sublistView(
+          await rootBundle.load('assets/images/slide_mask.png'),
+        );
+        portrait = EditorAsset.create(
+          '博士_开心_透明.png',
+          png,
+          width: 100,
+          height: 100,
+        );
+        // 用另一份合法图像字节以 .jpg 扩展名入库，避免哈希冲突，并验证 StoryPlayer._prepare 不再只解码 .png。
+        final bgBytes = Uint8List.sublistView(
+          await rootBundle.load('assets/images/prts_ui/icon_back.png'),
+        );
+        bg = EditorAsset.create('custom_bg.jpg', bgBytes, width: 100, height: 100);
+        final audioBytes = Uint8List.fromList([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00]);
+        bgm = EditorAsset.create('custom_bgm.mp3', audioBytes);
+        final project = EditorProject.create('自定义素材播放').copyWith(
+          assets: {
+            portrait.key: portrait,
+            bg.key: bg,
+            bgm.key: bgm,
+          },
+          scenes: [
+            EditorScene('第一幕', [
+              StoryBeat('分镜 1', [
+                EditCommand('background', {'image': bg.key, 'fadetime': '0'}),
+                EditCommand('playmusic', {'key': bgm.key}),
+                EditCommand('charslot', {'name': portrait.key, 'slot': 'l'}),
+                const EditCommand('dialogue', {'name': '博士', 'text': '你好'}),
+              ]),
+            ]),
+          ],
+        );
+
+        prepared = await prepareEditorPlayback(project, store);
+        final resolvedAudio = await prepared.story.audioResolver!(bgm.uri);
+        expect(resolvedAudio.scheme, 'file');
+      });
+      addTearDown(() async => prepared.audioFiles.dispose());
+
+      expect(requests, isEmpty);
+      expect(prepared.story.warnings, isEmpty);
+      expect(prepared.story.localBytes[portrait.uri], isNotNull);
+      expect(prepared.story.localBytes[bg.uri], isNotNull);
+      expect(prepared.story.localBytes[bgm.uri], isNotNull);
+      expect(prepared.story.catalog.character(portrait.key), isNotNull);
+      expect(store.peek(portrait.uri), isNull);
+
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: StoryPlayer(story: prepared.story, audio: SilentStoryAudio()),
+          ),
+        );
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (find.text('开始播放').evaluate().isEmpty &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await tester.pump();
+        }
+      });
+      expect(find.text('开始播放'), findsOneWidget);
+      await tester.tap(find.text('开始播放'));
+      await tester.pump();
+      final stage = tester.widget<StoryStage>(find.byType(StoryStage));
+      expect(stage.textures.containsKey(portrait.uri), isTrue);
+      expect(stage.textures.containsKey(bg.uri), isTrue);
+      expect(stage.engine.warnings, isEmpty);
+    },
+  );
+
+  test('prepareEditorPlayback 混用本地立绘与 PRTS 背景时只预加载远端资源', () async {
+    final png = Uint8List.sublistView(
+      await rootBundle.load('assets/images/slide_mask.png'),
+    );
+    final portrait = EditorAsset.create(
+      'custom.png',
+      png,
+      width: 64,
+      height: 64,
+    );
+    final remoteBg = Uri.parse(
+      'https://torappu.prts.wiki/assets/avg/background/bg_rhodes.png',
+    );
+    final requests = <Uri>[];
+    final store = AssetStore(
+      cache: MemoryCache(),
+      client: MockClient((request) async {
+        requests.add(request.url);
+        if (request.url == remoteBg) {
+          return http.Response.bytes(png, 200);
+        }
+        return http.Response('not found', 404);
+      }),
+    );
+    addTearDown(store.close);
+    final project = EditorProject.create('混合素材').copyWith(
+      assets: {portrait.key: portrait},
+      scenes: [
+        EditorScene('第一幕', [
+          StoryBeat('分镜 1', [
+            const EditCommand('background', {
+              'image': 'bg_rhodes',
+              'fadetime': '0',
+            }),
+            EditCommand('charslot', {'name': portrait.key, 'slot': 'l'}),
+          ]),
+        ]),
+      ],
+    );
+    final prepared = await prepareEditorPlayback(
+      project,
+      store,
+      loadCatalog: () async => MediaCatalog(
+        variables: const {},
+        characters: const {},
+        backgroundPpu: const {},
+      ),
+    );
+    addTearDown(prepared.audioFiles.dispose);
+
+    expect(requests, [remoteBg]);
+    expect(prepared.story.warnings, isEmpty);
+    expect(prepared.story.localBytes[portrait.uri], isNotNull);
+    expect(store.peek(remoteBg), isNotNull);
+    expect(store.peek(portrait.uri), isNull);
   });
 }

@@ -174,6 +174,7 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
             masterVolume: widget.settings.master,
             bgmVolume: widget.settings.bgm,
             sfxVolume: widget.settings.sfx,
+            resolveSource: widget.story.audioResolver,
             onWarning: (message) {
               if (mounted) {
                 engine.warn(message);
@@ -285,12 +286,25 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
   Future<void> _prepare() async {
     await _prepareEffects();
     if (!mounted) return;
-    final uris = widget.story.catalog.dependencies(
+    final imageUris = <Uri>{};
+    for (final ref in widget.story.catalog.collect(
       widget.story.document.script,
       [],
-    );
-    for (final uri in uris.where((u) => u.path.endsWith('.png'))) {
-      final bytes = widget.story.assets.peek(uri);
+    )) {
+      if (const {
+        AssetKind.music,
+        AssetKind.sfx,
+        AssetKind.video,
+      }.contains(ref.kind)) {
+        continue;
+      }
+      for (final file in ref.files) {
+        imageUris.add(file.uri);
+      }
+    }
+    for (final uri in imageUris) {
+      final bytes =
+          widget.story.localBytes[uri] ?? widget.story.assets.peek(uri);
       if (bytes == null) continue;
       try {
         final codec = await ui.instantiateImageCodec(bytes);
