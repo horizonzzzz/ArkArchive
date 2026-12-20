@@ -72,10 +72,8 @@ extension _StoryEngineCharacterCommands on StoryEngine {
           }).then((_) {
             if (epoch == _epoch) state.characters.removeWhere(old.contains);
           });
-      // 槽位排队截止：阻塞时等待整段入场动画。
-      if (block) {
-        await fade;
-      }
+      // 与位移、旋转、缩放并行等待，避免淡入期间 posfrom/posto 尚未生效。
+      runAnimation(fade);
     }
     if (node == null) return;
     final target = node;
