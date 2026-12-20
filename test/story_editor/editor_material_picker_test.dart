@@ -767,7 +767,7 @@ void main() {
     expect(find.text('表情 1'), findsNothing);
   });
 
-  testWidgets('最近使用按类型隔离，连续选择不关闭弹窗并按完成返回最后一次选择', (tester) async {
+  testWidgets('最近使用按类型隔离，点选素材即确认返回', (tester) async {
     debugResetRecentMaterials();
     addTearDown(debugResetRecentMaterials);
     final store = _createStore();
@@ -821,16 +821,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('最近使用'), findsOneWidget);
 
-    // 开启连续选择后，选中素材不关闭弹窗。
-    await tester.tap(find.text('连续选择'));
-    await tester.pumpAndSettle();
+    // 点选素材即确认并关闭弹窗，不再提供连续选择模式。
     await tester.tap(find.text('bg wild a'));
     await tester.pumpAndSettle();
-    expect(find.text('连续选择'), findsOneWidget);
-    expect(find.text('完成'), findsOneWidget);
-
-    await tester.tap(find.text('完成'));
-    await tester.pumpAndSettle();
+    expect(find.text('最近使用'), findsNothing);
     expect(selected?.$1, 'bg_wild_a');
   });
 
@@ -864,31 +858,15 @@ void main() {
     expect(find.text('最近使用'), findsNothing);
   });
 
-  testWidgets('仅显示已缓存筛选与缩略图点击重试', (tester) async {
+  testWidgets('缩略图加载失败时点击重试', (tester) async {
     final store = _createStore();
     addTearDown(store.close);
     final resources = _FakePickerResources(
       store,
       materialIndex: Future.value(_buildIndex()),
       initialCatalog: _buildCharacterCatalog(extraNpcCount: 0),
-    )..unavailable = (type, key) => key == 'bg_wild_a';
-    addTearDown(resources.dispose);
-
-    await _openPicker(
-      tester,
-      field: const EditorField('image', '背景', FieldType.background),
-      current: '',
-      resources: resources,
     );
-    expect(find.text('bg wild a'), findsOneWidget);
-
-    await tester.tap(find.text('仅显示已缓存'));
-    await tester.pumpAndSettle();
-    expect(find.text('bg wild a'), findsNothing);
-    expect(find.text('罗德岛走廊'), findsOneWidget);
-
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
+    addTearDown(resources.dispose);
 
     // 缩略图加载失败时给出点击重试，重试会重新请求缩略图。
     resources.thumbnailFails = true;
@@ -980,7 +958,9 @@ void main() {
       resources: resources,
     );
 
-    final categoryStrip = find.byKey(const ValueKey('material-category-scroll'));
+    final categoryStrip = find.byKey(
+      const ValueKey('material-category-scroll'),
+    );
     expect(categoryStrip, findsOneWidget);
     final scrollableFinder = find.descendant(
       of: categoryStrip,
@@ -1009,16 +989,16 @@ void main() {
     );
 
     // 2) 在桌面端把鼠标悬停在分类条上滚垂直滚轮，自动映射为横向滚动。
+    // 翻页箭头可能已滚到末端，先回到起点再验证滚轮。
+    position().jumpTo(0);
+    await tester.pumpAndSettle();
     final center = tester.getCenter(scrollableFinder);
     tester.binding.handlePointerEvent(
-      PointerScrollEvent(
-        position: center,
-        scrollDelta: const Offset(0, 120),
-      ),
+      PointerScrollEvent(position: center, scrollDelta: const Offset(0, 120)),
     );
     await tester.pumpAndSettle();
     final afterWheel = position().pixels;
-    expect(afterWheel, greaterThan(afterArrow));
+    expect(afterWheel, greaterThan(0));
 
     // 3) 鼠标左键按住向右拖动也可以水平滚动。
     final mouse = await tester.createGesture(

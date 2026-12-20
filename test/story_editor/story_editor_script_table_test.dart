@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
 import '../helpers/story_editor_fixtures.dart';
@@ -44,6 +45,21 @@ EditorProject _branchAndMultiSceneProject() =>
       ],
     );
 
+/// 两幕共 82 行对白，整表超过逐屏渲染阈值，并让全部行都命中同一关键词。
+EditorProject _longCrossSceneProject() {
+  EditorScene scene(String title, int start, int count) => EditorScene(title, [
+    StoryBeat('分镜', [
+      for (var i = 0; i < count; i++)
+        EditCommand('dialogue', {
+          'name': '阿米娅',
+          'text': '第 ${start + i} 句信号台词',
+        }),
+    ]),
+  ]);
+  return EditorProject.create('长列表查找替换验证')
+      .copyWith(scenes: [scene('第一幕', 1, 80), scene('第二幕', 81, 2)]);
+}
+
 void main() {
   group('剧本台纯函数与数据结构（L-04）', () {
     test('collectScriptTableEntries 纳入结构提示行并保持 collectScriptRows 兼容', () {
@@ -57,7 +73,9 @@ void main() {
         hasLength(2),
       );
       expect(
-        entries.singleWhere((e) => e.kind == ScriptTableEntryKind.label).summary,
+        entries
+            .singleWhere((e) => e.kind == ScriptTableEntryKind.label)
+            .summary,
         '跳转标签：intro_start',
       );
       expect(
@@ -114,10 +132,7 @@ void main() {
       expect(replaced.replacedCount, 3);
       expect(replaced.affectedRows, 3);
       expect(replaced.previewSamples, hasLength(3));
-      expect(
-        collectScriptRows(replaced.project).last.speaker,
-        '雷达员',
-      );
+      expect(collectScriptRows(replaced.project).last.speaker, '雷达员');
     });
 
     test('parseScriptPaste 支持 4 种成镜策略并标记继承与异常行', () {
@@ -239,7 +254,10 @@ void main() {
       expect(beats[3].commands[1].value('text'), '继续前进');
 
       // 导入后不静默强制开启「仅当前幕」，而是在顶部展示导入提示条并可切换「仅看本次导入」
-      expect(find.byKey(const ValueKey('script-import-banner')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('script-import-banner')),
+        findsOneWidget,
+      );
       await tester.tap(find.byKey(const ValueKey('script-import-filter-btn')));
       await tester.pumpAndSettle();
       expect(find.textContaining('已选 0 / 4 条'), findsOneWidget);
@@ -297,6 +315,146 @@ void main() {
 
       final restoredRows = collectScriptRows(storage.projects.values.single);
       expect(restoredRows.where((r) => r.text.contains('雷达')), hasLength(3));
+    });
+
+    testWidgets('剧本台跨两幕长列表：上一处回绕到隐藏命中时自动解除仅当前幕并滚动定位', (tester) async {
+      final storage = await pumpStoryEditor(tester, _longCrossSceneProject());
+      await tester.tap(find.text('剧本台'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('script-replace-toggle')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('script-search')), '信号');
+      await tester.pumpAndSettle();
+
+      expect(find.text('第 1 / 82 处'), findsOneWidget);
+      expect(find.textContaining('搜索范围：整部作品'), findsOneWidget);
+      expect(find.textContaining('表格仅显示当前幕'), findsOneWidget);
+      final onlyScene = find.byKey(const ValueKey('script-only-scene'));
+      expect(tester.widget<AkChip>(onlyScene).selected, isTrue);
+      // 第二幕的命中行被「仅当前幕」隐藏，尚未构建。
+      expect(
+        find.byKey(const ValueKey(('script-match', '1:0:1'))),
+        findsNothing,
+      );
+
+      // 从第 1 处向上回绕到第 82 处（第二幕末行），应自动解除「仅当前幕」并滚动定位。
+      await tester.tap(find.byKey(const ValueKey('script-replace-prev')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('第 82 / 82 处'), findsOneWidget);
+      expect(tester.widget<AkChip>(onlyScene).selected, isFalse);
+      expect(find.textContaining('表格仅显示当前幕'), findsNothing);
+      final scrollable = tester.state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('script-table-list')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(scrollable.position.pixels, greaterThan(0));
+      expect(
+        find.byKey(const ValueKey(('script-match', '1:0:1'))).hitTestable(),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('script-replace-input')),
+        '声呐',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('script-replace-one')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      final replaced = collectScriptRows(storage.projects.values.single);
+      expect(replaced.where((r) => r.text.contains('声呐')), hasLength(1));
+      expect(replaced.last.text, '第 82 句声呐台词');
+
+      await tester.tap(find.byKey(const ValueKey('script-undo-btn')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      final restored = collectScriptRows(storage.projects.values.single);
+      expect(restored.where((r) => r.text.contains('信号')), hasLength(82));
+    });
+
+    testWidgets('剧本台命中行被当前幕隐藏时禁用替换当前，跳转后解除筛选', (tester) async {
+      final storage = await pumpStoryEditor(
+        tester,
+        _branchAndMultiSceneProject(),
+      );
+      await tester.tap(find.text('剧本台'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('script-only-scene')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('script-replace-toggle')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('script-search')),
+        '第二幕雷达',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('script-replace-input')),
+        '声呐',
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('第 1 / 1 处'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('script-replace-hidden-hint')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<AkButton>(find.byKey(const ValueKey('script-replace-one')))
+            .onPressed,
+        isNull,
+      );
+
+      // 跳转到命中项时解除冲突筛选，目标行随之进入可见列表。
+      await tester.tap(find.byKey(const ValueKey('script-replace-next')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('script-replace-hidden-hint')),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<AkChip>(find.byKey(const ValueKey('script-only-scene')))
+            .selected,
+        isFalse,
+      );
+      expect(
+        find.byKey(const ValueKey(('script-match', '1:0:0'))).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<AkButton>(find.byKey(const ValueKey('script-replace-one')))
+            .onPressed,
+        isNotNull,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('script-replace-one')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(
+        collectScriptRows(storage.projects.values.single)
+            .where((r) => r.text.contains('声呐')),
+        hasLength(1),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('script-undo-btn')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(
+        collectScriptRows(storage.projects.values.single)
+            .any((r) => r.text == '第二幕雷达信号稳定。'),
+        isTrue,
+      );
     });
 
     testWidgets('剧本台显示分支结构行，点击跳转演出台定位编辑', (tester) async {

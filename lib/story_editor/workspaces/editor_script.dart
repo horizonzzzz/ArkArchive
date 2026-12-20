@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
@@ -197,11 +199,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
     );
   }
 
-  bool _hasRealChange(
-    ScriptRowRef row, {
-    String? speaker,
-    String? text,
-  }) {
+  bool _hasRealChange(ScriptRowRef row, {String? speaker, String? text}) {
     if (row.sceneIndex < 0 || row.sceneIndex >= widget.project.scenes.length) {
       return false;
     }
@@ -230,11 +228,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
     )) {
       return;
     }
-    widget.onEditRow(
-      pending.row,
-      speaker: pending.speaker,
-      text: pending.text,
-    );
+    widget.onEditRow(pending.row, speaker: pending.speaker, text: pending.text);
   }
 
   void commitPendingEdits() {
@@ -326,25 +320,122 @@ class EditorScriptViewState extends State<EditorScriptView> {
     if (matches.isEmpty) return;
     final next =
         (_state.activeMatchIndex + delta + matches.length) % matches.length;
+    final match = matches[next];
+    final relaxed = _releaseHiddenFilters(match);
     setState(() => _state.activeMatchIndex = next);
-    _scrollToEntryKey(matches[next].rowKey);
+    if (relaxed.isNotEmpty) {
+      AkToast.show(context, '已解除${relaxed.join('、')}，定位到第 ${next + 1} 处命中');
+    }
+    _scrollToEntryKey(match.rowKey);
   }
 
+  /// 命中行若被「仅当前幕」「仅看本次导入」隐藏，先解除冲突筛选，返回被解除的筛选名。
+  List<String> _releaseHiddenFilters(ScriptReplaceMatch match) {
+    final relaxed = <String>[];
+    if (_onlyCurrentScene && match.row.sceneIndex != widget.activeScene) {
+      _state.onlyCurrentScene = false;
+      relaxed.add('「仅当前幕」');
+    }
+    final imported = _state.importedFilter;
+    final hiddenByImport =
+        _state.filterImportedOnly &&
+        (imported == null ||
+            imported.sceneIndex != match.row.sceneIndex ||
+            !imported.beatIndices.contains(match.row.beatIndex));
+    if (hiddenByImport) {
+      _state.filterImportedOnly = false;
+      relaxed.add('「仅看本次导入」');
+    }
+    return relaxed;
+  }
+
+  /// 当前表格实际列出的台词行 id 集合。
+  Set<String> _visibleRowIds() => {
+    for (final entry in _filteredEntries())
+      if (entry.isEditable) _rowId(entry.row!),
+  };
+
   void _scrollToEntryKey(String entryId) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _revealEntry(entryId));
+  }
+
+  /// 懒加载列表中先按索引估算跳转，再用已构建条目的实测行高修正，直到目标行进入视口。
+  Future<void> _revealEntry(String entryId) async {
+    for (var attempt = 0; attempt < 6; attempt++) {
       if (!mounted) return;
       final ctx = _entryKeys[entryId]?.currentContext;
       if (ctx != null) {
-        Scrollable.ensureVisible(ctx, alignment: 0.35);
+        if (!ctx.mounted) return;
+        await Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.3,
+          duration: const Duration(milliseconds: 150),
+        );
+        return;
       }
-    });
+      if (!_listScroll.hasClients) return;
+      final pos = _listScroll.position;
+      final entries = _filteredEntries();
+      final target = entries.indexWhere(
+        (entry) => entry.isEditable && _rowId(entry.row!) == entryId,
+      );
+      if (target < 0) return;
+      var destination =
+          pos.maxScrollExtent * target / math.max(1, entries.length - 1);
+      final built = <(int, double)>[];
+      for (var i = 0; i < entries.length; i++) {
+        final entry = entries[i];
+        if (!entry.isEditable) continue;
+        final key = _entryKeys[_rowId(entry.row!)];
+        final offset = key == null ? null : _documentOffset(key);
+        if (offset != null) built.add((i, offset));
+      }
+      if (built.length >= 2) {
+        built.sort((a, b) => a.$1.compareTo(b.$1));
+        var lower = built.length - 2;
+        for (var i = 0; i < built.length - 1; i++) {
+          if (built[i + 1].$1 >= target) {
+            lower = i;
+            break;
+          }
+        }
+        final (i1, o1) = built[lower];
+        final (i2, o2) = built[lower + 1];
+        final perRow = (o2 - o1) / math.max(1, i2 - i1);
+        destination = o1 + (target - i1) * perRow;
+      }
+      pos.jumpTo(destination.clamp(0.0, pos.maxScrollExtent));
+      if (!WidgetsBinding.instance.hasScheduledFrame) return;
+      await WidgetsBinding.instance.endOfFrame;
+    }
+  }
+
+  double? _documentOffset(GlobalKey key) {
+    final box = key.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    return RenderAbstractViewport.maybeOf(box)
+        ?.getOffsetToReveal(box, 0)
+        .offset;
   }
 
   void _replaceCurrentMatch(List<ScriptReplaceMatch> matches) {
     if (matches.isEmpty) return;
-    commitPendingEdits();
     final idx = _state.activeMatchIndex.clamp(0, matches.length - 1);
     final match = matches[idx];
+    // 只在命中行确实位于当前可见列表时执行替换，避免盲改被筛选隐藏的行。
+    if (!_visibleRowIds().contains(match.rowKey)) {
+      final relaxed = _releaseHiddenFilters(match);
+      setState(() {});
+      _scrollToEntryKey(match.rowKey);
+      AkToast.show(
+        context,
+        relaxed.isEmpty
+            ? '命中行当前不可见，已滚动定位'
+            : '命中行被${relaxed.join('、')}隐藏，已解除筛选并定位',
+      );
+      return;
+    }
+    commitPendingEdits();
     widget.onReplaceMatch(match, _replace.text);
     setState(() {
       if (idx >= matches.length - 1) {
@@ -548,10 +639,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
         }
       }
     }
-    return (
-      speaker: pending?.speaker ?? speaker,
-      text: pending?.text ?? text,
-    );
+    return (speaker: pending?.speaker ?? speaker, text: pending?.text ?? text);
   }
 
   Future<void> _promptBatchReplaceSpeaker(List<ScriptRowRef> target) async {
@@ -674,6 +762,16 @@ class EditorScriptViewState extends State<EditorScriptView> {
         : matches.isEmpty
         ? '0 处'
         : '第 ${safeIdx + 1} / ${matches.length} 处';
+    final scopeLabel = _state.replaceScope == ScriptReplaceScope.project
+        ? '整部作品'
+        : '当前幕';
+    final activeMatch = matches.isEmpty ? null : matches[safeIdx];
+    final activeVisible =
+        activeMatch != null && _visibleRowIds().contains(activeMatch.rowKey);
+    // 作用域与表格实际显示范围不一致时明确提示，跳转命中会自动解除「仅当前幕」。
+    final scopeHint =
+        '搜索范围：$scopeLabel'
+        '${_onlyCurrentScene && _state.replaceScope == ScriptReplaceScope.project ? '（表格仅显示当前幕）' : ''}';
 
     return Container(
       key: const ValueKey('script-replace-bar'),
@@ -744,6 +842,14 @@ class EditorScriptViewState extends State<EditorScriptView> {
               ),
             ],
           ),
+          Text(
+            scopeHint,
+            key: const ValueKey('script-replace-scope-hint'),
+            style: AkTypography.tabular.copyWith(
+              fontSize: AkTypography.overline,
+              color: c.fgMuted,
+            ),
+          ),
           AkChip(
             key: const ValueKey('script-replace-case'),
             label: '区分大小写',
@@ -762,6 +868,16 @@ class EditorScriptViewState extends State<EditorScriptView> {
               color: hasQuery && matches.isEmpty ? c.warning : c.fgSecondary,
             ),
           ),
+          if (hasQuery && matches.isNotEmpty && !activeVisible)
+            Text(
+              '命中行被筛选隐藏，点上一处/下一处定位',
+              key: const ValueKey('script-replace-hidden-hint'),
+              style: AkTypography.tabular.copyWith(
+                fontSize: AkTypography.overline,
+                fontWeight: FontWeight.w600,
+                color: c.warning,
+              ),
+            ),
           AkIconButton(
             key: const ValueKey('script-replace-prev'),
             icon: Icons.keyboard_arrow_up,
@@ -781,7 +897,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
             variant: AkButtonVariant.standard,
             size: AkControlSize.sm,
             label: '替换当前',
-            onPressed: matches.isEmpty
+            onPressed: matches.isEmpty || !activeVisible
                 ? null
                 : () => _replaceCurrentMatch(matches),
           ),
@@ -1017,8 +1133,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
                   controller: _search,
                   hintText: '搜索台词 / 说话人 / 分支 / 分镜',
                   compact: true,
-                  onChanged: (_) =>
-                      setState(() => _state.activeMatchIndex = 0),
+                  onChanged: (_) => setState(() => _state.activeMatchIndex = 0),
                   onClear: () => setState(() => _state.activeMatchIndex = 0),
                 ),
               ),
@@ -1259,16 +1374,10 @@ class EditorScriptViewState extends State<EditorScriptView> {
                 child: Text('位置（幕 / 分镜）', style: headerStyle),
               ),
               const SizedBox(width: 8),
-              SizedBox(
-                width: 150,
-                child: Text('说话人 / 类型', style: headerStyle),
-              ),
+              SizedBox(width: 150, child: Text('说话人 / 类型', style: headerStyle)),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(
-                  '台词 / 分支结构（点击行内编辑 · 右键行操作）',
-                  style: headerStyle,
-                ),
+                child: Text('台词 / 分支结构（点击行内编辑 · 右键行操作）', style: headerStyle),
               ),
             ],
           ),
@@ -1334,6 +1443,7 @@ class EditorScriptViewState extends State<EditorScriptView> {
                   )
                 : ListView.separated(
                     controller: _listScroll,
+                    key: const ValueKey('script-table-list'),
                     itemCount: entries.length,
                     separatorBuilder: (_, _) => const AkDivider(),
                     itemBuilder: (context, index) {
@@ -1471,118 +1581,125 @@ class EditorScriptViewState extends State<EditorScriptView> {
                               if (isMulti) setState(_selectedKeys.clear);
                           }
                         },
-                        child: Container(
-                          key: entryKey,
-                          decoration: BoxDecoration(
-                            color: checked
-                                ? c.accentSubtle
-                                : isMatchHighlight
-                                ? c.warningBg
-                                : null,
-                            border: isMatchHighlight
-                                ? Border(
-                                    left: BorderSide(
-                                      color: c.warning,
-                                      width: 3,
+                        child: KeyedSubtree(
+                          key: isMatchHighlight
+                              ? ValueKey(('script-match', id))
+                              : null,
+                          child: Container(
+                            key: entryKey,
+                            decoration: BoxDecoration(
+                              color: checked
+                                  ? c.accentSubtle
+                                  : isMatchHighlight
+                                  ? c.warningBg
+                                  : null,
+                              border: isMatchHighlight
+                                  ? Border(
+                                      left: BorderSide(
+                                        color: c.warning,
+                                        width: 3,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                SizedBox(
+                                  width: 36,
+                                  child: Center(
+                                    child: AkCheckbox(
+                                      value: checked,
+                                      onChanged: (v) => setState(() {
+                                        if (v == true) {
+                                          _selectedKeys.add(id);
+                                        } else {
+                                          _selectedKeys.remove(id);
+                                        }
+                                      }),
                                     ),
-                                  )
-                                : null,
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              SizedBox(
-                                width: 36,
-                                child: Center(
-                                  child: AkCheckbox(
-                                    value: checked,
-                                    onChanged: (v) => setState(() {
-                                      if (v == true) {
-                                        _selectedKeys.add(id);
-                                      } else {
-                                        _selectedKeys.remove(id);
-                                      }
-                                    }),
                                   ),
                                 ),
-                              ),
-                              SizedBox(
-                                width: 165,
-                                child: MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  child: GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: () => widget.onJumpToRow(row),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Container(
-                                              width: 8,
-                                              height: 8,
-                                              margin: const EdgeInsets.only(
-                                                right: 4,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                color: AkMarkerColors.resolve(
-                                                  beat.marker.color,
-                                                  c,
+                                SizedBox(
+                                  width: 165,
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => widget.onJumpToRow(row),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Container(
+                                                width: 8,
+                                                height: 8,
+                                                margin: const EdgeInsets.only(
+                                                  right: 4,
                                                 ),
-                                                shape: BoxShape.circle,
-                                              ),
-                                            ),
-                                            Expanded(
-                                              child: Text(
-                                                '${row.sceneTitle} / ${row.beatTitle}',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontFamily: AkTypography.sans,
-                                                  fontSize: AkTypography.sm,
-                                                  color: c.fg,
+                                                decoration: BoxDecoration(
+                                                  color: AkMarkerColors.resolve(
+                                                    beat.marker.color,
+                                                    c,
+                                                  ),
+                                                  shape: BoxShape.circle,
                                                 ),
                                               ),
+                                              Expanded(
+                                                child: Text(
+                                                  '${row.sceneTitle} / ${row.beatTitle}',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontFamily:
+                                                        AkTypography.sans,
+                                                    fontSize: AkTypography.sm,
+                                                    color: c.fg,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          Text(
+                                            '指令 #${row.commandIndex + 1}',
+                                            style: TextStyle(
+                                              fontFamily: AkTypography.sans,
+                                              fontSize: AkTypography.overline,
+                                              color: c.fgMuted,
                                             ),
-                                          ],
-                                        ),
-                                        Text(
-                                          '指令 #${row.commandIndex + 1}',
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                SizedBox(
+                                  width: 150,
+                                  child: row.isDialogue
+                                      ? _editableCell(row, speaker: true)
+                                      : Text(
+                                          '舞台文字',
                                           style: TextStyle(
                                             fontFamily: AkTypography.sans,
-                                            fontSize: AkTypography.overline,
+                                            fontSize: AkTypography.sm,
                                             color: c.fgMuted,
                                           ),
                                         ),
-                                      ],
-                                    ),
-                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              SizedBox(
-                                width: 150,
-                                child: row.isDialogue
-                                    ? _editableCell(row, speaker: true)
-                                    : Text(
-                                        '舞台文字',
-                                        style: TextStyle(
-                                          fontFamily: AkTypography.sans,
-                                          fontSize: AkTypography.sm,
-                                          color: c.fgMuted,
-                                        ),
-                                      ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: _editableCell(row, speaker: false),
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _editableCell(row, speaker: false),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       );
@@ -1692,7 +1809,8 @@ class _ScriptPasteDialogState extends State<_ScriptPasteDialog> {
     super.dispose();
   }
 
-  int get _linesPerBeat => (int.tryParse(_everyN.text.trim()) ?? 4).clamp(1, 50);
+  int get _linesPerBeat =>
+      (int.tryParse(_everyN.text.trim()) ?? 4).clamp(1, 50);
 
   @override
   Widget build(BuildContext context) {
@@ -1800,7 +1918,8 @@ class _ScriptPasteDialogState extends State<_ScriptPasteDialog> {
                           child: Text(
                             _mode == ScriptPasteSplitMode.currentBeat
                                 ? '追加至当前分镜：${widget.currentBeatTitle}'
-                                : group.title ?? '新分镜 ${gi + 1}（${group.lines.length} 句）',
+                                : group.title ??
+                                      '新分镜 ${gi + 1}（${group.lines.length} 句）',
                             style: TextStyle(
                               fontFamily: AkTypography.sans,
                               fontSize: AkTypography.overline,

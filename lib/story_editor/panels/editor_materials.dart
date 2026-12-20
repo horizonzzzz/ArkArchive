@@ -89,15 +89,8 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
   bool _cgOffline = false;
   Object? _error;
   String? _playing;
-  bool _continuous = false;
-  bool _cachedOnly = false;
   bool _catalogOffline = false;
   final _failedAudio = <String>{};
-
-  /// 连续选择模式下本次弹窗内已选但尚未提交的素材。
-  String? _pickedKey;
-  EditorAsset? _pickedAsset;
-
   bool get _isOffline => _cgOffline || _catalogOffline;
 
   List<_PickedMaterial> get _recent =>
@@ -111,13 +104,12 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
   bool get _usesThumbnailGrid => _isImage || widget.field.type == FieldType.fx;
 
-  String get _normalizedCurrent => (_pickedKey ?? widget.current).trim();
+  String get _normalizedCurrent => widget.current.trim();
 
   bool get _isCurrentEmpty =>
-      _pickedKey == null &&
-      (_normalizedCurrent.isEmpty ||
-          (widget.field.type == FieldType.character &&
-              _normalizedCurrent.toLowerCase() == 'char_empty'));
+      _normalizedCurrent.isEmpty ||
+      (widget.field.type == FieldType.character &&
+          _normalizedCurrent.toLowerCase() == 'char_empty');
 
   bool get _hasCurrent => !_isCurrentEmpty;
 
@@ -330,7 +322,6 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       for (final item in _allItems)
         if (_matchesCategory(item, _category) &&
             _matchesActivity(item) &&
-            (!_cachedOnly || _isCachedItem(item)) &&
             item.matches(_query))
           item,
     ];
@@ -393,19 +384,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
   void _choose(String key, String label, EditorAsset? asset) {
     _rememberRecent(_PickedMaterial(key, label, asset));
-    if (!_continuous) {
-      Navigator.pop(context, (key, asset));
-      return;
-    }
-    setState(() {
-      _pickedKey = key;
-      _pickedAsset = asset;
-    });
-  }
-
-  void _finish() {
-    final key = _pickedKey;
-    Navigator.pop(context, key == null ? null : (key, _pickedAsset));
+    Navigator.pop(context, (key, asset));
   }
 
   void _rememberRecent(_PickedMaterial picked) {
@@ -416,11 +395,6 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       recent.removeRange(_recentLimit, recent.length);
     }
   }
-
-  /// 已缓存判定：本地素材始终可用，其余以预览资源的缺失记录为准。
-  bool _isCachedItem(EditorMaterialItem item) =>
-      item.localAsset != null ||
-      !widget.resources.mediaUnavailable(widget.field.type, item.key);
 
   EditorAppearance _resolveActiveAppearance(EditorMaterialItem character) {
     final key = _activeAppearanceKey;
@@ -674,40 +648,25 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
         if (_recent.isNotEmpty) const SizedBox(height: AkSpacing.s2),
         SizedBox(
           height: 32,
-          child: Row(
-            children: [
-              Expanded(
-                child: AkHorizontalScroll(
-                  key: const ValueKey('material-category-scroll'),
-                  builder: (_, controller) => ListView.separated(
-                    controller: controller,
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _categories.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 6),
-                    itemBuilder: (_, index) {
-                      final value = _categories[index];
-                      return AkChip(
-                        label: value,
-                        selected: _category == value,
-                        onTap: () => setState(() {
-                          _category = value;
-                          _rebuildFiltered(resetPage: true);
-                        }),
-                      );
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              AkChip(
-                label: '仅显示已缓存',
-                selected: _cachedOnly,
-                onTap: () => setState(() {
-                  _cachedOnly = !_cachedOnly;
-                  _rebuildFiltered(resetPage: true);
-                }),
-              ),
-            ],
+          child: AkHorizontalScroll(
+            key: const ValueKey('material-category-scroll'),
+            builder: (_, controller) => ListView.separated(
+              controller: controller,
+              scrollDirection: Axis.horizontal,
+              itemCount: _categories.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (_, index) {
+                final value = _categories[index];
+                return AkChip(
+                  label: value,
+                  selected: _category == value,
+                  onTap: () => setState(() {
+                    _category = value;
+                    _rebuildFiltered(resetPage: true);
+                  }),
+                );
+              },
+            ),
           ),
         ),
         if ((widget.field.type == FieldType.music ||
@@ -905,10 +864,8 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
     return AkDialog(
       size: AkDialogSize.lg,
-      showCloseButton: !_continuous,
-      actions: _continuous
-          ? [AkButton(label: '完成', size: AkControlSize.sm, onPressed: _finish)]
-          : const [],
+      showCloseButton: true,
+      actions: const [],
       contentPadding: const EdgeInsets.all(AkSpacing.s3),
       titleWidget: Row(
         children: [
@@ -932,19 +889,6 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
               onPressed: _upload,
               icon: Icons.upload_file,
             ),
-          AkSwitch(
-            value: _continuous,
-            compact: true,
-            label: '连续选择',
-            semanticLabel: '连续选择：选中素材后不关闭弹窗',
-            onChanged: (value) => setState(() {
-              _continuous = value;
-              if (!value) {
-                _pickedKey = null;
-                _pickedAsset = null;
-              }
-            }),
-          ),
         ],
       ),
       content: SizedBox(
