@@ -116,6 +116,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       if (!done.isCompleted) done.complete();
     }
     if (!ok) return false;
+    _unsavedProjects.remove(next.id);
     if (!mounted) return true;
     // 写盘期间产生的同作品编辑不再回写，作品已处于删除或恢复后的新状态。
     if (_pending?.id == next.id) {
@@ -184,32 +185,53 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       _mutatingProjectIds.add(current.id);
       _busy = true;
     });
+    var deletedOk = false;
     try {
-      final deleted = current.copyWith(deletedAt: DateTime.now());
-      if (!await _persistProjectChange(deleted)) {
-        if (!mounted) return;
-        _persistFailureToast(
-          '删除失败：存储未写入，作品仍在原分组',
-          () => unawaited(_applySoftDelete(current)),
-        );
-        return;
+      final deleted = current.copyWith(
+        deletedAt: DateTime.now(),
+        lastPosition: _positions[current.id] ?? current.lastPosition,
+      );
+      deletedOk = await _persistProjectChange(deleted);
+      if (deletedOk && mounted) {
+        setState(() {
+          _drafts[current.id] = deleted;
+          if (current.id == _project?.id) {
+            _rememberProject(null);
+            _project = null;
+            _playing = false;
+            _scene = _beat = 0;
+            _command = -1;
+            _status = '';
+          }
+        });
+        _message('已移入最近删除，30 天内可恢复');
       }
-      if (!mounted) return;
-      setState(() {
-        _drafts[current.id] = deleted;
-        if (current.id == _project?.id) {
-          _rememberProject(null);
-          _project = null;
-          _playing = false;
-          _scene = _beat = 0;
-          _command = -1;
-          _status = '';
-        }
-      });
-      _message('已移入最近删除，30 天内可恢复');
     } finally {
       _mutatingProjectIds.remove(current.id);
       if (mounted) setState(() => _busy = false);
+    }
+    if (!deletedOk) {
+      final unsaved = _unsavedProjects[current.id];
+      if (unsaved != null) {
+        // 删除写盘失败前已清空或跳过待写自动保存，解锁后把最新快照重新入队，避免修改丢失。
+        final restoreSnapshot = current.id == _project?.id
+            ? (_project ?? current)
+            : unsaved;
+        _queueSave(
+          restoreSnapshot,
+          updatePosition: restoreSnapshot.id == _project?.id,
+        );
+        if (!mounted || restoreSnapshot.id != _project?.id) {
+          _flush();
+        } else {
+          setState(() {});
+        }
+      }
+      if (!mounted) return;
+      _persistFailureToast(
+        '删除失败：存储未写入，作品仍在原分组',
+        () => unawaited(_applySoftDelete(current)),
+      );
     }
   }
 
@@ -270,6 +292,8 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     if (!mounted || confirmed != true) return;
     try {
       await widget.storage.delete(draft.id);
+      _unsavedProjects.remove(draft.id);
+      _positions.remove(draft.id);
       if (!mounted) return;
       setState(() => _drafts.remove(draft.id));
       _message('已彻底删除');

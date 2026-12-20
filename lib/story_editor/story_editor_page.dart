@@ -178,6 +178,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   /// 正在执行软删除、恢复或彻底删除写盘的作品 ID；写盘期间禁止继续编辑或入队自动保存。
   final _mutatingProjectIds = <String>{};
   final _saveGenerations = <String, int>{};
+  /// 尚未成功落盘的自动保存快照（含防抖计时器内及已排入写盘队列的版本）。
+  final _unsavedProjects = <String, EditorProject>{};
   Timer? _saveTimer;
   Future<void> _writes = Future.value();
   EditorProject? _pending;
@@ -527,18 +529,26 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _scheduleValidation(project);
   }
 
-  void _queueSave(EditorProject next) {
+  void _queueSave(EditorProject next, {bool updatePosition = true}) {
     if (_isProjectMutating(next.id)) return;
+    if (_pending != null && _pending!.id != next.id) {
+      _flush();
+    }
     _transientIds.remove(next.id);
-    _positions[next.id] = _position;
+    if (updatePosition && next.id == _project?.id) {
+      _positions[next.id] = _position;
+    }
     _drafts[next.id] = next;
     _saveGenerations.update(
       next.id,
       (generation) => generation + 1,
       ifAbsent: () => 1,
     );
+    _unsavedProjects[next.id] = next;
     _pending = next;
-    _status = '待保存';
+    if (next.id == _project?.id) {
+      _status = '待保存';
+    }
     _saveTimer?.cancel();
     _failedSave = null;
     _saveTimer = Timer(const Duration(milliseconds: 450), _flush);
@@ -578,6 +588,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       }
       try {
         await storage.save(stored);
+        if (_saveGenerations[snapshot.id] == generation) {
+          _unsavedProjects.remove(snapshot.id);
+        }
         if (mounted && identical(_project, snapshot)) {
           final now = DateTime.now();
           setState(

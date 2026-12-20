@@ -1032,6 +1032,117 @@ void main() {
       '删除前已改台词',
     );
   });
+
+  testWidgets('旧保存阻塞且软删除写盘失败时，最新台词重新入队落盘且重开不丢失', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final project = EditorProject.create('并发草稿').copyWith(
+      scenes: const [
+        EditorScene('幕', [
+          StoryBeat('镜', [
+            EditCommand('dialogue', {'name': '甲', 'text': '原台词'}),
+          ]),
+        ]),
+      ],
+    );
+    final gate = Completer<void>();
+    var firstSaveBlocked = false;
+    var deleteFailed = false;
+    final storage = EditorStorageFake(
+      beforeSave: (next) async {
+        if (next.deletedAt != null) {
+          deleteFailed = true;
+          throw const FormatException('删除未写入');
+        }
+        final text = next.scenes.first.beats.first.commands.first.value('text');
+        if (!firstSaveBlocked && text == '先前台词') {
+          firstSaveBlocked = true;
+          await gate.future;
+        }
+      },
+    )..projects[project.id] = project;
+    final store = AssetStore();
+    addTearDown(store.close);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(
+            storage: storage,
+            store: store,
+            incoming: project,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+
+    await tester.tap(find.text('对白：原台词'));
+    await tester.pumpAndSettle();
+    final field = find
+        .descendant(
+          of: find.byType(EditorInspector),
+          matching: find.byType(TextFormField),
+        )
+        .last;
+
+    // 第一次修改触发写盘并被阻塞；紧接着第二次修改排队进入保存队列。
+    await tester.enterText(field, '先前台词');
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(firstSaveBlocked, isTrue);
+
+    await tester.enterText(field, '最后台词');
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // 删除写盘失败，放行先前阻塞的写盘任务。
+    await tester.tap(find.byTooltip('作品操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除作品'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    gate.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(deleteFailed, isTrue);
+    expect(find.text('删除失败：存储未写入，作品仍在原分组'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(find.text('对白：最后台词'), findsOneWidget);
+
+    // 等待防抖自动保存落盘。
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(
+      storage.projects[project.id]!.scenes.first.beats.first.commands.first
+          .value('text'),
+      '最后台词',
+    );
+    expect(storage.projects[project.id]!.deletedAt, isNull);
+
+    // 返回列表并重新打开编辑器，确认磁盘和界面均保留「最后台词」。
+    await tester.tap(find.byTooltip('本地作品'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+
+    final reopenedStore = AssetStore();
+    addTearDown(reopenedStore.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(
+            storage: storage,
+            store: reopenedStore,
+            incoming: storage.projects[project.id]!,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('对白：最后台词'), findsOneWidget);
+  });
 }
 
 Future<void> _pumpEditor(
