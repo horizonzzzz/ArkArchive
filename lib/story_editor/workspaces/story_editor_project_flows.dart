@@ -92,7 +92,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     }
   }
 
-  /// 先写盘再返回 true；调用方只有拿到成功结果后才更新内存分组。
+  /// 先串行入队写盘再返回 true；调用方只有拿到成功结果后才更新内存分组。
   Future<bool> _persistProjectChange(EditorProject next) async {
     // 只丢弃同一作品的待写快照，避免旧版本覆盖删除或恢复后的新状态。
     if (_pending?.id == next.id) {
@@ -102,12 +102,20 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     if (_pendingPosition?.$1 == next.id) _pendingPosition = null;
     final generation = (_saveGenerations[next.id] ?? 0) + 1;
     _saveGenerations[next.id] = generation;
-    await _writes;
+    final prev = _writes;
+    final done = Completer<void>();
+    _writes = done.future;
+    var ok = false;
     try {
+      await prev;
       await widget.storage.save(next);
+      ok = true;
     } catch (_) {
-      return false;
+      ok = false;
+    } finally {
+      if (!done.isCompleted) done.complete();
     }
+    if (!ok) return false;
     if (!mounted) return true;
     // 写盘期间产生的同作品编辑不再回写，作品已处于删除或恢复后的新状态。
     if (_pending?.id == next.id) {
@@ -360,7 +368,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     final ctrl = _videoExportController;
     if (ctrl == null || !mounted) return;
     ctrl.restore();
-    final current = _project;
+    final current = _project ?? ctrl.projectSnapshot;
     if (current == null) return;
     await showAkDialog<void>(
       context: context,

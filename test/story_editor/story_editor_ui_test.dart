@@ -431,33 +431,34 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('试播警告弹窗点「前往」关闭试播并定位到问题指令', (tester) async {
-    final base = phase2SampleProject();
-    final firstBeat = base.scenes.first.beats.first;
-    final project = base.copyWith(
-      scenes: [
-        base.scenes.first.copyWith(
-          beats: [
-            firstBeat.copyWith(
-              commands: [
-                for (final command in firstBeat.commands)
-                  // 清空音乐键制造一条可定位的校验警告。
-                  command.tag == 'playmusic'
-                      ? command.withArgs({'key': ''})
-                      : command,
-              ],
-            ),
-            ...base.scenes.first.beats.skip(1),
-          ],
-        ),
-        ...base.scenes.skip(1),
+  testWidgets('试播警告弹窗点「前往」关闭试播并跨幕精准定位到问题指令', (tester) async {
+    // 构造双幕作品，把唯一校验警告放在第二幕第 1 分镜第 1 条（局部索引 0），
+    // 验证不会误把局部索引 0 当作全局游标 0 跳回第一幕。
+    final project = EditorProject.create('跨幕试播警告').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('分镜一', [
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '第一幕开场。'}),
+          ]),
+        ]),
+        EditorScene('第二幕', [
+          StoryBeat('分镜一', [
+            EditCommand('playmusic', {'key': ''}),
+            EditCommand('dialogue', {'name': '凯尔希', 'text': '第二幕对白。'}),
+          ]),
+        ]),
       ],
     );
-    await pumpStoryEditor(tester, project);
+    final storage = await pumpStoryEditor(tester, project);
 
     await tester.tap(find.text('全屏试播'));
     await tester.pump(const Duration(seconds: 1));
-    await tester.tap(find.byIcon(Icons.warning_amber));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AkDialog),
+        matching: find.byIcon(Icons.warning_amber),
+      ),
+    );
     // 试播舞台的自动播放计时器让 pumpAndSettle 永不收敛，改用有界 pump。
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -466,16 +467,18 @@ void main() {
     // 试播舞台的计时器仍在收尾，用有界 pump 代替 pumpAndSettle。
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 600));
 
     expect(find.text('前往'), findsNothing);
     expect(find.byTooltip('退出试播'), findsNothing);
     expect(find.textContaining('试播失败'), findsNothing);
+    expect(storage.positions[project.id]?.scene, 1);
+    expect(storage.positions[project.id]?.beat, 0);
     expect(
       tester
           .widget<EditorInspector>(find.byType(EditorInspector).first)
           .activeIndex,
-      3,
+      0,
     );
     expect(tester.takeException(), isNull);
   });

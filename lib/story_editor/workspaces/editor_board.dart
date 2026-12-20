@@ -317,9 +317,9 @@ class _EditorBoardViewState extends State<EditorBoardView> {
       _toggleSelect(ref);
       return;
     }
-    setState(() => _selected
-      ..clear()
-      ..add(ref));
+    if (_selected.isNotEmpty) {
+      setState(_selected.clear);
+    }
     widget.onPreviewBeat?.call(sceneIndex, beatIndex);
   }
 
@@ -1399,8 +1399,7 @@ class _BeatCardState extends State<_BeatCard> {
     final c = AkControlTheme.colorsOf(context);
     final markerColor = AkMarkerColors.resolve(beat.marker.color, c);
 
-    return MouseRegion(
-      child: Container(
+    return Container(
       key: ValueKey(('board-card', sceneIndex, beatIndex)),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
@@ -1659,7 +1658,6 @@ class _BeatCardState extends State<_BeatCard> {
               child: AkCornerMark(size: 10, color: c.accent),
             ),
         ],
-      ),
       ),
     );
   }

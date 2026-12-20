@@ -466,9 +466,13 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     for (final item in state.images) {
       uris.add(catalog.image(item.key, cg: item.cg));
     }
+    var missing = false;
     for (final character in state.characters) {
       final art = catalog.character(character.name);
-      if (art == null) continue;
+      if (art == null) {
+        missing = true;
+        continue;
+      }
       uris.add(art.body);
       final face = art.face;
       if (face != null) uris.add(face);
@@ -476,7 +480,6 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     if (state.blockerImage.isNotEmpty) {
       uris.add(catalog.image(state.blockerImage, cg: true));
     }
-    var missing = false;
     for (final uri in uris) {
       if (_previewTextures.containsKey(uri)) continue;
       if (_missingPreviewTextures.contains(uri)) {
@@ -502,7 +505,9 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   }
 
   Future<Uint8List> _readPreviewBytes(Uri uri) async {
-    final local = widget.project.assets[uri.toString()];
+    final local =
+        widget.project.assets[uri.toString()] ??
+        widget.project.assets.values.where((a) => a.uri == uri).firstOrNull;
     final bytes = local?.bytes ?? widget.project.prtsAssets[uri]?.bytes;
     if (bytes != null && bytes.isNotEmpty) return bytes;
     return widget.store.loadTransient(uri, story: widget.project.derivedFrom);
@@ -669,9 +674,10 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
   }) {
     final baseConfig = config ?? _config;
     final selected = presets ?? _selectedPresets;
-    if (_isAndroid || selected.length <= 1) {
+    if (_isAndroid || selected.isEmpty) {
       return [baseConfig];
     }
+    // 桌面端始终按勾选集合导出，避免点击未勾选卡片仅看构图预览时悄悄改掉导出目标。
     return [
       for (final spec in VideoExportPresetSpec.all)
         if (selected.contains(spec.preset))
@@ -900,14 +906,15 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
       if (dir == null || dir.trim().isEmpty || !mounted) return;
       await _runExportWithTarget(outputDirectory: dir.trim());
     } else {
+      final singleConfig = _buildSelectedConfigs().first;
       final outputPath = widget.pickOutputPathOverride != null
           ? await widget.pickOutputPathOverride!(
               widget.project.title,
-              _config.format,
+              singleConfig.format,
             )
           : await DesktopVideoExporter.pickOutputPath(
               widget.project.title,
-              _config.format,
+              singleConfig.format,
             );
       if (outputPath == null || outputPath.trim().isEmpty || !mounted) return;
       await _runExportWithTarget(outputPath: outputPath.trim());
@@ -989,32 +996,31 @@ class _VideoExportDialogState extends State<VideoExportDialog> {
     final beatIndex = bound != null && bound.beatIndex >= 0
         ? bound.beatIndex
         : widget.beatIndex;
-    final config = bound?.baseConfig ?? _config;
-    final presets = bound?.selectedPresets.toSet() ?? _selectedPresets;
     final isBatch = bound?.isBatch ?? (_isBatchMode && outputDirectory != null);
+    final presets = bound?.selectedPresets.toSet() ?? _selectedPresets;
+    final config =
+        bound?.baseConfig ??
+        (isBatch ? _config : _buildSelectedConfigs(presets: presets).first);
     final target = isBatch ? outputDirectory : outputPath;
     if (target == null || target.isEmpty) return;
 
-    final keepBound = bound != null;
-    final controller =
-        bound ??
-        VideoExportBackgroundController(
-            projectTitle: project.title,
-            selectedPresets: presets.toList(growable: false),
-            baseConfig: config,
-            outputTarget: target,
-            isBatch: isBatch,
-            projectId: project.id,
-            projectSnapshot: project,
-            sceneIndex: sceneIndex,
-            beatIndex: beatIndex,
-          );
-    if (!keepBound) {
-      _bgController?.removeListener(_syncFromBackgroundController);
-      _bgController = controller;
-      controller.addListener(_syncFromBackgroundController);
-      widget.onBackgroundStarted?.call(controller);
-    }
+    // 每次启动/重试都新建控制器以获得全新的未取消 CancelToken 与初始进度状态，
+    // 同时继续沿用 bound 固化的作品、分镜、配置与输出路径快照。
+    final controller = VideoExportBackgroundController(
+      projectTitle: project.title,
+      selectedPresets: presets.toList(growable: false),
+      baseConfig: config,
+      outputTarget: target,
+      isBatch: isBatch,
+      projectId: project.id,
+      projectSnapshot: project,
+      sceneIndex: sceneIndex,
+      beatIndex: beatIndex,
+    );
+    _bgController?.removeListener(_syncFromBackgroundController);
+    _bgController = controller;
+    controller.addListener(_syncFromBackgroundController);
+    widget.onBackgroundStarted?.call(controller);
 
     final token = controller.cancelToken;
     setState(() {

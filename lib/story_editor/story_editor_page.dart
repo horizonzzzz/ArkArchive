@@ -1377,7 +1377,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       }
 
       unawaited(runAutoPlay());
-      final exitCursor = await showAkDialog<int>(
+      final exitResult = await showAkDialog<Object>(
         context: context,
         builder: (dialog) => StatefulBuilder(
           builder: (dialog, setDialogState) {
@@ -1527,10 +1527,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                                   if (goto == null || !mounted || !dialog.mounted) {
                                     return;
                                   }
-                                  // 警告弹窗叠在试播弹窗之上：消费定位坐标后关闭试播，才能跳回编辑器。
+                                  // 警告弹窗叠在试播弹窗之上：回传完整 EditorIssue（含幕/镜/指令坐标），
+                                  // 避免把分镜局部 commandIndex 误当作全局编译游标。
                                   stopped = true;
                                   cancelAutoWait();
-                                  Navigator.pop(dialog, goto.commandIndex);
+                                  Navigator.pop(dialog, goto);
                                 },
                               ),
                             ],
@@ -1571,14 +1572,19 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       );
       stopped = true;
       cancelAutoWait();
-      if (exitCursor != null && mounted) {
-        final place = locateCommand(compiled, exitCursor);
-        if (place != null) {
-          _navigateTo(
-            place.sceneIndex,
-            place.beatIndex,
-            commandIndex: place.commandIndex,
-          );
+      if (mounted) {
+        switch (exitResult) {
+          case final EditorIssue issue:
+            _gotoIssue(issue);
+          case final int exitCursor:
+            final place = locateCommand(compiled, exitCursor);
+            if (place != null) {
+              _navigateTo(
+                place.sceneIndex,
+                place.beatIndex,
+                commandIndex: place.commandIndex,
+              );
+            }
         }
       }
       cancelAutoWait();

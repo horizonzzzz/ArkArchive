@@ -231,5 +231,20 @@ void main() {
         hasLength(beforeTags.length),
       );
     });
+
+    testWidgets('桌面端单击选中第 0 行后按 Ctrl 点击第 2 行，保留第 0 行形成 2 条累加多选', (tester) async {
+      await pumpStoryEditor(tester, phase2SampleProject());
+      await tester.tap(find.byKey(const ValueKey('command-0')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('editor-batch-bar')), findsNothing);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.tap(find.byKey(const ValueKey('command-2')));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('editor-batch-bar')), findsOneWidget);
+      expect(find.text('已选 2 条'), findsWidgets);
+    });
   });
 }

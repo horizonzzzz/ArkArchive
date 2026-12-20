@@ -71,25 +71,30 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
       return;
     }
     if (ctrl) {
-      _toggleMultiCommand(index);
+      _toggleMultiCommand(index, keepExisting: true);
       return;
     }
     _selectCommand(index);
   }
 
-  /// 长按或 Ctrl 点击增减选中（含移动端轻量多选）。
-  void _toggleMultiCommand(int index) {
+  /// 长按、勾选或 Ctrl 点击增减选中（含移动端轻量多选）。
+  ///
+  /// [keepExisting] 为 true 时（如桌面按 Ctrl 点击另一行）保留当前已激活指令，
+  /// 使单选态直接过渡为两条累加多选；长按或直接点复选框则只以目标行开启多选。
+  void _toggleMultiCommand(int index, {bool keepExisting = false}) {
     if (index < 0 || index >= _beatLength) return;
     _commitPendingEdits();
     setState(() {
       if (!_multiSelect) {
-        // 首次长按/勾选：从单条选中切换进多选，保留该行并纳入选择集。
         _multiSelect = true;
+        final existing = keepExisting && _command >= 0 && _command < _beatLength
+            ? _command
+            : null;
+        _selectedCommands.clear();
+        if (existing != null) _selectedCommands.add(existing);
+        _selectedCommands.add(index);
         _command = index;
-        _selectedCommands
-          ..clear()
-          ..add(index);
-        _selectionAnchor = index;
+        _selectionAnchor = existing ?? index;
       } else if (_selectedCommands.contains(index)) {
         _selectedCommands.remove(index);
         if (_multiSelect = _selectedCommands.isNotEmpty) {

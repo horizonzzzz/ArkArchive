@@ -1666,7 +1666,11 @@ class _StoryLauncherState extends State<StoryLauncher> {
           _editorMaterialIndex = index;
           return index;
         })
-        .catchError((Object _) => null);
+        .catchError((Object _) {
+          // 瞬时加载失败后清空缓存 Future，允许下次派生重试。
+          _editorMaterialIndexFuture = null;
+          return null;
+        });
   }
 
   void _onDeriveCacheCompleted(CacheJob job) {
@@ -1686,7 +1690,15 @@ class _StoryLauncherState extends State<StoryLauncher> {
   Future<void> _openDerivedProject(StoryEntry entry) async {
     try {
       final document = await _repository.loadEntry(entry);
-      final materialIndex = await _ensureEditorMaterialIndex();
+      // 仅当脚本含背景/CG 视觉键时才等待素材索引解析中文幕名，纯文本脚本无需阻塞读取大索引。
+      final needsVisualLabels = document.script.commands.any(
+        (c) =>
+            (c.tag == 'background' || c.tag == 'image') &&
+            c.value('image').trim().isNotEmpty,
+      );
+      final materialIndex = needsVisualLabels
+          ? await _ensureEditorMaterialIndex()
+          : _editorMaterialIndex;
       if (!mounted) return;
       final derived = EditorProject.fromScript(
         entry.title,

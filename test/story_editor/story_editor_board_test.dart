@@ -83,22 +83,32 @@ void main() {
     expect(find.byTooltip('进入演出台播放'), findsNothing);
     await hover.removePointer();
 
-    // 单击卡片主体：单选并同步右侧监视器位置。
+    // 单击卡片主体：仅定位右侧监视器，不勾选多选框也不弹「已选 1 镜」。
     await tester.tap(card1);
     await tester.pump(kDoubleTapTimeout);
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('已选 1 镜'), findsOneWidget);
+    expect(find.text('已选 1 镜'), findsNothing);
     expect(storage.positions[project.id]?.beat, 1);
     expect(find.byType(EditorBoardView), findsOneWidget);
 
-    // Ctrl 单击另一张卡片：累加多选且不改变监视器位置。
+    // Ctrl 单击两张卡片：累加多选且不改变监视器位置。
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.tap(card1);
+    await tester.pump(kDoubleTapTimeout);
     await tester.tap(find.byKey(const ValueKey(('board-card', 0, 0))));
     await tester.pump(kDoubleTapTimeout);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('已选 2 镜'), findsOneWidget);
     expect(storage.positions[project.id]?.beat, 1);
+
+    // 再次普通单击卡片主体：清空多选并切换监视器预览。
+    await tester.tap(find.byKey(const ValueKey(('board-card', 0, 0))));
+    await tester.pump(kDoubleTapTimeout);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('已选 2 镜'), findsNothing);
+    expect(find.text('已选 1 镜'), findsNothing);
+    expect(storage.positions[project.id]?.beat, 0);
 
     // 双击卡片才进入演出台。
     await tester.tap(card1);
@@ -200,13 +210,13 @@ void main() {
         ),
       );
 
-      // 先点选分镜一卡片，形成已有选择。
-      // 卡片 InkWell 同时注册 onTap/onDoubleTap，单击要等双击竞争窗口
-      // （kDoubleTapTimeout）结束后才回调，需显式推进该时长。
+      // 先 Ctrl 单击分镜一卡片，形成已有勾选集合。
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.tap(
         find.descendant(of: board, matching: find.text('分镜一：夜色甲板')),
       );
       await tester.pump(kDoubleTapTimeout);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await tester.pumpAndSettle();
       expect(find.text('已选 1 镜'), findsOneWidget);
 

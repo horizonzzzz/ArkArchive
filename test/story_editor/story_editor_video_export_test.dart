@@ -1750,6 +1750,56 @@ void main() {
       expect(inheritedBg.commandIndex, 0);
     });
 
+    test('preflight 在前镜清空背景与停止音乐后不误报已清除的继承资源', () async {
+      final store = AssetStore(
+        cache: MemoryCache(),
+        client: MockClient((_) async => http.Response.bytes(Uint8List(0), 200)),
+      );
+      addTearDown(store.close);
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcde0',
+        title: '清除继承测试',
+        scenes: const [
+          EditorScene('第 1 幕', [
+            StoryBeat('前镜清除', [
+              EditCommand('background', {'image': 'bg_old'}),
+              EditCommand('background', {'image': ''}),
+              EditCommand('playmusic', {'key': r'$bgm_old'}),
+              EditCommand('stopmusic', {}),
+            ]),
+            StoryBeat('当前镜', [
+              EditCommand('dialogue', {'name': '阿米娅', 'text': '纯对白。'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+
+      final report = await DesktopVideoExporter.preflight(
+        project: project,
+        resources: EditorPreviewResources(store),
+        store: store,
+        settings: const PlaybackSettings(),
+        configs: [
+          VideoExportConfig.fromPreset(
+            VideoExportPreset.bilibili1080p,
+          ).copyWith(
+            scope: VideoExportScope.currentBeat,
+            maxDurationSeconds: 1.0,
+          ),
+        ],
+        sceneIndex: 0,
+        beatIndex: 1,
+        catalogOverride: MediaCatalog(
+          variables: const {},
+          characters: const {},
+          backgroundPpu: const {},
+        ),
+      );
+
+      expect(report.missingAssets, isEmpty);
+    });
+
     test('VideoExportBackgroundController 管理最小化、恢复、完成与取消状态', () {
       VideoExportBackgroundController? completed;
       final ctrl = VideoExportBackgroundController(

@@ -451,12 +451,24 @@ class DesktopVideoExporter {
       switch (cmd.tag) {
         case 'background':
         case 'backgroundtween':
-          inheritedBackground = cmd.value('image').trim();
-          inheritedBackgroundAt = i;
+          final img = cmd.value('image').trim();
+          if (img.isEmpty) {
+            inheritedBackground = null;
+            inheritedBackgroundAt = -1;
+          } else {
+            inheritedBackground = img;
+            inheritedBackgroundAt = i;
+          }
         case 'image':
         case 'imagetween':
-          inheritedCg = cmd.value('image').trim();
-          inheritedCgAt = i;
+          final img = cmd.value('image').trim();
+          if (img.isEmpty) {
+            inheritedCg = null;
+            inheritedCgAt = -1;
+          } else {
+            inheritedCg = img;
+            inheritedCgAt = i;
+          }
         case 'charslot':
           final slot = cmd.value('slot').trim();
           final name = cmd.value('name').trim();
@@ -490,6 +502,11 @@ class DesktopVideoExporter {
           inheritedBgmAt = key.isEmpty ? -1 : i;
           inheritedBgmIntro = intro.isEmpty ? null : intro;
           inheritedBgmIntroAt = intro.isEmpty ? -1 : i;
+        case 'stopmusic':
+          inheritedBgm = null;
+          inheritedBgmAt = -1;
+          inheritedBgmIntro = null;
+          inheritedBgmIntroAt = -1;
       }
     }
     if (inheritedBackground != null && inheritedBackgroundAt >= 0) {

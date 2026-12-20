@@ -2404,16 +2404,6 @@ class _EditorStageState extends State<EditorStage> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.only(left: 6, right: 2),
-                    child: Text(
-                      'H/中键拖动平移',
-                      style: AkTypography.tabular.copyWith(
-                        fontSize: 10,
-                        color: hud.fgMuted,
-                      ),
-                    ),
-                  ),
                   AkIconButton(
                     tooltip: '缩小舞台',
                     size: AkControlSize.xs,
@@ -2424,16 +2414,19 @@ class _EditorStageState extends State<EditorStage> {
                         : null,
                     icon: Icons.remove,
                   ),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _resetViewport,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Text(
-                        zoomPct,
-                        style: AkTypography.tabular.copyWith(
-                          fontSize: 11,
-                          color: hud.fg,
+                  Tooltip(
+                    message: '点击重置视图（按住 H 键或鼠标中键拖动平移）',
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _resetViewport,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          zoomPct,
+                          style: AkTypography.tabular.copyWith(
+                            fontSize: 11,
+                            color: hud.fg,
+                          ),
                         ),
                       ),
                     ),
