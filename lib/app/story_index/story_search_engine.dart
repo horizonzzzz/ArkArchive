@@ -1,9 +1,13 @@
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io' show gzip;
 import 'dart:typed_data';
 
-import 'gzip_codec.dart';
 import 'story_index_format.dart';
+
+/// 使用 `dart:io` 解压 GZip 压缩的索引分片。
+Uint8List _decodeGzipBytes(Uint8List bytes) =>
+    Uint8List.fromList(gzip.decode(bytes));
 
 /// 检索引擎取消令牌，用于在防抖新查询到来时中断旧查询。
 class StorySearchCancelToken {
@@ -235,7 +239,7 @@ class StorySearchEngine {
     int maxCachedBuckets = 16,
   }) async {
     final compressed = await reader.readMetaCompressed();
-    final jsonBytes = decodeGzipBytes(compressed);
+    final jsonBytes = _decodeGzipBytes(compressed);
     final decoded = jsonDecode(utf8.decode(jsonBytes)) as Map<String, dynamic>;
     final meta = StoryIndexMeta.fromJson(decoded);
     return StorySearchEngine._(
@@ -263,7 +267,7 @@ class StorySearchEngine {
       return cached;
     }
     final compressed = await reader.readPostingBucketCompressed(bucketId);
-    final raw = decodeGzipBytes(compressed);
+    final raw = _decodeGzipBytes(compressed);
     final parsed = decodePostingBucket(raw);
     _bucketCache[bucketId] = parsed;
     while (_bucketCache.length > _maxCachedBuckets) {
@@ -279,7 +283,7 @@ class StorySearchEngine {
       return cached;
     }
     final compressed = await reader.readChunkCompressed(chunkId);
-    final raw = decodeGzipBytes(compressed);
+    final raw = _decodeGzipBytes(compressed);
     final parsed = decodeStoryChunk(raw);
     _chunkCache[chunkId] = parsed;
     while (_chunkCache.length > _maxCachedChunks) {
@@ -629,7 +633,7 @@ class StorySearchEngine {
           );
         }
       }
-      // 每处理 4 个分片让出一次事件循环，防止 Web 端单线程查询造成掉帧，同时让取消信号及时生效。
+      // 每处理 4 个分片让出一次事件循环，避免大批量解压与匹配卡住界面，同时让取消信号及时生效。
       if (chunksProcessed % 4 == 0) {
         await Future<void>.delayed(Duration.zero);
         if (cancelToken?.isCancelled ?? false) {

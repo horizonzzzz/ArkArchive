@@ -49,7 +49,7 @@
 
 播放视频时，右上角的跳过图标会打开确认框。确认后继续执行视频后的指令。若视频位于片尾，则进入正常的结束流程。
 
-参考端没有暂停机制；本项目视频跟随全局暂停（切后台必须停止），这是有意的原生差异。视频 URL 进入 `MediaCatalog.collect` / `dependencies`，随「完整下载」离线；播放时缓存命中走本地文件，未命中流式播放。平台能力：Android / iOS / macOS / Web 注入 `VideoPlayerStoryVideo`（官方 `video_player`）；Windows 由 `video_player_win`（Media Foundation，随包单个 ~130KB dll）联邦接管同一套接口，标准 mp4/H.264 无需额外解码包；Linux 无官方或轻量实现，降级为 `NoopStoryVideo` 并记录诊断，剧情照常推进。
+参考端没有暂停机制；本项目视频跟随全局暂停（切后台必须停止），这是有意的原生差异。视频 URL 进入 `MediaCatalog.collect` / `dependencies`，随「完整下载」离线；播放时缓存命中走本地文件，未命中流式播放。平台能力：Android / iOS / macOS 注入 `VideoPlayerStoryVideo`（官方 `video_player`）；Windows 由 `video_player_win`（Media Foundation，随包单个 ~130KB dll）联邦接管同一套接口，标准 mp4/H.264 无需额外解码包；Linux 无官方或轻量实现，降级为 `NoopStoryVideo` 并记录诊断，剧情照常推进。
 
 ## 断点、进度条与人物回放
 
@@ -119,7 +119,7 @@ flutter test test/story_player/fx/fx_test.dart
 flutter run -d windows
 ```
 
-每组资源目录为 `assets/fx-runtime/particle/<特效小写名>/` 或 `assets/fx-runtime/baked/<特效小写名>/`，并在 `pubspec.yaml` 注册；Flutter 不递归收录目录。含材质烘焙帧或采样动画的资源归入 `baked/`，其余归入 `particle/`，烘焙资源仍可同时包含 Dart 粒子模拟。开发时可用 `--dart-define=STORY_FX_ROOT=...` 替换默认资源根目录：桌面/移动端接受绝对本地目录或 `file:` URI，Web 可使用 HTTP(S) 地址，服务端需允许跨域。外部覆盖资源未纳入“完整下载”的依赖与完成状态判断；默认打包资源不占用剧情缓存，删除剧情缓存不会删除它们。资源缺失时记录警告并继续对白。
+每组资源目录为 `assets/fx-runtime/particle/<特效小写名>/` 或 `assets/fx-runtime/baked/<特效小写名>/`，并在 `pubspec.yaml` 注册；Flutter 不递归收录目录。含材质烘焙帧或采样动画的资源归入 `baked/`，其余归入 `particle/`，烘焙资源仍可同时包含 Dart 粒子模拟。开发时可用 `--dart-define=STORY_FX_ROOT=...` 替换默认资源根目录：接受绝对本地目录、`file:` URI 或 HTTP(S) 地址。外部覆盖资源未纳入“完整下载”的依赖与完成状态判断；默认打包资源不占用剧情缓存，删除剧情缓存不会删除它们。资源缺失时记录警告并继续对白。
 
 `avg_magic_fire_01` 只有粒子发射器，没有材质烘焙帧或采样动画，因此归入 `particle/`。
 

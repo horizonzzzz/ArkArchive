@@ -196,12 +196,11 @@ class _StoryPlayerState extends State<StoryPlayer> with WidgetsBindingObserver {
     unawaited(_prepare());
   }
 
-  /// 平台能力选择：官方 video_player 支持 Android/iOS/macOS/Web；
+  /// 平台能力选择：官方 video_player 支持 Android/iOS/macOS；
   /// Windows 由 video_player_win（Media Foundation）补齐；Linux 无官方或
   /// 轻量实现，降级为 Noop 并在诊断中说明。
   StoryVideo _createVideoOutput(MediaCatalog catalog, AssetStore assets) {
     final supported =
-        kIsWeb ||
         [
           TargetPlatform.android,
           TargetPlatform.iOS,

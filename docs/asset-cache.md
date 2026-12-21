@@ -9,7 +9,7 @@
 | `lib/story_player/data/media_catalog.dart` | `MediaCatalog`、图片和音频映射、静态依赖扫描 |
 | `lib/story_player/data/asset_store.dart` | `AssetStore`、内存与持久缓存、并发请求、重试和偏好存储 |
 | `lib/story_player/data/story_repository.dart` | 单篇下载事务、完整缓存索引、删除与清空 |
-| `lib/story_player/data/file_cache.dart`、`lib/story_player/data/file_cache_io.dart`、`lib/story_player/data/file_cache_web.dart` | 平台后端选择、原生文件与 Web CacheStorage |
+| `lib/story_player/data/file_cache.dart` | 原生磁盘文件缓存、共享与剧情作用域 |
 | `lib/story_player/data/cache_control.dart` | 暂停、恢复与取消检查点 |
 | `lib/app/cache/cache_job.dart`、`lib/app/cache/cache_page.dart` | 任务状态与缓存管理界面 |
 | `lib/app/home/story_launcher.dart` | 任务队列、网络确认、目录操作和播放作用域 |
@@ -58,16 +58,13 @@
 
 macOS 沙盒模式下通过 `story_cache_directory` MethodChannel 保存和恢复安全书签；非沙盒发行版（`Release.entitlements` 关闭 `app-sandbox`）直接放行，避免隔离用户下载目录或拦截 `open` 命令。Windows 本地音频对非 ASCII 路径有兼容性风险，入口对任意非 ASCII 字符提示；即使资源文件名已哈希，父目录含中文仍可能触发。原生音频用文件 URI，保留正确编码，不手工拼接 `file://` 字符串。
 
-Web 使用持久的 CacheStorage：共享缓存名为 `story-assets-v1`，每篇为 `story-<SHA-256>-v1`，删除单篇会删除对应 Cache。音频使用 data URI。Web 不提供本地目录路径、选择或迁移，不能沿用旧文档的「只有内存缓存」描述；浏览器存储仍可能被用户或浏览器回收。
-
 ## 修改后的验证
 
 ```sh
 flutter test test/story_player/data/asset_store_test.dart test/story_player/data/cache_control_test.dart test/app/cache_page_test.dart test/app/cache_regression_test.dart test/story_player/data/file_cache_io_test.dart
-flutter test --platform chrome test/story_player/data/web_cache_test.dart
 ```
 
-Web 测试需要可用的 Chrome。涉及音频资源时可显式联网运行：
+涉及音频资源时可显式联网运行：
 
 ```sh
 flutter test test/app/cache_audio_live_test.dart --dart-define=CACHE_AUDIO_LIVE=true

@@ -76,19 +76,17 @@ class AssetStore {
   }
 
   bool get isMobile =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.android ||
-          defaultTargetPlatform == TargetPlatform.iOS);
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
   bool get isDesktop =>
-      !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.windows ||
-          defaultTargetPlatform == TargetPlatform.macOS ||
-          defaultTargetPlatform == TargetPlatform.linux);
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.linux;
 
   /// 提供素材导出的平台：桌面写散文件目录，Android 打 zip 走系统分享；
-  /// iOS 与 Web 暂不提供。菜单入口与对话框统一由本门控控制。
+  /// iOS 暂不提供。菜单入口与对话框统一由本门控控制。
   bool get supportsExport =>
-      isDesktop || (!kIsWeb && defaultTargetPlatform == TargetPlatform.android);
+      isDesktop || defaultTargetPlatform == TargetPlatform.android;
 
   Future<T> runCacheDownload<T>(
     Future<T> Function() action, {
@@ -612,18 +610,6 @@ class AssetStore {
     } catch (_) {
       return uri;
     }
-  }
-
-  Future<Uri> playableVideoUri(Uri uri, {String? story}) async {
-    try {
-      return await _cache.playableVideoUri(uri, story: story ?? _storyScope());
-    } catch (_) {
-      return uri;
-    }
-  }
-
-  void releaseVideoSource(Uri source) {
-    _cache.releaseVideoSource(source);
   }
 
   /// 已缓存资源在磁盘上的字节数；两层都未命中返回 null，不发起网络请求。

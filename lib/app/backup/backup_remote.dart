@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 /// 远程备份取消令牌，可用于中止进行中的网络请求。
@@ -30,13 +29,11 @@ class BackupException implements Exception {
     this.message, {
     this.statusCode,
     this.isCancelled = false,
-    this.isCorsLikely = false,
   });
 
   final String message;
   final int? statusCode;
   final bool isCancelled;
-  final bool isCorsLikely;
 
   @override
   String toString() => message;
@@ -147,12 +144,6 @@ BackupException mapNetworkError(
   }
   if (error is TimeoutException) {
     return BackupException('$providerLabel 连接超时，请检查网络或服务地址');
-  }
-  if (kIsWeb && error is http.ClientException) {
-    return BackupException(
-      '$providerLabel 请求被浏览器拦截，可能是服务端未配置 CORS 跨域响应头，建议改用桌面/移动端或在服务端开启 CORS',
-      isCorsLikely: true,
-    );
   }
   return BackupException('$providerLabel 网络请求失败：$error');
 }

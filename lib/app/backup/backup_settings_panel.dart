@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
@@ -677,16 +676,6 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (kIsWeb) ...[
-          _noticeBanner(
-            c,
-            icon: Icons.public,
-            color: c.warning,
-            text:
-                'Web 端受浏览器跨域策略（CORS）限制，直连 WebDAV / S3 需目标服务端开启 CORS 响应头；若连接被拦截，建议使用桌面端或移动端。',
-          ),
-          const SizedBox(height: 12),
-        ],
         if (widget.configRepository.usingFallbackSecretStorage) ...[
           _noticeBanner(
             c,

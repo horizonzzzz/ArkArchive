@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, kIsWeb, visibleForTesting;
+    show defaultTargetPlatform, visibleForTesting;
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -466,7 +466,6 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
     }
     final local = item.localAsset ?? widget.assets[key];
     if (local != null &&
-        !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.macOS &&
         local.extension == 'ogg') {
       if (mounted) {
@@ -983,7 +982,6 @@ class _EditorMaterialAudioButtonState extends State<EditorMaterialAudioButton> {
     }
     final local = widget.localAsset;
     if (local != null &&
-        !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.macOS &&
         local.extension == 'ogg') {
       AkToast.show(
