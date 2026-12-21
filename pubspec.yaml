@@ -37,7 +37,7 @@ dependencies:
 
   http: ^1.6.0
   just_audio: ^0.10.6
-  # 剧情内嵌视频（[Video] 指令）：官方插件支持 Android/iOS/macOS/Web；
+  # 剧情内嵌视频（[Video] 指令）：官方插件支持 Android/iOS/macOS；
   # Windows 由 video_player_win 补齐（Media Foundation，~130KB dll）；
   # Linux 无官方或轻量实现，运行时降级为 Noop 输出并记录诊断。
   video_player: ^2.9.2
@@ -52,7 +52,6 @@ dependencies:
   # Android 素材导出：逐文件流式写入 zip（ZipFileEncoder），纯 Dart 无原生依赖，
   # 桌面导出仍是散文件目录，不经过此包。
   archive: ^3.6.1
-  web: ^1.1.1
   html: ^0.15.7
   connectivity_plus: ^7.3.2
   file_selector: ^1.1.0

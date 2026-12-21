@@ -4,10 +4,9 @@ import 'dart:convert';
 import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 
-import 'package:arknights_story_player/app/update/app_update_stub.dart' if (dart.library.io) 'app_update_io.dart';
+import 'package:arknights_story_player/app/update/app_update_io.dart';
 
-export 'package:arknights_story_player/app/update/app_update_stub.dart'
-    if (dart.library.io) 'app_update_io.dart'
+export 'package:arknights_story_player/app/update/app_update_io.dart'
     show UpdateFileStore, detectAndroidAbi;
 
 /// 更新源仓库；项目主页、Issues 与发布页链接由它派生。

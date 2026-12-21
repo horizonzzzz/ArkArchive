@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:video_player/video_player.dart';
@@ -7,10 +8,9 @@ import '../data/asset_store.dart';
 import '../data/media_catalog.dart';
 import '../script.dart';
 import 'story_video.dart';
-import 'video_player_factory.dart';
 
 /// 剧情内嵌视频输出：官方 `video_player` 平台实现（Android ExoPlayer /
-/// iOS AVPlayer / macOS / Web）。
+/// iOS AVPlayer / macOS 与 Windows）。
 ///
 /// 语义对齐参考端 VideoPanel（StoryPlayer.DH9HUkmm.js）：
 /// - 播放为全屏黑底覆盖层，视频按原始比例居中；
@@ -60,15 +60,14 @@ class VideoPlayerStoryVideo implements StoryVideo {
     final session = _session;
     final completer = Completer<void>();
     _completer = completer;
-    Uri? source;
     try {
-      // 缓存命中时使用本地文件或 Web Blob URL，未命中才回退网络流播。
-      final cached = await assets.playableVideoUri(uri);
-      source = cached.scheme == 'file' || cached.scheme == 'blob'
-          ? cached
-          : uri;
+      // 缓存命中时使用本地文件，未命中才回退网络流播。
+      final cached = await assets.playableUri(uri);
+      final source = cached.scheme == 'file' ? cached : uri;
       if (session != _session) return;
-      final controller = createVideoController(source);
+      final controller = source.scheme == 'file'
+          ? VideoPlayerController.file(File.fromUri(source))
+          : VideoPlayerController.networkUrl(source);
       _controller = controller;
       _active.value = true;
       void finish() {
@@ -119,7 +118,6 @@ class VideoPlayerStoryVideo implements StoryVideo {
         _controller = null;
         await controller?.dispose();
       }
-      assets.releaseVideoSource(source ?? uri);
     }
   }
 

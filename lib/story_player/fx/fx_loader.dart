@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -6,7 +7,6 @@ import 'package:flutter/services.dart';
 
 import '../data/asset_store.dart';
 import 'fx_asset.dart';
-import 'fx_file_stub.dart' if (dart.library.io) 'fx_file_io.dart';
 
 /// 默认使用随应用打包的特效；开发时可指定本地或 HTTP(S) 目录覆盖。
 const storyFxRoot = String.fromEnvironment(
@@ -62,7 +62,7 @@ class FxLoader {
       );
       return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     }
-    if (uri.scheme == 'file') return readFxFile(uri);
+    if (uri.scheme == 'file') return File.fromUri(uri).readAsBytes();
     return transient ? store.loadTransient(uri) : store.load(uri);
   }
 

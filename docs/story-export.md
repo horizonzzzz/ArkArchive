@@ -11,7 +11,7 @@
 | `lib/story_player/data/asset_store.dart` | `loadTransient`（缓存优先、不落缓存）、`cachedSize`、导出目录记忆 |
 | `lib/story_player/data/preview_cache.dart` | 预览字节 LRU；对话框关闭即释放 |
 | `lib/story_player/data/story_export.dart` | `StoryExporter` 导出编排、manifest、失败汇总 |
-| `lib/story_player/data/export_target.dart` + `_io` + `_backend` | 导出门面：按平台分发后端，平台差异收敛于此 |
+| `lib/story_player/data/export_target.dart` + `_backend` | 导出门面：按平台分发后端，平台差异收敛于此 |
 | `lib/story_player/data/export_target_desktop.dart` | 桌面写入端：目录创建、原子写、打开文件夹 |
 | `lib/story_player/data/export_target_android.dart` | Android 写入端：zip 流式打包、系统分享 |
 | `lib/story_player/data/story_repository.dart` | `packageEntry` 清单构建；脚本缓存优先加载 |
@@ -56,7 +56,7 @@
 
 - 桌面（Windows/macOS/Linux）：散文件导出到用户选择或默认拼接的目录，完成后可打开文件夹。
 - Android：素材逐文件流式写入 zip 并通过系统分享面板保存，不申请存储权限、不写公共存储。zip 位于 `getTemporaryDirectory()` 下的 `方舟档案室导出/`，文件名 `章节_标题.zip`，同名追加 ` (2)` 序号；图片、音频与视频按后缀直接存储不二次压缩。分享由 `story_export/share` 通道（MainActivity `shareZip`）拉起，FileProvider 需暴露 cache-path（`res/xml/file_paths.xml`）；zip 随应用缓存可被系统回收，只能作为分享中转，不当作用户的持久副本。
-- iOS 与 Web 暂不提供；接入时新增后端并扩展 `supportsExport` 与门面分发，不要在界面层散落平台判断。
+- iOS 暂不提供；接入时新增后端并扩展 `supportsExport` 与门面分发，不要在界面层散落平台判断。
 
 导出弹窗按可用宽度 700dp 切换布局：窄屏使用全屏模态，顶部等分分类与单行类型下拉，底部吸附三态全选、统计与导出；宽屏使用最多 880dp 的居中双栏，保留左侧分类和全选/清空，右侧用单行分段筛选。窄屏两列网格用固定行高，避免窄列按宽高比计算时溢出。版权从标题栏的信息按钮查看；窄屏桌面窗口从标题栏更改保存目录，Android 底栏提示 zip 系统分享。筛选只改变可见条目，不改变已选范围。
 

@@ -11,7 +11,7 @@
 | `lib/story_player/data/playback_settings.dart` | 偏好默认值、JSON 解析及范围校验 |
 | `lib/story_player/data/asset_store.dart` | 设置和观看进度持久化、串行写入 |
 | `lib/app/update/app_update.dart` | 项目链接、Release API 与订阅备用通道、版本比较、代理多源下载、sha256 校验与取消 |
-| `lib/app/update/app_update_io.dart`、`lib/app/update/app_update_stub.dart` | 下载路径、Android ABI 探测、sha256 计算、平台文件操作与 Android 安装通道 |
+| `lib/app/update/app_update_io.dart` | 下载路径、Android ABI 探测、sha256 计算、平台文件操作与 Android 安装通道 |
 | `.github/workflows/build.yml` | 构建矩阵、签名、产物与 tag 发布 |
 | `packaging/windows/installer.iss`、`packaging/linux/package.sh`、`packaging/macos/package.sh` | Windows 安装器、Linux 包装与 macOS DMG 包装 |
 
@@ -51,7 +51,7 @@
 | `https://local.invalid/story-backup-secrets-fallback-v1` | 历史版本遗留的降级密钥键（现行实现不再写入明文，读写时主动清理） |
 | `https://local.invalid/story-collections-v1` | 个人收藏（章节、人物）与台词摘录本（含批注与标签） |
 
-这些记录在清空媒体缓存时保留，目录迁移要等待已有写入。不能只改 URI 的版本后缀而不处理旧数据。原生目录配置另外保存在 `story_cache_directory.json`；Web 不提供目录操作。关于页中的项目、反馈和发布链接由 `AppUpdateLinks` 集中定义，仓库地址变更时一起检查 API 地址和外部链接。
+这些记录在清空媒体缓存时保留，目录迁移要等待已有写入。不能只改 URI 的版本后缀而不处理旧数据。原生目录配置另外保存在 `story_cache_directory.json`。关于页中的项目、反馈和发布链接由 `AppUpdateLinks` 集中定义，仓库地址变更时一起检查 API 地址和外部链接。
 
 ## 检查更新与下载流程
 
@@ -65,9 +65,9 @@
 - Windows 筛选 `-windows-`，同时发布便携 ZIP 与 `-setup.exe` 安装器时展示两者；仅有一个候选时直接选中，否则转到发布页面，不自动判断桌面 CPU 架构。
 - macOS 筛选 `-macos-`，当前仅发布通用 DMG（`-macos-universal.dmg`），直接选中并下载到下载目录，完成后通过「打开所在文件夹」手动挂载安装。
 - Linux 筛选 `-linux-`，候选为多个架构或包格式时转到发布页面。
-- Web 展示所有产物；未定义发布产物的平台转到发布页面。新增平台必须同步 `_assetPlatformToken`、产物选择和工作流。
+- 未定义发布产物的平台转到发布页面。新增平台必须同步 `_assetPlatformToken`、产物选择和工作流。
 
-应用内下载覆盖 Android 与桌面端，iOS 与 Web 交给系统浏览器。GitHub API 提供 `digest` 时，GitHub 下载地址依次经过 `githubProxyPrefixes` 中的公开加速代理，全部失败后直连兜底；每次下载完成后先校验 sha256 再落盘。没有 sha256 的资产（包括 Atom 备用通道构造的资产）不经过公开代理，直接从原始地址下载。非 GitHub 地址单源直连。单源失败（HTTP 错误、连接或传输异常、建连 15 秒超时、空闲 30 秒无数据、sha256 不一致）自动换下一个源，全部源失败才报错并清理临时文件。下载按 256 KB 或 200ms 粒度汇报进度，界面再按 3 秒滑动窗口计算速度与剩余时间并显示当前下载源。换源时重置统计，从头下载。
+应用内下载覆盖 Android 与桌面端，iOS 交给系统浏览器。GitHub API 提供 `digest` 时，GitHub 下载地址依次经过 `githubProxyPrefixes` 中的公开加速代理，全部失败后直连兜底；每次下载完成后先校验 sha256 再落盘。没有 sha256 的资产（包括 Atom 备用通道构造的资产）不经过公开代理，直接从原始地址下载。非 GitHub 地址单源直连。单源失败（HTTP 错误、连接或传输异常、建连 15 秒超时、空闲 30 秒无数据、sha256 不一致）自动换下一个源，全部源失败才报错并清理临时文件。下载按 256 KB 或 200ms 粒度汇报进度，界面再按 3 秒滑动窗口计算速度与剩余时间并显示当前下载源。换源时重置统计，从头下载。
 
 - Android 下载到应用专属外部目录（无公共下载目录写权限，`UpdateFileStore.downloadDirectory` 回退 FileProvider 可访问的应用内部支持目录），完成后自动拉起系统安装器，也可手动点「安装」；需要 `REQUEST_INSTALL_PACKAGES` 权限与 FileProvider（路径配置 `@xml/update_file_paths`），安装通道为 MainActivity 的 `app_update/install` MethodChannel，首次安装需「未知来源」授权，失败时保留手动按钮兜底。
 - Windows 下载到系统下载目录，`-setup.exe` 可直接「运行安装程序」（Inno Setup 为 per-user 安装，无需管理员）；便携 ZIP 保持手动解压。

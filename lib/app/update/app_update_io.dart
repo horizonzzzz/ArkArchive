@@ -24,8 +24,7 @@ Future<String?> detectAndroidAbi() async {
   return null;
 }
 
-/// 应用内更新下载的文件系统后端；仅在提供 dart:io 的平台上可用。
-/// Web 平台使用同名实现 app_update_stub.dart，接口形状保持一致。
+/// 应用内更新下载的文件系统后端。
 class UpdateFileStore {
   const UpdateFileStore();
 

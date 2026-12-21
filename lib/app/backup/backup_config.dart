@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, Uint8List, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, Uint8List, defaultTargetPlatform;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
@@ -415,7 +415,7 @@ class PlatformBackupSecretStore implements BackupSecretStore {
   final FlutterSecureStorage _storage;
 
   static FlutterSecureStorage _defaultStorage() {
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
       return const FlutterSecureStorage(
         mOptions: MacOsOptions(usesDataProtectionKeychain: false),
       );

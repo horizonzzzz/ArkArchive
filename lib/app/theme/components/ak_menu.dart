@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 
 import 'dart:async';
@@ -464,32 +463,9 @@ class _AkMenuRowState<T> extends State<_AkMenuRow<T>> {
   }
 }
 
-/// Web 端按悬停引用计数抑制浏览器原生右键菜单，避免双层菜单重叠；
-/// 离开自定义右键区域后恢复原生菜单（保留输入框等区域默认行为）。
-class _AkWebContextMenuGuard {
-  static int _activeHoverCount = 0;
-
-  static void enter() {
-    if (!kIsWeb) return;
-    _activeHoverCount++;
-    if (_activeHoverCount == 1) {
-      unawaited(BrowserContextMenu.disableContextMenu());
-    }
-  }
-
-  static void exit() {
-    if (!kIsWeb || _activeHoverCount == 0) return;
-    _activeHoverCount--;
-    if (_activeHoverCount == 0) {
-      unawaited(BrowserContextMenu.enableContextMenu());
-    }
-  }
-}
-
 /// 统一上下文菜单交互容器：
 /// - 桌面端响应鼠标右键（`onSecondaryTapUp`，嵌套时仅最内层命中区胜出）
 /// - 移动端按需开启长按（[enableLongPress]，带触觉反馈并走 [showAkMenu] 底部抽屉）
-/// - Web 端悬停期间自动屏蔽浏览器原生右键菜单
 class AkContextMenuRegion<T> extends StatefulWidget {
   const AkContextMenuRegion({
     super.key,
@@ -525,32 +501,6 @@ class AkContextMenuRegion<T> extends StatefulWidget {
 }
 
 class _AkContextMenuRegionState<T> extends State<AkContextMenuRegion<T>> {
-  bool _hovered = false;
-
-  void _setHovered(bool value) {
-    if (_hovered == value) return;
-    _hovered = value;
-    if (value) {
-      _AkWebContextMenuGuard.enter();
-    } else {
-      _AkWebContextMenuGuard.exit();
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant AkContextMenuRegion<T> oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!widget.enabled && _hovered) {
-      _setHovered(false);
-    }
-  }
-
-  @override
-  void dispose() {
-    _setHovered(false);
-    super.dispose();
-  }
-
   Future<void> _openAt(
     Offset globalPosition, {
     required bool fromLongPress,
@@ -580,21 +530,15 @@ class _AkContextMenuRegionState<T> extends State<AkContextMenuRegion<T>> {
   @override
   Widget build(BuildContext context) {
     if (!widget.enabled) return widget.child;
-    return MouseRegion(
-      opaque: false,
-      onEnter: (_) => _setHovered(true),
-      onExit: (_) => _setHovered(false),
-      child: GestureDetector(
-        behavior: widget.behavior,
-        onSecondaryTapUp: (details) =>
-            unawaited(_openAt(details.globalPosition, fromLongPress: false)),
-        onLongPressStart: widget.enableLongPress
-            ? (details) => unawaited(
-                _openAt(details.globalPosition, fromLongPress: true),
-              )
-            : null,
-        child: widget.child,
-      ),
+    return GestureDetector(
+      behavior: widget.behavior,
+      onSecondaryTapUp: (details) =>
+          unawaited(_openAt(details.globalPosition, fromLongPress: false)),
+      onLongPressStart: widget.enableLongPress
+          ? (details) =>
+                unawaited(_openAt(details.globalPosition, fromLongPress: true))
+          : null,
+      child: widget.child,
     );
   }
 }

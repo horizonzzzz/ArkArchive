@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:arknights_story_player/story_player/data/file_cache_io.dart';
+import 'package:arknights_story_player/story_player/data/file_cache.dart';
 
 void main() {
   test('Windows 打开默认及自定义缓存目录时使用系统规范路径', () async {

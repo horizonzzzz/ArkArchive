@@ -4,7 +4,7 @@ import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/data/story_repository.dart';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/backup/backup_config.dart';
@@ -136,8 +136,7 @@ class _SettingsPageState extends State<SettingsPage> {
   String? _androidAbi;
 
   /// Android 支持应用内下载并拉起系统安装器；iOS 仍交给系统浏览器。
-  bool get _androidInApp =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool get _androidInApp => defaultTargetPlatform == TargetPlatform.android;
 
   @override
   void initState() {
@@ -1062,9 +1061,8 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  /// 资产文件名中的平台标识；Web 返回空串展示全部，无构建产物的平台返回 null。
+  /// 资产文件名中的平台标识；无匹配构建产物的平台返回 null。
   String? _assetPlatformToken() {
-    if (kIsWeb) return '';
     return switch (defaultTargetPlatform) {
       TargetPlatform.android => '-android-',
       TargetPlatform.windows => '-windows-',
@@ -1074,16 +1072,8 @@ class _SettingsPageState extends State<SettingsPage> {
     };
   }
 
-  /// 更新下载区域：Web 展示全部资产，Windows 同时展示安装器和便携包。
+  /// 更新下载区域：Windows 同时展示安装器和便携包。
   List<Widget> _updateDownloadArea(AppUpdate update) {
-    if (kIsWeb) {
-      return [
-        for (final asset in update.assets) ...[
-          _updateAssetRow(asset),
-          const SizedBox(height: 8),
-        ],
-      ];
-    }
     final c = AkControlTheme.colorsOf(context);
     final asset = _preferredUpdateAsset(update);
     if (asset == null) {
@@ -1175,7 +1165,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final active = download != null && download.active;
     final saved = download?.savedPath;
     final error = download?.error;
-    // Android 与桌面端支持应用内下载，iOS/Web 交给系统浏览器。
+    // Android 与桌面端支持应用内下载，iOS 交给系统浏览器。
     final inApp = _androidInApp || widget.isDesktop;
     final total = download?.total;
     final progress = active && total != null && total > 0
@@ -1234,8 +1224,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     onPressed: () => _installUpdateFile(saved),
                     label: '安装',
                   )
-                else if (!kIsWeb &&
-                    defaultTargetPlatform == TargetPlatform.windows &&
+                else if (defaultTargetPlatform == TargetPlatform.windows &&
                     asset.name.endsWith('-setup.exe'))
                   AkButton(
                     key: ValueKey('about-run-installer-${asset.name}'),

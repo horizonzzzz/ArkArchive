@@ -120,7 +120,7 @@ class StoryRepository {
   StoryRepository(this.store);
   final AssetStore store;
 
-  /// PRTS 静态数据站同时提供剧情索引和原始脚本，Web 端也允许跨域读取。
+  /// PRTS 静态数据站同时提供剧情索引和原始脚本。
   static final indexUri = Uri.parse(
     'https://torappu.prts.wiki/gamedata/latest/excel/story_review_table.json',
   );

@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, defaultTargetPlatform;
 
 import 'package:arknights_story_player/app/collections/collections_model.dart';
 import 'package:arknights_story_player/app/collections/collections_store.dart';
@@ -249,7 +249,6 @@ class BackupService {
       };
 
   static String _defaultDeviceName() {
-    if (kIsWeb) return 'Web';
     return switch (defaultTargetPlatform) {
       TargetPlatform.android => 'Android',
       TargetPlatform.iOS => 'iOS',
