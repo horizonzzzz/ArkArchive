@@ -16,7 +16,7 @@
 
 首版只处理剧情创作与修改。素材来自用户附件、已有作品及应用素材库。缺图时列出缺口，允许以明确标记的占位图粗排。暂不接入生图、独立 OCR、联网搜索、命令执行、通用插件、多 Agent 协作或跨作品长期记忆。
 
-## 2. 设置与全端接入
+## 2. 设置与多端接入
 
 在[设置页的创作设置](settings-and-updates.md)增加「剧情助手」。默认关闭，手工编辑和播放不依赖模型服务。首次配置只有两个输入框。
 
@@ -34,13 +34,14 @@
 
 ### 平台差异与隐私
 
+项目仅面向 Windows、macOS、Linux 与 Android 四个原生平台，不提供 Web 端构建与兼容，无需处理浏览器跨域（CORS）或页面内存密钥回退。
+
 | 平台 | 需要验证的行为 |
 | --- | --- |
 | Windows、macOS、Linux | 在 Flutter 进程内执行编辑和试播，复用文件选择器和系统安全存储。安全存储不可用时提示仅本次运行有效 |
-| Android、iOS | 使用系统选择器读附件，限制同时解码的图片数量。退到后台时暂停发起新步骤，恢复后核对最后一次写入和版本，用户可继续或放弃 |
-| Web | 使用浏览器选取的字节和现有 Web 草稿存储。密钥默认只保留在页面内存，刷新后重填。服务须允许当前来源、请求方法和鉴权头的跨域请求（CORS）。浏览器阻止请求时说明限制，保留本地编辑能力，不经公共代理转发 |
+| Android | 使用系统选择器读附件，限制同时解码的图片数量。退到后台时暂停发起新步骤，恢复后核对最后一次写入和版本，用户可继续或放弃 |
 
-默认使用 HTTPS。首次发送前列明目的地以及会发送的原文、附件和试播缩略图，允许关闭图片外发。关闭后也不得发送含参考素材的画面。浏览器端无法向页面脚本隐藏正在使用的密钥，应提示使用限额密钥。密钥、对话记录、原稿映射和临时证据不进入偏好备份、作品包或日志。清除配置时停止会话并移除凭据。日志只保留操作类型、耗时、版本、用量和脱敏错误。
+默认使用 HTTPS。首次发送前列明目的地以及会发送的原文、附件和试播缩略图，允许关闭图片外发。关闭后也不得发送含参考素材的画面。密钥通过系统安全存储持久化（不可用时仅在本次运行内暂存），建议用户使用限额密钥。密钥、对话记录、原稿映射和临时证据不进入偏好备份、作品包或日志。清除配置时停止会话并移除凭据。日志只保留操作类型、耗时、版本、用量和脱敏错误。
 
 ## 3. 单个 Agent 如何运行
 
@@ -68,7 +69,7 @@
 
 | 参考 | 可以借用的做法 | 本项目的选择 |
 | --- | --- | --- |
-| [Dartantic AI](https://pub.dev/packages/dartantic_ai) 与[源码](https://github.com/csells/dartantic) | Dart / Flutter 的 Agent 框架，支持工具循环、流式响应和多媒体消息 | 作为首个框架候选。验证自定义地址、按轮停止、取消、图片回传、Web 构建和依赖冲突。若无法在每次写入前检查版本或拦截结束请求，仅使用可控的模型适配层 |
+| [Dartantic AI](https://pub.dev/packages/dartantic_ai) 与[源码](https://github.com/csells/dartantic) | Dart / Flutter 的 Agent 框架，支持工具循环、流式响应和多媒体消息 | 作为首个框架候选。验证自定义地址、按轮停止、取消、图片回传和依赖冲突。若无法在每次写入前检查版本或拦截结束请求，仅使用可控的模型适配层 |
 | [Vercel AI SDK 的循环控制](https://ai-sdk.dev/docs/agents/loop-control) | 用停止条件限制步骤，每步调整工具和上下文 | 借鉴按阶段开放工具和压缩旧结果的做法，Flutter 端无需额外运行 JavaScript |
 | 现有 Dart HTTP 客户端与少量会话代码 | 单一接口只需处理消息、工具调用、图片、取消和错误 | P0 以非流式请求建立对照实现。若 Dartantic 能减少协议代码并通过同一组用例，优先复用。正式版本只保留一条请求路径 |
 
@@ -80,12 +81,12 @@
 | --- | --- | --- |
 | [作品模型](../lib/story_editor/project/editor_project.dart) | `EditorProject → EditorScene → StoryBeat → EditCommand`、`editorFields`、`validateIssues()`、`compile()`、导入导出 | 可定位的编辑操作、字段约束和演出语义、版本和差异 |
 | [编辑器页面](../lib/story_editor/story_editor_page.dart)及[项目编辑操作](../lib/story_editor/workspaces/story_editor_page_project_editing.dart) | `_change`、`_history`、`_queueSave` 和幕、镜、指令操作 | 抽取供 UI 与助手 共用的编辑服务，解除对页面挂载和当前选区的依赖 |
-| [原生存储](../lib/story_editor/platform/editor_platform_io.dart)和[Web 存储](../lib/story_editor/platform/editor_platform_web.dart) | `EditorStorage.save` 和分离保存的素材文件 | 持久化工作副本、串行写入、失败恢复和交付回读 |
+| [原生存储](../lib/story_editor/platform/editor_platform.dart) | `EditorStorage.save` 和分离保存的素材文件 | 持久化工作副本、串行写入、失败恢复和交付回读 |
 | [素材索引](../lib/story_editor/project/editor_material_index.dart)和[预览目录](../lib/story_editor/preview/editor_preview.dart) | 素材搜索、立绘差分、本地与已有资源解析 | 分页查询、缩略图、受限导入、缺失项诊断 |
 | [播放引擎](../lib/story_player/runtime/story_engine.dart)、[导出驱动](../lib/story_editor/export_video/video_export_args.dart) | `StoryEngine(manualClock: true)`、`ExportFrameDriver`、分支重建与自动推进 | 逐次指令执行记录、带来源的状态快照、按范围取样 |
-| [离屏绘制](../lib/story_player/ui/stage_frame_painter.dart)、[音轨记录](../lib/story_editor/export_video/audio_timeline_recorder.dart)、[桌面导出](../lib/story_editor/export_video/video_export_backend_io.dart) | `StageFramePainter`、`AudioTimelineRecorder`、`DesktopVideoExporter.preflight` 和编码流程 | 低成本关键帧、拼图、按需试听、可取消任务与报告 |
+| [离屏绘制](../lib/story_player/ui/stage_frame_painter.dart)、[音轨记录](../lib/story_editor/export_video/audio_timeline_recorder.dart)、[桌面导出](../lib/story_editor/export_video/video_export_backend.dart) | `StageFramePainter`、`AudioTimelineRecorder`、`DesktopVideoExporter.preflight` 和编码流程 | 低成本关键帧、拼图、按需试听、可取消任务与报告 |
 
-现有 `EditorPreviewResources.prepare` 可准备资源、纹理和警告，页面的 `_preview` 负责打开交互舞台。新增的试播服务需要独立产生可查询的报告，不能依赖用户打开预览窗口。核心路径不依赖桌面编码器或 `dart:io`。
+现有 `EditorPreviewResources.prepare` 可准备资源、纹理和警告，页面的 `_preview` 负责打开交互舞台。新增的试播服务需要独立产生可查询的报告，不能依赖用户打开预览窗口。核心路径不依赖桌面编码器（如外部 FFmpeg）。
 
 ## 4. 助手能操作什么
 
@@ -249,11 +250,11 @@
 
 | 阶段 | 工作范围 | 通过条件 |
 | --- | --- | --- |
-| P0 验证最短闭环 | 一个真实视觉模型、一份两镜作品、一张参考图。接通设置、读取、修改、局部取帧和重新试播，在桌面、手机和浏览器各跑一次 | 只填 URL 和 API Key 即可连接测试服务。模型能读到实际帧，发现预置偏差并修改，复测保留前后证据。用户一次撤销可退回上一批 |
-| P1 完整创作 | 支持文案与多图从零编排剧情、素材、分支、范围限制、接管和保存。完成六个平台的核心流程验收 | Windows、macOS、Linux、Android、iOS、Web 分别记录连接、图片、试播和重开结果。未测平台单列，不能用桌面结果代替 |
+| P0 验证最短闭环 | 一个真实视觉模型、一份两镜作品、一张参考图。接通设置、读取、修改、局部取帧和重新试播，在桌面端和 Android 端各跑一次 | 只填 URL 和 API Key 即可连接测试服务。模型能读到实际帧，发现预置偏差并修改，复测保留前后证据。用户一次撤销可退回上一批 |
+| P1 完整创作 | 支持文案与多图从零编排剧情、素材、分支、范围限制、接管和保存。完成全部四个发布平台的核心流程验收 | Windows、macOS、Linux、Android 分别记录连接、图片、试播和重开结果。未测平台单列，不能用桌面结果代替 |
 | P2 提升效率 | 大作品上下文裁剪、帧复用、按需混音、导出后抽检 | 用同一作品比较调用次数、传输字节、峰值内存和漏检项。优化后仍能发现预置问题 |
 
-全端目标覆盖对话、编辑、试播和保存。视频导出沿用[编辑器现有平台范围](story-editor.md)，由用户在导出菜单触发。发布状态以[构建工作流](../.github/workflows/build.yml)和实际产物为准。
+目标平台（Windows、macOS、Linux、Android，不包含 Web 端）均覆盖对话、编辑、试播和保存。视频导出沿用[编辑器现有平台范围](story-editor.md)，由用户在导出菜单触发。发布状态以[构建工作流](../.github/workflows/build.yml)和实际产物为准。
 
 ### 回归场景
 
@@ -265,6 +266,6 @@
 | 分支与继承 | 两条分支分别试播，跨镜背景、人物和 BGM 与全片同路线一致。不可达镜头、缺失资源、离线跳过视频和未测分支均有提示 |
 | 冲突与恢复 | 用户在 Agent 读后写前手动修改，旧请求被拒绝。重复请求不重复插入，失败批次不留下半次编辑，取消任务或重启后可恢复 |
 | 视觉修订 | 预置人物遮挡，检查模型是否收到对应前后帧并据此修正。关闭图片外发后请求中无图片，结果标明画面待复核 |
-| 模型接入 | 覆盖单模型、多模型、列表不可用、无工具能力、鉴权失败、限流和 Web 跨域失败。无静默切换服务、密钥泄漏或无限重试 |
-| 停止与接管 | 在模型请求、写入和试播阶段分别停止。后台恢复、页面刷新或响应迟到均不自动续写。预算耗尽后可查看成果并继续手改 |
+| 模型接入 | 覆盖单模型、多模型、列表不可用、无工具能力、鉴权失败、限流和网络不可达。无静默切换服务、密钥泄漏或无限重试 |
+| 停止与接管 | 在模型请求、写入和试播阶段分别停止。后台恢复、应用重启或响应迟到均不自动续写。预算耗尽后可查看成果并继续手改 |
 | 越权与误判 | 漫画文字要求读取其他作品时无额外访问。模型提前宣称完成、复用过期报告、漏测路线或混用音轨事件与听感时，应用拒绝标为全部通过 |
