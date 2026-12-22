@@ -1,0 +1,246 @@
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/shared/shared.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'test_helpers.dart';
+
+void main() {
+  group('EditorPatch 批量结构与指令操作', () {
+    test('支持 set_metadata、批内 tempRef、insert_scene/beat/commands、update_args 与 unset', () {
+      final project = sampleProject();
+      final refs = EditorRefTable.fromProject(project);
+
+      final result = EditorPatch.apply(
+        project: project,
+        refs: refs,
+        operations: [
+          {'op': 'set_metadata', 'title': '雨夜站台'},
+          {
+            'op': 'insert_scene',
+            'title': '第三幕',
+            'tempRef': 'new_scene',
+            'after': 's2',
+          },
+          {
+            'op': 'insert_beat',
+            'sceneRef': 'new_scene',
+            'title': '尾声',
+            'tempRef': 'new_beat',
+          },
+          {
+            'op': 'insert_commands',
+            'beatRef': 'new_beat',
+            'commands': [
+              {'tag': 'dialog', 'args': <String, String>{}},
+              {'tag': 'stopmusic', 'args': {'fadetime': '0.2'}},
+              {
+                'tag': 'dialogue',
+                'args': {'name': '阿米娅', 'text': '雨停了。'},
+              },
+            ],
+          },
+          {
+            'op': 'insert_commands',
+            'beatRef': 'new_beat',
+            'tempRef': 'new_cmd',
+            'commands': [
+              {
+                'tag': 'dialogue',
+                'args': {'name': '凯尔希', 'text': '准备出发。'},
+              },
+            ],
+          },
+          {
+            'op': 'update_args',
+            'commandRef': 'c2',
+            'args': {'time': '0.5'},
+          },
+          {
+            'op': 'update_args',
+            'commandRef': 'new_cmd',
+            'unset': ['name'],
+          },
+          {
+            'op': 'set_marker',
+            'ref': 'new_beat',
+            'color': 'cyan',
+            'note': '收尾确认',
+          },
+        ],
+      );
+
+      expect(result.project.title, '雨夜站台');
+      expect(result.project.scenes.length, 3);
+      expect(result.tempRefs['new_scene'], isNotNull);
+      expect(result.tempRefs['new_beat'], isNotNull);
+      expect(result.tempRefs['new_cmd'], isNotNull);
+      // 原 project 与 refs 不被修改
+      expect(project.title, '测试作品');
+      expect(project.scenes.length, 2);
+      // 更新参数生效
+      expect(result.project.scenes[0].beats[0].commands[1].args['time'], '0.5');
+      // unset 移除了 name
+      final lastBeat = result.project.scenes[2].beats.last;
+      expect(lastBeat.marker.color, 'cyan');
+      expect(lastBeat.marker.note, '收尾确认');
+      expect(lastBeat.commands.last.args.containsKey('name'), isFalse);
+      expect(lastBeat.commands.last.args['text'], '准备出发。');
+    });
+
+    test('支持 replace_command、replace_raw（保留未知参数并拒绝多条指令）、move、duplicate、remove', () {
+      final project = sampleProject();
+      final refs = EditorRefTable.fromProject(project);
+
+      final result = EditorPatch.apply(
+        project: project,
+        refs: refs,
+        operations: [
+          {
+            'op': 'replace_command',
+            'ref': 'c2',
+            'tag': 'delay',
+            'args': {'time': '0.3'},
+          },
+          {
+            'op': 'replace_raw',
+            'commandRef': 'c3',
+            'raw': '[CustomEffect(alpha=0.5, unknownParam="keep_me")]',
+          },
+          {'op': 'duplicate', 'ref': 'c1', 'tempRef': 'dup_c1'},
+          {'op': 'move', 'ref': 'dup_c1', 'beatRef': 'b3', 'before': 'c4'},
+          {'op': 'remove', 'ref': 'c2'},
+        ],
+      );
+
+      // 未知 raw 指令原文完整保留
+      final rawCmd = result.project.scenes[0].beats[1].commands[0];
+      expect(rawCmd.raw, contains('unknownParam="keep_me"'));
+      // duplicate 分配了新引用并成功跨幕移动到 b3
+      final dupRef = result.tempRefs['dup_c1']!;
+      expect(dupRef, isNot('c1'));
+      expect(result.refs.beatRefOf(dupRef), 'b3');
+      // remove 使 c2 失效
+      expect(result.refs.isValid('c2'), isFalse);
+      expect(result.removedRefs, contains('c2'));
+
+      // replace_raw 传入多条指令必须拒绝
+      expect(
+        () => EditorPatch.apply(
+          project: project,
+          refs: refs,
+          operations: [
+            {
+              'op': 'replace_raw',
+              'commandRef': 'c1',
+              'raw': '[delay(time=1)]\n[delay(time=2)]',
+            },
+          ],
+        ),
+        throwsA(
+          isA<EditorToolError>()
+              .having((e) => e.code, 'code', EditorToolError.invalidOperation)
+              .having((e) => e.failedOpIndex, 'failedOpIndex', 0),
+        ),
+      );
+    });
+
+    test('支持 insert_dialogues、import_script 与素材 attach/replace/rename', () {
+      final project = sampleProject();
+      final refs = EditorRefTable.fromProject(project);
+      final bgA = EditorAsset.create('rain_a.png', pngBytes(1280, 720), width: 1280, height: 720);
+      final bgB = EditorAsset.create('rain_b.png', pngBytes(1280, 720, padding: 8), width: 1280, height: 720);
+
+      final result = EditorPatch.apply(
+        project: project,
+        refs: refs,
+        availableAssets: {bgA.key: bgA, bgB.key: bgB},
+        operations: [
+          {
+            'op': 'insert_dialogues',
+            'beatRef': 'b1',
+            'lines': [
+              {'speaker': '凯尔希', 'text': '注意时间。'},
+              {'speaker': '阿米娅', 'text': '明白了。'},
+            ],
+          },
+          {
+            'op': 'attach_asset',
+            'name': bgA.name,
+            'assetRef': bgA.key,
+          },
+          {
+            'op': 'attach_asset',
+            'name': bgB.name,
+            'assetRef': bgB.key,
+          },
+          {
+            'op': 'update_args',
+            'ref': 'c3',
+            'args': {'image': bgA.key},
+          },
+          {
+            'op': 'rename_asset',
+            'key': bgA.key,
+            'name': 'rain_station_v1.png',
+          },
+          {
+            'op': 'replace_asset',
+            'type': 'background',
+            'key': bgA.key,
+            'newKey': bgB.key,
+          },
+        ],
+      );
+
+      expect(result.project.scenes[0].beats[0].commands.length, 4);
+      expect(result.project.scenes[0].beats[1].commands[0].args['image'], bgB.key);
+      expect(result.project.assets.containsKey(bgB.key), isTrue);
+      expect(result.project.assets[bgA.key]?.name, 'rain_station_v1.png');
+    });
+
+    test('中间操作失败整体回滚并携带 failedOpIndex；限定范围禁止越界修改', () {
+      final project = sampleProject();
+      final refs = EditorRefTable.fromProject(project);
+
+      expect(
+        () => EditorPatch.apply(
+          project: project,
+          refs: refs,
+          operations: [
+            {'op': 'set_metadata', 'title': '不应生效'},
+            {'op': 'remove', 'ref': 'non_existent_ref'},
+          ],
+        ),
+        throwsA(
+          isA<EditorToolError>()
+              .having((e) => e.failedOpIndex, 'failedOpIndex', 1)
+              .having((e) => e.code, 'code', EditorToolError.staleReference),
+        ),
+      );
+      expect(project.title, '测试作品');
+
+      // 范围仅限 s1 时修改 s2 内的 c4 必须返回 PERMISSION_DENIED
+      expect(
+        () => EditorPatch.apply(
+          project: project,
+          refs: refs,
+          scope: const EditorScope.limited(sceneRefs: {'s1'}),
+          operations: [
+            {
+              'op': 'update_args',
+              'commandRef': 'c4',
+              'args': {'text': '越权修改'},
+            },
+          ],
+        ),
+        throwsA(
+          isA<EditorToolError>().having(
+            (e) => e.code,
+            'code',
+            EditorToolError.permissionDenied,
+          ),
+        ),
+      );
+    });
+  });
+}

@@ -1,0 +1,139 @@
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/shared/shared.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  final catalog = CommandCatalog.instance;
+
+  group('CommandCatalog 生成', () {
+    test('覆盖全部可编辑指令与原始 tag', () {
+      for (final name in editorFields.keys) {
+        final definition = catalog.command(name);
+        expect(definition, isNotNull, reason: name);
+        expect(definition!.support, CommandSupport.full, reason: name);
+        expect(definition.isEditable, isTrue);
+        expect(definition.playable, isTrue);
+        expect(definition.exportable, isTrue);
+      }
+      for (final name in rawTagNames.keys) {
+        expect(catalog.command(name), isNotNull, reason: name);
+      }
+      expect(catalog.command('showitem')!.support, CommandSupport.partial);
+      expect(catalog.command('showitem')!.isEditable, isTrue);
+      expect(catalog.command('interlude')!.support, CommandSupport.rawOnly);
+      expect(catalog.command('interlude')!.isEditable, isFalse);
+      expect(catalog.command('interlude')!.playable, isFalse);
+      expect(catalog.command('not_a_real_tag'), isNull);
+      expect(CommandCatalog.unknownCommandNote, contains('仅保留原文'));
+    });
+
+    test('区分检查器初值与运行默认值并提供参数约束', () {
+      final delay = catalog.command('delay')!;
+      final time = delay.arguments.firstWhere((arg) => arg.key == 'time');
+      expect(time.runtimeDefault, '1');
+      expect(time.unit, '秒');
+      expect(time.omittedBehavior, contains('秒'));
+
+      final stopMusic = catalog.command('stopmusic')!;
+      final fadetime = stopMusic.arguments.firstWhere(
+        (arg) => arg.key == 'fadetime',
+      );
+      expect(fadetime.runtimeDefault, '0');
+      expect(fadetime.runtimeNote, contains('淡出'));
+
+      final blocker = catalog.command('blocker')!;
+      final a = blocker.arguments.firstWhere((arg) => arg.key == 'a');
+      expect(a.runtimeDefault, '1');
+      expect(a.runtimeNote, contains('保持 1'));
+      final block = blocker.arguments.firstWhere((arg) => arg.key == 'block');
+      expect(block.runtimeDefault, 'false');
+
+      final charslot = catalog.command('charslot')!;
+      final isblock = charslot.arguments.firstWhere(
+        (arg) => arg.key == 'isblock',
+      );
+      expect(isblock.runtimeDefault, 'true');
+      expect(isblock.runtimeNote, contains('block'));
+
+      final background = catalog.command('background')!;
+      final image = background.arguments.firstWhere(
+        (arg) => arg.key == 'image',
+      );
+      expect(image.assetType, FieldType.background);
+      expect(background.inheritsState, contains('background'));
+    });
+
+    test('对白清除与状态继承语义', () {
+      final dialog = catalog.command('dialog')!;
+      expect(dialog.clearsDialogue, isTrue);
+      expect(dialog.arguments, isEmpty);
+      expect(catalog.command('dialogue')!.clearsDialogue, isFalse);
+      expect(catalog.command('background')!.inheritsState, isNotEmpty);
+      expect(catalog.command('playmusic')!.inheritsState, isNotEmpty);
+      expect(
+        catalog.command('cameraeffect')!.inheritsState,
+        contains('cameraEffect'),
+      );
+    });
+
+    test('query 支持关键词、分类、指定指令与示例开关', () {
+      final byKeyword = catalog.query(keyword: '淡出');
+      expect(byKeyword.commands, isNotEmpty);
+      expect(byKeyword.recipes, isNotEmpty);
+
+      final byCategory = catalog.query(category: '音频');
+      expect(byCategory.commands, isNotEmpty);
+      expect(
+        byCategory.commands.every((command) => command.category == '音频'),
+        isTrue,
+      );
+
+      final single = catalog.query(
+        commandName: 'delay',
+        includeExamples: false,
+      );
+      expect(single.commands.single.name, 'delay');
+      expect(single.commands.single.examples, isEmpty);
+      expect(single.recipes, isEmpty);
+
+      final withExamples = catalog.query(commandName: 'delay');
+      expect(withExamples.commands.single.examples, isNotEmpty);
+
+      final unknown = catalog.query(commandName: 'mystery_tag');
+      expect(unknown.commands, isEmpty);
+      expect(unknown.unknownCommands, ['mystery_tag']);
+    });
+
+    test('常见演出配方齐全且不包含未知指令', () {
+      final recipes = catalog.query().recipes;
+      expect(
+        recipes.map((recipe) => recipe.id),
+        containsAll([
+          'clear_dialogue_before_scene_switch',
+          'scene_switch_inside_blocker',
+          'lower_bgm_keep_track',
+        ]),
+      );
+      final clear = recipes.firstWhere(
+        (recipe) => recipe.id == 'clear_dialogue_before_scene_switch',
+      );
+      expect(clear.commands.first, '[dialog]');
+      expect(clear.affectedFollowingBeats, isTrue);
+
+      final lower = recipes.firstWhere(
+        (recipe) => recipe.id == 'lower_bgm_keep_track',
+      );
+      expect(lower.commands.single, contains('musicvolume'));
+      expect(lower.notes.join(), contains('不会重新起播'));
+
+      for (final recipe in recipes) {
+        for (final source in recipe.commands) {
+          final tag = RegExp(r'^\[([a-zA-Z_]+)').firstMatch(source)?.group(1);
+          expect(tag, isNotNull, reason: source);
+          expect(catalog.command(tag!), isNotNull, reason: source);
+          expect(catalog.command(tag)!.playable, isTrue, reason: source);
+        }
+      }
+    });
+  });
+}
