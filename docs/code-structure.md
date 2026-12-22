@@ -25,8 +25,9 @@
 - `lib/story_editor/workspaces/`：演出台、编排台与剧本台。
 - `lib/story_editor/shared/`：手动编辑、内置助手与桌面 MCP 共用的编辑事务内核（稳定引用表与 `EditorActiveContext`、`CommandCatalog`、`EditorPatch`、单写多读与接管/撤销/合并交付的 `EditorWorkspaceService`，以及按作品隔离的 `AgentSessionStore` 原子 JSON 存储）。
 - `lib/story_editor/preview_runner/`：独立离屏试播与验证服务（`StoryEngineObserver`、`StoryPreviewService` 执行轨迹/关键帧采样/静帧去重/拼图/`evidenceRead`/硬条件判定，以及 `AudioFeatureExtractor` 结构化声学特征分析）。
-- `lib/story_editor/agent/`：AI 创作助手设置与安全密钥存储（`AiSettingsRepository`、`AiSecretStore`、`AiEndpointValidator`）、OpenAI 兼容文生图/参考图生图服务（`ImageGenService` 强二次确认与安全重定向下载）及立绘边缘连通纯色去底（`sprite_matting.dart`）；Wave 2 将在此补充基于 `dartantic_ai` 的对话引擎与 `Ak*` 界面。
-- `tool/arkarchive_mcp/`：零外部依赖的纯 Dart 桌面独立 MCP `stdio` 服务程序（实现 MCP `2025-11-25` 协议与 AF_UNIX 本机 IPC 客户端，负责对接应用内后续落地的 `lib/story_editor/mcp/` 宿主）。
+- `lib/story_editor/agent/`：AI 创作助手设置与安全密钥存储（`AiSettingsRepository`、`AiSecretStore`、`AiEndpointValidator`）、OpenAI 兼容文生图/参考图生图服务（`ImageGenService` 强二次确认与安全重定向下载）、立绘边缘连通纯色去底（`sprite_matting.dart`）以及全量 `Ak*` 界面组件（`sprite_matting_dialog.dart`、`image_proposal_card.dart`、`agent_chat_panel.dart`、`ai_settings_panel.dart`）；Wave 2A-1/2A-2 将在此补充基于 `dartantic_ai` 的对话模型适配层与外层循环控制器。
+- `lib/story_editor/mcp/`：桌面端 Flutter 进程内本机 MCP IPC 宿主（`McpSessionAuth` 配对令牌/细粒度授权/真实路径边界复核与双重图片门控、`McpIpcHost` AF_UNIX 监听与 14 个受控工具分发/长任务管理/接管撤权）。
+- `tool/arkarchive_mcp/`：零外部依赖的纯 Dart 桌面独立 MCP `stdio` 服务程序（实现 MCP `2025-11-25` 协议与 AF_UNIX 本机 IPC 客户端，对接应用内 `lib/story_editor/mcp/` 宿主）。
 
 ## 素材索引构建
 
@@ -37,7 +38,7 @@
 
 - `test/helpers/`：跨测试复用的内存缓存、运行时与编辑器存储替身。
 - `test/app/`：应用入口、设置、缓存、人物和导出界面测试。
-- `test/story_editor/`：编辑器作品模型、平台、预览、工作区，以及 `shared/`（共享事务与会话存储）、`preview_runner/`（离屏试播与声学特征）、`agent/`（AI 设置、生图确认/安全下载与立绘去底）测试。
+- `test/story_editor/`：编辑器作品模型、平台、预览、工作区，以及 `shared/`（共享事务与会话存储）、`preview_runner/`（离屏试播与声学特征）、`agent/`（AI 设置、生图确认/安全下载、立绘去底与 `Ak*` 界面组件）、`mcp/`（桌面 MCP 会话授权与 AF_UNIX 宿主端到端）测试。
 - `tool/arkarchive_mcp/test/`：独立桌面 MCP `stdio` 服务与 AF_UNIX 协议自包含端到端测试（`dart run test/mcp_stdio_server_test.dart`）。
 - `test/story_player/data/`：资源目录、缓存、媒体目录与作品仓库测试。
 - `test/story_player/runtime/`、`ui/`、`fx/`：运行时、界面、特效测试。
