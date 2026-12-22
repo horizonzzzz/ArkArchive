@@ -12,6 +12,7 @@ import '../fx/fx_simulation.dart';
 import 'story_audio.dart';
 import 'story_video.dart';
 import 'playback_checkpoint.dart';
+import '../../story_editor/preview_runner/story_engine_observer.dart';
 
 part 'story_engine_scene_commands.dart';
 part 'story_engine_character_commands.dart';
@@ -379,6 +380,7 @@ class StoryEngine extends ChangeNotifier {
     this.imageNaturalWidth,
     this.effectAssets = const {},
     this.manualClock = false,
+    this.observer,
     int? randomSeed,
   }) : _script = script,
        audio = audio ?? SilentStoryAudio(),
@@ -415,6 +417,9 @@ class StoryEngine extends ChangeNotifier {
 
   /// 手动步进模式：禁用内部 16ms 定时器并由外部逐帧推进虚拟时钟，用于离屏视频导出。
   final bool manualClock;
+
+  /// 可选执行观察者；为 null 时执行路径与旧实现完全一致。
+  final StoryEngineObserver? observer;
   Duration _manualElapsed = Duration.zero;
   int _visualRevision = 0;
 
@@ -1759,6 +1764,17 @@ class StoryEngine extends ChangeNotifier {
       (c) => c.value == value && !c.disabled,
     );
     if (index < 0) return false;
+    final observer = this.observer;
+    if (observer != null && _pendingDecisionIndex >= 0) {
+      observer.onDecisionReached(
+        _pendingDecisionIndex,
+        _pendingDecisionChoices,
+        value,
+        playbackMicros / 1000.0,
+      );
+      _pendingDecisionIndex = -1;
+      _pendingDecisionChoices = const [];
+    }
     _playbackTrace.add(-index - 2);
     _selectedValue = index < _decisionValues.length
         ? _decisionValues[index]
@@ -1768,7 +1784,30 @@ class StoryEngine extends ChangeNotifier {
     return true;
   }
 
+  final Map<int, int> _commandReentries = {};
+  int _pendingDecisionIndex = -1;
+  List<String> _pendingDecisionChoices = const [];
+
+  /// 观察者包装：无观察者时直接走旧实现，保证零行为变化。
   Future<bool> _executeCommand(StoryCommand c) async {
+    final observer = this.observer;
+    if (observer == null) return _executeCommandCore(c);
+    final index = cursor - 1;
+    final reentry = (_commandReentries[index] ?? 0) + 1;
+    _commandReentries[index] = reentry;
+    observer.onCommandStart(index, c, playbackMicros / 1000.0, reentry);
+    final blocking = await _executeCommandCore(c);
+    observer.onCommandReturn(
+      index,
+      c,
+      playbackMicros / 1000.0,
+      blocking,
+      reentry,
+    );
+    return blocking;
+  }
+
+  Future<bool> _executeCommandCore(StoryCommand c) async {
     if (c.tag == 'multiline') {
       _runMultiline(c);
       return _waitingInput;
@@ -1806,9 +1845,29 @@ class StoryEngine extends ChangeNotifier {
     final handler = handlers[c.tag];
     if (handler == null) {
       warn('第 ${c.line} 行：暂不支持 [${c.tag}]');
+      observer?.onCommandSkipped(
+        cursor - 1,
+        c,
+        playbackMicros / 1000.0,
+        'unsupported_tag',
+      );
     } else {
       try {
         await handler(c);
+        final observer = this.observer;
+        if (observer != null &&
+            c.tag == 'decision' &&
+            state.choices.isNotEmpty) {
+          final values = [for (final choice in state.choices) choice.value];
+          _pendingDecisionIndex = cursor - 1;
+          _pendingDecisionChoices = values;
+          observer.onDecisionReached(
+            cursor - 1,
+            values,
+            null,
+            playbackMicros / 1000.0,
+          );
+        }
       } catch (e) {
         warn('第 ${c.line} 行 [${c.tag}]：$e');
       }
@@ -1984,6 +2043,12 @@ class StoryEngine extends ChangeNotifier {
       );
     }
     _waitingInput = true;
+    observer?.onDialogueChanged(
+      stopCommandIndex ?? math.max(0, cursor - 1),
+      state.speaker,
+      state.text,
+      playbackMicros / 1000.0,
+    );
     _changed();
   }
 
