@@ -1,0 +1,12 @@
+name: arkarchive_mcp
+description: 「方舟档案室」桌面独立 MCP stdio 服务程序，只做本机协议转换。
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.13.7
+
+# 运行时零第三方依赖：只用 dart:io / dart:convert / dart:async。
+dependencies: {}
+
+dev_dependencies: {}
