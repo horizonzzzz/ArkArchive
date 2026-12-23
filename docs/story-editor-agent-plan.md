@@ -681,3 +681,30 @@ V1 的「独立工作副本 → 最后点合并回原作品」把代码工具的
 - **自动化测试**：`test/story_editor/` **486 passed / 0 failed**；`test/app/` **239 passed / 0 failed / 1 skipped**（合计 **725 passed / 0 failed / 1 skipped**）。
 - **规范审计**：全部修改业务 UI 文件禁用 Material 交互控件 **0 命中**；`AgentMarkdown` 零网络图片请求。
 - **未验证项**：桌面剪贴板粘贴图片 / 拖拽上传暂留后续迭代；尚未在真实 Windows 客户端重新构建冒烟（真实系统多选文件框、IME 中文组合回车、流式 Markdown 渲染与在线官方素材拉取），亦未在 macOS / Linux / Android 真机执行 V2 冒烟。
+
+### 9.9 实机排障修复与无轮数上限 Checkpoint（2026-12-23）
+
+在 Windows 实机尝试为「未命名剧情」添加背景与立绘失败后，依据本地会话日志 `agent_sessions/ace8578311479ca77ab0bfb0829c33b7.json` 定位根因，并以 3 个独立 worktree 任务并行修复、合并到 `feat/story-editor-agent` 分支。
+
+#### 根因摘要
+
+1. `story_read` 工具 schema 声明 `view` 枚举为 `['outline', 'scene', 'beat', 'raw', 'diff']`，而 `EditorWorkspaceService.storyRead` 实际只接受 `outline / detail / source / diff`，导致连续 3 次报错 `未知视图`。
+2. `BuiltinAgentBudget.maxTurns = 12` 在准备阶段（读取结构 + 搜索素材）即强制中止，未发起任何 `story_patch`；同时 `EditorAgentBridge.deliverySummary` 在 `visualPendingReview == true` 时用固定文案覆盖了 `delivery.summary`，界面未显式告知被轮数上限截断。
+3. `command_catalog` 无过滤查询一次返回 33 条完整定义（约 58 KB–70 KB），加速触发 `messages.length > 24` 的历史压缩；`compressHistory` 拼入空文本 `assistant` 消息并压丢了早期用户指令。
+4. 「前后对比」弹窗与相关空态/占位文案仍残留 V1「工作副本 / 合并回原作品」旧表述。
+
+#### 合并交付清单
+
+| 提交 | 任务与范围 | 核心结果 |
+| --- | --- | --- |
+| `ddbf8d3` | `fix(agent): align story_read schema and remove turn budget`（`builtin_agent_controller.dart` 及单测） | `story_read` schema 对齐为 `['outline', 'detail', 'source', 'diff']`；彻底移除 `maxTurns`、`budgetExhausted`、`_turnBudgetUsed` / `turnCount` 及轮次上限中止逻辑（仅保留 `modelRequestCount` 与 `outerTurnCount` 诊断统计，保留无工具调用结束、用户停止、`maxRevisionsPerIssue`、`maxUnchangedVerdicts`、鉴权停止与瞬断有界重试）；`_maybeCompressHistory` 阈值放宽至 `> 40`，`compressHistory` 跳过纯空白 `assistant` 消息、仅汇总真实用户发言并把当前活跃轮次用户发言保留在 `recent` 头部。 |
+| `e746f20` | `feat(story-editor): compact command catalog index and clarify diff snapshot errors`（`command_catalog.dart`、`editor_workspace_service.dart` 及单测） | `CommandCatalog.query` 新增 `bool? compact`（默认无过滤自动开启），无过滤返回紧凑索引（JSON 从 `71,334` 字节降至 `6,768` 字节，减少约 **90.5%**），传 `command` / `keyword` / `category` 或 `compact: false` 返回完整定义；`storyRead(view: 'diff')` 找不到目标快照时在报错中直接列出可用版本号。 |
+| `3ada71b` | `fix(story-editor): preserve delivery summary and align V2 copy`（`editor_agent_bridge.dart`、`story_editor_page_widgets.dart`、`agent_chat_panel.dart` 及测试） | `deliverySummary` 在 `visualPendingReview == true` 时同时保留 `delivery.summary` 与人工复核提示；清理空态、加载占位、播放器不可用提示与「前后对比」弹窗的 V1 旧文案，保留 `onMergeToOriginal` 兼容菜单与底层 API。 |
+
+#### 验收结果与剩余待办
+
+- **静态分析**：`flutter analyze lib/story_editor/ test/story_editor/` → **`No issues found!`**
+- **自动化测试**：`flutter test test/story_editor/` → **493 passed / 0 failed**；`tool/arkarchive_mcp`（`dart run test/mcp_stdio_server_test.dart`）→ **16 passed / 0 failed**。
+- **残留引用扫描**：`maxTurns` / `budgetExhausted` / `_turnBudgetUsed` / `turnCount` / `轮次预算` / `最大轮次` 全局 **0 命中**。
+- **worktree 状态**：3 个并行任务 worktree 与临时分支已完成合并并清理。
+- **待验证项**：尚未重新构建 Windows 客户端并用真实模型复测「未命名剧情」添加背景与立绘；`compressHistory` 后续可进一步按工具调用组边界对齐切分点，避免极端情况下把 `tool` 消息与配对的 `assistant(toolCalls)` 拆开。
