@@ -808,6 +808,26 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             icon: Icons.search,
           ),
         ],
+        if (compact)
+          AkIconButton(
+            key: const Key('editor-agent-toggle'),
+            tooltip: '剧情助手',
+            size: AkControlSize.sm,
+            selected: _agentPanelOpen,
+            onPressed: _busy ? null : _toggleAgentPanel,
+            icon: Icons.smart_toy_outlined,
+          )
+        else
+          AkButton(
+            key: const Key('editor-agent-toggle'),
+            tooltip: '剧情助手',
+            size: AkControlSize.sm,
+            variant: AkButtonVariant.ghost,
+            selected: _agentPanelOpen,
+            onPressed: _busy ? null : _toggleAgentPanel,
+            icon: Icons.smart_toy_outlined,
+            label: '剧情助手',
+          ),
         AkIconButton(
           tooltip: '撤销',
           size: AkControlSize.sm,
@@ -2037,5 +2057,339 @@ class _BatchSpeakerDialogState extends State<_BatchSpeakerDialog> {
         ),
       ],
     );
+  }
+}
+
+
+extension _StoryEditorAgentUi on _StoryEditorPageState {
+  EditorAgentBridge _ensureAgentBridge() {
+    final existing = _agentBridge;
+    if (existing != null) return existing;
+    final bridge = EditorAgentBridge(
+      storage: widget.storage,
+      store: widget.store,
+      aiSettingsRepository: widget.aiSettingsRepository,
+      chatModelAdapter: widget.chatModelAdapter,
+      imageGenService: widget.imageGenService,
+      agentSessionStore: widget.agentSessionStore,
+      mcpIpcHost: widget.mcpIpcHost,
+      activeContextProvider: _buildAgentActiveContext,
+      onProjectMerged: _onAgentProjectMerged,
+      onProjectSavedAsNew: _onAgentProjectSavedAsNew,
+      onPlayWorkingCopy: _onAgentPlayWorkingCopy,
+      onCompareBeforeAfter: _onAgentCompareBeforeAfter,
+      onLocateIssue: _onAgentLocateIssue,
+      onNotice: (message, {isError = false}) {
+        if (mounted) _message(message);
+      },
+    );
+    bridge.setPageState(active: widget.active, mounted: mounted);
+    bridge.storyFocusCallback = _agentHandleStoryFocus;
+    bridge.addListener(_onAgentBridgeChanged);
+    _agentBridge = bridge;
+    return bridge;
+  }
+
+  void _onAgentBridgeChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  void _toggleAgentPanel() {
+    _commitPendingEdits();
+    if (!_agentPanelOpen && _project != null) {
+      final bridge = _ensureAgentBridge();
+      if (bridge.workspace?.projectId != _project!.id) {
+        unawaited(bridge.bindProject(_project!));
+      }
+    }
+    setState(() => _agentPanelOpen = !_agentPanelOpen);
+  }
+
+  void _closeAgentPanel() {
+    if (!_agentPanelOpen) return;
+    setState(() => _agentPanelOpen = false);
+  }
+
+  EditorActiveContext _buildAgentActiveContext() {
+    final refs = _agentBridge?.workspace?.refs;
+    final current = _project;
+    if (refs == null || current == null) return const EditorActiveContext();
+    final sceneIndex = _scene < current.scenes.length ? _scene : 0;
+    if (current.scenes.isEmpty) return const EditorActiveContext();
+    final beats = current.scenes[sceneIndex].beats;
+    final beatIndex = beats.isEmpty ? 0 : _beat.clamp(0, beats.length - 1);
+    final commands = beats.isEmpty ? const <EditCommand>[] : beats[beatIndex].commands;
+    final commandRefs = <String>[];
+    for (final index in _selectedCommands) {
+      if (index < 0 || index >= commands.length) continue;
+      final ref = refs.commandRefAt(sceneIndex, beatIndex, index);
+      if (ref != null) commandRefs.add(ref);
+    }
+    return EditorActiveContext(
+      sceneRef: refs.sceneRefAt(sceneIndex),
+      beatRef: beats.isEmpty ? null : refs.beatRefAt(sceneIndex, beatIndex),
+      commandRefs: commandRefs,
+      playheadTimeMs: 0,
+    );
+  }
+
+  Future<void> _agentHandleStoryFocus({
+    required int sceneIndex,
+    int? beatIndex,
+    int? commandIndex,
+  }) async {
+    if (!mounted || _project == null) return;
+    if (_agentPanelOpen) {
+      setState(() => _agentPanelOpen = false);
+    }
+    _navigateTo(
+      sceneIndex,
+      beatIndex ?? 0,
+      commandIndex: commandIndex ?? -1,
+    );
+  }
+
+  void _onAgentProjectMerged(EditorProject merged) {
+    if (!mounted) return;
+    _saveTimer?.cancel();
+    _saveGenerations[merged.id] = (_saveGenerations[merged.id] ?? 0) + 1;
+    _unsavedProjects.remove(merged.id);
+    _failedSave = null;
+    _pending = null;
+    _pendingPosition = null;
+    setState(() {
+      _drafts[merged.id] = merged;
+      if (_project?.id == merged.id) {
+        final sceneIndex = merged.scenes.isEmpty
+            ? 0
+            : _scene.clamp(0, merged.scenes.length - 1);
+        final beats = merged.scenes.isEmpty
+            ? const <StoryBeat>[]
+            : merged.scenes[sceneIndex].beats;
+        final beatIndex = beats.isEmpty ? 0 : _beat.clamp(0, beats.length - 1);
+        final commands = beats.isEmpty
+            ? const <EditCommand>[]
+            : beats[beatIndex].commands;
+        final commandIndex = _command < 0 || commands.isEmpty
+            ? -1
+            : _command.clamp(0, commands.length - 1);
+        _restore((merged, sceneIndex, beatIndex, commandIndex));
+        _scriptState.syncProject(merged);
+        _validationCache = const [];
+        _validationByAddress = const {};
+        _status = '已合并';
+      }
+    });
+    if (_project?.id == merged.id) _scheduleValidation(merged);
+  }
+
+  void _onAgentProjectSavedAsNew(EditorProject saved) {
+    if (!mounted) return;
+    _open(saved);
+  }
+
+  Future<void> _onAgentPlayWorkingCopy(EditorProject workingCopy) async {
+    final callback = widget.onPlayProject;
+    if (callback != null) {
+      await callback(workingCopy);
+      return;
+    }
+    if (mounted) _message('当前环境未接入播放器，已保留工作副本');
+  }
+
+  void _onAgentCompareBeforeAfter(
+    EditorProject original,
+    EditorProject workingCopy,
+  ) {
+    if (!mounted) return;
+    final originalCommands = [
+      for (final scene in original.scenes)
+        for (final beat in scene.beats) ...beat.commands,
+    ].length;
+    final workingCommands = [
+      for (final scene in workingCopy.scenes)
+        for (final beat in scene.beats) ...beat.commands,
+    ].length;
+    unawaited(
+      showAkDialog<void>(
+        context: context,
+        builder: (dialog) => AkDialog(
+          title: '前后对比',
+          size: AkDialogSize.md,
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '原作品：${original.title}（${original.scenes.length} 幕，$originalCommands 条指令）',
+                ),
+                const SizedBox(height: AkSpacing.s2),
+                Text(
+                  '工作副本：${workingCopy.title}（${workingCopy.scenes.length} 幕，$workingCommands 条指令）',
+                ),
+                const SizedBox(height: AkSpacing.s3),
+                const AkNotice(
+                  text: '合并回原作品前不会修改原作品；合并时若原作品已被外部修改会自动阻止覆盖。',
+                  tone: AkNoticeTone.info,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            AkButton(
+              size: AkControlSize.sm,
+              label: '关闭',
+              onPressed: () => Navigator.of(dialog).pop(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _onAgentLocateIssue(List<String> issues) {
+    if (!mounted) return;
+    if (issues.isEmpty) {
+      _message('当前没有需要定位的问题');
+      return;
+    }
+    _message('待处理问题：${issues.first}');
+  }
+
+  Widget _agentMcpBanner(EditorExternalSessionInfo external) {
+    return AkNotice(
+      key: const Key('editor-mcp-banner'),
+      tone: AkNoticeTone.warning,
+      icon: Icons.hub_outlined,
+      text:
+          '外部 MCP「${external.clientName}」正在访问当前作品'
+          '（${external.permissionLabel} · 范围：${external.writeScopeLabel} · ${external.lastActionLabel}）',
+      trailing: AkButton(
+        key: const Key('editor-mcp-takeover'),
+        size: AkControlSize.sm,
+        variant: AkButtonVariant.outline,
+        label: '停止并接管',
+        onPressed: _takeOverMcp,
+      ),
+    );
+  }
+
+  Future<void> _takeOverMcp() async {
+    final bridge = _ensureAgentBridge();
+    if (bridge.workspace == null && _project != null) {
+      await bridge.bindProject(_project!);
+    }
+    await bridge.takeOverExternalSessions();
+  }
+
+  Widget _agentPanelPane() {
+    final bridge = _ensureAgentBridge();
+    final panel = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: 40,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AkSpacing.s2),
+            child: Row(
+              children: [
+                const Icon(Icons.smart_toy_outlined, size: 16),
+                const SizedBox(width: AkSpacing.s2),
+                Expanded(
+                  child: Text(
+                    '剧情助手',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.sm,
+                      fontWeight: FontWeight.w700,
+                      color: AkControlTheme.colorsOf(context).fg,
+                    ),
+                  ),
+                ),
+                AkIconButton(
+                  key: const Key('editor-agent-close'),
+                  tooltip: '关闭剧情助手',
+                  size: AkControlSize.xs,
+                  onPressed: _closeAgentPanel,
+                  icon: Icons.close,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const AkDivider(),
+        if (!bridge.isChatConfigured)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(
+              AkSpacing.s2,
+              AkSpacing.s2,
+              AkSpacing.s2,
+              0,
+            ),
+            child: AkNotice(
+              tone: AkNoticeTone.info,
+              icon: Icons.info_outline,
+              text: '尚未配置对话模型。请先在 AI 设置中填写服务地址与模型，再回到剧情助手继续对话。',
+            ),
+          ),
+        if (bridge.lastActionMessage != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AkSpacing.s2,
+              AkSpacing.s2,
+              AkSpacing.s2,
+              0,
+            ),
+            child: AkNotice(
+              key: const Key('editor-agent-action-notice'),
+              tone: bridge.lastActionIsError
+                  ? AkNoticeTone.danger
+                  : AkNoticeTone.success,
+              text: bridge.lastActionMessage!,
+              trailing: AkIconButton(
+                tooltip: '关闭提示',
+                size: AkControlSize.xs,
+                onPressed: bridge.clearLastActionMessage,
+                icon: Icons.close,
+              ),
+            ),
+          ),
+        Expanded(
+          child: !bridge.isReady
+              ? const AkEmpty(
+                  icon: Icons.smart_toy_outlined,
+                  title: '正在准备工作副本',
+                  message: '剧情助手会先建立独立工作副本，再开始修改作品。',
+                )
+              : AgentChatPanel(
+                  key: const Key('editor-agent-chat-panel'),
+                  workingCopyName: bridge.workingCopyName,
+                  writableScopeLabel: bridge.writableScopeLabel,
+                  activeContext: bridge.activeContext,
+                  isRunning: bridge.isRunning,
+                  statusLabel: bridge.statusLabel,
+                  checklist: bridge.checklist,
+                  messages: bridge.messageViews,
+                  proposalActions: bridge.proposalActions,
+                  deliverySummary: bridge.deliverySummary,
+                  onStop: bridge.stop,
+                  onSend: (text, attachments) =>
+                      unawaited(bridge.sendMessage(text, attachments)),
+                  onPlay: () => unawaited(bridge.playWorkingCopy()),
+                  onCompareBeforeAfter: bridge.compareBeforeAfter,
+                  onLocateIssue: bridge.locateIssue,
+                  onMergeToOriginal: () =>
+                      unawaited(bridge.mergeBackToOriginal()),
+                  onSaveAsNew: () => unawaited(bridge.saveAsNewProject()),
+                  onDiscardCopy: () => unawaited(bridge.discardCopy()),
+                ),
+        ),
+      ],
+    );
+    return panel;
   }
 }

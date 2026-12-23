@@ -1,0 +1,478 @@
+import 'dart:typed_data';
+
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
+import 'package:arknights_story_player/story_editor/agent/builtin_agent_controller.dart';
+import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.dart';
+import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
+import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/shared/shared.dart';
+import 'package:arknights_story_player/story_editor/story_editor_page.dart';
+import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../helpers/editor_storage_fake.dart';
+import '../../helpers/memory_cache.dart';
+import '../shared/test_helpers.dart';
+
+
+class _RecordingSessionStore extends MemoryAgentSessionStore {
+  final List<String> deleted = [];
+
+  @override
+  Future<void> deleteForProject(String projectId) async {
+    deleted.add(projectId);
+    await super.deleteForProject(projectId);
+  }
+}
+class _FakeRenderer implements PreviewFrameRenderer {
+  @override
+  Future<Uint8List?> renderFrame(PreviewRenderRequest request) async =>
+      Uint8List.fromList([1, 2, 3]);
+
+  @override
+  Future<Uint8List?> composeContactSheet({
+    required List<PreviewFrame> frames,
+    required int width,
+    required int height,
+  }) async => Uint8List.fromList([7, frames.length]);
+}
+
+class _FakeAdapter implements ChatModelAdapter {
+  _FakeAdapter(this.handlers);
+
+  final List<Future<ChatTurnResult> Function(ChatTurnRequest)> handlers;
+  final List<ChatTurnRequest> requests = [];
+  int _calls = 0;
+
+  @override
+  Future<ModelDiscoveryResult> discoverModels({
+    required AiChatConfig config,
+    required String apiKey,
+    AiCancelToken? cancelToken,
+  }) async => const ModelDiscoveryResult();
+
+  @override
+  Future<CapabilityProbeResult> probeCapabilities({
+    required AiChatConfig config,
+    required String apiKey,
+    String? modelId,
+    AiCancelToken? cancelToken,
+  }) async => CapabilityProbeResult(
+    baseUrl: config.baseUrl,
+    resolvedModel: modelId ?? config.modelId,
+    authOk: true,
+    toolsOk: true,
+    visionOk: false,
+    testedAt: DateTime.utc(2026, 1, 1),
+  );
+
+  @override
+  Future<ChatTurnResult> sendTurn(ChatTurnRequest request) {
+    requests.add(request);
+    final index = _calls++;
+    if (index >= handlers.length) {
+      fail('意外的模型调用 #$index');
+    }
+    return handlers[index](request);
+  }
+}
+
+ChatTurnResult _turn({
+  String text = '',
+  List<AgentToolCall> toolCalls = const [],
+}) => ChatTurnResult(
+  text: text,
+  toolCalls: toolCalls,
+  usage: const ChatTokenUsage(),
+  requestCount: 1,
+  modelId: 'fake-model',
+);
+
+AgentToolCall _call(String id, String name, Map<String, Object?> args) =>
+    AgentToolCall(id: id, name: name, arguments: args);
+
+Future<AiSettingsRepository> _settingsRepository(AssetStore store) async {
+  final repo = AiSettingsRepository(
+    store: store,
+    secretStore: MemoryAiSecretStore(),
+  );
+  await repo.loadSettings();
+  await repo.saveChatConfig(
+    const AiChatConfig(
+      enabled: true,
+      baseUrl: 'https://chat.example.com/v1',
+      modelId: 'fake-model',
+    ),
+    newApiKey: 'chat-key',
+  );
+  return repo;
+}
+
+Future<void> _pumpEditor(
+  WidgetTester tester, {
+  required EditorStorageFake storage,
+  required AssetStore store,
+  AiSettingsRepository? aiSettings,
+  ChatModelAdapter? adapter,
+  ImageGenService? imageGen,
+  AgentSessionStore? sessions,
+  McpIpcHost? mcpHost,
+  EditorProject? incoming,
+  Size size = const Size(1280, 800),
+  bool active = true,
+}) async {
+  await tester.binding.setSurfaceSize(size);
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: StoryEditorPage(
+          storage: storage,
+          store: store,
+          aiSettingsRepository: aiSettings,
+          chatModelAdapter: adapter,
+          imageGenService: imageGen,
+          agentSessionStore: sessions,
+          mcpIpcHost: mcpHost,
+          incoming: incoming,
+          active: active,
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('软删除保留会话，彻底删除一并销毁当前作品会话且不影响其他作品', (tester) async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '待删除作品').copyWith(
+      updatedAt: DateTime.utc(2026, 2, 1),
+    );
+    final other = sampleProject(title: '保留作品').copyWith(
+      id: 'b' * 32,
+      updatedAt: DateTime.utc(2025, 1, 1),
+    );
+    storage.projects[project.id] = project;
+    storage.projects[other.id] = other;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final sessions = _RecordingSessionStore();
+    await sessions.write(
+      project.id,
+      AgentProjectSessionData(projectId: project.id),
+    );
+    await sessions.write(other.id, AgentProjectSessionData(projectId: other.id));
+
+    await _pumpEditor(tester, storage: storage, store: store, sessions: sessions);
+
+    // 软删除：会话与临时缓存保留，便于恢复后继续续聊。
+    await tester.tap(find.byTooltip('作品操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await tester.pumpAndSettle();
+    expect(storage.projects[project.id]!.deletedAt, isNotNull);
+
+    expect(sessions.deleted, isNot(contains(project.id)));
+    await sessions.writeTemp(
+      project.id,
+      'keep.tmp',
+      Uint8List.fromList([1]),
+    );
+    expect(await sessions.readTemp(project.id, 'keep.tmp'), isNotNull);
+    // 彻底删除：一并销毁会话与临时数据，其他作品的会话不受影响。
+    await tester.tap(find.text('最近删除（保留 30 天）'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('彻底删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('彻底删除').last);
+    await tester.pumpAndSettle();
+
+    expect(storage.projects.containsKey(project.id), isFalse);
+    expect(sessions.deleted, contains(project.id));
+    expect(await sessions.listTemp(project.id), isEmpty);
+    expect(await sessions.readTemp(project.id, 'keep.tmp'), isNull);
+    expect(sessions.deleted, isNot(contains(other.id)));
+    expect(await sessions.read(other.id), isA<AgentProjectSessionData>());
+  });
+
+  testWidgets('EditorAgentBridge 完整闭环：快照、补丁、合并/另存/放弃与外部篡改保护', (
+    tester,
+  ) async {
+    final storage = EditorStorageFake();
+    final original = sampleProject(title: '原作品');
+    storage.projects[original.id] = original;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('call-1', 'story_patch', {
+            'operations': [
+              {
+                'op': 'update_args',
+                'commandRef': 'c2',
+                'args': {'time': '3'},
+              },
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已把等待时间改为 3 秒'),
+    ]);
+    final sessions = MemoryAgentSessionStore();
+    EditorProject? merged;
+    EditorProject? savedAsNew;
+    final notices = <String>[];
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: settings,
+      chatModelAdapter: adapter,
+      imageGenService: ImageGenService(),
+      agentSessionStore: sessions,
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(
+        sceneRef: 's1',
+        beatRef: 'b1',
+        commandRefs: ['c1'],
+        playheadTimeMs: 250,
+      ),
+      onProjectMerged: (project) => merged = project,
+      onProjectSavedAsNew: (project) => savedAsNew = project,
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (message, {isError = false}) => notices.add(message),
+    );
+    addTearDown(bridge.dispose);
+
+    await bridge.bindProject(original);
+    expect(bridge.isReady, isTrue);
+    expect(bridge.workingCopyName, contains('工作副本'));
+    expect(bridge.isChatConfigured, isTrue);
+    expect(bridge.activeContext!.sceneRef, 's1');
+    expect(bridge.activeContext!.commandRefs, ['c1']);
+    expect(bridge.activeContext!.playheadTimeMs, 250);
+    expect(bridge.mcpSessionStatus, isNull);
+
+    await bridge.sendMessage('把等待时间改成 3 秒', const []);
+    expect(adapter.requests, hasLength(2));
+    final firstUser = adapter.requests.first.messages.firstWhere(
+      (message) => message.role == AgentMessageRole.user,
+    );
+    expect(firstUser.text, contains('[当前编辑器上下文]'));
+    expect(firstUser.text, contains('sceneRef: s1'));
+    expect(firstUser.text, contains('playheadTimeMs: 250'));
+    expect(bridge.workspace!.project.scenes.first.beats.first.commands[1].args['time'], '3');
+    expect(bridge.messageViews.length, greaterThanOrEqualTo(3));
+    expect(bridge.deliverySummary, isNotNull);
+
+    // 原作品被外部篡改：阻止静默覆盖。
+    storage.projects[original.id] = original.copyWith(title: '外部修改');
+    await bridge.mergeBackToOriginal();
+    expect(storage.projects[original.id]!.title, '外部修改');
+    expect(bridge.lastActionMessage, isNotNull);
+    expect(merged, isNull);
+
+    // 另存为新作品：不覆盖原作品，产出新作品并回调。
+    await bridge.saveAsNewProject();
+    expect(savedAsNew, isNotNull);
+    expect(savedAsNew!.id, isNot(original.id));
+    expect(storage.projects.containsKey(savedAsNew!.id), isTrue);
+    expect(storage.projects[original.id]!.title, '外部修改');
+
+    // 放弃副本：停止运行、清理临时状态，原作品保持不变。
+    final beforeDiscard = storage.projects[original.id]!.title;
+    await bridge.discardCopy();
+    expect(bridge.controller!.state, BuiltinAgentRunState.stopped);
+    expect(storage.projects[original.id]!.title, beforeDiscard);
+    expect(bridge.lastActionMessage, contains('放弃工作副本'));
+
+    // 正常合并：同步回编辑器并在回调中交付最新作品。
+    final fresh = sampleProject(title: '干净原作品').copyWith(id: 'c' * 32);
+    storage.projects[fresh.id] = fresh;
+    final adapter2 = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('call-1', 'story_patch', {
+            'operations': [
+              {
+                'op': 'update_args',
+                'commandRef': 'c2',
+                'args': {'time': '4'},
+              },
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '完成'),
+    ]);
+    final bridge2 = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: settings,
+      chatModelAdapter: adapter2,
+      imageGenService: ImageGenService(),
+      agentSessionStore: sessions,
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (project) => merged = project,
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+    );
+    addTearDown(bridge2.dispose);
+    await bridge2.bindProject(fresh);
+    await bridge2.sendMessage('改成 4 秒', const []);
+    await bridge2.mergeBackToOriginal();
+    expect(merged, isNotNull);
+    expect(merged!.id, fresh.id);
+    expect(storage.projects[fresh.id]!.scenes.first.beats.first.commands[1].args['time'], '4');
+    expect(bridge2.lastActionIsError, isFalse);
+  });
+
+  testWidgets('MCP 横幅、停止并接管与 story_focus 温和定位', (tester) async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: 'MCP 作品');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final auth = McpSessionAuth(requirePairingToken: false);
+    final client = auth.registerClient(clientName: '外部编剧助手');
+    final grant = auth.authorizeProject(
+      McpProjectGrant(
+        clientId: client.clientId,
+        sourceRef: 'source-main',
+        projectId: project.id,
+        canWrite: true,
+        writeScope: const EditorScope.limited(sceneRefs: {'s1'}),
+      ),
+    );
+    final session = auth.createSession(
+      clientId: client.clientId,
+      projectGrant: grant,
+      workspaceSessionId: 'ws-session',
+    );
+    final host = McpIpcHost(
+      auth: auth,
+      focusHandler: EditorAgentBridge.focusHandler,
+    );
+    addTearDown(host.dispose);
+
+    await _pumpEditor(
+      tester,
+      storage: storage,
+      store: store,
+      mcpHost: host,
+      sessions: MemoryAgentSessionStore(),
+      incoming: project,
+    );
+
+    expect(find.byKey(const Key('editor-mcp-banner')), findsOneWidget);
+    expect(find.textContaining('外部编剧助手'), findsOneWidget);
+    expect(find.textContaining('幕 s1'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('editor-mcp-takeover')));
+    await tester.pumpAndSettle();
+    expect(grant.writable, isFalse);
+    expect(grant.writeRevoked, isTrue);
+    expect(session.writeRevoked, isTrue);
+    expect(find.byKey(const Key('editor-mcp-banner')), findsNothing);
+    expect(find.textContaining('可写'), findsNothing);
+
+    // 页面活跃但目标作品未打开：不抢焦点。
+    final wrongProject = await EditorAgentBridge.focusHandler(
+      sessionId: session.sessionId,
+      projectId: 'd' * 32,
+      sceneRef: 's1',
+    );
+    expect(wrongProject['focused'], isFalse);
+    expect(wrongProject['reason'], 'project_not_open');
+
+    // 页面非活跃：返回未聚焦，不切作品。
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StoryEditorPage(
+            storage: storage,
+            store: store,
+            mcpIpcHost: host,
+            agentSessionStore: MemoryAgentSessionStore(),
+            incoming: project,
+            active: false,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final inactive = await EditorAgentBridge.focusHandler(
+      sessionId: session.sessionId,
+      projectId: project.id,
+      sceneRef: 's1',
+    );
+    expect(inactive['focused'], isFalse);
+    expect(inactive['reason'], 'editor_inactive');
+  });
+
+  testWidgets('宽屏并排显示剧情助手与工作区，窄屏全宽切换并可关闭', (tester) async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '布局作品');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+
+    await _pumpEditor(
+      tester,
+      storage: storage,
+      store: store,
+      aiSettings: settings,
+      sessions: MemoryAgentSessionStore(),
+      incoming: project,
+      size: const Size(1280, 800),
+    );
+    expect(find.byKey(const Key('editor-agent-chat-panel')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('editor-agent-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('editor-agent-chat-panel')), findsOneWidget);
+    // 宽屏下原工作区仍保留在页面中并排显示。
+    expect(find.byKey(const Key('editor-agent-close')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('editor-agent-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('editor-agent-chat-panel')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    await _pumpEditor(
+      tester,
+      storage: storage,
+      store: store,
+      aiSettings: settings,
+      sessions: MemoryAgentSessionStore(),
+      incoming: project,
+      size: const Size(390, 800),
+    );
+    await tester.tap(find.byKey(const Key('editor-agent-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('editor-agent-chat-panel')), findsOneWidget);
+    expect(find.text('未配置对话模型'), findsNothing);
+
+    // 再次点击顶栏开关切回工作区。
+    await tester.tap(find.byKey(const Key('editor-agent-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('editor-agent-chat-panel')), findsNothing);
+  });
+}
