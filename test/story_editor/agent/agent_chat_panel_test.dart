@@ -158,6 +158,16 @@ void main() {
     expect(find.byKey(const Key('agent-chat-send')), findsOneWidget);
   });
 
+  _testWidgets('无消息时展示实时直改语义的空态文案', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(_wrap(_panel()));
+    expect(find.text('还没有对话'), findsOneWidget);
+    expect(
+      find.text('描述你想修改的分镜或剧情，助手会实时修改当前作品并支持撤回。'),
+      findsOneWidget,
+    );
+  });
+
   _testWidgets('可选头部为 40px 单行且绝不包含停止按钮', (tester) async {
     _setSurface(tester);
     await tester.pumpWidget(

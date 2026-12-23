@@ -727,7 +727,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
         AkEmpty(
           icon: Icons.chat_bubble_outline,
           title: '还没有对话',
-          message: '描述你想修改的分镜或剧情，Agent 会在工作副本中操作。',
+          message: '描述你想修改的分镜或剧情，助手会实时修改当前作品并支持撤回。',
         ),
       ];
     }

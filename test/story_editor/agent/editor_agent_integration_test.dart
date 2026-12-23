@@ -122,6 +122,7 @@ Future<void> _pumpEditor(
   required AssetStore store,
   AiSettingsRepository? aiSettings,
   ChatModelAdapter? adapter,
+  StoryPreviewService? previewService,
   ImageGenService? imageGen,
   AgentSessionStore? sessions,
   McpIpcHost? mcpHost,
@@ -139,6 +140,7 @@ Future<void> _pumpEditor(
           store: store,
           aiSettingsRepository: aiSettings,
           chatModelAdapter: adapter,
+          previewService: previewService,
           imageGenService: imageGen,
           agentSessionStore: sessions,
           mcpIpcHost: mcpHost,
@@ -281,6 +283,9 @@ void main() {
     expect(bridge.workspace!.project.scenes.first.beats.first.commands[1].args['time'], '3');
     expect(bridge.messageViews.length, greaterThanOrEqualTo(3));
     expect(bridge.deliverySummary, isNotNull);
+    // 视觉未人工复核时仍需保留模型交付摘要，不能互相覆盖。
+    expect(bridge.deliverySummary!.manualReviewNote, contains('视觉检查尚未人工复核'));
+    expect(bridge.deliverySummary!.manualReviewNote, contains('已把等待时间改为 3 秒'));
 
     // 原作品被外部篡改：阻止静默覆盖。
     storage.projects[original.id] = original.copyWith(title: '外部修改');
@@ -649,5 +654,72 @@ void main() {
       isEmpty,
     );
     expect(liveCount, 2);
+  });
+
+  testWidgets('前后对比弹窗展示实时直改与撤回说明', (tester) async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '对比作品');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('call-1', 'story_patch', {
+            'operations': [
+              {
+                'op': 'update_args',
+                'commandRef': 'c2',
+                'args': {'time': '3'},
+              },
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已改为 3 秒'),
+    ]);
+
+    await _pumpEditor(
+      tester,
+      storage: storage,
+      store: store,
+      aiSettings: settings,
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      adapter: adapter,
+      sessions: MemoryAgentSessionStore(),
+      incoming: project,
+    );
+    await tester.tap(find.byKey(const Key('editor-agent-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('还没有对话'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('agent-chat-input')), '改成 3 秒');
+    await tester.pump();
+    await tester.ensureVisible(find.byKey(const Key('agent-chat-send')));
+    await tester.tap(find.byKey(const Key('agent-chat-send')));
+    await tester.pumpAndSettle();
+    expect(adapter.requests, isNotEmpty);
+    for (var i = 0;
+        i < 50 &&
+            find.byKey(const Key('agent-turn-summary')).evaluate().isEmpty;
+        i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+    }
+    expect(adapter.requests, hasLength(2));
+    expect(find.byKey(const Key('agent-turn-summary')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('agent-summary-more')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看前后对比'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('前后对比'), findsOneWidget);
+    expect(find.textContaining('当前作品：对比作品'), findsOneWidget);
+    expect(
+      find.text('修改已实时写入当前作品，可通过左上角撤回或「恢复到会话开始前」回退。'),
+      findsOneWidget,
+    );
   });
 }

@@ -873,14 +873,17 @@ class EditorAgentBridge extends ChangeNotifier {
       PreviewVerdict.partial => '部分通过',
       PreviewVerdict.failed => '未通过',
     };
+    final summary = delivery.summary.trim();
+    final noteParts = <String>[
+      if (summary.isNotEmpty) summary,
+      if (delivery.visualPendingReview) '视觉检查尚未人工复核，请播放确认。',
+    ];
     return AgentDeliverySummary(
       versionLabel: 'v${delivery.revision}',
       statusLabel: statusLabel,
       warnings: delivery.unresolvedIssues,
       visuallyVerified: delivery.visualVerified,
-      manualReviewNote: delivery.visualPendingReview
-          ? '视觉检查尚未人工复核，请播放确认。'
-          : (delivery.summary.trim().isEmpty ? null : delivery.summary),
+      manualReviewNote: noteParts.isEmpty ? null : noteParts.join(' '),
     );
   }
 

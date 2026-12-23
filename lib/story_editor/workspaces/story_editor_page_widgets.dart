@@ -2482,7 +2482,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       await callback(workingCopy);
       return;
     }
-    if (mounted) _message('当前环境未接入播放器，已保留工作副本');
+    if (mounted) _message('当前环境未接入播放器，已保留当前作品改动');
   }
 
   void _onAgentCompareBeforeAfter(
@@ -2514,11 +2514,11 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                 ),
                 const SizedBox(height: AkSpacing.s2),
                 Text(
-                  '工作副本：${workingCopy.title}（${workingCopy.scenes.length} 幕，$workingCommands 条指令）',
+                  '当前作品：${workingCopy.title}（${workingCopy.scenes.length} 幕，$workingCommands 条指令）',
                 ),
                 const SizedBox(height: AkSpacing.s3),
                 const AkNotice(
-                  text: '合并回原作品前不会修改原作品；合并时若原作品已被外部修改会自动阻止覆盖。',
+                  text: '修改已实时写入当前作品，可通过左上角撤回或「恢复到会话开始前」回退。',
                   tone: AkNoticeTone.info,
                 ),
               ],
@@ -2775,8 +2775,8 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
           child: !bridge.isReady
               ? const AkEmpty(
                   icon: Icons.smart_toy_outlined,
-                  title: '正在准备工作副本',
-                  message: '剧情助手会先建立独立工作副本，再开始修改作品。',
+                  title: '正在准备剧情助手',
+                  message: '剧情助手正在绑定当前作品上下文，修改会实时写入并支持撤回。',
                 )
               : AgentChatPanel(
                   key: const Key('editor-agent-chat-panel'),
