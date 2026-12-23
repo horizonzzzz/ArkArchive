@@ -25,7 +25,7 @@
 - `lib/story_editor/workspaces/`：演出台、编排台与剧本台。
 - `lib/story_editor/shared/`：手动编辑、内置助手与桌面 MCP 共用的编辑事务内核（稳定引用表与 `EditorActiveContext`、`CommandCatalog`、`EditorPatch`、单写多读与接管/撤销/合并交付的 `EditorWorkspaceService`，以及按作品隔离的 `AgentSessionStore` 原子 JSON 存储）。
 - `lib/story_editor/preview_runner/`：独立离屏试播与验证服务（`StoryEngineObserver`、`StoryPreviewService` 执行轨迹/关键帧采样/静帧去重/拼图/`evidenceRead`/硬条件判定，以及 `AudioFeatureExtractor` 结构化声学特征分析）。
-- `lib/story_editor/agent/`：AI 创作助手完整模块——设置与安全密钥存储（`AiSettingsRepository`、`AiSecretStore`、`AiEndpointValidator`）、基于 `dartantic_ai` 的受控对话模型适配层（`chat_model_adapter.dart`，含同源/禁重定向与兼容 SSE 规范化）、外层循环控制器（`builtin_agent_controller.dart`）、编辑器桥接控制器（`editor_agent_bridge.dart`）、OpenAI 兼容文生图/参考图生图服务（`ImageGenService` 强二次确认与安全重定向下载）、立绘边缘连通纯色去底（`sprite_matting.dart`）以及全量 `Ak*` 界面组件（`sprite_matting_dialog.dart`、`image_proposal_card.dart`、`agent_chat_panel.dart`、`ai_settings_panel.dart`）。
+- `lib/story_editor/agent/`：AI 创作助手完整模块——设置与安全密钥存储（`AiSettingsRepository`、`AiSecretStore`、`AiEndpointValidator`）、基于 `dartantic_ai` 的受控对话模型适配层（`chat_model_adapter.dart`，含同源/禁重定向、兼容 SSE 规范化及 `displayKind`/`turnId` 展示语义）、外层循环控制器（`builtin_agent_controller.dart`，含轮次钩子、`attachment_usage_propose` 与官方素材默认检索）、编辑器桥接控制器（`editor_agent_bridge.dart`，负责实时直改同步、活动条聚合、附件透传与官方素材注入）、OpenAI 兼容文生图/参考图生图服务（`ImageGenService` 强二次确认与安全重定向下载）、立绘边缘连通纯色去底（`sprite_matting.dart`）、基于 `markdown` GFM AST 的受控渲染组件（`agent_markdown.dart`）以及全量 `Ak*` 界面组件（`sprite_matting_dialog.dart`、`image_proposal_card.dart`、`attachment_usage_proposal_card.dart`、`agent_chat_panel.dart`、`ai_settings_panel.dart`）。
 - `lib/story_editor/mcp/`：桌面端 Flutter 进程内本机 MCP IPC 宿主（`McpSessionAuth` 配对令牌/细粒度授权/真实路径边界复核与双重图片门控、`McpIpcHost` AF_UNIX 监听与 14 个受控工具分发/长任务管理/接管撤权）。
 - `tool/arkarchive_mcp/`：零外部依赖的纯 Dart 桌面独立 MCP `stdio` 服务程序（实现 MCP `2025-11-25` 协议与 AF_UNIX 本机 IPC 客户端，对接应用内 `lib/story_editor/mcp/` 宿主）。
 
@@ -38,7 +38,7 @@
 
 - `test/helpers/`：跨测试复用的内存缓存、运行时与编辑器存储替身。
 - `test/app/`：应用入口、设置、缓存、人物和导出界面测试。
-- `test/story_editor/`：编辑器作品模型、平台、预览、工作区，以及 `shared/`（共享事务与会话存储）、`preview_runner/`（离屏试播与声学特征）、`agent/`（AI 设置、生图确认/安全下载、立绘去底与 `Ak*` 界面组件）、`mcp/`（桌面 MCP 会话授权与 AF_UNIX 宿主端到端）测试。
+- `test/story_editor/`：编辑器作品模型、平台（含 `platform/editor_file_picker_test.dart`）、预览、工作区、V2 响应布局与统一撤销测试（`story_editor_v2_layout_test.dart`），以及 `shared/`（共享事务与会话存储）、`preview_runner/`（离屏试播与声学特征）、`agent/`（AI 设置、生图与附件用途升级确认、Markdown 渲染、立绘去底、对话面板与桥接集成）、`mcp/`（桌面 MCP 会话授权与 AF_UNIX 宿主端到端）测试。
 - `tool/arkarchive_mcp/test/`：独立桌面 MCP `stdio` 服务与 AF_UNIX 协议自包含端到端测试（`dart run test/mcp_stdio_server_test.dart`）。
 - `test/story_player/data/`：资源目录、缓存、媒体目录与作品仓库测试。
 - `test/story_player/runtime/`、`ui/`、`fx/`：运行时、界面、特效测试。

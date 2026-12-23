@@ -7,7 +7,7 @@
 | 内置剧情助手 | Windows、macOS、Linux、Android | 对话模型的服务 URL 和 API Key。需要生图时另配生图服务 | 应用管理对话与试播修订。助手可提出生图建议，每次调用前由用户在应用内二次确认 |
 | 外部 Agent 通过 MCP 接入 | Windows、macOS、Linux | 在桌面应用启用 MCP，在外部客户端添加本地服务并授权作品 | 外部客户端管理模型、对话和其他工具。无需在方舟档案室配置任何模型密钥 |
 
-两个入口默认关闭，可单独启用。手动编辑、播放和打开已保存的作品不依赖模型服务或 MCP。本文是基于仓库 `7dfb718` 的开发方案，第 1–8 章记录 V1 设计与 `feat/story-editor-agent` 分支 Wave 1–3 的落地验收结果；**第 9 章**记录基于 Windows 实机体验反馈提出的 **V2 用户体验与交互优化方案**（仅完成产品设计与方案分析，待排期实现）。若前文 V1 描述（顶部停止按钮、固定并排宽度、工作副本合并交付）与第 9 章冲突，以第 9 章为准。
+两个入口默认关闭，可单独启用。手动编辑、播放和打开已保存的作品不依赖模型服务或 MCP。本文是基于仓库 `7dfb718` 的开发方案，第 1–8 章记录 V1 设计与 `feat/story-editor-agent` 分支 Wave 1–3 的落地验收结果；**第 9 章**记录基于 Windows 实机体验反馈提出的 **V2 用户体验与交互优化方案**及落地验收记录（详见 9.8 节）。若前文 V1 描述（顶部停止按钮、固定并排宽度、工作副本合并交付）与第 9 章冲突，以第 9 章为准。
 
 ## 1. 两种创作流程
 
@@ -652,3 +652,32 @@ V1 的「独立工作副本 → 最后点合并回原作品」把代码工具的
 3. **附件「加入作品」确认方式**：**确认支持**。当用户上传图片但忘记手动把用途从 `理解参考` 切到 `加入作品`、但在文字中明确要求把图放进某镜时，助手可弹出极简确认卡（仅 **「接受 / 拒绝」** 两按钮）一键切换用途并导入作品。
 4. **官方素材检索边界**：新建空作品、未上传自定义素材时，Agent 默认可检索并选用全部官方素材（背景、立绘及差分、CG、BGM、音效），按分页限制返回条数。
 5. **暂停确认交互规范**：所有停下等待用户确认的弹窗/卡片统一简化为 **「接受 / 拒绝」** 二选一决策。
+
+### 9.8 V2 实施交付与验收记录（2026-12-23）
+
+本轮 V2（U1–U6）已在 `feat/story-editor-agent` 分支完成代码落地与自动化验收。实施过程中对第 9.2 节 Markdown 方案作出一项确认调整：引入官方纯 Dart 解析库 **`markdown: ^7.4.0`**（GFM AST），渲染层仍由 `AgentMarkdown` 基于 `Ak*` 组件独立实现（禁止 HTML 执行与远程图片请求，避免直接依赖标准 Material 的 `flutter_markdown_plus`）。
+
+#### 交付模块清单
+
+| 批次 | 主要文件 | 核心落地内容 |
+| --- | --- | --- |
+| **V2-1 附件与官方素材底座** | `editor_workspace_service.dart`、`editor_file_picker.dart`、`playback_settings.dart`、`story_editor_page_widgets.dart` | `assetSearch` 默认 `includeMaterials = true`、补全 `background/character/cg/music/sound/image/audio` 与去重排序分页（`totalCount` / `nextCursor`）；新增 `pickAgentAttachments` 多选选择器与 MIME/体积/数量校验；`PlaybackSettings.editorAgentPanelWidth` 持久化；`_transportBar` 改用内部 `LayoutBuilder` 兜底消除 `240px–800px` 宽度溢出。 |
+| **V2-2 对话区重构与极简确认卡** | `chat_model_adapter.dart`、`builtin_agent_controller.dart`、`agent_markdown.dart`、`image_proposal_card.dart`、`attachment_usage_proposal_card.dart`、`agent_chat_panel.dart` | 新增 `AgentMessageDisplayKind` 与 `turnId` 隔离试播回传/工具消息；单层 40px 头部（无顶部停止按钮）；折叠式执行活动条（两级展开、缩略图预览与脱敏 JSON）；`markdown: ^7.4.0` GFM AST 渲染（含表格横向滚动、嵌套列表、任务列表、代码块复制）；双行一体式 Composer（双态 `发送/停止`、`Enter` 发送与 IME 保护、`Esc` 停止、纯附件可发）；生图与附件用途升级（`attachment_usage_propose`）均收敛为「拒绝 / 接受」双主按钮。 |
+| **V2-3 实时直改与统一撤回** | `editor_agent_bridge.dart`、`story_editor_page.dart`、`story_editor_page_widgets.dart` | 注入官方素材索引与目录、打通附件透传与工作区登记；`syncExternalProject` 双向实时同步消除假冲突，首次 AI 写入前保存无感回退快照（最多保留 5 份）；统一撤销栈按单次 `story_patch` 压入来源/摘要/`turnId`，支持「撤回本轮」与运行中撤回自动暂停；末尾改为轻量「本轮变更摘要」条（播放 / 定位 / 撤回本轮 / `···`）。 |
+| **V2-4 响应式布局与回归测试** | `story_editor_page.dart`、`editor_agent_integration_test.dart`、`story_editor_v2_layout_test.dart` | 保持 `216px` 全局侧栏不变，落地四档宽度策略（`>=1440` 四栏、`1040–1439` 自动折叠结构树 + 属性/助手互斥停靠、`700–1039` 右侧覆盖抽屉、`<700` 全屏切换）及助手栏拖拽调宽持久化；新增 5 分辨率 × 3 工作台 × 开关助手无溢出矩阵测试与统一撤销测试。 |
+
+#### 人工验收修复的关键缺陷
+
+1. **附件静默丢失**：`EditorWorkspaceService.open` 原先直接持有不可变默认 `const []`，导致「加入作品」附件在 `_registerAttachments` 调用 `.add()` 时抛 `UnsupportedError` 被吞；已改为 `List<EditorAttachment>.of(attachments)`。
+2. **定位与高亮失效**：`_extractBeatRefs` 与 `_locateBeatRefs` 原先只查 `beatLocation`，但 `outcome.affectedRefs` 返回 `commandRef`；已补齐 `commandLocation` 解析并精确定位到对应分镜与指令。
+3. **2s 超时定时器泄漏**：`EditorAgentBridge.bindProject` 的 `.timeout(Duration(seconds: 2))` 在销毁时未取消，引发 48 处测试 `!timersPending` 断言失败；已替换为可随 `unbind()` / `dispose()` 取消的 `_bindTimeoutTimer`。
+4. **常规桌面演出台布局误退化**：`1040–1439px` 开助手时 `effectiveW < 960` 误落移动端 `ListView`；已修正为 `innerWide || focusDock`，保障舞台+指令区完整获得 `680–1080px`。
+5. **切换开关未恢复结构树折叠态**：`_toggleAgentPanel()` 关闭分支已复用 `_closeAgentPanel()`；同步修复 `prefer_initializing_formals`、未使用的 `_UndoSource.mcp` 及 `prefer_final_fields`，静态分析清零。
+6. **测试隔离与遮挡**：`StoryEditorPage` 增加可选 `previewService` 注入以便 Widget 测试使用假渲染器；`1024×720` 覆盖层关闭用例改为点击 `editor-agent-close`。
+
+#### 验收结果与未验证边界
+
+- **静态分析**：`flutter analyze lib/story_editor/ lib/story_player/data/playback_settings.dart test/story_editor/` → **`No issues found!`**
+- **自动化测试**：`test/story_editor/` **486 passed / 0 failed**；`test/app/` **239 passed / 0 failed / 1 skipped**（合计 **725 passed / 0 failed / 1 skipped**）。
+- **规范审计**：全部修改业务 UI 文件禁用 Material 交互控件 **0 命中**；`AgentMarkdown` 零网络图片请求。
+- **未验证项**：桌面剪贴板粘贴图片 / 拖拽上传暂留后续迭代；尚未在真实 Windows 客户端重新构建冒烟（真实系统多选文件框、IME 中文组合回车、流式 Markdown 渲染与在线官方素材拉取），亦未在 macOS / Linux / Android 真机执行 V2 冒烟。
