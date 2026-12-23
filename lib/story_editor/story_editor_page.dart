@@ -9,6 +9,13 @@ import 'package:arknights_story_player/app/theme/app_theme.dart';
 
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+import 'package:arknights_story_player/story_editor/agent/agent_chat_panel.dart';
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
+import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.dart';
+import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
+import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 import 'package:arknights_story_player/story_editor/export_video/video_export_backend.dart';
@@ -133,6 +140,11 @@ class StoryEditorPage extends StatefulWidget {
     this.onOpenSourceStory,
     this.sourceStoryTitle,
     this.active = true,
+    this.aiSettingsRepository,
+    this.chatModelAdapter,
+    this.imageGenService,
+    this.agentSessionStore,
+    this.mcpIpcHost,
   });
   final EditorStorage storage;
   final AssetStore store;
@@ -147,6 +159,12 @@ class StoryEditorPage extends StatefulWidget {
   final String Function(String path)? sourceStoryTitle;
 
   final bool active;
+
+  final AiSettingsRepository? aiSettingsRepository;
+  final ChatModelAdapter? chatModelAdapter;
+  final ImageGenService? imageGenService;
+  final AgentSessionStore? agentSessionStore;
+  final McpIpcHost? mcpIpcHost;
 
   @override
   State<StoryEditorPage> createState() => _StoryEditorPageState();
@@ -172,6 +190,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       EditorPosition(scene: _scene, beat: _beat, command: _command);
   Timer? _validationTimer;
   final _drafts = <String, EditorProject>{};
+  EditorAgentBridge? _agentBridge;
+  bool _agentPanelOpen = false;
 
   /// 只存在内存、尚未落盘的作品（如「体验三镜示例」），返回列表时丢弃。
   final _transientIds = <String>{};
@@ -243,6 +263,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _flush();
     _rememberProject(null);
     _dropTransientDrafts();
+    unawaited(_agentBridge?.unbind());
+    _agentPanelOpen = false;
     setState(() {
       _project = null;
       _playing = false;
@@ -330,11 +352,17 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     super.initState();
     _resources.mediaAvailability.addListener(_refreshTimelineAvailability);
     unawaited(_load());
+    unawaited(_ensureAgentBridge().loadSettingsIfNeeded());
   }
 
   @override
   void didUpdateWidget(StoryEditorPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _agentBridge?.setPageState(active: widget.active, mounted: mounted);
+    if (oldWidget.active && !widget.active) {
+      unawaited(_agentBridge?.unbind());
+      _agentPanelOpen = false;
+    }
     if (oldWidget.active && !widget.active) {
       _commitPendingEdits();
       _flush();
@@ -380,6 +408,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         if (deletedAt != null &&
             now.difference(deletedAt) >= const Duration(days: 30)) {
           unawaited(widget.storage.delete(draft.id).catchError((Object _) {}));
+          final sessionStore = widget.agentSessionStore;
+          if (sessionStore != null) {
+            unawaited(
+              sessionStore.deleteForProject(draft.id).catchError((Object _) {}),
+            );
+          }
         } else {
           kept.add(draft);
         }
@@ -445,6 +479,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       _transientIds.remove(next.id);
     }
     _scheduleValidation(next);
+    unawaited(_ensureAgentBridge().bindProject(next));
   }
 
   void _restore(_Selection value) {
@@ -626,6 +661,13 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   @override
   void dispose() {
+    final agentBridge = _agentBridge;
+    _agentBridge = null;
+    if (agentBridge != null) {
+      agentBridge.removeListener(_onAgentBridgeChanged);
+      agentBridge.setPageState(active: false, mounted: false);
+      agentBridge.dispose();
+    }
     _videoExportController?.removeListener(_onVideoExportBackgroundChanged);
     _videoExportController?.cancelToken.cancel();
     _flush();
@@ -2672,6 +2714,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
               ],
             )
           : centerContent;
+      final agentOpen = _agentPanelOpen && _project != null;
+      final displayedWorkspace = !wide && agentOpen
+          ? _agentPanelPane()
+          : workspaceContent;
 
       return Stack(
         fit: StackFit.expand,
@@ -2680,6 +2726,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             absorbing: _isProjectMutating(_project?.id),
             child: Column(
             children: [
+              if (_agentBridge?.mcpSessionStatus != null)
+                _agentMcpBanner(_agentBridge!.mcpSessionStatus!),
               _toolbar(wide: wide, compact: !wide && !landscape),
               if (wide) _breadcrumbBar(),
               if (_busy)
@@ -2716,10 +2764,14 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                             ),
                           ],
                           const AkDivider(vertical: true),
-                          Expanded(child: workspaceContent),
+                          Expanded(child: displayedWorkspace),
+                          if (agentOpen) ...[
+                            const AkDivider(vertical: true),
+                            SizedBox(width: 380, child: _agentPanelPane()),
+                          ],
                         ],
                       )
-                    : workspaceContent,
+                    : displayedWorkspace,
               ),
             ],
           ),

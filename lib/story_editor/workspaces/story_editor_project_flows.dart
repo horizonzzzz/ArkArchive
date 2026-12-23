@@ -292,6 +292,12 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     if (!mounted || confirmed != true) return;
     try {
       await widget.storage.delete(draft.id);
+      final sessionStore = widget.agentSessionStore;
+      if (sessionStore != null) {
+        try {
+          await sessionStore.deleteForProject(draft.id);
+        } catch (_) {}
+      }
       _unsavedProjects.remove(draft.id);
       _positions.remove(draft.id);
       if (!mounted) return;
