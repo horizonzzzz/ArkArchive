@@ -110,7 +110,6 @@ class BuiltinAgentTurnSummary {
 /// 单次运行的预算与安全上限；所有数值都计入同一轮用户请求的预算。
 class BuiltinAgentBudget {
   const BuiltinAgentBudget({
-    this.maxTurns = 12,
     this.maxRevisionsPerIssue = 3,
     this.maxUnchangedVerdicts = 2,
     this.maxAttachmentsPerMessage = 6,
@@ -118,7 +117,6 @@ class BuiltinAgentBudget {
     this.maxRetriesOnTransientError = 2,
   });
 
-  final int maxTurns;
   final int maxRevisionsPerIssue;
   final int maxUnchangedVerdicts;
   final int maxAttachmentsPerMessage;
@@ -139,7 +137,6 @@ class BuiltinAgentDelivery {
     this.sentFrameIds = const {},
     this.citedFrameIds = const {},
     this.earlyStopped = false,
-    this.budgetExhausted = false,
   });
 
   final PreviewVerdict verdict;
@@ -152,7 +149,6 @@ class BuiltinAgentDelivery {
   final Set<String> sentFrameIds;
   final Set<String> citedFrameIds;
   final bool earlyStopped;
-  final bool budgetExhausted;
 
   bool get passed => verdict == PreviewVerdict.passed;
 }
@@ -219,7 +215,6 @@ class BuiltinAgentController extends ChangeNotifier {
   AiCancelToken? _cancelToken;
   PreviewCancellationToken? _activePreviewToken;
 
-  int _turnBudgetUsed = 0;
   int _modelRequestCount = 0;
   int _outerTurnCount = 0;
   int _finalFeedbackCount = 0;
@@ -268,7 +263,6 @@ class BuiltinAgentController extends ChangeNotifier {
   String? get lastError => _lastError;
   String? get lastNotice => _lastNotice;
   String? get lastPreviewError => _lastPreviewError;
-  int get turnCount => _turnBudgetUsed;
   int get modelRequestCount => _modelRequestCount;
   int get outerTurnCount => _outerTurnCount;
   BuiltinAgentDelivery? get lastDelivery => _lastDelivery;
@@ -432,7 +426,7 @@ class BuiltinAgentController extends ChangeNotifier {
     await _driveLoop(gen);
   }
 
-  /// 恢复当前暂停/空闲对话的模型循环（不重置预算）。
+  /// 恢复当前暂停/空闲对话的模型循环（不重置本次运行统计）。
   Future<void> _continueLoop() async {
     _runGeneration++;
     _stopRequested = false;
@@ -444,7 +438,6 @@ class BuiltinAgentController extends ChangeNotifier {
   }
 
   void _resetRunBudget() {
-    _turnBudgetUsed = 0;
     _modelRequestCount = 0;
     _outerTurnCount = 0;
     _finalFeedbackCount = 0;
@@ -622,15 +615,6 @@ class BuiltinAgentController extends ChangeNotifier {
         );
         return;
       }
-      if (_turnBudgetUsed >= budget.maxTurns) {
-        await _deliverTerminal(
-          generation,
-          verdict: PreviewVerdict.partial,
-          budgetExhausted: true,
-          summary: '已达到最大轮次预算，已交付当前可恢复工作副本与未决问题。',
-        );
-        return;
-      }
       await _maybeCompressHistory();
       if (!_isActive(generation)) return;
 
@@ -789,7 +773,7 @@ class BuiltinAgentController extends ChangeNotifier {
         if (!_isActive(generation)) return;
       }
       if (_earlyStopped) continue;
-      // 继续下一轮模型调用，直到交付、暂停或预算耗尽。
+      // 继续下一轮模型调用，直到交付、暂停或用户停止。
     }
   }
 
@@ -800,13 +784,6 @@ class BuiltinAgentController extends ChangeNotifier {
     var retries = 0;
     while (true) {
       if (!_isActive(generation)) throw const _StopLoop();
-      if (_turnBudgetUsed >= budget.maxTurns) {
-        throw const ChatModelException(
-          category: ChatModelErrorCategory.unknown,
-          message: '轮次预算已耗尽',
-        );
-      }
-      _turnBudgetUsed++;
       _modelRequestCount++;
       try {
         final result = await modelAdapter.sendTurn(request);
@@ -833,8 +810,7 @@ class BuiltinAgentController extends ChangeNotifier {
             (error.statusCode != null && error.statusCode! >= 500);
         if (nonRetryable ||
             !transient ||
-            retries >= budget.maxRetriesOnTransientError ||
-            _turnBudgetUsed >= budget.maxTurns) {
+            retries >= budget.maxRetriesOnTransientError) {
           rethrow;
         }
         retries++;
@@ -890,25 +866,25 @@ class BuiltinAgentController extends ChangeNotifier {
       ),
       _spec(
         'story_read',
-        '按视图读取当前作品结构、详情、源码或差异。view 可选 outline / beat / scene / raw / diff。',
+        '按视图读取当前作品结构、详情、源码或差异。view 可选：outline 看大纲；detail 配合 ref（如 s1 / b2 / c1）看详情；source 看编译源码与行号映射；diff 看版本差异（compareRevision 可省略，默认与版本 0 对比）。',
         properties: const {
           'view': {
             'type': 'string',
-            'enum': ['outline', 'scene', 'beat', 'raw', 'diff'],
+            'enum': ['outline', 'detail', 'source', 'diff'],
             'description': '读取视图，默认 outline',
           },
           'ref': {
             'type': 'string',
-            'description': '目标幕或分镜引用（如 s1、b1），outline 可省略',
+            'description': 'detail 目标引用（如 s1、b2、c1），其他视图可省略',
           },
           'cursor': {'type': 'integer', 'description': '分页游标'},
           'limit': {'type': 'integer', 'description': '返回条数上限'},
-          'compareRevision': {'type': 'integer', 'description': 'diff 对比版本号'},
+          'compareRevision': {'type': 'integer', 'description': 'diff 对比版本号，省略时默认与版本 0 对比'},
         },
       ),
       _spec(
         'command_catalog',
-        '查询受支持指令目录、参数键名与示例。常用指令：dialogue(args: name, text)、delay(args: time)、background(args: image)、character(args: name)。',
+        '查询受支持指令目录、参数键名与示例。常用指令：dialogue(args: name, text)、delay(args: time)、background(args: image)、character(args: name)。无过滤参数时返回紧凑索引，传入 command / keyword / category 可获取完整参数语义与示例。',
         properties: const {
           'keyword': {'type': 'string', 'description': '关键词模糊检索'},
           'category': {'type': 'string', 'description': '分类过滤'},
@@ -2039,8 +2015,7 @@ class BuiltinAgentController extends ChangeNotifier {
     if (!passed) {
       if (!_earlyStopped &&
           _finalFeedbackCount == 0 &&
-          _isActive(generation) &&
-          _turnBudgetUsed < budget.maxTurns) {
+          _isActive(generation)) {
         _finalFeedbackCount++;
         final feedback = AgentChatMessage.user(
           '交付前终检未通过，严禁宣称已完成。未决问题：\n'
@@ -2105,7 +2080,6 @@ class BuiltinAgentController extends ChangeNotifier {
     required PreviewVerdict verdict,
     required String summary,
     bool earlyStopped = false,
-    bool budgetExhausted = false,
   }) async {
     if (!_isActive(generation)) return;
     final unresolved = _collectUnresolved(_lastReport);
@@ -2121,7 +2095,6 @@ class BuiltinAgentController extends ChangeNotifier {
       sentFrameIds: Set.unmodifiable(_sentFrameIds),
       citedFrameIds: Set.unmodifiable(_citedFrameIds),
       earlyStopped: earlyStopped,
-      budgetExhausted: budgetExhausted,
     );
     await _completeWith(delivery);
   }
@@ -2567,31 +2540,64 @@ class BuiltinAgentController extends ChangeNotifier {
     }
   }
 
+  int _activeTurnUserIndex(List<AgentChatMessage> messages) {
+    final activeTurnId = _currentTurnId;
+    if (activeTurnId == null) return -1;
+    for (var index = messages.length - 1; index >= 0; index--) {
+      final message = messages[index];
+      if (message.turnId == activeTurnId && _isRealUserPrompt(message)) {
+        return index;
+      }
+    }
+    return -1;
+  }
+
+  /// 真实的用户发言才进入压缩摘要；排除系统提示、试播回传与旧持久化残留。
+  bool _isRealUserPrompt(AgentChatMessage message) {
+    if (message.role != AgentMessageRole.user) return false;
+    if (message.text.trim().isEmpty) return false;
+    if (message.displayKind == AgentMessageDisplayKind.userPrompt) return true;
+    if (message.displayKind != null) return false;
+    // 兼容旧持久化消息未记录 displayKind 的情况，自动试播回传不算用户发言。
+    return !message.text.trim().startsWith('自动试播结果（reportId=');
+  }
+
   Future<void> _maybeCompressHistory() async {
-    if (_messages.length > 24) {
+    if (_messages.length > 40) {
       await compressHistory(keepRecent: 10);
     }
   }
 
-  /// 压缩早期轮次摘要；始终保留原句索引与活跃约束，不丢失关键上下文。
+  /// 压缩早期轮次摘要；始终保留原句索引、活跃约束与当前活跃轮次的真实用户发言。
   Future<void> compressHistory({int keepRecent = 8}) async {
     if (_messages.length <= keepRecent) return;
     final cut = _messages.length - keepRecent;
-    final older = _messages.sublist(0, cut);
-    final recent = _messages.sublist(cut);
+    var older = _messages.sublist(0, cut);
+    var recent = _messages.sublist(cut);
+    final activeUserIndex = _activeTurnUserIndex(older);
+    if (activeUserIndex >= 0) {
+      // 当前轮次的真实用户发言必须原样保留，避免被截断摘要后丢失原始约束。
+      final preserved = older[activeUserIndex];
+      older = [
+        ...older.sublist(0, activeUserIndex),
+        ...older.sublist(activeUserIndex + 1),
+      ];
+      recent = [preserved, ...recent];
+    }
     final userTexts = <String>[];
     final assistantTexts = <String>[];
     final toolNames = <String>{};
     for (final message in older) {
-      if (message.role == AgentMessageRole.user && message.text.isNotEmpty) {
+      if (_isRealUserPrompt(message)) {
         userTexts.add(message.text.length > 120
             ? '${message.text.substring(0, 120)}…'
             : message.text);
       } else if (message.role == AgentMessageRole.assistant &&
-          message.text.isNotEmpty) {
-        assistantTexts.add(message.text.length > 160
-            ? '${message.text.substring(0, 160)}…'
-            : message.text);
+          message.text.trim().isNotEmpty) {
+        final text = message.text.trim();
+        assistantTexts.add(
+          text.length > 160 ? '${text.substring(0, 160)}…' : text,
+        );
       } else if (message.role == AgentMessageRole.tool) {
         if (message.toolName != null) toolNames.add(message.toolName!);
       }

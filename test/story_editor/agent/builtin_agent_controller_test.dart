@@ -807,7 +807,6 @@ void main() {
     await retryController.sendUserMessage('重试测试');
     expect(retryAdapter.callCount, 3);
     expect(retryController.modelRequestCount, 3);
-    expect(retryController.turnCount, 3);
     expect(retryController.state, BuiltinAgentRunState.completed);
     expect(
       retryAdapter.requests.every((request) => request.config.baseUrl == _chatBaseUrl),
@@ -1089,5 +1088,140 @@ void main() {
     expect(env.workspace.revision, revisionBefore);
     final stored = await env.store.read(env.workspace.projectId);
     expect(stored.messages, isEmpty);
+  });
+
+  test('15. story_read schema 与工作区视图一致，四种视图均可读取', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+            toolCalls: [_call('sr-1', 'story_read', {'view': 'outline'})],
+          ),
+      (_) async => _turn(
+            toolCalls: [
+              _call('sr-2', 'story_read', {'view': 'detail', 'ref': 's1'}),
+            ],
+          ),
+      (_) async => _turn(
+            toolCalls: [_call('sr-3', 'story_read', {'view': 'source'})],
+          ),
+      (_) async => _turn(
+            toolCalls: [_call('sr-4', 'story_read', {'view': 'diff'})],
+          ),
+      (_) async => _turn(text: '四个视图读取完成'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_readSession(env));
+    await controller.sendUserMessage('检查 story_read 视图');
+
+    final storyRead =
+        adapter.requests.first.tools.firstWhere((tool) => tool.name == 'story_read');
+    final properties =
+        storyRead.inputSchema['properties']! as Map<String, Object?>;
+    final viewSchema = properties['view']! as Map<String, Object?>;
+    expect(viewSchema['enum'], ['outline', 'detail', 'source', 'diff']);
+
+    final toolMessages = _toolMessages(controller);
+    expect(toolMessages, hasLength(4));
+    final views = <Object?>[];
+    for (final message in toolMessages) {
+      expect(message.text, isNot(contains('未知视图')));
+      views.add((jsonDecode(message.text) as Map<String, Object?>)['view']);
+    }
+    expect(views, ['outline', 'detail', 'source', 'diff']);
+    expect(controller.state, BuiltinAgentRunState.completed);
+  });
+
+  test('16. 连续超过 12 轮工具调用不被强制中止并正常完成', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      for (var i = 0; i < 15; i++)
+        (_) async => _turn(
+              toolCalls: [
+                _call('loop-$i', 'story_read', {'view': 'outline'}),
+              ],
+            ),
+      (_) async => _turn(text: '长循环完成'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_readSession(env));
+    await controller.sendUserMessage('连续读取十五轮');
+
+    expect(adapter.callCount, 16);
+    expect(controller.modelRequestCount, 16);
+    expect(controller.outerTurnCount, 16);
+    expect(_toolMessages(controller), hasLength(15));
+    expect(controller.state, BuiltinAgentRunState.completed);
+    expect(controller.lastDelivery?.passed, isTrue);
+  });
+
+  test('17. compressHistory 跳过空白助手、过滤非用户提示并保留活跃轮次用户发言', () async {
+    final env = await _openEnv();
+    final data = await env.store.read(env.workspace.projectId);
+    data.messages.addAll([
+      AgentChatMessage.user(
+        '真实历史需求',
+        displayKind: AgentMessageDisplayKind.userPrompt,
+      ).toJson(),
+      AgentChatMessage.user(
+        '自动试播结果（reportId=old-preview，判定=passed）',
+        displayKind: AgentMessageDisplayKind.previewFeedback,
+      ).toJson(),
+      AgentChatMessage.user(
+        '交付前终检未通过，严禁宣称已完成。',
+        displayKind: AgentMessageDisplayKind.systemNotice,
+      ).toJson(),
+      AgentChatMessage.user('旧版真实用户消息').toJson(),
+      AgentChatMessage.user('自动试播结果（reportId=legacy-preview）').toJson(),
+      AgentChatMessage.assistant(
+        '   \n  ',
+        displayKind: AgentMessageDisplayKind.assistantText,
+      ).toJson(),
+      AgentChatMessage.assistant(
+        '历史结论',
+        displayKind: AgentMessageDisplayKind.assistantText,
+      ).toJson(),
+      AgentChatMessage.tool(
+        toolCallId: 'history-tool-1',
+        toolName: 'story_read',
+        content: '{}',
+        displayKind: AgentMessageDisplayKind.toolInternal,
+      ).toJson(),
+      AgentChatMessage.tool(
+        toolCallId: 'history-tool-2',
+        toolName: 'story_read',
+        content: '{}',
+        displayKind: AgentMessageDisplayKind.toolInternal,
+      ).toJson(),
+    ]);
+    await env.store.write(env.workspace.projectId, data);
+
+    final adapter = _FakeAdapter([(_) async => _turn(text: '当前轮次完成')]);
+    final controller = env.controller(adapter);
+    await controller.restoreFromStore();
+    controller.attachSession(_readSession(env));
+    await controller.sendUserMessage('当前活跃轮次需求');
+
+    await controller.compressHistory(keepRecent: 1);
+
+    final summary = controller.messages.first;
+    expect(summary.role, AgentMessageRole.system);
+    final lines = summary.text.split('\n');
+    expect(
+      lines.firstWhere((line) => line.startsWith('用户发言：')),
+      '用户发言：真实历史需求 | 旧版真实用户消息',
+    );
+    expect(
+      lines.firstWhere((line) => line.startsWith('助手结论：')),
+      '助手结论：历史结论',
+    );
+    expect(
+      lines.firstWhere((line) => line.startsWith('涉及工具：')),
+      '涉及工具：story_read',
+    );
+    expect(summary.text, isNot(contains('终检未通过')));
+    expect(summary.text, isNot(contains('reportId=')));
+    expect(summary.text, isNot(contains('当前活跃轮次需求')));
+    expect(controller.messages[1].text, '当前活跃轮次需求');
+    expect(controller.messages.last.text, '当前轮次完成');
   });
 }
