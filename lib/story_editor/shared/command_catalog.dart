@@ -168,6 +168,7 @@ class CommandQueryResult {
     required this.recipes,
     this.unknownCommands = const [],
     this.note = CommandCatalog.unknownCommandNote,
+    this.compact = false,
   });
 
   final List<CommandDefinition> commands;
@@ -177,12 +178,37 @@ class CommandQueryResult {
   final List<String> unknownCommands;
   final String note;
 
-  Map<String, Object?> toJson() => {
-    'commands': [for (final command in commands) command.toJson()],
-    'recipes': [for (final recipe in recipes) recipe.toJson()],
-    'unknownCommands': unknownCommands,
-    'note': note,
-  };
+  /// 是否为无过滤查询的紧凑索引。
+  final bool compact;
+
+  Map<String, Object?> toJson() => compact
+      ? {
+          'commands': [
+            for (final command in commands)
+              {
+                'name': command.name,
+                'title': command.title,
+                'category': command.category,
+                'description': command.description,
+                'support': command.support.name,
+                'args': [
+                  for (final argument in command.arguments) argument.key,
+                ],
+              },
+          ],
+          'recipes': [
+            for (final recipe in recipes)
+              {'id': recipe.id, 'title': recipe.title},
+          ],
+          'unknownCommands': unknownCommands,
+          'note': note,
+        }
+      : {
+          'commands': [for (final command in commands) command.toJson()],
+          'recipes': [for (final recipe in recipes) recipe.toJson()],
+          'unknownCommands': unknownCommands,
+          'note': note,
+        };
 }
 
 /// 基于 `editorFields`、`editorCommandDescriptions` 与 `rawTagNames` 的指令目录。
@@ -212,16 +238,24 @@ class CommandCatalog {
   /// 查询指令与配方。
   ///
   /// [commandName] 优先于其他筛选；未知名称会进入 [CommandQueryResult.unknownCommands]。
+  /// [compact] 为 null 时，无任何过滤条件返回紧凑索引，有过滤条件返回完整定义。
   CommandQueryResult query({
     String? keyword,
     String? category,
     String? commandName,
     bool includeExamples = true,
+    bool? compact,
   }) {
     final unknown = <String>[];
     var commands = _commands.values.toList();
-    if (commandName != null && commandName.trim().isNotEmpty) {
-      final name = commandName.trim().toLowerCase();
+    final term = keyword?.trim().toLowerCase() ?? '';
+    final categoryTerm = category?.trim() ?? '';
+    final nameTerm = commandName?.trim() ?? '';
+    final effectiveCompact =
+        compact ??
+        (term.isEmpty && categoryTerm.isEmpty && nameTerm.isEmpty);
+    if (nameTerm.isNotEmpty) {
+      final name = nameTerm.toLowerCase();
       final match = _commands[name];
       if (match == null) {
         unknown.add(name);
@@ -230,13 +264,12 @@ class CommandCatalog {
         commands = [match];
       }
     } else {
-      final term = keyword?.trim().toLowerCase() ?? '';
       if (term.isNotEmpty) {
         commands = commands.where((command) => _matches(command, term)).toList();
       }
-      if (category != null && category.trim().isNotEmpty) {
+      if (categoryTerm.isNotEmpty) {
         commands = commands
-            .where((command) => command.category == category.trim())
+            .where((command) => command.category == categoryTerm)
             .toList();
       }
     }
@@ -247,10 +280,12 @@ class CommandCatalog {
         for (final command in commands)
           if (includeExamples) command else command.withoutExamples(),
       ],
-      recipes: commandName == null || commandName.trim().isEmpty
-          ? _recipes
-          : const [],
+      recipes: nameTerm.isEmpty ? _recipes : const [],
       unknownCommands: unknown,
+      note: effectiveCompact
+          ? '当前为紧凑索引；传 command、keyword 或 category 可获取完整参数语义与示例。\n$unknownCommandNote'
+          : unknownCommandNote,
+      compact: effectiveCompact,
     );
   }
 

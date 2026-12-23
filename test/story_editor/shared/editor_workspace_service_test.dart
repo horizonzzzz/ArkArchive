@@ -715,6 +715,37 @@ void main() {
       );
     });
 
+    test('diff 找不到快照时在错误消息中列出可用版本号', () async {
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+      );
+      final w = ws.openSession(
+        ownerKind: EditorSessionOwnerKind.builtinAgent,
+        permission: const SessionPermission.readWrite(),
+      );
+      await ws.applyPatch(
+        sessionId: w.id,
+        leaseToken: w.leaseToken!,
+        baseRevision: 0,
+        operations: [
+          {'op': 'set_metadata', 'title': '版本一'},
+        ],
+      );
+      await expectLater(
+        ws.storyRead(view: 'diff', compareRevision: 9),
+        throwsA(
+          isA<EditorToolError>()
+              .having((e) => e.message, 'message', contains('版本 9'))
+              .having(
+                (e) => e.message,
+                'message',
+                contains('可用版本：0, 1'),
+              ),
+        ),
+      );
+    });
+
     test('syncExternalProject 可清空历史快照只保留当前版本', () async {
       final ws = await EditorWorkspaceService.open(
         project: sampleProject(),

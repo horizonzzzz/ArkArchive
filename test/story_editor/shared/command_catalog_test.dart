@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -104,8 +106,62 @@ void main() {
       expect(unknown.unknownCommands, ['mystery_tag']);
     });
 
+    test('无过滤查询默认返回紧凑索引，过滤或显式关闭时返回完整定义', () {
+      final compact = catalog.query();
+      expect(compact.compact, isTrue);
+      expect(compact.note, contains('紧凑索引'));
+      expect(compact.note, contains(CommandCatalog.unknownCommandNote));
+      final compactJson = compact.toJson();
+      final full = catalog.query(compact: false);
+      expect(full.compact, isFalse);
+      final fullJson = full.toJson();
+
+      final compactBytes = utf8.encode(jsonEncode(compactJson)).length;
+      final fullBytes = utf8.encode(jsonEncode(fullJson)).length;
+      expect(compactBytes, lessThan(15 * 1024));
+      expect(compactBytes * 2, lessThan(fullBytes));
+
+      final compactCommands = (compactJson['commands'] as List)
+          .cast<Map<String, Object?>>();
+      expect(compactCommands.length, (fullJson['commands'] as List).length);
+      final background = compactCommands.firstWhere(
+        (command) => command['name'] == 'background',
+      );
+      expect(
+        background.keys.toSet(),
+        {'name', 'title', 'category', 'description', 'support', 'args'},
+      );
+      expect(
+        background['args'],
+        containsAll(['image', 'fadetime', 'block']),
+      );
+      final compactRecipes = (compactJson['recipes'] as List)
+          .cast<Map<String, Object?>>();
+      expect(compactRecipes, isNotEmpty);
+      expect(compactRecipes.first.keys.toSet(), {'id', 'title'});
+
+      final fullCommands = (fullJson['commands'] as List)
+          .cast<Map<String, Object?>>();
+      final fullBackground = fullCommands.firstWhere(
+        (command) => command['name'] == 'background',
+      );
+      expect(fullBackground['arguments'], isA<List>());
+      expect((fullBackground['arguments'] as List).first, contains('key'));
+      expect(fullBackground['examples'], isA<List>());
+
+      final byCommand = catalog.query(commandName: 'background');
+      expect(byCommand.compact, isFalse);
+      final byCommandJson = byCommand.toJson();
+      expect(
+        ((byCommandJson['commands'] as List).single as Map)['examples'],
+        isA<List>(),
+      );
+      expect(catalog.query(keyword: '淡出').compact, isFalse);
+      expect(catalog.query(category: '音频').compact, isFalse);
+    });
+
     test('常见演出配方齐全且不包含未知指令', () {
-      final recipes = catalog.query().recipes;
+      final recipes = catalog.query(compact: false).recipes;
       expect(
         recipes.map((recipe) => recipe.id),
         containsAll([

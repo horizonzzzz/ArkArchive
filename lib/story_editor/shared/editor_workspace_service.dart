@@ -1132,10 +1132,13 @@ class EditorWorkspaceService {
     if (baseRevision == _revision) return const [];
     final before = _snapshots[baseRevision];
     if (before == null) {
+      final available = _snapshots.keys.toList()..sort();
       throw EditorToolError(
         code: EditorToolError.invalidOperation,
-        message: '找不到版本 $baseRevision 的快照',
-        details: {'available': _snapshots.keys.toList()..sort()},
+        message: available.isEmpty
+            ? '找不到版本 $baseRevision 的快照（当前没有可用快照）'
+            : '找不到版本 $baseRevision 的快照（可用版本：${available.join(', ')}）',
+        details: {'available': available},
         suggestedAction: '使用当前保留的版本号，或省略 compareRevision 与初始版本比较',
       );
     }
