@@ -1,10 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/data/story_repository.dart';
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/story_editor/agent/ai_settings_panel.dart';
+import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
+import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
+import 'package:arknights_story_player/story_editor/shared/editor_refs.dart';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/backup/backup_config.dart';
@@ -66,6 +75,12 @@ class SettingsPage extends StatefulWidget {
     this.backupService,
     this.backupConfigRepository,
     this.onBackupRestored,
+    this.aiSettingsRepository,
+    this.chatModelAdapter,
+    this.imageGenService,
+    this.mcpIpcHost,
+    this.onMcpEnabledChanged,
+    this.mcpExecutablePath,
   });
   final bool concurrencyBusy;
   final bool active;
@@ -114,6 +129,16 @@ class SettingsPage extends StatefulWidget {
   final BackupService? backupService;
   final BackupConfigRepository? backupConfigRepository;
   final void Function(RestoreResult result)? onBackupRestored;
+
+  /// 应用级 AI 设置仓库；为 null 时不展示「剧情助手」设置区。
+  final AiSettingsRepository? aiSettingsRepository;
+  final ChatModelAdapter? chatModelAdapter;
+  final ImageGenService? imageGenService;
+  final McpIpcHost? mcpIpcHost;
+  final ValueChanged<bool>? onMcpEnabledChanged;
+
+  /// 桌面端测试或自定义覆盖用的 MCP 可执行文件绝对路径。
+  final String? mcpExecutablePath;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -135,6 +160,15 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 探测到的 Android 架构；null 表示未知或非 Android。
   String? _androidAbi;
 
+  AiSettings _aiSettings = const AiSettings();
+  bool _chatKeyConfigured = false;
+  bool _imageKeyConfigured = false;
+  List<String> _chatModelCandidates = const [];
+  final List<String> _imageModelCandidates = const [];
+  Future<void> _aiSaveQueue = Future<void>.value();
+  String? _aiNotice;
+  AkNoticeTone _aiNoticeTone = AkNoticeTone.info;
+
   /// Android 支持应用内下载并拉起系统安装器；iOS 仍交给系统浏览器。
   bool get _androidInApp => defaultTargetPlatform == TargetPlatform.android;
 
@@ -143,6 +177,8 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     _doctorNameFocus.addListener(_onDoctorNameFocusChanged);
     if (widget.androidAbi == null) unawaited(_detectAndroidAbi());
+    widget.mcpIpcHost?.addListener(_onMcpHostChanged);
+    unawaited(_loadAiSettings());
   }
 
   void _normalizeDoctorNameInput() {
@@ -224,11 +260,19 @@ class _SettingsPageState extends State<SettingsPage> {
         );
       }
     }
+    if (oldWidget.mcpIpcHost != widget.mcpIpcHost) {
+      oldWidget.mcpIpcHost?.removeListener(_onMcpHostChanged);
+      widget.mcpIpcHost?.addListener(_onMcpHostChanged);
+    }
+    if (oldWidget.aiSettingsRepository != widget.aiSettingsRepository) {
+      unawaited(_loadAiSettings());
+    }
     if (oldWidget.active && !widget.active) _category = null;
   }
 
   @override
   void dispose() {
+    widget.mcpIpcHost?.removeListener(_onMcpHostChanged);
     _doctorNameFocus.removeListener(_onDoctorNameFocusChanged);
     _doctorNameFocus.dispose();
     _doctorNameCtrl.dispose();
@@ -250,11 +294,7 @@ class _SettingsPageState extends State<SettingsPage> {
           (Icons.edit_note, '创作设置', '试播范围、舞台辅助、导出偏好与草稿目录'),
           (Icons.storage_outlined, '缓存设置', '缓存占用、下载并发与本地文件'),
           if (_hasBackup)
-            (
-              Icons.cloud_sync_outlined,
-              '数据备份',
-              'WebDAV / S3 远程备份进度、收藏与创作',
-            ),
+            (Icons.cloud_sync_outlined, '数据备份', 'WebDAV / S3 远程备份进度、收藏与创作'),
           (Icons.public, '网络设置', '检查剧情与素材连接'),
           (Icons.info_outline, '关于', '版本、更新与开源信息'),
         ];
@@ -281,7 +321,11 @@ class _SettingsPageState extends State<SettingsPage> {
                     leading: Icon(categories[i].$1, size: 19, color: c.fgMuted),
                     title: Text(categories[i].$2),
                     subtitle: Text(categories[i].$3),
-                    trailing: Icon(Icons.chevron_right, size: 18, color: c.fgMuted),
+                    trailing: Icon(
+                      Icons.chevron_right,
+                      size: 18,
+                      color: c.fgMuted,
+                    ),
                     onTap: () => _openCategory(i),
                   ),
                 ],
@@ -330,6 +374,486 @@ class _SettingsPageState extends State<SettingsPage> {
       },
     ),
   );
+
+  Future<void> _loadAiSettings() async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return;
+    try {
+      final settings = await repo.loadSettings();
+      final chatKey = await repo.readChatApiKey();
+      final imageKey = await repo.readImageApiKey();
+      if (!mounted) return;
+      setState(() {
+        _aiSettings = settings;
+        _chatKeyConfigured = chatKey.trim().isNotEmpty;
+        _imageKeyConfigured = imageKey.trim().isNotEmpty;
+        final cachedModel = settings.chat.capabilityCache?.modelId ?? '';
+        if (_chatModelCandidates.isEmpty && cachedModel.isNotEmpty) {
+          _chatModelCandidates = [cachedModel];
+        }
+      });
+    } catch (_) {
+      // 设置读取失败时保留默认值，避免阻塞设置页其它分类。
+    }
+  }
+
+  void _onMcpHostChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _showAiNotice(String text, AkNoticeTone tone) {
+    if (!mounted) return;
+    setState(() {
+      _aiNotice = text;
+      _aiNoticeTone = tone;
+    });
+  }
+
+  String _redactSensitive(String raw, {String? apiKey}) {
+    var text = raw;
+    final key = apiKey?.trim() ?? '';
+    if (key.isNotEmpty) text = text.replaceAll(key, '***');
+    text = text.replaceAll(RegExp(r'sk-[A-Za-z0-9_-]{6,}'), '***');
+    return text.length > 160 ? '${text.substring(0, 160)}…' : text;
+  }
+
+  void _handleAiSettingsChanged(AiSettings next) {
+    setState(() => _aiSettings = next);
+    _aiSaveQueue = _aiSaveQueue.then((_) async {
+      final repo = widget.aiSettingsRepository;
+      if (repo == null) return;
+      try {
+        final current = repo.current;
+        if (current.privacy != next.privacy) {
+          await repo.savePrivacyConfig(next.privacy);
+        }
+        if (current.mcp != next.mcp) await repo.saveMcpConfig(next.mcp);
+        if (current.chat != next.chat) await repo.saveChatConfig(next.chat);
+        if (current.image != next.image) {
+          await repo.saveImageConfig(next.image);
+        }
+      } catch (_) {
+        // 单项保存失败不影响后续面板操作，测试并保存时会重新持久化。
+      }
+    });
+  }
+
+  Future<void> _clearChatApiKey() async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return;
+    try {
+      await repo.saveChatConfig(_aiSettings.chat, clearApiKey: true);
+      if (!mounted) return;
+      setState(() => _chatKeyConfigured = false);
+      _showAiNotice('已清除对话 API Key。', AkNoticeTone.info);
+    } catch (error) {
+      _showAiNotice(
+        '清除对话 API Key 失败：${_redactSensitive(error.toString())}',
+        AkNoticeTone.danger,
+      );
+    }
+  }
+
+  Future<void> _clearImageApiKey() async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return;
+    try {
+      await repo.saveImageConfig(_aiSettings.image, clearApiKey: true);
+      if (!mounted) return;
+      setState(() => _imageKeyConfigured = false);
+      _showAiNotice('已清除生图 API Key。', AkNoticeTone.info);
+    } catch (error) {
+      _showAiNotice(
+        '清除生图 API Key 失败：${_redactSensitive(error.toString())}',
+        AkNoticeTone.danger,
+      );
+    }
+  }
+
+  Future<void> _handleAiTestAndSave(
+    AiSettings settings, {
+    String? chatApiKey,
+    String? imageApiKey,
+  }) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return;
+    final suppliedChatKey = chatApiKey?.trim() ?? '';
+    final suppliedImageKey = imageApiKey?.trim() ?? '';
+    final chatValidation = AiEndpointValidator.normalizeChatBaseUrl(
+      settings.chat.baseUrl.trim(),
+      allowLanHttp: settings.chat.allowLanHttp,
+    );
+    final normalizedChat = settings.chat.copyWith(
+      baseUrl: chatValidation.isValid
+          ? chatValidation.baseUrl
+          : settings.chat.baseUrl.trim(),
+    );
+    try {
+      await repo.savePrivacyConfig(settings.privacy);
+      if (repo.current.mcp != settings.mcp) {
+        await repo.saveMcpConfig(settings.mcp);
+      }
+      final chatKey = suppliedChatKey.isNotEmpty
+          ? suppliedChatKey
+          : (await repo.readChatApiKey()).trim();
+      final imageKey = suppliedImageKey.isNotEmpty
+          ? suppliedImageKey
+          : (await repo.readImageApiKey()).trim();
+      await repo.saveChatConfig(
+        normalizedChat,
+        newApiKey: suppliedChatKey.isEmpty ? null : suppliedChatKey,
+      );
+      await repo.saveImageConfig(
+        settings.image,
+        newApiKey: suppliedImageKey.isEmpty ? null : suppliedImageKey,
+      );
+      if (!mounted) return;
+      setState(() {
+        _chatKeyConfigured = chatKey.isNotEmpty;
+        _imageKeyConfigured = imageKey.isNotEmpty;
+        _aiSettings = _aiSettings.copyWith(
+          chat: normalizedChat,
+          image: settings.image,
+          privacy: settings.privacy,
+        );
+      });
+      if (chatKey.isEmpty) {
+        _showAiNotice('请先填写对话 API Key，再测试连接。', AkNoticeTone.warning);
+        return;
+      }
+      final adapter =
+          widget.chatModelAdapter ?? const DartanticChatModelAdapter();
+      ModelDiscoveryResult? discovery;
+      try {
+        discovery = await adapter.discoverModels(
+          config: normalizedChat,
+          apiKey: chatKey,
+        );
+      } catch (_) {
+        // 模型列表发现失败不阻断后续能力探测。
+      }
+      final candidates = discovery?.candidates ?? const <String>[];
+      final configuredModel = settings.chat.modelId.trim();
+      final resolvedModel = configuredModel.isNotEmpty
+          ? configuredModel
+          : (discovery?.selectedModel ??
+                (candidates.isNotEmpty ? candidates.first : ''));
+      if (resolvedModel.isEmpty) {
+        _showAiNotice('未能确定对话模型，请填写模型名称后重试。', AkNoticeTone.warning);
+        return;
+      }
+      CapabilityProbeResult probe;
+      try {
+        probe = await adapter.probeCapabilities(
+          config: normalizedChat,
+          apiKey: chatKey,
+          modelId: resolvedModel,
+        );
+      } catch (error) {
+        _showAiNotice(
+          '对话连接测试失败：${_redactSensitive(error.toString(), apiKey: chatKey)}',
+          AkNoticeTone.danger,
+        );
+        return;
+      }
+      final updatedChat = normalizedChat.copyWith(
+        modelId: resolvedModel,
+        capabilityCache: probe.toCapabilityCache(),
+      );
+      await repo.saveChatConfig(updatedChat);
+      if (!mounted) return;
+      setState(() {
+        _aiSettings = _aiSettings.copyWith(chat: updatedChat);
+        _chatModelCandidates = candidates.isEmpty
+            ? <String>[resolvedModel]
+            : candidates;
+      });
+      if (probe.authOk) {
+        _showAiNotice(
+          probe.toolsOk ? '对话配置已保存并测试通过（支持工具调用）。' : '对话配置已保存并测试通过。',
+          AkNoticeTone.success,
+        );
+      } else {
+        final detail = probe.errorSummary == null
+            ? ''
+            : '：${_redactSensitive(probe.errorSummary!, apiKey: chatKey)}';
+        _showAiNotice('对话配置已保存，但测试未通过$detail。', AkNoticeTone.danger);
+      }
+    } catch (error) {
+      _showAiNotice(
+        '保存对话配置失败：${_redactSensitive(error.toString())}',
+        AkNoticeTone.danger,
+      );
+    }
+  }
+
+  Future<void> _handleAiGenerateTestImage(
+    AiSettings settings, {
+    String? imageApiKey,
+  }) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return;
+    final suppliedKey = imageApiKey?.trim() ?? '';
+    try {
+      await repo.savePrivacyConfig(settings.privacy);
+      if (repo.current.mcp != settings.mcp) {
+        await repo.saveMcpConfig(settings.mcp);
+      }
+      await repo.saveImageConfig(
+        settings.image,
+        newApiKey: suppliedKey.isEmpty ? null : suppliedKey,
+      );
+      final key = suppliedKey.isNotEmpty
+          ? suppliedKey
+          : (await repo.readImageApiKey()).trim();
+      if (!mounted) return;
+      setState(() {
+        _imageKeyConfigured = key.isNotEmpty;
+        _aiSettings = _aiSettings.copyWith(
+          image: settings.image,
+          privacy: settings.privacy,
+        );
+      });
+      if (key.isEmpty) {
+        _showAiNotice('请先填写生图 API Key，再生成测试图片。', AkNoticeTone.warning);
+        return;
+      }
+      final service = widget.imageGenService ?? ImageGenService();
+      final current = repo.current;
+      final configVersion = current.configVersion;
+      final proposal = await service.createProposal(
+        sessionId: 'settings_test',
+        projectRevision: 0,
+        configVersion: configVersion,
+        targetBeatRef: 'settings-test',
+        usage: ImageUsageKind.background,
+        prompt: '一张简洁的测试图片：纯色背景上放置一个几何图形，用于验证图片生成接口连通性。',
+        size: '1024x1024',
+        count: 1,
+        imageConfig: current.image,
+        privacy: current.privacy,
+      );
+      final result = await service.confirmAndGenerate(
+        proposalId: proposal.proposalId,
+        confirmationFingerprint: proposal.confirmationFingerprint,
+        requestId: 'req_settings_${DateTime.now().microsecondsSinceEpoch}',
+        currentSessionId: 'settings_test',
+        currentProjectRevision: 0,
+        currentConfigVersion: configVersion,
+        imageConfig: current.image,
+        privacy: current.privacy,
+        imageApiKey: key,
+      );
+      if (!mounted) return;
+      if (result.success) {
+        _showAiNotice(
+          '测试图片已生成（${result.images.length} 张）。',
+          AkNoticeTone.success,
+        );
+      } else {
+        final message = result.failure?.sanitizedMessage ?? '生图请求被拒绝。';
+        _showAiNotice(
+          '生图测试失败：${_redactSensitive(message, apiKey: key)}',
+          AkNoticeTone.danger,
+        );
+      }
+    } catch (error) {
+      _showAiNotice(
+        '生图测试失败：${_redactSensitive(error.toString(), apiKey: suppliedKey)}',
+        AkNoticeTone.danger,
+      );
+    }
+  }
+
+  McpPanelStatus _mcpPanelStatus(McpIpcHost? host) {
+    if (!_aiSettings.mcp.enabled) return McpPanelStatus.notEnabled;
+    if (host != null && host.activeSessions.isNotEmpty) {
+      return McpPanelStatus.projectAuthorized;
+    }
+    if (host != null && host.clients.any((client) => client.isActive)) {
+      return McpPanelStatus.clientConnected;
+    }
+    return McpPanelStatus.enabled;
+  }
+
+  String _resolveMcpExecutablePath() {
+    final override = widget.mcpExecutablePath;
+    if (override != null && override.trim().isNotEmpty) return override;
+    final exe = Platform.resolvedExecutable;
+    final dir = File(exe).parent.path;
+    final sep = Platform.pathSeparator;
+    if (Platform.isWindows) return '$dir${sep}arkarchive-mcp.exe';
+    if (Platform.isLinux && exe.contains('/tmp/.mount_')) {
+      return '/opt/arknights-story-player/arkarchive-mcp';
+    }
+    return '$dir${sep}arkarchive-mcp';
+  }
+
+  McpConfigView? _mcpConfigView(McpIpcHost? host) {
+    if (!widget.isDesktop) return null;
+    final executable = _resolveMcpExecutablePath();
+    final socket = host?.socketPath ?? '';
+    final token = host?.auth.pairingToken;
+    final config = <String, Object?>{
+      'mcpServers': {
+        'arkarchive': {
+          'command': executable,
+          'args': <String>[],
+          'env': <String, Object?>{
+            if (socket.isNotEmpty) 'ARKARCHIVE_MCP_SOCKET': socket,
+            if (token != null && token.isNotEmpty)
+              'ARKARCHIVE_MCP_TOKEN': token,
+          },
+        },
+      },
+    };
+    return McpConfigView(
+      executablePath: executable,
+      stdioConfigJson: const JsonEncoder.withIndent('  ').convert(config),
+      pairingTokenLabel: token,
+    );
+  }
+
+  List<McpClientView> _mcpClientViews(McpIpcHost? host) {
+    if (host == null) return const [];
+    return host.clients
+        .where((client) => client.isActive)
+        .map((client) {
+          final time = client.connectedAt.toLocal();
+          final label =
+              '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+          return McpClientView(
+            id: client.clientId,
+            name: client.clientName,
+            connectedAtLabel: label,
+          );
+        })
+        .toList(growable: false);
+  }
+
+  List<McpSessionView> _mcpSessionViews(McpIpcHost? host) {
+    if (host == null) return const [];
+    final clientNames = {
+      for (final client in host.clients) client.clientId: client.clientName,
+    };
+    return host.activeSessions
+        .map((grant) {
+          return McpSessionView(
+            id: grant.sessionId,
+            clientName: clientNames[grant.clientId] ?? '外部客户端',
+            permissionLevel: grant.writable
+                ? SessionPermissionLevel.readWrite
+                : SessionPermissionLevel.readOnly,
+            scopeLabel: grant.readScope.wholeProject ? '全部作品' : '限定范围',
+            importDirCount: grant.allowedImportDirs.length,
+            allowImageReturn: grant.allowImageReturn,
+          );
+        })
+        .toList(growable: false);
+  }
+
+  Future<void> _handleMcpEnabledChanged(bool enabled) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo != null) {
+      try {
+        await repo.saveMcpConfig(repo.current.mcp.copyWith(enabled: enabled));
+      } catch (_) {
+        // 保存失败仍允许本次启停，后续操作会再次持久化。
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _aiSettings = _aiSettings.copyWith(
+        mcp: _aiSettings.mcp.copyWith(enabled: enabled),
+      );
+    });
+    final callback = widget.onMcpEnabledChanged;
+    if (callback != null) {
+      callback(enabled);
+      return;
+    }
+    final host = widget.mcpIpcHost;
+    if (host == null) return;
+    try {
+      if (enabled) {
+        await host.start();
+      } else {
+        await host.stop();
+      }
+    } catch (error) {
+      _showAiNotice(
+        'MCP 服务${enabled ? '启动' : '停止'}失败：${_redactSensitive(error.toString())}',
+        AkNoticeTone.danger,
+      );
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _handleCopyMcpConfig(String json) {
+    unawaited(
+      Clipboard.setData(ClipboardData(text: json)).then(
+        (_) => _showAiNotice('MCP 配置已复制到剪贴板。', AkNoticeTone.success),
+        onError: (Object _) =>
+            _showAiNotice('复制 MCP 配置失败。', AkNoticeTone.danger),
+      ),
+    );
+  }
+
+  void _handleRefreshMcpToken() {
+    final host = widget.mcpIpcHost;
+    if (host == null) return;
+    try {
+      host.rotatePairingToken();
+      setState(() {});
+      _showAiNotice('已刷新短期配对令牌。', AkNoticeTone.info);
+    } catch (error) {
+      _showAiNotice(
+        '刷新配对令牌失败：${_redactSensitive(error.toString())}',
+        AkNoticeTone.danger,
+      );
+    }
+  }
+
+  Future<void> _handleTakeOverMcpSession(String sessionId) async {
+    final host = widget.mcpIpcHost;
+    if (host == null) return;
+    final session = host.auth.session(sessionId);
+    if (session == null) return;
+    try {
+      await host.takeoverProject(session.projectId);
+      if (!mounted) return;
+      setState(() {});
+      _showAiNotice('已撤销该会话的写入权限并停止接管。', AkNoticeTone.success);
+    } catch (error) {
+      _showAiNotice(
+        '停止接管失败：${_redactSensitive(error.toString())}',
+        AkNoticeTone.danger,
+      );
+    }
+  }
+
+  Future<void> _handleRevokeMcpSession(String sessionId) async {
+    final host = widget.mcpIpcHost;
+    if (host == null) return;
+    try {
+      await host.revokeSession(sessionId);
+      if (!mounted) return;
+      setState(() {});
+      _showAiNotice('已撤销该 MCP 会话。', AkNoticeTone.success);
+    } catch (error) {
+      _showAiNotice(
+        '撤销会话失败：${_redactSensitive(error.toString())}',
+        AkNoticeTone.danger,
+      );
+    }
+  }
+
+  void _handleMcpSessionImageReturnChanged(String sessionId, bool allow) {
+    final host = widget.mcpIpcHost;
+    if (host == null) return;
+    host.setSessionAllowImageReturn(sessionId, allow);
+    setState(() {});
+  }
 
   Widget _section(List<Widget> children) => AkPanel(
     child: Column(
@@ -523,14 +1047,8 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         segments: const [
           AkSegment(value: EditorInheritedDragAction.ask, label: '每次询问'),
-          AkSegment(
-            value: EditorInheritedDragAction.override,
-            label: '自动插入覆盖',
-          ),
-          AkSegment(
-            value: EditorInheritedDragAction.gotoSource,
-            label: '跳到来源',
-          ),
+          AkSegment(value: EditorInheritedDragAction.override, label: '自动插入覆盖'),
+          AkSegment(value: EditorInheritedDragAction.gotoSource, label: '跳到来源'),
         ],
       ),
       const AkDivider(spacing: 14),
@@ -597,6 +1115,53 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ],
+      ],
+      if (widget.aiSettingsRepository != null) ...[
+        const AkDivider(spacing: 18),
+        Text(
+          '剧情助手',
+          style: TextStyle(
+            fontSize: AkTypography.md,
+            fontWeight: FontWeight.w600,
+            color: c.fg,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '配置内置剧情助手的对话模型、图片生成与隐私外发设置。',
+          style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+        ),
+        const SizedBox(height: 10),
+        if (_aiNotice != null) ...[
+          AkNotice(text: _aiNotice!, tone: _aiNoticeTone),
+          const SizedBox(height: 10),
+        ],
+        AiSettingsPanel(
+          settings: _aiSettings,
+          chatApiKeyConfigured: _chatKeyConfigured,
+          imageApiKeyConfigured: _imageKeyConfigured,
+          chatModelCandidates: _chatModelCandidates,
+          imageModelCandidates: _imageModelCandidates,
+          onChanged: _handleAiSettingsChanged,
+          onClearChatApiKey: () => unawaited(_clearChatApiKey()),
+          onClearImageApiKey: () => unawaited(_clearImageApiKey()),
+          onTestAndSave: _handleAiTestAndSave,
+          onGenerateTestImage: _handleAiGenerateTestImage,
+          isDesktop: widget.isDesktop,
+          mcpStatus: _mcpPanelStatus(widget.mcpIpcHost),
+          mcpConfig: _mcpConfigView(widget.mcpIpcHost),
+          mcpClients: _mcpClientViews(widget.mcpIpcHost),
+          mcpSessions: _mcpSessionViews(widget.mcpIpcHost),
+          onMcpEnabledChanged: (enabled) =>
+              unawaited(_handleMcpEnabledChanged(enabled)),
+          onCopyMcpConfig: _handleCopyMcpConfig,
+          onRefreshPairingToken: _handleRefreshMcpToken,
+          onStopAndTakeOverSession: (sessionId) =>
+              unawaited(_handleTakeOverMcpSession(sessionId)),
+          onRevokeSession: (sessionId) =>
+              unawaited(_handleRevokeMcpSession(sessionId)),
+          onMcpSessionImageReturnChanged: _handleMcpSessionImageReturnChanged,
+        ),
       ],
     ]);
   }
@@ -1252,7 +1817,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 Expanded(
                   child: Text(
                     error,
-                    style: TextStyle(fontSize: AkTypography.sm, color: c.danger),
+                    style: TextStyle(
+                      fontSize: AkTypography.sm,
+                      color: c.danger,
+                    ),
                   ),
                 ),
                 AkButton(
@@ -1396,12 +1964,7 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   );
 
-  Widget _aboutLinkTile(
-    IconData icon,
-    String title,
-    String subtitle,
-    Uri uri,
-  ) {
+  Widget _aboutLinkTile(IconData icon, String title, String subtitle, Uri uri) {
     final c = AkControlTheme.colorsOf(context);
     return AkListItem(
       key: ValueKey('about-link-$title'),

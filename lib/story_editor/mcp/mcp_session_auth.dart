@@ -124,7 +124,7 @@ class McpSessionGrant {
   final bool canWrite;
   final Set<String> allowedImportDirs;
   final Set<String> allowedAttachmentRefs;
-  final bool allowImageReturn;
+  bool allowImageReturn;
   final DateTime createdAt;
 
   bool revoked = false;
@@ -200,9 +200,8 @@ class McpSessionAuth {
     return _pairingToken;
   }
 
-  DateTime? get pairingTokenExpiresAt => pairingToken == null
-      ? null
-      : _pairingTokenExpiresAt;
+  DateTime? get pairingTokenExpiresAt =>
+      pairingToken == null ? null : _pairingTokenExpiresAt;
 
   /// 生成新的短期配对令牌并替换旧令牌。
   String rotatePairingToken() => issuePairingToken();
@@ -401,6 +400,19 @@ class McpSessionAuth {
   List<McpSessionGrant> sessionsForClient(String clientId) => _sessions.values
       .where((grant) => grant.clientId == clientId && !grant.revoked)
       .toList(growable: false);
+
+  /// 当前仍有效的全部会话，供应用内授权面板展示与调整。
+  List<McpSessionGrant> get activeSessions =>
+      _sessions.values.where((grant) => grant.active).toList(growable: false);
+
+  /// 用户切换单个活跃会话的图片返回许可；会话不存在或已撤销时返回 false。
+  bool setSessionAllowImageReturn(String sessionId, bool allow) {
+    final grant = _sessions[sessionId];
+    if (grant == null || !grant.active) return false;
+    if (grant.allowImageReturn == allow) return true;
+    grant.allowImageReturn = allow;
+    return true;
+  }
 
   /// 校验会话归属、客户端状态与（可选）写权限。任何不匹配统一返回无权限，
   /// 避免向外部 Agent 泄露其他会话是否存在。
