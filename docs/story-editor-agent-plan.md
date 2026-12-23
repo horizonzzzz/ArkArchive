@@ -708,3 +708,23 @@ V1 的「独立工作副本 → 最后点合并回原作品」把代码工具的
 - **残留引用扫描**：`maxTurns` / `budgetExhausted` / `_turnBudgetUsed` / `turnCount` / `轮次预算` / `最大轮次` 全局 **0 命中**。
 - **worktree 状态**：3 个并行任务 worktree 与临时分支已完成合并并清理。
 - **待验证项**：尚未重新构建 Windows 客户端并用真实模型复测「未命名剧情」添加背景与立绘；`compressHistory` 后续可进一步按工具调用组边界对齐切分点，避免极端情况下把 `tool` 消息与配对的 `assistant(toolCalls)` 拆开。
+
+### 9.10 移除全局图片外发开关与按模型配置 Checkpoint（2026-12-23）
+
+依据实机使用反馈，在 `feat/story-editor-agent` 分支移除全局「隐私与图片外发」配置并默认允许向模型发送图片；同时参考 CC Switch 在对话模型设置页增加模型列表拉取及按模型配置图片输入、思考开关、思考参数协议与思考强度的能力。若前文第 2.4、5.2、6.1、7 节涉及全局 `allowImageEgress` / `firstSendNoticeAccepted` / `IMAGE_EGRESS_DISABLED` 门控的描述与本节冲突，以本节为准。
+
+#### 核心改动清单
+
+| 范围 | 主要文件 | 变更摘要 |
+| --- | --- | --- |
+| 配置模型与持久化 | `lib/story_editor/agent/ai_settings.dart` | 删除 `AiPrivacyConfig`、`AiSettings.privacy` 与 `AiSettingsRepository.savePrivacyConfig`（旧 JSON 中的 `privacy` 字段反序列化时自动忽略）；新增 `ModelThinkingMode`、`ModelReasoningEffort` 与 `AiModelProfile`（保存在 `AiChatConfig.modelProfiles`）；`AiChatConfig.effectiveSupportsVision` 按「模型级配置 > 匹配的探测缓存 > 默认允许（`true`）」判定。 |
+| 模型拉取与思考参数注入 | `lib/story_editor/agent/chat_model_adapter.dart` | 新增 `DiscoveredModelInfo` 并附在 `ModelDiscoveryResult.modelInfos`，解析 `/models` 显式声明的 `name`/`display_name`、视觉与思考能力元数据；`GuardedAiHttpClient` 在 `POST /chat/completions` 时按当前模型的 `AiModelProfile` 注入 `reasoning_effort`、`thinking`（`enabled`/`disabled`）、`enable_thinking`、`reasoning_split` 或跳过（`不发送`）；`probeCapabilities` 保持不注入思考参数。 |
+| 移除全局图片外发门控 | `image_gen_service.dart`、`builtin_agent_controller.dart`、`editor_agent_bridge.dart`、`agent_chat_panel.dart`、`story_editor_page_widgets.dart`、`story_launcher.dart`、`mcp_session_auth.dart`、`mcp_ipc_host.dart` | 移除 `IMAGE_EGRESS_DISABLED` 拦截、`privacy` 参数、`allowImageUpload` 与附件芯片外发关闭提示，系统提示词移除「图片外发」状态行；移除 `McpSessionAuth` 全局 `isImageEgressAllowed` 门控，保留每个 MCP 会话独立的 `allowImageReturn` 授权开关；`lib/story_editor/shared/editor_refs.dart` 中的会话级 `SessionPermission.allowImageEgress` 未改动。 |
+| 设置页交互重构 | `lib/story_editor/agent/ai_settings_panel.dart`、`lib/app/home/settings_page.dart` | 删除「隐私与图片外发」区块；新增「获取模型」（调用 `GET /models` 并打开可搜索 `AkDialog` 导入弹窗，支持全选/清空、能力标签与「已添加」标记，重导保留既有配置）、「添加模型」与「从列表选择」；每个模型行支持切换当前激活模型、展开/收起、移除，以及配置图片输入、思考开关、思考参数协议（含二元开关说明提示）与思考强度；全部新增界面使用 `Ak*` 组件与响应式布局。 |
+| 文档与测试 | `docs/{settings-and-updates,story-editor}.md`、`test/story_editor/{agent,mcp}/` | 同步维护文档；移除旧隐私门控测试并补齐 `AiModelProfile` 序列化与优先级、`/models` 元数据解析、5 种思考协议请求体注入、模型选择弹窗与按模型配置 UI 测试、默认允许发图及 MCP 会话级 `allowImageReturn` 回归测试。 |
+
+#### 验收结果与剩余待办
+
+- **静态分析**：`flutter analyze`（`lib/story_editor/agent`、`lib/story_editor/mcp`、`settings_page.dart`、`story_launcher.dart`、`story_editor_page_widgets.dart`、`test/story_editor/agent`、`test/story_editor/mcp`）→ **`No issues found!`**
+- **自动化测试**：受影响套件（`test/story_editor/agent`、`test/story_editor/mcp`、`test/app/settings_platform_test.dart`）首轮 192 项中 191 项通过；暴露并修复 `ai_settings_panel.dart` 两处问题（弹窗打开前未复位 `_fetchingModels` 导致转圈阻塞 `pumpAndSettle`，以及弹窗默认预选已添加旧模型导致「导入并设为当前」顺序错位），修复后重跑 `flutter analyze lib/story_editor/agent/ai_settings_panel.dart`（0 问题）与 `flutter test test/story_editor/agent/ai_settings_panel_test.dart`（**9/9 passed**）。
+- **待验证项**：尚未针对真实上游网关验证 `/models` 元数据与思考参数兼容性；尚未重新构建客户端并在桌面/移动端完成界面人工视觉巡检。
