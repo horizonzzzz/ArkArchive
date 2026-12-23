@@ -384,9 +384,9 @@ P0.5 发现客户端无法传图时，先记录可用的文本与时间验证能
 | 停止与接管 | 在模型请求、写入和试播阶段分别停止。后台恢复、应用重启或响应迟到均不自动续写。预算耗尽后可查看成果并继续手改 |
 | 越权与误判 | 漫画文字要求读取其他作品时无额外访问。模型提前宣称完成、复用过期报告、漏测路线或混用音轨事件与听感时，应用拒绝标为全部通过 |
 
-## 8. 实施检查点与后续交接（Wave 1 + Wave 2B/2C 完成）
+## 8. 实施检查点与后续交接（Wave 1 + Wave 2 全部完成）
 
-本节记录 `feat/story-editor-agent` 分支上已确认的架构选型、已完成模块基线，以及剩余 Wave 2A（已拆分为 `2A-1` / `2A-2`）与 Wave 3 的精确衔接契约，供后续会话或并行 Worker 直接接续。
+本节记录 `feat/story-editor-agent` 分支上已确认的架构选型、Wave 1 与 Wave 2 全部模块落地基线，以及 Wave 3 应用集成、桌面打包与端到端实测验收计划。
 
 ### 8.1 已确认架构决策
 
@@ -397,7 +397,7 @@ P0.5 发现客户端无法传图时，先记录可用的文本与时间验证能
 - **UI 规范与解耦**：所有业务 UI 严格采用 `lib/app/theme/components/` 的 `Ak*` 组件（零禁止 Material 交互控件）；UI 组件通过只读 ViewModel 与回调对外暴露，在 Wave 3 集成层统一绑定 `BuiltinAgentController` 与 `McpIpcHost`。
 - **桌面打包**：Wave 3 同步更新 `.github/workflows/build.yml` 与 `packaging/` 三端桌面脚本纳入 `arkarchive-mcp` 编译产物，本机实测 Windows，非 Windows 平台在验收记录中如实标注。
 
-### 8.2 已完成模块与验证基线（2026-12-22）
+### 8.2 已完成模块与验证基线（2026-12-23）
 
 | 模块 | Commit | 核心文件与导出契约 | 验证状态 |
 | --- | --- | --- | --- |
@@ -409,32 +409,25 @@ P0.5 发现客户端无法传图时，先记录可用的文本与时间验证能
 | **1C-2 OpenAI 兼容生图** | `a59d401` | `lib/story_editor/agent/image_gen_service.dart`（`ImageGenService`：`createProposal`、`updateProposal`、`rejectProposal`、`expireProposal`、`confirmAndGenerate`、`retryDownload`；`stripImageMetadata`） | `flutter analyze` 0 问题；10/10 本地真 `HttpServer` 测试通过 |
 | **2C 品牌界面组件** | `da07445` / `904ce2c` | `lib/story_editor/agent/{sprite_matting_dialog,image_proposal_card,agent_chat_panel,ai_settings_panel}.dart`（全量 `Ak*` 控件，零禁用 Material 交互控件）及 4 套 Widget 测试 | `flutter analyze` 0 问题；26/26 Widget 测试通过 |
 | **2B 桌面 MCP 本机宿主** | `f72a0a1` / `e979fb5` | `lib/story_editor/mcp/{mcp_session_auth,mcp_ipc_host,mcp}.dart`（AF_UNIX 监听与 `endpoint.json`、配对令牌、真实路径边界复核、双重图片门控、14 工具完整分发、`story_job`、跨会话隔离与接管）及 2 套测试 | `flutter analyze` 0 问题；21/21 测试通过 |
+| **2A-1 对话模型适配层** | `5fb1c0a` / `822493c` | `lib/story_editor/agent/chat_model_adapter.dart`（`GuardedAiHttpClient`、`AiCancelToken`、`ChatModelAdapter`、`DartanticChatModelAdapter`、`discoverModels`、`probeCapabilities`、`sendTurn`）及单测 | `flutter analyze` 0 问题；22/22 测试通过 |
+| **2A-2 内置对话循环控制器** | `c97cab8` / `8e07c47` | `lib/story_editor/agent/builtin_agent_controller.dart`（`BuiltinAgentController`、6 附件拦截与用途隔离、动态工具裁剪、写后自动试播与 `sentFrameIds`/`citedFrameIds`、`image_propose` 硬暂停、预算早停与交付终检、`stop()` 与恢复不重放）及单测 | `flutter analyze` 0 问题；10/10 测试通过 |
 
-当前主仓汇总验证：`flutter analyze`（全部已实现目录与测试）**0 issues**；`flutter test test/story_editor/shared/ test/story_editor/preview_runner/ test/story_editor/agent/ test/story_editor/mcp/ test/story_player/runtime/` **231/231 通过**；`tool/arkarchive_mcp` **16/16 通过**；全部临时 worktree 与 `t3/*` 分支已清理。
+Wave 1 + Wave 2 汇总验证：`flutter analyze`（全部 9 个目录与测试）**0 issues**；`flutter test test/story_editor/shared/ test/story_editor/preview_runner/ test/story_editor/agent/ test/story_editor/mcp/ test/story_player/runtime/` **263/263 通过**；`tool/arkarchive_mcp` **16/16 通过**；全部临时 worktree 与 `t3/*` 分支已清理。
 
-### 8.3 剩余待实施分工（Wave 2A 拆分 + Wave 3）
+### 8.3 Wave 3 集成、打包与实测验收计划
 
-由于原单任务 Wave 2A 同时横跨 `dartantic_ai` 第三方协议细节与 Wave 1 全部业务服务，上下文跨度过大，现拆分为顺序衔接的两个轻量任务（每任务仅 2 个文件）：
-
-1. **Wave 2A-1 — 对话模型适配层（仅对接 `ai_settings.dart` 与 `dartantic_ai`）**
-   - 归属文件：`lib/story_editor/agent/chat_model_adapter.dart`、`test/story_editor/agent/chat_model_adapter_test.dart`。
-   - 核心职责：
-     - `GuardedAiHttpClient`（继承 `http.BaseClient`）：复用 `AiEndpointValidator.normalizeChatBaseUrl`，禁用自动重定向且跨源绝不转发 Bearer，支持取消关闭底层流，记录请求计数；
-     - `discoverModels`：`GET /models`，优先表 / 网关默认 / 唯一候选自动选中 / 多候选列表待选 / 不可读时回退允许手填模型 ID；
-     - `probeCapabilities`：不含作品的短测试（鉴权 + 无副作用工具往返 + 内存 4×4 PNG 识图），输出分类错误与 `ModelCapabilityCache`；
-     - `ChatModelAdapter` 抽象接口（定义清晰的 `AgentToolSpec`、`AgentToolCall`、`AgentChatMessage`、`AgentImageAttachment`、`ChatTurnRequest`、`ChatTurnResult`、`ChatTokenUsage`、`ChatModelErrorCategory`、`ChatModelException`）+ `DartanticChatModelAdapter` 实现（基于 `OpenAIChatModel.sendStream`、`Tool<Map<String, dynamic>>`、`Schema.fromMap`/`S.object`、`ChatMessage`、`TextPart`/`DataPart`/`ToolPart`）。
-2. **Wave 2A-2 — 内置对话外层循环控制器（在 2A-1 合并后执行，零外部协议依赖）**
-   - 归属文件：`lib/story_editor/agent/builtin_agent_controller.dart`、`test/story_editor/agent/builtin_agent_controller_test.dart`。
-   - 核心职责：
-     - 注入 `ChatModelAdapter`（测试使用纯内存 Fake）、`EditorWorkspaceService`、`StoryPreviewService`、`ImageGenService`、`AgentSessionStore` 与可选 `activeContextProvider`；
-     - 单条消息最多 6 附件拦截与体积估算、附件用途隔离（仅 `projectAsset` 可入库）；
-     - 动态按阶段/权限/能力裁剪工具；同一轮写操作串行并在 `story_patch` 前复核写租约与 `baseRevision`；正文/附件内容仅作数据防提示词注入越权；
-     - 写入后自动使旧报告失效、跑 `storyValidate` + `StoryPreviewService.run`，按图片外发与视觉开关决定是否通过用户消息附帧，区分 `sentFrameIds` 与模型回复中引用的 `citedFrameIds`；
-     - `image_propose` 仅创建本地提议并硬暂停循环等待 UI 确认，暴露 `confirmPendingProposal` / `rejectPendingProposal` / `adoptGeneratedImage`；
-     - 预算与早停（12 轮 / 单问题 3 次 / 连续 2 次判定无变化提前停 / 交付前全片指定路线复核与未授权范围差异检查）、`stop()` 取消与租约作废、持久化压缩保留原句索引、重启恢复核对且不重放写操作/生图。
-
-Wave 3 在 Wave 2A-1、2A-2 合并验收后执行：
-
-1. **应用集成**：接入 `lib/story_editor/story_editor_page.dart`（与 `workspaces/`）、`lib/app/home/settings_page.dart`、`lib/app/app.dart`、`lib/story_player/data/asset_store.dart`（将 `aiSettingsRecordUri` 加入 `clearCache` 保留集合），将 `BuiltinAgentController` 与 `McpIpcHost` 绑定至 Wave 2C 的 `Ak*` 界面组件，联动软删除保留与彻底清除销毁会话数据。
-2. **桌面打包与文档同步**：更新 `.github/workflows/build.yml`、`packaging/windows/installer.iss`、`packaging/linux/package.sh`、`packaging/macos/package.sh` 及 `docs/story-editor.md`、`docs/settings-and-updates.md`。
-3. **端到端功能验收**：编译 `arkarchive-mcp.exe` 实调真实桌面宿主完成完整 MCP 编排/试播/修订/撤销/接管闭环；使用用户提供的本地 OpenAI 兼容网关实测内置对话 Agent 真实模型编排与试播修订闭环；运行全量回归测试并输出最终验收报告。
+1. **Wave 3A-1 — 应用级服务与设置页集成**
+   - `lib/story_player/data/asset_store.dart`：将 `aiSettingsRecordUri` 加入 `clearCache` 保留集合。
+   - `lib/app/home/settings_page.dart`：在「创作设置」分区嵌入 `AiSettingsPanel`（可选参数保持现有调用和测试兼容）。
+   - `lib/app/home/story_launcher.dart`：初始化 `AiSettingsRepository`、`DartanticChatModelAdapter`、`ImageGenService`、`FileAgentSessionStore` 与桌面端 `McpIpcHost`，透传至 `SettingsPage` 和 `StoryEditorPage`。
+   - 补写应用级设置与缓存集成测试。
+2. **Wave 3A-2 — 编辑器主页面集成**
+   - `lib/story_editor/story_editor_page.dart` 及 `workspaces/`：接入「剧情助手」入口（宽屏并排 / 窄屏切换 `AgentChatPanel`）、`activeContext` 只读选区快照、MCP 活跃操作者横幅与「停止并接管」、`story_focus` 温和定位、交付卡（播放 / 对比 / 定位 / 合并回原作品 / 另存 / 放弃），并在彻底删除作品时调用 `agentSessionStore.deleteForProject(id)`（30 天软删除保留）。
+   - 补写编辑器集成测试。
+3. **Wave 3B — 桌面打包与文档同步（与 3A 文件零重叠，可并行）**
+   - 更新 `.github/workflows/build.yml` 与 `packaging/{windows/installer.iss,linux/package.sh,linux/package_test.sh,macos/package.sh,macos/package_test.sh}`，仅对 Windows/Linux/macOS 打包编译后的 `arkarchive-mcp(.exe)`，不触碰 Android 构建。
+   - 同步更新 `docs/story-editor.md`、`docs/settings-and-updates.md`、`docs/code-structure.md`。
+4. **Wave 3C — 端到端真实功能验收**
+   - **真实 MCP 闭环**：编译 `arkarchive-mcp.exe`，通过真实子进程 `stdio` JSON-RPC 2.0 连接运行中的 `McpIpcHost` + `EditorWorkspaceService` + `StoryPreviewService`，完成 `initialize` → `tools/list` → `story_status` → `story_open` → `story_read` → `story_patch` → `story_preview` → `story_job` → `evidence_read`（含真实 PNG 帧校验）→ 修订 → `story_undo` → 接管拒写全流程并清理构建产物。
+   - **真实内置对话 Agent 闭环**：在运行期使用本地 OpenAI 兼容网关（密钥与地址绝不写入仓库或日志），实测 `discoverModels`、`probeCapabilities` 与 `BuiltinAgentController` 驱动真实大模型完成两镜作品编排、离屏试播与自主修订。
+   - **全量回归与验收报告**：跑通全量 `flutter analyze` 与测试套件，明确记录 Windows 实测通过项与非 Windows 未实机平台。
