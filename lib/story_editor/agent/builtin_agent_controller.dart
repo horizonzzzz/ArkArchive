@@ -743,29 +743,193 @@ class BuiltinAgentController extends ChangeNotifier {
     AiSettings settings,
   ) {
     final specs = <AgentToolSpec>[
-      _spec('source_read', '读取用户授权附件或原稿文本'),
-      _spec('story_read', '按视图读取当前作品结构、详情、源码或差异'),
-      _spec('command_catalog', '查询受支持指令目录与参数'),
-      _spec('asset_search', '搜索作品素材、附件或官方素材目录'),
-      _spec('asset_preview', '查看单个素材的元数据'),
-      _spec('story_validate', '运行作品结构校验'),
-      _spec('story_preview', '对当前作品运行受控试播'),
-      _spec('evidence_read', '读取试播报告的时间、帧或音频证据'),
+      _spec(
+        'source_read',
+        '读取用户授权附件或原稿文本',
+        properties: const {
+          'attachmentRef': {'type': 'string', 'description': '附件引用 ID'},
+          'ref': {'type': 'string', 'description': '同 attachmentRef'},
+        },
+      ),
+      _spec(
+        'story_read',
+        '按视图读取当前作品结构、详情、源码或差异。view 可选 outline / beat / scene / raw / diff。',
+        properties: const {
+          'view': {
+            'type': 'string',
+            'enum': ['outline', 'scene', 'beat', 'raw', 'diff'],
+            'description': '读取视图，默认 outline',
+          },
+          'ref': {
+            'type': 'string',
+            'description': '目标幕或分镜引用（如 s1、b1），outline 可省略',
+          },
+          'cursor': {'type': 'integer', 'description': '分页游标'},
+          'limit': {'type': 'integer', 'description': '返回条数上限'},
+          'compareRevision': {'type': 'integer', 'description': 'diff 对比版本号'},
+        },
+      ),
+      _spec(
+        'command_catalog',
+        '查询受支持指令目录、参数键名与示例。常用指令：dialogue(args: name, text)、delay(args: time)、background(args: image)、character(args: name)。',
+        properties: const {
+          'keyword': {'type': 'string', 'description': '关键词模糊检索'},
+          'category': {'type': 'string', 'description': '分类过滤'},
+          'command': {'type': 'string', 'description': '精确指令 tag 名'},
+        },
+      ),
+      _spec(
+        'asset_search',
+        '搜索作品素材、已授权附件或官方素材目录',
+        properties: const {
+          'keyword': {'type': 'string', 'description': '关键词'},
+          'type': {'type': 'string', 'description': '类型过滤'},
+          'includeMaterials': {'type': 'boolean', 'description': '是否搜索官方素材目录'},
+        },
+      ),
+      _spec(
+        'asset_preview',
+        '查看单个素材的元数据',
+        properties: const {
+          'assetKey': {'type': 'string', 'description': '素材键'},
+          'keyword': {'type': 'string', 'description': '素材名称关键词'},
+        },
+      ),
+      _spec('story_validate', '运行作品静态结构与资源引用校验'),
+      _spec('story_preview', '对当前作品运行离屏试播并返回轨迹、检查项与画面摘要'),
+      _spec(
+        'evidence_read',
+        '读取试播报告的时间区间、帧或指令证据',
+        properties: const {
+          'reportId': {'type': 'string', 'description': '试播报告 ID（可省略，默认最新）'},
+          'fromMs': {'type': 'number', 'description': '起始毫秒'},
+          'toMs': {'type': 'number', 'description': '结束毫秒'},
+          'frameId': {'type': 'string', 'description': '帧 ID，如 f001'},
+          'commandRef': {'type': 'string', 'description': '指令引用，如 c0'},
+        },
+      ),
     ];
     if (session?.canWrite == true) {
-      specs.add(_spec('asset_import', '把已授权且标注为作品素材的附件导入素材库'));
-      specs.add(_spec('story_patch', '提交结构化编辑批次并自动验证试播'));
+      specs.add(
+        _spec(
+          'asset_import',
+          '把已授权且标注为作品素材的附件导入当前作品素材库',
+          required: const ['attachmentRef'],
+          properties: const {
+            'attachmentRef': {'type': 'string', 'description': '已登记的附件 ID'},
+          },
+        ),
+      );
+      specs.add(
+        _spec(
+          'story_patch',
+          '提交结构化编辑批次，自动落盘、静态校验并触发离屏试播。'
+          'operations 数组每项必须带 op 字段：'
+          'insert_beat({op:"insert_beat", sceneRef:"s1", title:"分镜名", tempRef:"new_b"})、'
+          'insert_commands({op:"insert_commands", beatRef:"b1或new_b", commands:[{tag:"dialogue", args:{name:"角色", text:"台词"}}, {tag:"delay", args:{time:"0.5"}}]})、'
+          'update_args({op:"update_args", commandRef:"c1", args:{...}, unset:[...]})、'
+          'insert_scene / replace_command / remove / move / set_metadata。'
+          '同批次中 insert_beat 定义的 tempRef 可立即被后续 insert_commands 的 beatRef 引用。',
+          required: const ['operations'],
+          properties: const {
+            'baseRevision': {
+              'type': 'integer',
+              'description': '当前作品版本号（乐观锁，从 story_read 获取）',
+            },
+            'requestId': {'type': 'string', 'description': '幂等请求 ID'},
+            'dryRun': {'type': 'boolean', 'description': '仅预演不落盘，默认 false'},
+            'operations': {
+              'type': 'array',
+              'description': '结构化编辑操作列表',
+              'items': {
+                'type': 'object',
+                'properties': {
+                  'op': {
+                    'type': 'string',
+                    'enum': [
+                      'set_metadata',
+                      'insert_scene',
+                      'insert_beat',
+                      'insert_commands',
+                      'update_args',
+                      'replace_command',
+                      'replace_raw',
+                      'move',
+                      'duplicate',
+                      'remove',
+                      'set_marker',
+                    ],
+                  },
+                  'sceneRef': {'type': 'string'},
+                  'beatRef': {'type': 'string'},
+                  'commandRef': {'type': 'string'},
+                  'tempRef': {'type': 'string'},
+                  'title': {'type': 'string'},
+                  'commands': {
+                    'type': 'array',
+                    'items': {
+                      'type': 'object',
+                      'properties': {
+                        'tag': {'type': 'string'},
+                        'args': {'type': 'object'},
+                      },
+                      'required': ['tag'],
+                    },
+                  },
+                  'args': {'type': 'object'},
+                  'unset': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                  },
+                },
+                'required': ['op'],
+                'additionalProperties': true,
+              },
+            },
+          },
+        ),
+      );
       if (settings.image.enabled && settings.image.baseUrl.trim().isNotEmpty) {
-        specs.add(_spec('image_propose', '创建本地生图提议，需用户二次确认后才发起请求'));
+        specs.add(
+          _spec(
+            'image_propose',
+            '创建本地生图提议并暂停等待用户二次确认，绝不自动发起生图请求',
+            required: const ['prompt', 'usage'],
+            properties: const {
+              'prompt': {'type': 'string', 'description': '生图提示词'},
+              'usage': {
+                'type': 'string',
+                'enum': ['background', 'portrait', 'cg', 'prop'],
+                'description': '素材用途',
+              },
+              'size': {'type': 'string', 'description': '尺寸，如 1024x1024'},
+              'referenceAttachmentIds': {
+                'type': 'array',
+                'items': {'type': 'string'},
+                'description': '可选参考图附件 ID',
+              },
+            },
+          ),
+        );
       }
     }
     return specs;
   }
 
-  AgentToolSpec _spec(String name, String description) => AgentToolSpec(
+  AgentToolSpec _spec(
+    String name,
+    String description, {
+    Map<String, Object?> properties = const {},
+    List<String> required = const [],
+  }) => AgentToolSpec(
     name: name,
     description: description,
-    inputSchema: const {'type': 'object', 'additionalProperties': true},
+    inputSchema: <String, Object?>{
+      'type': 'object',
+      if (properties.isNotEmpty) 'properties': properties,
+      if (required.isNotEmpty) 'required': required,
+      'additionalProperties': true,
+    },
   );
 
   Future<String> _executeTool(
