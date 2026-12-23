@@ -14,6 +14,8 @@
 | `lib/app/update/app_update_io.dart` | 下载路径、Android ABI 探测、sha256 计算、平台文件操作与 Android 安装通道 |
 | `.github/workflows/build.yml` | 构建矩阵、签名、产物与 tag 发布 |
 | `packaging/windows/installer.iss`、`packaging/linux/package.sh`、`packaging/macos/package.sh` | Windows 安装器、Linux 包装与 macOS DMG 包装 |
+| `lib/story_editor/agent/ai_settings.dart` | 剧情助手与桌面 MCP 偏好模型、端点校验与 AI 密钥安全存储 |
+| `lib/story_editor/shared/agent_session_store.dart` | 作品会话子项持久化隔离（`agent_sessions/` 与 `agent_temp/`） |
 
 播放设置默认值为总音量 0.8、BGM 0.75、音效 0.85、自动等待 2 秒、打字间隔 40ms。读取时校验有限数值，音量限制在 0–1，自动等待为 1–5 秒，打字间隔为 10–80ms；无效字段回退默认值。自定义博士称呼保存在 `doctorName` 字段（默认空串，等价于「博士」，剥离富文本尖括号与换行并限制 16 字），清空媒体缓存时保留并随「应用偏好」参与远程备份。新增字段必须保持旧 JSON 可读，并同步默认值、界面和序列化。
 
@@ -35,6 +37,10 @@
 - `editorExportEmbedPrts`（默认 `false`）：导出 `.json` 作品时是否默认勾选打包引用的 PRTS 官方素材。
 - `editorFfmpegPath`（默认空串）：桌面端视频导出手动指定的 FFmpeg 可执行文件路径，留空时依次自动探测应用内置托管目录（`tools/ffmpeg/`）与系统 `PATH`。
 
+「创作设置」还提供「剧情助手」与桌面专有的「外部 Agent（MCP）」配置，其非敏感字段统一保存在 `aiSettingsRecordUri`（`https://local.invalid/story-editor-ai-settings-v1`）指向的本地 JSON 记录中，包括对话与生图服务地址、模型 ID、已验证能力缓存、`mcp` 开关（`enabled`、`allowImageReturn`、`followFocus`）以及隐私配置（`allowImageEgress`、`firstSendNoticeAccepted`）。这些偏好属于用户设置，**清空媒体缓存时必须保留**，并随 `clearCache` 的保留集合与旧 JSON 兼容规则一起维护。对话和生图的 API Key 不写入该记录，分别以独立键名 `story_editor_ai_chat_api_key_v1` 与 `story_editor_ai_image_api_key_v1` 通过 `flutter_secure_storage` 存储，换服务地址时解除对应密钥绑定；系统安全存储不可用时仅在当次运行内存暂存而不落盘明文。关闭 `allowImageEgress`（禁用图片外发）后，禁止向对话和生图服务上传任何图片，只允许用经确认的文字提示词调用纯文生图，MCP 返回图片同样受该门控与独立授权约束。
+
+桌面版的 MCP 随应用发行包分发：Windows 安装器与便携 ZIP 根目录包含 `arkarchive-mcp.exe`（位于 `{app}` / `Release` 同目录），Linux `.deb` 与 AppImage 位于 `/opt/arknights-story-player/arkarchive-mcp`、`.tar.gz` 位于 bundle 根目录。macOS 位于 `arknights_story_player.app/Contents/MacOS/arkarchive-mcp`（Universal 二进制）。客户端配置应指向稳定安装路径，不要把 Linux AppImage 的临时挂载路径写入配置；Android 不打包 MCP 服务。发行产物名以 `.github/workflows/build.yml` 为准：Windows 为 `arknights_story_player-v<版本>-windows-x64.zip` / `-setup.exe`，Linux 为 `-linux-x64` 或 `-linux-arm64` 的 `.deb`、`.AppImage`、`.tar.gz`，macOS 为 `arknights_story_player-v<版本>-macos-universal.dmg`。
+
 设置入口按“基础设置”“创作设置”“缓存设置”“数据备份”“网络设置”“关于”排列。基础设置集中主题、博士称呼、音频和演出速度；创作设置集中编辑器偏好与本地草稿存储信息（桌面端提供打开草稿目录）；数据备份提供 WebDAV 与 S3 兼容存储的手动备份和恢复（支持阅读进度、个人收藏与台词摘录、创作作品与可选应用偏好，结构化对象与素材均采用 SHA-256 内容寻址去重、最后提交 `manifest.json` 原子切换，收藏清单字段向后兼容 v1 协议，备份前基于清单元数据启发式比对远端数量差异并提示损坏草稿，恢复采用先全量校验再按内容签名合并落盘的两阶段流程；密钥通过 `flutter_secure_storage` 托管，macOS 关闭 `usesDataProtectionKeychain` 以兼容无签名构建，Android 关闭 `allowBackup`，安全存储不可用时仅在当次运行期内存暂存而不落盘明文并提示）；网络设置仍在进入时自动检测。
 
 本地记录借用 `FileCache` 的 URI 键存储，并非真正发往这些地址的接口：
@@ -50,6 +56,7 @@
 | `https://local.invalid/story-backup-state-v1` | 最近一次备份或恢复的结果记录 |
 | `https://local.invalid/story-backup-secrets-fallback-v1` | 历史版本遗留的降级密钥键（现行实现不再写入明文，读写时主动清理） |
 | `https://local.invalid/story-collections-v1` | 个人收藏（章节、人物）与台词摘录本（含批注与标签） |
+| `https://local.invalid/story-editor-ai-settings-v1` | 剧情助手、生图与外部 Agent（MCP）非敏感偏好（`aiSettingsRecordUri`，不含 API Key） |
 
 这些记录在清空媒体缓存时保留，目录迁移要等待已有写入。不能只改 URI 的版本后缀而不处理旧数据。原生目录配置另外保存在 `story_cache_directory.json`。关于页中的项目、反馈和发布链接由 `AppUpdateLinks` 集中定义，仓库地址变更时一起检查 API 地址和外部链接。
 
@@ -83,8 +90,10 @@
 
 - Android 同时构建分 ABI APK 和 universal APK，使用固定上传密钥签名并校验；分 ABI 构建使用 `--split-per-abi -P force-version-code-ignoring-abi=true`。安装包升级还取决于 application ID、签名和版本码，不能只增加展示版本。
 - Windows 发布完整便携 ZIP 和 Inno Setup 安装器，便携版包含运行所需 DLL 与数据，不能只分发 EXE。
-- Linux 分别构建 x64 和 arm64，包格式由 `packaging/linux/package.sh` 决定。修改包装后运行 `bash packaging/linux/package_test.sh`，并在对应系统验证安装与桌面入口。
-- macOS 在 `macos-26` runner 上以无签名（Ad-hoc）方式构建 Universal `.app`，由 `packaging/macos/package.sh` 打包为 DMG（`arknights_story_player-v<版本>-macos-universal.dmg`）。修改包装后运行 `bash packaging/macos/package_test.sh`。
+- Windows 发布完整便携 ZIP 和 Inno Setup 安装器，便携版包含运行所需 DLL、数据及随包 `arkarchive-mcp.exe`，不能只分发 EXE。
+- Linux 分别构建 x64 和 arm64，包格式由 `packaging/linux/package.sh` 决定，`.deb`、`.AppImage` 与 `.tar.gz` 均包含可执行的随包 `arkarchive-mcp`。修改包装后运行 `bash packaging/linux/package_test.sh`，并在对应系统验证安装与桌面入口。
+- macOS 在 `macos-26` runner 上以无签名（Ad-hoc）方式构建 Universal `.app`，由工作流交叉编译并 `lipo` 合并 Universal 版 `arkarchive-mcp` 放入 `.app/Contents/MacOS/`，再由 `packaging/macos/package.sh` 打包为 DMG（`arknights_story_player-v<版本>-macos-universal.dmg`）。修改包装后运行 `bash packaging/macos/package_test.sh`。
+- Android 构建不包含 MCP 服务，APK 产物名称与步骤保持不变。
 - 客户端匹配文件名与工作流必须一起维护。当前 Android x86_64 产物名使用 `-android-x64.apk`，ABI 匹配器寻找 `-x86_64.`，因而会退到 universal；这是现有限制，后续修复需覆盖命名与选择测试。
 
 版本来源为 `pubspec.yaml` 的 `version: <展示版本>+<构建号>`。发布时核对 tag、展示版本、Android 版本码和产物名一致，不能仅凭旧文档推断真实 Release 已上传的文件。Android 当前还通过 `-P force-version-code-ignoring-abi=true` 保持各 ABI 版本码一致；改动时检查 Android 工程和工作流的配合。

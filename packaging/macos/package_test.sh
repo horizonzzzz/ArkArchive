@@ -31,6 +31,7 @@ done
 [[ "$volname" == "方舟档案室" ]]
 [[ "$format" == "UDZO" ]]
 test -d "$srcfolder/arknights_story_player.app"
+test -x "$srcfolder/arknights_story_player.app/Contents/MacOS/arkarchive-mcp"
 test -L "$srcfolder/Applications"
 [[ "$(readlink "$srcfolder/Applications")" == "/Applications" ]]
 touch "$output"
@@ -45,6 +46,8 @@ app_path="$work/project/build/macos/Build/Products/Release/arknights_story_playe
 mkdir -p "$app_path/Contents/MacOS"
 printf '#!/bin/sh\nexit 0\n' > "$app_path/Contents/MacOS/arknights_story_player"
 chmod +x "$app_path/Contents/MacOS/arknights_story_player"
+printf '#!/bin/sh\nexit 0\n' > "$app_path/Contents/MacOS/arkarchive-mcp"
+chmod +x "$app_path/Contents/MacOS/arkarchive-mcp"
 
 bash "$work/project/packaging/macos/package.sh" >/dev/null
 test -f "$work/project/dist/arknights_story_player-${tag_version}-macos-universal.dmg"

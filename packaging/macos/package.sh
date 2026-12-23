@@ -9,6 +9,7 @@ tag_version="v$version"
 
 app_path="$root/build/macos/Build/Products/Release/arknights_story_player.app"
 test -d "$app_path"
+test -x "$app_path/Contents/MacOS/arkarchive-mcp"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
