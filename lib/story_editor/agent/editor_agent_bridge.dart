@@ -208,7 +208,9 @@ class EditorAgentBridge extends ChangeNotifier {
     _originalProject = project;
     final controller = BuiltinAgentController(
       workspace: workspace,
-      previewService: _previewService ?? StoryPreviewService(),
+      previewService:
+          _previewService ??
+          StoryPreviewService(renderer: StagePreviewFrameRenderer.basic()),
       imageGenService: _imageGenService,
       sessionStore: _sessionStore,
       modelAdapter: _modelAdapter,

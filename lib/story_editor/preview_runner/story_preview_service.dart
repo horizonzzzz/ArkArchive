@@ -921,6 +921,29 @@ class StagePreviewFrameRenderer implements PreviewFrameRenderer {
     this.showFanmadeNotice = false,
   });
 
+  /// 无外置纹理时的默认离屏渲染器，可直接绘制舞台、对白、贴纸与选项。
+  factory StagePreviewFrameRenderer.basic({
+    MediaCatalog? catalog,
+    Map<Uri, ui.Image> textures = const {},
+    VideoCanvasLayout layout = VideoCanvasLayout.landscape16x9,
+    bool showDialogue = true,
+    bool showFanmadeNotice = false,
+  }) => StagePreviewFrameRenderer(
+    painter: StageFramePainter(
+      catalog:
+          catalog ??
+          MediaCatalog(
+            variables: const {},
+            characters: const {},
+            backgroundPpu: const {},
+          ),
+      textures: textures,
+    ),
+    layout: layout,
+    showDialogue: showDialogue,
+    showFanmadeNotice: showFanmadeNotice,
+  );
+
   final StageFramePainter painter;
   final VideoCanvasLayout layout;
   final bool showDialogue, showFanmadeNotice;

@@ -416,7 +416,9 @@ class McpIpcHost extends ChangeNotifier {
        _workspace = workspace,
        // ignore: prefer_initializing_formals
        _workspaceResolver = workspaceResolver,
-       _previewService = previewService ?? StoryPreviewService(),
+       _previewService =
+           previewService ??
+           StoryPreviewService(renderer: StagePreviewFrameRenderer.basic()),
        _configuredSocketPath = socketPath,
        _configuredEndpointFilePath = endpointFilePath,
        _isAppForeground = isAppForeground ?? (() => true),
