@@ -949,5 +949,132 @@ void main() {
       expect(thirdPartyRequests, 0);
       expect(thirdPartyAuth, isNull);
     });
+
+    test('兼容 SSE 续传分片重复携带相同 tool_call id 与空 finish_reason', () async {
+      final server = await _startServer((request) async {
+        request.response.statusCode = 200;
+        request.response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'text/event-stream; charset=utf-8',
+        );
+        final chunks = <String>[
+          jsonEncode(<String, Object?>{
+            'id': 'chatcmpl-dup-id',
+            'object': 'chat.completion.chunk',
+            'created': 1700000000,
+            'model': 'deepseek-compat',
+            'choices': <Object?>[
+              <String, Object?>{
+                'index': 0,
+                'delta': <String, Object?>{
+                  'role': 'assistant',
+                  'tool_calls': <Object?>[
+                    <String, Object?>{
+                      'index': 0,
+                      'id': 'call_repeat_1',
+                      'type': 'function',
+                      'function': <String, Object?>{'name': 'echo_probe'},
+                    },
+                  ],
+                },
+                'finish_reason': '',
+              },
+            ],
+          }),
+          jsonEncode(<String, Object?>{
+            'id': 'chatcmpl-dup-id',
+            'object': 'chat.completion.chunk',
+            'created': 1700000000,
+            'model': 'deepseek-compat',
+            'choices': <Object?>[
+              <String, Object?>{
+                'index': 0,
+                'delta': <String, Object?>{
+                  'role': 'assistant',
+                  'tool_calls': <Object?>[
+                    <String, Object?>{
+                      'index': 0,
+                      'id': 'call_repeat_1',
+                      'type': 'function',
+                      'function': <String, Object?>{
+                        'arguments': '{"token":"ping',
+                      },
+                    },
+                  ],
+                },
+                'finish_reason': '',
+              },
+            ],
+          }),
+          jsonEncode(<String, Object?>{
+            'id': 'chatcmpl-dup-id',
+            'object': 'chat.completion.chunk',
+            'created': 1700000000,
+            'model': 'deepseek-compat',
+            'choices': <Object?>[
+              <String, Object?>{
+                'index': 0,
+                'delta': <String, Object?>{
+                  'role': 'assistant',
+                  'tool_calls': <Object?>[
+                    <String, Object?>{
+                      'index': 0,
+                      'id': 'call_repeat_1',
+                      'type': 'function',
+                      'function': <String, Object?>{'arguments': '"}'},
+                    },
+                  ],
+                },
+                'finish_reason': '',
+              },
+            ],
+          }),
+          jsonEncode(<String, Object?>{
+            'id': 'chatcmpl-dup-id',
+            'object': 'chat.completion.chunk',
+            'created': 1700000000,
+            'model': 'deepseek-compat',
+            'choices': <Object?>[
+              <String, Object?>{
+                'index': 0,
+                'delta': <String, Object?>{'role': 'assistant'},
+                'finish_reason': 'tool_calls',
+              },
+            ],
+          }),
+        ];
+        for (final chunk in chunks) {
+          request.response.write('data: $chunk\n\n');
+        }
+        request.response.write('data: [DONE]\n\n');
+        await request.response.close();
+      });
+
+      final turn = await adapter.sendTurn(
+        ChatTurnRequest(
+          config: _config(server, modelId: 'deepseek-compat'),
+          apiKey: _apiKey,
+          messages: <AgentChatMessage>[AgentChatMessage.user('探测工具')],
+          tools: const <AgentToolSpec>[
+            AgentToolSpec(
+              name: 'echo_probe',
+              description: 'echo',
+              inputSchema: <String, Object?>{
+                'type': 'object',
+                'properties': <String, Object?>{
+                  'token': <String, Object?>{'type': 'string'},
+                },
+                'required': <Object?>['token'],
+              },
+            ),
+          ],
+        ),
+      );
+
+      expect(turn.toolCalls, hasLength(1));
+      expect(turn.toolCalls.first.id, 'call_repeat_1');
+      expect(turn.toolCalls.first.name, 'echo_probe');
+      expect(turn.toolCalls.first.arguments, <String, Object?>{'token': 'ping'});
+    });
   });
 }

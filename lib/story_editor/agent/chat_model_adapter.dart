@@ -489,7 +489,106 @@ class GuardedAiHttpClient extends http.BaseClient {
         rawCode: 'redirect_blocked',
       );
     }
+    final contentType = response.headers['content-type']?.toLowerCase() ?? '';
+    if (response.statusCode >= 200 &&
+        response.statusCode < 300 &&
+        contentType.contains('text/event-stream')) {
+      return http.StreamedResponse(
+        _normalizeOpenAiSseStream(response.stream),
+        response.statusCode,
+        request: response.request,
+        headers: response.headers,
+        isRedirect: response.isRedirect,
+        persistentConnection: response.persistentConnection,
+        reasonPhrase: response.reasonPhrase,
+      );
+    }
     return response;
+  }
+
+  /// 规范化 OpenAI 兼容网关的 SSE 流：
+  /// 部分代理会在同一个 tool_call 的后续 arguments 增量分片里重复携带相同 id，
+  /// 而 dartantic_ai 会把带 id 的分片当成新的 tool_call 导致半截 JSON 解析失败。
+  /// 这里按 tool_call.index / id 去重续传分片上的重复 id，并清理空字符串 finish_reason。
+  static Stream<List<int>> _normalizeOpenAiSseStream(
+    Stream<List<int>> source,
+  ) async* {
+    final seenIdsByIndex = <int, String>{};
+    final seenIds = <String>{};
+    final seenNamesByIndex = <int, String>{};
+    final lines = source
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter());
+    await for (final line in lines) {
+      if (!line.startsWith('data:')) {
+        yield utf8.encode('$line\n');
+        continue;
+      }
+      final payload = line.substring(5).trim();
+      if (payload.isEmpty || payload == '[DONE]' || !payload.startsWith('{')) {
+        yield utf8.encode('$line\n');
+        continue;
+      }
+      try {
+        final decoded = jsonDecode(payload);
+        if (decoded is! Map<String, dynamic>) {
+          yield utf8.encode('$line\n');
+          continue;
+        }
+        var mutated = false;
+        final choices = decoded['choices'];
+        if (choices is List) {
+          for (final choice in choices) {
+            if (choice is! Map<String, dynamic>) continue;
+            if (choice['finish_reason'] == '') {
+              choice['finish_reason'] = null;
+              mutated = true;
+            }
+            final delta = choice['delta'];
+            if (delta is! Map<String, dynamic>) continue;
+            final toolCalls = delta['tool_calls'];
+            if (toolCalls is! List) continue;
+            for (final rawCall in toolCalls) {
+              if (rawCall is! Map<String, dynamic>) continue;
+              final idx = rawCall['index'] is int ? rawCall['index'] as int : 0;
+              final id = rawCall['id'];
+              final fn = rawCall['function'];
+              final fnName = fn is Map<String, dynamic> && fn['name'] is String
+                  ? fn['name'] as String
+                  : null;
+              if (id is String && id.isNotEmpty) {
+                if (seenIdsByIndex[idx] == id || seenIds.contains(id)) {
+                  rawCall.remove('id');
+                  rawCall.remove('type');
+                  if (fn is Map<String, dynamic>) {
+                    if (fnName == '' ||
+                        (fnName != null && fnName == seenNamesByIndex[idx])) {
+                      fn.remove('name');
+                    }
+                  }
+                  mutated = true;
+                } else {
+                  seenIdsByIndex[idx] = id;
+                  seenIds.add(id);
+                  if (fnName != null && fnName.isNotEmpty) {
+                    seenNamesByIndex[idx] = fnName;
+                  }
+                }
+              } else if (fnName != null &&
+                  fnName.isNotEmpty &&
+                  !seenNamesByIndex.containsKey(idx)) {
+                seenNamesByIndex[idx] = fnName;
+              }
+            }
+          }
+        }
+        yield utf8.encode(
+          mutated ? 'data: ${jsonEncode(decoded)}\n' : '$line\n',
+        );
+      } catch (_) {
+        yield utf8.encode('$line\n');
+      }
+    }
   }
 
   void _abort() {
