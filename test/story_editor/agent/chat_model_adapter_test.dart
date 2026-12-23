@@ -1141,4 +1141,136 @@ void main() {
       expect(unknownKind.turnId, 'turn-old');
     });
   });
+
+  group('模型元数据解析与思考参数注入', () {
+    test('discoverModels 解析显式声明的显示名、图片与思考能力', () async {
+      final server = await _startServer((request) async {
+        await _writeJson(request.response, <String, Object?>{
+          'data': <Object?>[
+            <String, Object?>{
+              'id': 'vision-reasoner',
+              'name': 'Vision Reasoner',
+              'architecture': <String, Object?>{
+                'input_modalities': <String>['text', 'image'],
+              },
+              'supported_parameters': <String>['tools', 'reasoning_effort'],
+            },
+            <String, Object?>{
+              'id': 'text-only',
+              'capabilities': <String, Object?>{
+                'vision': false,
+                'thinking': false,
+              },
+            },
+            <String, Object?>{
+              'id': 'plain-model',
+            },
+          ],
+        });
+      });
+
+      final result = await adapter.discoverModels(
+        config: _config(server),
+        apiKey: _apiKey,
+      );
+      expect(result.modelInfos, hasLength(3));
+      expect(result.modelInfos[0].displayName, 'Vision Reasoner');
+      expect(result.modelInfos[0].supportsVision, isTrue);
+      expect(result.modelInfos[0].supportsThinking, isTrue);
+      expect(result.modelInfos[1].supportsVision, isFalse);
+      expect(result.modelInfos[1].supportsThinking, isFalse);
+      expect(result.modelInfos[2].supportsVision, isNull);
+      expect(result.modelInfos[2].supportsThinking, isNull);
+    });
+
+    test('sendTurn 按模型思考协议注入参数，关闭或设为不发送时不注入', () async {
+      final capturedBodies = <Map<String, Object?>>[];
+      final server = await _startServer((request) async {
+        capturedBodies.add(await _readJsonBody(request));
+        await _writeSse(request.response, _textStream(<String>['ok']));
+      });
+
+      Future<void> runWithProfile(AiModelProfile profile) async {
+        await adapter.sendTurn(
+          ChatTurnRequest(
+            config: AiChatConfig(
+              baseUrl: 'http://127.0.0.1:${server.port}/v1',
+              modelId: profile.modelId,
+              allowLanHttp: true,
+              modelProfiles: {profile.modelId: profile},
+            ),
+            apiKey: _apiKey,
+            messages: [AgentChatMessage.user('hi')],
+          ),
+        );
+      }
+
+      await runWithProfile(
+        const AiModelProfile(
+          modelId: 'm-effort',
+          supportsThinking: true,
+          thinkingMode: ModelThinkingMode.reasoningEffort,
+          reasoningEffort: ModelReasoningEffort.high,
+        ),
+      );
+      await runWithProfile(
+        const AiModelProfile(
+          modelId: 'm-toggle-on',
+          supportsThinking: true,
+          thinkingMode: ModelThinkingMode.thinkingToggle,
+          reasoningEffort: ModelReasoningEffort.medium,
+        ),
+      );
+      await runWithProfile(
+        const AiModelProfile(
+          modelId: 'm-toggle-off',
+          supportsThinking: true,
+          thinkingMode: ModelThinkingMode.thinkingToggle,
+          reasoningEffort: ModelReasoningEffort.none,
+        ),
+      );
+      await runWithProfile(
+        const AiModelProfile(
+          modelId: 'm-enable',
+          supportsThinking: true,
+          thinkingMode: ModelThinkingMode.enableThinking,
+          reasoningEffort: ModelReasoningEffort.low,
+        ),
+      );
+      await runWithProfile(
+        const AiModelProfile(
+          modelId: 'm-split',
+          supportsThinking: true,
+          thinkingMode: ModelThinkingMode.reasoningSplit,
+          reasoningEffort: ModelReasoningEffort.none,
+        ),
+      );
+      await runWithProfile(
+        const AiModelProfile(
+          modelId: 'm-none',
+          supportsThinking: true,
+          thinkingMode: ModelThinkingMode.none,
+          reasoningEffort: ModelReasoningEffort.high,
+        ),
+      );
+      await runWithProfile(
+        const AiModelProfile(
+          modelId: 'm-disabled',
+          supportsThinking: false,
+          thinkingMode: ModelThinkingMode.reasoningEffort,
+          reasoningEffort: ModelReasoningEffort.high,
+        ),
+      );
+
+      expect(capturedBodies[0]['reasoning_effort'], 'high');
+      expect(capturedBodies[1]['thinking'], {'type': 'enabled'});
+      expect(capturedBodies[1].containsKey('reasoning_effort'), isFalse);
+      expect(capturedBodies[2]['thinking'], {'type': 'disabled'});
+      expect(capturedBodies[3]['enable_thinking'], isTrue);
+      expect(capturedBodies[4]['reasoning_split'], isFalse);
+      expect(capturedBodies[5].containsKey('reasoning_effort'), isFalse);
+      expect(capturedBodies[5].containsKey('thinking'), isFalse);
+      expect(capturedBodies[6].containsKey('reasoning_effort'), isFalse);
+    });
+  });
 }

@@ -1,6 +1,8 @@
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings_panel.dart';
+import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart'
+    show DiscoveredModelInfo;
 import 'package:arknights_story_player/story_editor/shared/editor_refs.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -201,28 +203,174 @@ void main() {
     expect(generated, 1);
   });
 
-  testWidgets('禁止图片外发时展示禁用视觉回传与 /images/edits 的说明', (tester) async {
+  testWidgets('不再展示隐私与图片外发配置区块', (tester) async {
     _setSurface(tester);
     await tester.pumpWidget(
       _wrap(
         AiSettingsPanel(
-          settings: const AiSettings(
-            privacy: AiPrivacyConfig(allowImageEgress: false),
-          ),
+          settings: const AiSettings(),
           onChanged: (_) {},
         ),
       ),
     );
+    expect(find.text('隐私与图片外发'), findsNothing);
+    expect(find.byKey(const Key('ai-settings-allow-image-egress')), findsNothing);
+    expect(find.byKey(const Key('ai-settings-ack-first-send')), findsNothing);
+  });
+
+  testWidgets('获取模型打开可搜索弹窗并导入保留已有配置', (tester) async {
+    _setSurface(tester);
+    var settings = const AiSettings(
+      chat: AiChatConfig(
+        enabled: true,
+        baseUrl: 'https://api.example.com/v1',
+        modelId: 'existing-model',
+        modelProfiles: {
+          'existing-model': AiModelProfile(
+            modelId: 'existing-model',
+            supportsVision: false,
+            supportsThinking: true,
+            thinkingMode: ModelThinkingMode.thinkingToggle,
+            reasoningEffort: ModelReasoningEffort.high,
+          ),
+        },
+      ),
+    );
+    var fetchCalls = 0;
+
+    await tester.pumpWidget(
+      _wrap(
+        StatefulBuilder(
+          builder: (context, setState) => AiSettingsPanel(
+            settings: settings,
+            onChanged: (next) => setState(() => settings = next),
+            onFetchChatModels: (_, {chatApiKey}) async {
+              fetchCalls++;
+              return const [
+                DiscoveredModelInfo(
+                  id: 'existing-model',
+                  supportsVision: true,
+                  supportsThinking: false,
+                ),
+                DiscoveredModelInfo(
+                  id: 'vision-reasoner',
+                  displayName: 'Vision Reasoner',
+                  supportsVision: true,
+                  supportsThinking: true,
+                ),
+                DiscoveredModelInfo(
+                  id: 'text-fast',
+                  supportsVision: false,
+                  supportsThinking: false,
+                ),
+              ];
+            },
+          ),
+        ),
+      ),
+    );
+
+    await _tapKey(tester, 'ai-settings-fetch-models');
+    await tester.pumpAndSettle();
+    expect(fetchCalls, 1);
+    expect(find.byType(AkDialog), findsOneWidget);
+    expect(find.text('已添加'), findsOneWidget);
+
+    await _enterInput(tester, 'ai-model-picker-search', 'reasoner');
+    expect(find.text('vision-reasoner'), findsOneWidget);
+    expect(find.text('text-fast'), findsNothing);
+
+    await _tapKey(tester, 'ai-model-picker-item-vision-reasoner');
+    await _tapKey(tester, 'ai-model-picker-import-and-use');
+    await tester.pumpAndSettle();
+
+    expect(settings.chat.modelId, 'vision-reasoner');
+    // 原有模型配置保留不被覆盖。
+    final kept = settings.chat.profileFor('existing-model')!;
+    expect(kept.supportsVision, isFalse);
+    expect(kept.supportsThinking, isTrue);
+    expect(kept.thinkingMode, ModelThinkingMode.thinkingToggle);
+    expect(kept.reasoningEffort, ModelReasoningEffort.high);
+    // 新导入模型继承元数据能力。
+    final added = settings.chat.profileFor('vision-reasoner')!;
+    expect(added.displayName, 'Vision Reasoner');
+    expect(added.supportsVision, isTrue);
+    expect(added.supportsThinking, isTrue);
+  });
+
+  testWidgets('支持手填添加模型并配置图片、思考协议与思考强度', (tester) async {
+    _setSurface(tester);
+    var settings = const AiSettings(
+      chat: AiChatConfig(
+        enabled: true,
+        baseUrl: 'https://api.example.com/v1',
+      ),
+    );
+
+    await tester.pumpWidget(
+      _wrap(
+        StatefulBuilder(
+          builder: (context, setState) => AiSettingsPanel(
+            settings: settings,
+            onChanged: (next) => setState(() => settings = next),
+          ),
+        ),
+      ),
+    );
+
+    await _enterInput(tester, 'ai-settings-chat-model', 'my-custom-model');
+    await _tapKey(tester, 'ai-settings-add-model');
+    await tester.pumpAndSettle();
+
+    expect(settings.chat.profileFor('my-custom-model')?.supportsVision, isTrue);
     expect(
-      find.textContaining('禁用视觉回传和 /images/edits，仅允许纯文生图'),
+      settings.chat.profileFor('my-custom-model')?.supportsThinking,
+      isFalse,
+    );
+
+    await _tapKey(tester, 'ai-model-profile-vision-my-custom-model');
+    expect(
+      settings.chat.profileFor('my-custom-model')?.supportsVision,
+      isFalse,
+    );
+
+    await _tapKey(tester, 'ai-model-profile-thinking-my-custom-model');
+    expect(
+      settings.chat.profileFor('my-custom-model')?.supportsThinking,
+      isTrue,
+    );
+    expect(
+      find.byKey(const Key('ai-model-profile-thinking-mode-my-custom-model')),
       findsOneWidget,
     );
-    await _tapKey(tester, 'ai-settings-allow-image-egress');
     expect(
-      find.byKey(const Key('ai-settings-egress-disabled-note')),
-      findsNothing,
+      find.byKey(const Key('ai-model-profile-effort-my-custom-model')),
+      findsOneWidget,
     );
-    expect(find.textContaining('首次外发图片去向'), findsOneWidget);
+
+    // 切换思考强度为高（high）。
+    await _tapKey(tester, 'ai-model-profile-effort-my-custom-model');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('高（high）').last);
+    await tester.pumpAndSettle();
+    expect(
+      settings.chat.profileFor('my-custom-model')?.reasoningEffort,
+      ModelReasoningEffort.high,
+    );
+
+    // 切换为二元开关协议并展示提示。
+    await _tapKey(tester, 'ai-model-profile-thinking-mode-my-custom-model');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('enable_thinking').last);
+    await tester.pumpAndSettle();
+    expect(
+      settings.chat.profileFor('my-custom-model')?.thinkingMode,
+      ModelThinkingMode.enableThinking,
+    );
+    expect(find.textContaining('该协议仅区分开/关'), findsOneWidget);
+
+    await _tapKey(tester, 'ai-model-profile-remove-my-custom-model');
+    expect(settings.chat.profileFor('my-custom-model'), isNull);
   });
 
   testWidgets('Android（isDesktop: false）隐藏 MCP 区块', (tester) async {

@@ -4,8 +4,17 @@ import 'package:arknights_story_player/app/theme/ak_control_theme.dart';
 import 'package:arknights_story_player/app/theme/components/components.dart';
 import 'package:arknights_story_player/app/theme/tokens/tokens.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart'
+    show DiscoveredModelInfo;
 import 'package:arknights_story_player/story_editor/shared/editor_refs.dart';
 import 'package:material_ui/material_ui.dart';
+
+/// 拉取对话服务 `/models` 列表时的回调；返回 null 表示请求未成功且调用方已提示原因。
+typedef AiFetchChatModelsCallback =
+    FutureOr<List<DiscoveredModelInfo>?> Function(
+      AiSettings settings, {
+      String? chatApiKey,
+    });
 
 /// 测试并保存对话配置时的回调。
 typedef AiTestAndSaveCallback =
@@ -88,9 +97,11 @@ class AiSettingsPanel extends StatefulWidget {
     this.chatApiKeyConfigured = false,
     this.imageApiKeyConfigured = false,
     this.chatModelCandidates = const [],
+    this.chatDiscoveredModels = const [],
     this.imageModelCandidates = const [],
     this.onClearChatApiKey,
     this.onClearImageApiKey,
+    this.onFetchChatModels,
     this.onTestAndSave,
     this.generateTestImagePrompt,
     this.onGenerateTestImage,
@@ -112,9 +123,11 @@ class AiSettingsPanel extends StatefulWidget {
   final bool chatApiKeyConfigured;
   final bool imageApiKeyConfigured;
   final List<String> chatModelCandidates;
+  final List<DiscoveredModelInfo> chatDiscoveredModels;
   final List<String> imageModelCandidates;
   final VoidCallback? onClearChatApiKey;
   final VoidCallback? onClearImageApiKey;
+  final AiFetchChatModelsCallback? onFetchChatModels;
   final AiTestAndSaveCallback? onTestAndSave;
   final String? generateTestImagePrompt;
   final AiGenerateTestImageCallback? onGenerateTestImage;
@@ -146,7 +159,10 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   late final TextEditingController _imageModelCtrl;
   late final TextEditingController _imageKeyCtrl;
   bool _testing = false;
+  bool _fetchingModels = false;
   bool _generatingTestImage = false;
+  final Set<String> _expandedModelIds = <String>{};
+  List<DiscoveredModelInfo> _discoveredModels = const <DiscoveredModelInfo>[];
 
   @override
   void initState() {
@@ -158,6 +174,9 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     _imageUrlCtrl = TextEditingController(text: _settings.image.baseUrl);
     _imageModelCtrl = TextEditingController(text: _settings.image.modelId);
     _imageKeyCtrl = TextEditingController();
+    _discoveredModels = widget.chatDiscoveredModels;
+    final activeId = _settings.chat.modelId.trim();
+    if (activeId.isNotEmpty) _expandedModelIds.add(activeId);
   }
 
   @override
@@ -169,6 +188,10 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
       _syncController(_chatModelCtrl, _settings.chat.modelId);
       _syncController(_imageUrlCtrl, _settings.image.baseUrl);
       _syncController(_imageModelCtrl, _settings.image.modelId);
+    }
+    if (oldWidget.chatDiscoveredModels != widget.chatDiscoveredModels &&
+        widget.chatDiscoveredModels.isNotEmpty) {
+      _discoveredModels = widget.chatDiscoveredModels;
     }
   }
 
@@ -200,12 +223,158 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     _emit(_settings.copyWith(image: update(_settings.image)));
   }
 
-  void _updatePrivacy(AiPrivacyConfig Function(AiPrivacyConfig) update) {
-    _emit(_settings.copyWith(privacy: update(_settings.privacy)));
-  }
-
   void _updateMcp(McpServerConfig Function(McpServerConfig) update) {
     _emit(_settings.copyWith(mcp: update(_settings.mcp)));
+  }
+
+  List<DiscoveredModelInfo> get _mergedDiscoveredModels {
+    final map = <String, DiscoveredModelInfo>{};
+    for (final info in _discoveredModels) {
+      if (info.id.trim().isNotEmpty) map[info.id.trim()] = info;
+    }
+    for (final info in widget.chatDiscoveredModels) {
+      if (info.id.trim().isNotEmpty) map[info.id.trim()] = info;
+    }
+    for (final id in widget.chatModelCandidates) {
+      final trimmed = id.trim();
+      if (trimmed.isNotEmpty) {
+        map.putIfAbsent(trimmed, () => DiscoveredModelInfo(id: trimmed));
+      }
+    }
+    return map.values.toList(growable: false);
+  }
+
+  DiscoveredModelInfo? _discoveredInfoFor(String modelId) {
+    final trimmed = modelId.trim();
+    for (final info in _mergedDiscoveredModels) {
+      if (info.id == trimmed) return info;
+    }
+    return null;
+  }
+
+  AiModelProfile _buildDefaultProfile(String modelId) {
+    final trimmed = modelId.trim();
+    final discovered = _discoveredInfoFor(trimmed);
+    return AiModelProfile(
+      modelId: trimmed,
+      displayName: discovered?.displayName ?? '',
+      supportsVision: discovered?.supportsVision ?? true,
+      supportsThinking: discovered?.supportsThinking ?? false,
+    );
+  }
+
+  void _upsertModelProfile(
+    AiModelProfile profile, {
+    bool selectActive = false,
+    bool expand = false,
+  }) {
+    final nextProfiles = Map<String, AiModelProfile>.from(
+      _settings.chat.modelProfiles,
+    )..[profile.modelId] = profile;
+    if (expand) _expandedModelIds.add(profile.modelId);
+    if (selectActive) _chatModelCtrl.text = profile.modelId;
+    _updateChat(
+      (s) => s.copyWith(
+        modelId: selectActive ? profile.modelId : s.modelId,
+        modelProfiles: Map<String, AiModelProfile>.unmodifiable(nextProfiles),
+      ),
+    );
+  }
+
+  void _removeModelProfile(String modelId) {
+    final nextProfiles = Map<String, AiModelProfile>.from(
+      _settings.chat.modelProfiles,
+    )..remove(modelId);
+    _expandedModelIds.remove(modelId);
+    _updateChat(
+      (s) => s.copyWith(
+        modelProfiles: nextProfiles.isEmpty
+            ? const <String, AiModelProfile>{}
+            : Map<String, AiModelProfile>.unmodifiable(nextProfiles),
+      ),
+    );
+  }
+
+  void _addTypedModel() {
+    final id = _chatModelCtrl.text.trim();
+    if (id.isEmpty) return;
+    final existing = _settings.chat.profileFor(id);
+    if (existing != null) {
+      setState(() => _expandedModelIds.add(id));
+      if (_settings.chat.modelId != id) {
+        _updateChat((s) => s.copyWith(modelId: id));
+      }
+      return;
+    }
+    _upsertModelProfile(
+      _buildDefaultProfile(id),
+      selectActive: true,
+      expand: true,
+    );
+  }
+
+  Future<void> _handleFetchModels() async {
+    if (_fetchingModels || widget.onFetchChatModels == null) return;
+    setState(() => _fetchingModels = true);
+    List<DiscoveredModelInfo>? result;
+    try {
+      result = await widget.onFetchChatModels!(
+        _settings,
+        chatApiKey: _chatKeyCtrl.text.trim().isEmpty
+            ? null
+            : _chatKeyCtrl.text.trim(),
+      );
+    } finally {
+      if (mounted) setState(() => _fetchingModels = false);
+    }
+    if (!mounted || result == null) return;
+    setState(() => _discoveredModels = result!);
+    if (result.isNotEmpty) {
+      await _openModelPicker(result);
+    }
+  }
+
+  Future<void> _openModelPicker(List<DiscoveredModelInfo> models) async {
+    if (models.isEmpty || !mounted) return;
+    final selection = await showAkDialog<_ModelPickerResult>(
+      context: context,
+      builder: (context) => _ModelPickerDialog(
+        models: models,
+        existingIds: _settings.chat.modelProfiles.keys.toSet(),
+        activeModelId: _settings.chat.modelId.trim(),
+      ),
+    );
+    if (selection == null || selection.selected.isEmpty || !mounted) return;
+    final nextProfiles = Map<String, AiModelProfile>.from(
+      _settings.chat.modelProfiles,
+    );
+    for (final info in selection.selected) {
+      // 保留用户已手动调整过的模型配置，不因重新导入被覆盖。
+      nextProfiles.putIfAbsent(
+        info.id,
+        () => AiModelProfile(
+          modelId: info.id,
+          displayName: info.displayName ?? '',
+          supportsVision: info.supportsVision ?? true,
+          supportsThinking: info.supportsThinking ?? false,
+        ),
+      );
+    }
+    final nextActiveId = selection.setFirstActive
+        ? selection.selected.first.id
+        : (_settings.chat.modelId.trim().isEmpty
+              ? selection.selected.first.id
+              : _settings.chat.modelId.trim());
+    _chatModelCtrl.text = nextActiveId;
+    if (selection.setFirstActive || selection.selected.length == 1) {
+      _expandedModelIds.add(nextActiveId);
+    }
+    _updateChat(
+      (s) => s.copyWith(
+        modelId: nextActiveId,
+        modelProfiles: Map<String, AiModelProfile>.unmodifiable(nextProfiles),
+      ),
+    );
   }
 
   Future<void> _handleTestAndSave() async {
@@ -307,8 +476,6 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
         _buildChatSection(context, c),
         const SizedBox(height: AkSpacing.s4),
         _buildImageSection(context, c),
-        const SizedBox(height: AkSpacing.s4),
-        _buildPrivacySection(context, c),
         if (widget.isDesktop) ...[
           const SizedBox(height: AkSpacing.s4),
           _buildMcpSection(context, c),
@@ -462,38 +629,11 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           ),
         ],
         const SizedBox(height: AkSpacing.s3),
-        if (widget.chatModelCandidates.length > 1) ...[
-          AkSelect<String>(
-            key: const Key('ai-settings-chat-model-select'),
-            value: widget.chatModelCandidates.contains(chat.modelId)
-                ? chat.modelId
-                : null,
-            items: [
-              for (final model in widget.chatModelCandidates)
-                AkMenuEntry(value: model, label: model),
-            ],
-            placeholder: '从候选模型中选择',
-            expand: true,
-            onChanged: (value) {
-              if (value == null) return;
-              _chatModelCtrl.text = value;
-              _updateChat((s) => s.copyWith(modelId: value));
-            },
-          ),
-          const SizedBox(height: AkSpacing.s2),
-        ],
-        AkInput(
-          key: const Key('ai-settings-chat-model'),
-          controller: _chatModelCtrl,
-          labelText: '模型 ID（可手填）',
-          hintText: '例如 gpt-4o-mini',
-          onChanged: (value) =>
-              _updateChat((s) => s.copyWith(modelId: value.trim())),
-        ),
+        _buildModelConfigBlock(context, c, chat),
         const SizedBox(height: AkSpacing.s2),
         if (cache == null)
           Text(
-            '尚未测试：保存并测试后会显示鉴权、工具调用与识图能力。',
+            '尚未测试：保存并测试后会显示鉴权、工具调用与识图探测结果。',
             style: TextStyle(color: c.fgSecondary, fontSize: 12),
           )
         else
@@ -514,6 +654,9 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                 cache.visionOk ? '支持识图' : '不支持识图',
                 tone: cache.visionOk ? AkTagTone.successSoft : AkTagTone.subtle,
               ),
+              if (chat.activeModelProfile != null &&
+                  chat.activeModelProfile!.supportsVision != cache.visionOk)
+                const AkTag('识图已由模型配置覆盖', tone: AkTagTone.accentSoft),
               if (cache.errorSummary != null)
                 AkTag(cache.errorSummary!, tone: AkTagTone.warningSoft),
             ],
@@ -719,71 +862,439 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     );
   }
 
-  Widget _buildPrivacySection(BuildContext context, AkSemantic c) {
-    final privacy = _settings.privacy;
-    final chatValidation = AiEndpointValidator.normalizeChatBaseUrl(
-      _chatUrlCtrl.text.trim(),
-      allowLanHttp: _settings.chat.allowLanHttp,
-    );
-    final imageValidation = AiEndpointValidator.normalizeImageBaseUrl(
-      _imageUrlCtrl.text.trim(),
-      allowLanHttp: _settings.image.allowLanHttp,
-    );
-    final chatHost = _serviceHost(chatValidation) ?? '未配置的对话服务';
-    final imageHost = _serviceHost(imageValidation) ?? '未配置的图片服务';
-    return _sectionShell(
-      title: '隐私与图片外发',
-      subtitle: '控制参考图、截图与生成结果是否可以发送到外部模型服务。',
+  Widget _buildModelConfigBlock(
+    BuildContext context,
+    AkSemantic c,
+    AiChatConfig chat,
+  ) {
+    final discovered = _mergedDiscoveredModels;
+    final profiles = chat.modelProfiles.values.toList(growable: false);
+    final activeId = chat.modelId.trim();
+    final hasUnlistedActive =
+        activeId.isNotEmpty && !chat.modelProfiles.containsKey(activeId);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '允许向模型服务外发图片',
-                style: TextStyle(color: c.fg, fontSize: 13),
-              ),
-            ),
-            AkSwitch(
-              key: const Key('ai-settings-allow-image-egress'),
-              value: privacy.allowImageEgress,
-              semanticLabel: '允许向模型服务外发图片',
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final input = AkInput(
+              key: const Key('ai-settings-chat-model'),
+              controller: _chatModelCtrl,
+              labelText: '当前模型 ID（可手填）',
+              hintText: '例如 gpt-4o-mini',
               onChanged: (value) =>
-                  _updatePrivacy((s) => s.copyWith(allowImageEgress: value)),
-            ),
-          ],
+                  _updateChat((s) => s.copyWith(modelId: value.trim())),
+            );
+            final actionButtons = Wrap(
+              spacing: AkSpacing.s2,
+              runSpacing: AkSpacing.s1,
+              children: [
+                AkButton(
+                  key: const Key('ai-settings-fetch-models'),
+                  label: '获取模型',
+                  icon: Icons.cloud_download_outlined,
+                  variant: AkButtonVariant.outline,
+                  size: AkControlSize.sm,
+                  loading: _fetchingModels,
+                  onPressed: widget.onFetchChatModels == null
+                      ? null
+                      : _handleFetchModels,
+                ),
+                AkButton(
+                  key: const Key('ai-settings-add-model'),
+                  label: '添加模型',
+                  icon: Icons.add,
+                  variant: AkButtonVariant.standard,
+                  size: AkControlSize.sm,
+                  onPressed: activeId.isEmpty ? null : _addTypedModel,
+                ),
+                if (discovered.isNotEmpty)
+                  AkButton(
+                    key: const Key('ai-settings-open-model-picker'),
+                    label: '从列表选择（${discovered.length}）',
+                    icon: Icons.view_list_outlined,
+                    variant: AkButtonVariant.ghost,
+                    size: AkControlSize.sm,
+                    onPressed: () => unawaited(_openModelPicker(discovered)),
+                  ),
+              ],
+            );
+            if (constraints.maxWidth >= 560) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(child: input),
+                      const SizedBox(width: AkSpacing.s2),
+                      actionButtons,
+                    ],
+                  ),
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                input,
+                const SizedBox(height: AkSpacing.s2),
+                actionButtons,
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: AkSpacing.s3),
+        Text(
+          '模型列表与能力配置',
+          style: TextStyle(
+            color: c.fg,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          '可为每个模型单独配置是否支持图片输入、是否支持思考及思考强度。默认允许发送图片。',
+          style: TextStyle(color: c.fgSecondary, fontSize: 12),
         ),
         const SizedBox(height: AkSpacing.s2),
-        if (!privacy.allowImageEgress)
-          const AkNotice(
-            key: Key('ai-settings-egress-disabled-note'),
-            text: '关闭后：将禁用视觉回传和 /images/edits，仅允许纯文生图（不发送任何图片）。',
-            tone: AkNoticeTone.info,
-            icon: Icons.visibility_off_outlined,
-          )
-        else
-          AkNotice(
-            text:
-                '首次外发图片去向：对话图片将发送至 $chatHost，生图参考图将发送至 $imageHost。'
-                '仅在确认提议卡后才会真正发送。',
-            tone: AkNoticeTone.info,
-            icon: Icons.privacy_tip_outlined,
-          ),
-        if (!privacy.firstSendNoticeAccepted) ...[
-          const SizedBox(height: AkSpacing.s2),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: AkButton(
-              key: const Key('ai-settings-ack-first-send'),
-              label: '我已知晓首次外发提示',
-              size: AkControlSize.sm,
-              variant: AkButtonVariant.outline,
-              onPressed: () => _updatePrivacy(
-                (s) => s.copyWith(firstSendNoticeAccepted: true),
-              ),
+        if (profiles.isEmpty && !hasUnlistedActive)
+          Container(
+            padding: const EdgeInsets.all(AkSpacing.s3),
+            decoration: BoxDecoration(
+              color: c.bgSurface2,
+              border: Border.all(color: c.borderSubtle),
             ),
-          ),
+            child: Text(
+              '尚未添加模型。点击「获取模型」拉取可用列表，或填写模型 ID 后点击「添加模型」。',
+              style: TextStyle(color: c.fgSecondary, fontSize: 12),
+            ),
+          )
+        else ...[
+          if (hasUnlistedActive)
+            _buildModelProfileRow(
+              context,
+              c,
+              AiModelProfile(
+                modelId: activeId,
+                supportsVision: chat.effectiveSupportsVision,
+                supportsThinking: false,
+              ),
+              isActive: true,
+              isPersisted: false,
+              expanded: true,
+            ),
+          for (final profile in profiles)
+            _buildModelProfileRow(
+              context,
+              c,
+              profile,
+              isActive: profile.modelId == activeId,
+              isPersisted: true,
+              expanded: _expandedModelIds.contains(profile.modelId),
+            ),
         ],
       ],
+    );
+  }
+
+  Widget _buildModelProfileRow(
+    BuildContext context,
+    AkSemantic c,
+    AiModelProfile profile, {
+    required bool isActive,
+    required bool isPersisted,
+    required bool expanded,
+  }) {
+    final modelId = profile.modelId;
+    final header = InkWell(
+      onTap: isPersisted
+          ? () {
+              setState(() {
+                if (!_expandedModelIds.add(modelId)) {
+                  _expandedModelIds.remove(modelId);
+                }
+              });
+            }
+          : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AkSpacing.s2,
+          vertical: AkSpacing.s2,
+        ),
+        child: Row(
+          children: [
+            AkRadio<String>(
+              value: modelId,
+              groupValue: _settings.chat.modelId.trim(),
+              onChanged: (value) {
+                _chatModelCtrl.text = value;
+                setState(() => _expandedModelIds.add(value));
+                _updateChat((s) => s.copyWith(modelId: value));
+              },
+            ),
+            const SizedBox(width: AkSpacing.s1),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    modelId,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.fg,
+                      fontSize: 13,
+                      fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                  if (profile.displayName.isNotEmpty)
+                    Text(
+                      profile.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: AkSpacing.s1),
+            Flexible(
+              child: Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                alignment: WrapAlignment.end,
+                children: [
+                  if (isActive)
+                    const AkTag('当前', tone: AkTagTone.accentSoft),
+                  AkTag(
+                    profile.supportsVision ? '图片' : '纯文本',
+                    tone: profile.supportsVision
+                        ? AkTagTone.successSoft
+                        : AkTagTone.subtle,
+                  ),
+                  if (profile.supportsThinking)
+                    AkTag(
+                      profile.thinkingMode == ModelThinkingMode.none
+                          ? '思考·不发送'
+                          : (profile.reasoningEffort ==
+                                    ModelReasoningEffort.auto
+                                ? '思考'
+                                : '思考·${profile.reasoningEffort.apiValue}'),
+                      tone: AkTagTone.accentSoft,
+                    ),
+                ],
+              ),
+            ),
+            if (isPersisted) ...[
+              const SizedBox(width: 4),
+              AkIconButton(
+                key: Key('ai-model-profile-expand-$modelId'),
+                tooltip: expanded ? '收起模型配置' : '展开模型配置',
+                size: AkControlSize.xs,
+                icon: expanded
+                    ? Icons.expand_less
+                    : Icons.expand_more,
+                onPressed: () {
+                  setState(() {
+                    if (!_expandedModelIds.add(modelId)) {
+                      _expandedModelIds.remove(modelId);
+                    }
+                  });
+                },
+              ),
+              AkIconButton(
+                key: Key('ai-model-profile-remove-$modelId'),
+                tooltip: '移除模型配置',
+                size: AkControlSize.xs,
+                icon: Icons.delete_outline,
+                onPressed: () => _removeModelProfile(modelId),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+
+    return Container(
+      key: Key('ai-model-profile-$modelId'),
+      margin: const EdgeInsets.only(bottom: AkSpacing.s2),
+      decoration: BoxDecoration(
+        color: c.bgSurface2,
+        border: Border.all(color: isActive ? c.accent : c.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          header,
+          if (expanded) ...[
+            const AkDivider(),
+            Padding(
+              padding: const EdgeInsets.all(AkSpacing.s3),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '支持图片输入',
+                          style: TextStyle(color: c.fg, fontSize: 12),
+                        ),
+                      ),
+                      AkSwitch(
+                        key: Key('ai-model-profile-vision-$modelId'),
+                        value: profile.supportsVision,
+                        compact: true,
+                        semanticLabel: '$modelId 支持图片输入',
+                        onChanged: (value) => _upsertModelProfile(
+                          profile.copyWith(supportsVision: value),
+                          expand: true,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AkSpacing.s2),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '支持思考',
+                          style: TextStyle(color: c.fg, fontSize: 12),
+                        ),
+                      ),
+                      AkSwitch(
+                        key: Key('ai-model-profile-thinking-$modelId'),
+                        value: profile.supportsThinking,
+                        compact: true,
+                        semanticLabel: '$modelId 支持思考',
+                        onChanged: (value) => _upsertModelProfile(
+                          profile.copyWith(supportsThinking: value),
+                          expand: true,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (profile.supportsThinking) ...[
+                    const SizedBox(height: AkSpacing.s2),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final modeField = Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '思考参数协议',
+                              style: TextStyle(
+                                color: c.fgSecondary,
+                                fontSize: 11,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            AkSelect<ModelThinkingMode>(
+                              key: Key(
+                                'ai-model-profile-thinking-mode-$modelId',
+                              ),
+                              value: profile.thinkingMode,
+                              size: AkControlSize.sm,
+                              expand: true,
+                              items: [
+                                for (final mode in ModelThinkingMode.values)
+                                  AkMenuEntry(
+                                    value: mode,
+                                    label: mode.label,
+                                  ),
+                              ],
+                              onChanged: (value) {
+                                if (value == null) return;
+                                _upsertModelProfile(
+                                  profile.copyWith(thinkingMode: value),
+                                  expand: true,
+                                );
+                              },
+                            ),
+                          ],
+                        );
+                        final effortField = Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '思考强度',
+                              style: TextStyle(
+                                color: c.fgSecondary,
+                                fontSize: 11,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            AkSelect<ModelReasoningEffort>(
+                              key: Key('ai-model-profile-effort-$modelId'),
+                              value: profile.reasoningEffort,
+                              size: AkControlSize.sm,
+                              expand: true,
+                              items: [
+                                for (final effort
+                                    in ModelReasoningEffort.values)
+                                  AkMenuEntry(
+                                    value: effort,
+                                    label: effort.label,
+                                  ),
+                              ],
+                              onChanged:
+                                  profile.thinkingMode == ModelThinkingMode.none
+                                  ? null
+                                  : (value) {
+                                      if (value == null) return;
+                                      _upsertModelProfile(
+                                        profile.copyWith(
+                                          reasoningEffort: value,
+                                        ),
+                                        expand: true,
+                                      );
+                                    },
+                            ),
+                          ],
+                        );
+                        if (constraints.maxWidth >= 420) {
+                          return Row(
+                            children: [
+                              Expanded(child: modeField),
+                              const SizedBox(width: AkSpacing.s2),
+                              Expanded(child: effortField),
+                            ],
+                          );
+                        }
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            modeField,
+                            const SizedBox(height: AkSpacing.s2),
+                            effortField,
+                          ],
+                        );
+                      },
+                    ),
+                    if (profile.thinkingMode.isBinaryToggle) ...[
+                      const SizedBox(height: AkSpacing.s1),
+                      Text(
+                        '该协议仅区分开/关：选「关闭（none）」会下发关闭参数，其余档位均下发开启。',
+                        style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                      ),
+                    ] else if (profile.thinkingMode ==
+                        ModelThinkingMode.none) ...[
+                      const SizedBox(height: AkSpacing.s1),
+                      Text(
+                        '已设为「不发送」：仅记录模型能力，不会向请求体注入思考参数。',
+                        style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                      ),
+                    ],
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -1055,6 +1566,275 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ModelPickerResult {
+  const _ModelPickerResult({
+    required this.selected,
+    required this.setFirstActive,
+  });
+
+  final List<DiscoveredModelInfo> selected;
+  final bool setFirstActive;
+}
+
+class _ModelPickerDialog extends StatefulWidget {
+  const _ModelPickerDialog({
+    required this.models,
+    required this.existingIds,
+    required this.activeModelId,
+  });
+
+  final List<DiscoveredModelInfo> models;
+  final Set<String> existingIds;
+  final String activeModelId;
+
+  @override
+  State<_ModelPickerDialog> createState() => _ModelPickerDialogState();
+}
+
+class _ModelPickerDialogState extends State<_ModelPickerDialog> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  final Set<String> _selectedIds = <String>{};
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    // 仅在当前模型尚未加入配置列表时预选它，避免“导入并设为当前”误选已添加的旧模型。
+    if (widget.activeModelId.isNotEmpty &&
+        !widget.existingIds.contains(widget.activeModelId) &&
+        widget.models.any((m) => m.id == widget.activeModelId)) {
+      _selectedIds.add(widget.activeModelId);
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  List<DiscoveredModelInfo> get _filteredModels {
+    final needle = _query.trim().toLowerCase();
+    if (needle.isEmpty) return widget.models;
+    return widget.models
+        .where(
+          (info) =>
+              info.id.toLowerCase().contains(needle) ||
+              (info.displayName?.toLowerCase().contains(needle) ?? false),
+        )
+        .toList(growable: false);
+  }
+
+  void _submit({required bool setFirstActive}) {
+    final byId = {for (final info in widget.models) info.id: info};
+    final selected = <DiscoveredModelInfo>[
+      for (final id in _selectedIds)
+        if (byId[id] != null) byId[id]!,
+    ];
+    Navigator.of(context).pop(
+      _ModelPickerResult(selected: selected, setFirstActive: setFirstActive),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final filtered = _filteredModels;
+    return AkDialog(
+      title: '选择模型',
+      subtitle: '勾选需要加入配置的模型；重新导入会保留已有模型的手动配置。',
+      size: AkDialogSize.md,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AkInput(
+            key: const Key('ai-model-picker-search'),
+            controller: _searchCtrl,
+            hintText: '搜索模型 ID 或名称',
+            onChanged: (value) => setState(() => _query = value),
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '共 ${filtered.length} 个候选，已勾选 ${_selectedIds.length} 个',
+                  style: TextStyle(color: c.fgSecondary, fontSize: 12),
+                ),
+              ),
+              AkButton(
+                label: '全选当前',
+                variant: AkButtonVariant.link,
+                size: AkControlSize.xs,
+                onPressed: filtered.isEmpty
+                    ? null
+                    : () => setState(() {
+                        for (final info in filtered) {
+                          _selectedIds.add(info.id);
+                        }
+                      }),
+              ),
+              const SizedBox(width: AkSpacing.s2),
+              AkButton(
+                label: '清空',
+                variant: AkButtonVariant.link,
+                size: AkControlSize.xs,
+                onPressed: _selectedIds.isEmpty
+                    ? null
+                    : () => setState(_selectedIds.clear),
+              ),
+            ],
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 320),
+            child: filtered.isEmpty
+                ? Container(
+                    padding: const EdgeInsets.all(AkSpacing.s4),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: c.bgSurface2,
+                      border: Border.all(color: c.borderSubtle),
+                    ),
+                    child: Text(
+                      '没有匹配的模型。',
+                      style: TextStyle(color: c.fgSecondary, fontSize: 12),
+                    ),
+                  )
+                : DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: c.bgSurface2,
+                      border: Border.all(color: c.borderSubtle),
+                    ),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, _) => const AkDivider(),
+                      itemBuilder: (context, index) {
+                        final info = filtered[index];
+                        final checked = _selectedIds.contains(info.id);
+                        final exists = widget.existingIds.contains(info.id);
+                        return InkWell(
+                          onTap: () => setState(() {
+                            if (checked) {
+                              _selectedIds.remove(info.id);
+                            } else {
+                              _selectedIds.add(info.id);
+                            }
+                          }),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: AkSpacing.s2,
+                              vertical: AkSpacing.s2,
+                            ),
+                            child: Row(
+                              children: [
+                                AkCheckbox(
+                                  key: Key('ai-model-picker-item-${info.id}'),
+                                  value: checked,
+                                  semanticLabel: '选择模型 ${info.id}',
+                                  onChanged: (value) => setState(() {
+                                    if (value == true) {
+                                      _selectedIds.add(info.id);
+                                    } else {
+                                      _selectedIds.remove(info.id);
+                                    }
+                                  }),
+                                ),
+                                const SizedBox(width: AkSpacing.s2),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        info.id,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: c.fg,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                      if (info.displayName != null)
+                                        Text(
+                                          info.displayName!,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: c.fgSecondary,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: AkSpacing.s1),
+                                Wrap(
+                                  spacing: 4,
+                                  runSpacing: 4,
+                                  alignment: WrapAlignment.end,
+                                  children: [
+                                    if (exists)
+                                      const AkTag(
+                                        '已添加',
+                                        tone: AkTagTone.outline,
+                                      ),
+                                    if (info.supportsVision == true)
+                                      const AkTag(
+                                        '图片',
+                                        tone: AkTagTone.successSoft,
+                                      )
+                                    else if (info.supportsVision == false)
+                                      const AkTag(
+                                        '纯文本',
+                                        tone: AkTagTone.subtle,
+                                      ),
+                                    if (info.supportsThinking == true)
+                                      const AkTag(
+                                        '思考',
+                                        tone: AkTagTone.accentSoft,
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+          ),
+        ],
+      ),
+      actions: [
+        AkButton(
+          label: '取消',
+          variant: AkButtonVariant.ghost,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        AkButton(
+          key: const Key('ai-model-picker-import'),
+          label: '导入所选（${_selectedIds.length}）',
+          variant: AkButtonVariant.outline,
+          onPressed: _selectedIds.isEmpty
+              ? null
+              : () => _submit(setFirstActive: false),
+        ),
+        AkButton(
+          key: const Key('ai-model-picker-import-and-use'),
+          label: '导入并设为当前',
+          variant: AkButtonVariant.primary,
+          onPressed: _selectedIds.isEmpty
+              ? null
+              : () => _submit(setFirstActive: true),
+        ),
+      ],
     );
   }
 }

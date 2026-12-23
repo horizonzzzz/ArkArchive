@@ -228,10 +228,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     if (_repository.store.isDesktop) {
       _mcpIpcHost = McpIpcHost(
-        auth: McpSessionAuth(
-          isImageEgressAllowed: () =>
-              _aiSettingsRepository.current.privacy.allowImageEgress,
-        ),
+        auth: McpSessionAuth(),
         focusHandler: EditorAgentBridge.focusHandler,
         isFocusFollowEnabled: () =>
             _aiSettingsRepository.current.mcp.followFocus,

@@ -155,11 +155,8 @@ class McpSessionAuth {
     this.pairingTokenTtl = const Duration(minutes: 5),
     Random? random,
     DateTime Function()? clock,
-    bool Function()? isImageEgressAllowed,
   }) : _random = random ?? Random.secure(),
-       _clock = clock ?? DateTime.now,
-       // ignore: prefer_initializing_formals
-       _isImageEgressAllowed = isImageEgressAllowed {
+       _clock = clock ?? DateTime.now {
     if (requirePairingToken) {
       issuePairingToken();
     }
@@ -169,7 +166,6 @@ class McpSessionAuth {
   final Duration pairingTokenTtl;
   final Random _random;
   final DateTime Function() _clock;
-  final bool Function()? _isImageEgressAllowed;
 
   String? _pairingToken;
   DateTime? _pairingTokenExpiresAt;
@@ -179,12 +175,9 @@ class McpSessionAuth {
   final Map<String, McpSessionGrant> _sessions = {};
   final Map<String, Map<String, String>> _importHandles = {};
 
-  /// 全局图片外发门控。未注入时默认禁止，避免任何路径意外把画面送出应用。
-  bool get imageEgressAllowed => _isImageEgressAllowed?.call() ?? false;
-
-  /// 只有全局允许图片外发且会话显式允许返回画面时才允许返回 PNG 字节。
+  /// 会话显式允许返回画面且未撤销时才允许返回 PNG 字节。
   bool canReturnImages(McpSessionGrant grant) =>
-      imageEgressAllowed && grant.allowImageReturn && !grant.revoked;
+      grant.allowImageReturn && !grant.revoked;
 
   // -------------------------------------------------------------------------
   // 配对令牌

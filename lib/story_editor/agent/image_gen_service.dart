@@ -499,7 +499,6 @@ class ImageGenService {
     required String size,
     required int count,
     required AiImageConfig imageConfig,
-    required AiPrivacyConfig privacy,
     String? quality,
     List<ImageReferenceInput> references = const [],
     String? estimatedCostNote,
@@ -516,7 +515,6 @@ class ImageGenService {
       quality: quality,
       references: references,
       imageConfig: imageConfig,
-      privacy: privacy,
     );
     final now = _clock();
     final proposalId =
@@ -558,7 +556,6 @@ class ImageGenService {
     String? quality,
     List<ImageReferenceInput>? references,
     required AiImageConfig imageConfig,
-    required AiPrivacyConfig privacy,
     int? configVersion,
   }) async {
     final existing = _proposals[proposalId];
@@ -579,7 +576,6 @@ class ImageGenService {
       quality: quality ?? existing.quality,
       references: references ?? existing.references,
       imageConfig: imageConfig,
-      privacy: privacy,
     );
     final current = _proposals[proposalId];
     if (current == null || current.status != ImageProposalStatus.pending) {
@@ -648,7 +644,6 @@ class ImageGenService {
     required int currentProjectRevision,
     required int currentConfigVersion,
     required AiImageConfig imageConfig,
-    required AiPrivacyConfig privacy,
     required String imageApiKey,
     ImageCancellationToken? cancellationToken,
   }) async {
@@ -732,23 +727,13 @@ class ImageGenService {
         requestId: requestId,
       );
     }
-    if (existing.mode == ImageGenMode.edits) {
-      if (!privacy.allowImageEgress) {
-        return _rejected(
-          existing,
-          'IMAGE_EGRESS_DISABLED',
-          '图片外发已关闭，无法发送参考图',
-          requestId: requestId,
-        );
-      }
-      if (!imageConfig.supportsEdits) {
-        return _rejected(
-          existing,
-          'EDITS_NOT_SUPPORTED',
-          '当前模型不支持参考图生图',
-          requestId: requestId,
-        );
-      }
+    if (existing.mode == ImageGenMode.edits && !imageConfig.supportsEdits) {
+      return _rejected(
+        existing,
+        'EDITS_NOT_SUPPORTED',
+        '当前模型不支持参考图生图',
+        requestId: requestId,
+      );
     }
     if (confirmationFingerprint != existing.confirmationFingerprint ||
         confirmationFingerprint != _fingerprintOf(existing)) {
@@ -1183,7 +1168,6 @@ class ImageGenService {
     required String? quality,
     required List<ImageReferenceInput> references,
     required AiImageConfig imageConfig,
-    required AiPrivacyConfig privacy,
   }) async {
     final trimmedPrompt = prompt.trim();
     if (trimmedPrompt.isEmpty) {
@@ -1218,12 +1202,6 @@ class ImageGenService {
 
     final normalizedReferences = <ImageReferenceInput>[];
     if (references.isNotEmpty) {
-      if (!privacy.allowImageEgress) {
-        throw const ImageGenException(
-          'IMAGE_EGRESS_DISABLED',
-          '图片外发已关闭，禁止发送参考图',
-        );
-      }
       if (!imageConfig.supportsEdits) {
         throw const ImageGenException(
           'EDITS_NOT_SUPPORTED',

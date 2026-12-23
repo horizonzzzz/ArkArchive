@@ -350,7 +350,6 @@ class AgentChatPanel extends StatefulWidget {
     this.onLinkTap,
     this.showHeader = false,
     this.showContextChip = true,
-    this.allowImageUpload = true,
     this.attachmentUsageActions = const AgentAttachmentUsageActions(),
     this.isCompact,
   });
@@ -392,7 +391,6 @@ class AgentChatPanel extends StatefulWidget {
   final void Function(String label, String url)? onLinkTap;
   final bool showHeader;
   final bool showContextChip;
-  final bool allowImageUpload;
   final AgentAttachmentUsageActions attachmentUsageActions;
   final bool? isCompact;
 
@@ -1550,29 +1548,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
           child: Icon(Icons.image_outlined, size: 18, color: c.fgMuted),
         );
       }
-      preview = Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          thumb,
-          if (!widget.allowImageUpload)
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 96),
-                child: Text(
-                  '仅本地加入作品，未开启图片外发',
-                  style: TextStyle(
-                    fontFamily: AkTypography.sans,
-                    fontSize: 9.5,
-                    color: c.warning,
-                    height: 1.2,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      );
+      preview = thumb;
     } else {
       preview = Container(
         height: 28,

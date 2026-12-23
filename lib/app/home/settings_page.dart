@@ -164,6 +164,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _chatKeyConfigured = false;
   bool _imageKeyConfigured = false;
   List<String> _chatModelCandidates = const [];
+  List<DiscoveredModelInfo> _chatDiscoveredModels = const [];
   final List<String> _imageModelCandidates = const [];
   Future<void> _aiSaveQueue = Future<void>.value();
   String? _aiNotice;
@@ -424,9 +425,6 @@ class _SettingsPageState extends State<SettingsPage> {
       if (repo == null) return;
       try {
         final current = repo.current;
-        if (current.privacy != next.privacy) {
-          await repo.savePrivacyConfig(next.privacy);
-        }
         if (current.mcp != next.mcp) await repo.saveMcpConfig(next.mcp);
         if (current.chat != next.chat) await repo.saveChatConfig(next.chat);
         if (current.image != next.image) {
@@ -470,6 +468,86 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<List<DiscoveredModelInfo>?> _handleFetchChatModels(
+    AiSettings settings, {
+    String? chatApiKey,
+  }) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return null;
+    final suppliedChatKey = chatApiKey?.trim() ?? '';
+    final chatValidation = AiEndpointValidator.normalizeChatBaseUrl(
+      settings.chat.baseUrl.trim(),
+      allowLanHttp: settings.chat.allowLanHttp,
+    );
+    if (!chatValidation.isValid) {
+      _showAiNotice(
+        '无法获取模型：${chatValidation.error ?? '请先填写有效的对话服务地址'}。',
+        AkNoticeTone.warning,
+      );
+      return null;
+    }
+    final normalizedChat = settings.chat.copyWith(
+      baseUrl: chatValidation.baseUrl,
+    );
+    try {
+      await repo.saveChatConfig(
+        normalizedChat,
+        newApiKey: suppliedChatKey.isEmpty ? null : suppliedChatKey,
+      );
+      final chatKey = suppliedChatKey.isNotEmpty
+          ? suppliedChatKey
+          : (await repo.readChatApiKey()).trim();
+      if (!mounted) return null;
+      setState(() {
+        _chatKeyConfigured = chatKey.isNotEmpty;
+        _aiSettings = _aiSettings.copyWith(chat: normalizedChat);
+      });
+      if (chatKey.isEmpty) {
+        _showAiNotice('请先填写对话 API Key，再获取模型列表。', AkNoticeTone.warning);
+        return null;
+      }
+      final adapter =
+          widget.chatModelAdapter ?? const DartanticChatModelAdapter();
+      final discovery = await adapter.discoverModels(
+        config: normalizedChat,
+        apiKey: chatKey,
+      );
+      if (!mounted) return null;
+      if (discovery.listUnavailable) {
+        _showAiNotice(
+          discovery.diagnosticMessage ?? '服务未提供模型列表接口，请手动填写模型 ID。',
+          AkNoticeTone.warning,
+        );
+        return null;
+      }
+      if (discovery.candidates.isEmpty) {
+        _showAiNotice(
+          discovery.diagnosticMessage ?? '服务返回的模型列表为空，请手动填写模型 ID。',
+          AkNoticeTone.warning,
+        );
+        return null;
+      }
+      final infos = discovery.modelInfos.isNotEmpty
+          ? discovery.modelInfos
+          : [
+              for (final id in discovery.candidates)
+                DiscoveredModelInfo(id: id),
+            ];
+      setState(() {
+        _chatModelCandidates = discovery.candidates;
+        _chatDiscoveredModels = infos;
+      });
+      _showAiNotice('已获取 ${infos.length} 个模型，请选择要加入配置的模型。', AkNoticeTone.success);
+      return infos;
+    } catch (error) {
+      _showAiNotice(
+        '获取模型列表失败：${_redactSensitive(error.toString(), apiKey: suppliedChatKey)}',
+        AkNoticeTone.danger,
+      );
+      return null;
+    }
+  }
+
   Future<void> _handleAiTestAndSave(
     AiSettings settings, {
     String? chatApiKey,
@@ -489,7 +567,6 @@ class _SettingsPageState extends State<SettingsPage> {
           : settings.chat.baseUrl.trim(),
     );
     try {
-      await repo.savePrivacyConfig(settings.privacy);
       if (repo.current.mcp != settings.mcp) {
         await repo.saveMcpConfig(settings.mcp);
       }
@@ -514,7 +591,6 @@ class _SettingsPageState extends State<SettingsPage> {
         _aiSettings = _aiSettings.copyWith(
           chat: normalizedChat,
           image: settings.image,
-          privacy: settings.privacy,
         );
       });
       if (chatKey.isEmpty) {
@@ -533,6 +609,7 @@ class _SettingsPageState extends State<SettingsPage> {
         // 模型列表发现失败不阻断后续能力探测。
       }
       final candidates = discovery?.candidates ?? const <String>[];
+      final discoveredInfos = discovery?.modelInfos ?? const <DiscoveredModelInfo>[];
       final configuredModel = settings.chat.modelId.trim();
       final resolvedModel = configuredModel.isNotEmpty
           ? configuredModel
@@ -567,6 +644,13 @@ class _SettingsPageState extends State<SettingsPage> {
         _chatModelCandidates = candidates.isEmpty
             ? <String>[resolvedModel]
             : candidates;
+        if (discoveredInfos.isNotEmpty) {
+          _chatDiscoveredModels = discoveredInfos;
+        } else if (candidates.isNotEmpty) {
+          _chatDiscoveredModels = [
+            for (final id in candidates) DiscoveredModelInfo(id: id),
+          ];
+        }
       });
       if (probe.authOk) {
         _showAiNotice(
@@ -595,7 +679,6 @@ class _SettingsPageState extends State<SettingsPage> {
     if (repo == null) return;
     final suppliedKey = imageApiKey?.trim() ?? '';
     try {
-      await repo.savePrivacyConfig(settings.privacy);
       if (repo.current.mcp != settings.mcp) {
         await repo.saveMcpConfig(settings.mcp);
       }
@@ -611,7 +694,6 @@ class _SettingsPageState extends State<SettingsPage> {
         _imageKeyConfigured = key.isNotEmpty;
         _aiSettings = _aiSettings.copyWith(
           image: settings.image,
-          privacy: settings.privacy,
         );
       });
       if (key.isEmpty) {
@@ -631,7 +713,6 @@ class _SettingsPageState extends State<SettingsPage> {
         size: '1024x1024',
         count: 1,
         imageConfig: current.image,
-        privacy: current.privacy,
       );
       final result = await service.confirmAndGenerate(
         proposalId: proposal.proposalId,
@@ -641,7 +722,6 @@ class _SettingsPageState extends State<SettingsPage> {
         currentProjectRevision: 0,
         currentConfigVersion: configVersion,
         imageConfig: current.image,
-        privacy: current.privacy,
         imageApiKey: key,
       );
       if (!mounted) return;
@@ -1128,7 +1208,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 4),
         Text(
-          '配置内置剧情助手的对话模型、图片生成与隐私外发设置。',
+          '配置内置剧情助手的对话模型、模型能力与图片生成设置。',
           style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
         ),
         const SizedBox(height: 10),
@@ -1141,10 +1221,12 @@ class _SettingsPageState extends State<SettingsPage> {
           chatApiKeyConfigured: _chatKeyConfigured,
           imageApiKeyConfigured: _imageKeyConfigured,
           chatModelCandidates: _chatModelCandidates,
+          chatDiscoveredModels: _chatDiscoveredModels,
           imageModelCandidates: _imageModelCandidates,
           onChanged: _handleAiSettingsChanged,
           onClearChatApiKey: () => unawaited(_clearChatApiKey()),
           onClearImageApiKey: () => unawaited(_clearImageApiKey()),
+          onFetchChatModels: _handleFetchChatModels,
           onTestAndSave: _handleAiTestAndSave,
           onGenerateTestImage: _handleAiGenerateTestImage,
           isDesktop: widget.isDesktop,

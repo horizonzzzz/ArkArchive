@@ -212,9 +212,6 @@ class EditorAgentBridge extends ChangeNotifier {
   List<AgentAttachmentDraft> get draftAttachments =>
       List<AgentAttachmentDraft>.unmodifiable(_draftAttachments);
 
-  /// 当前隐私设置是否允许把图片字节发给模型；未开启时附件仍可作为理解参考。
-  bool get allowImageUpload => _settingsRepository.current.privacy.allowImageEgress;
-
   /// 是否已配置可用的对话模型；未配置时面板内给出引导。
   bool get isChatConfigured {
     final chat = _settingsRepository.current.chat;

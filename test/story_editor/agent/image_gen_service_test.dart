@@ -82,8 +82,6 @@ AiImageConfig _lanConfig(
   supportsTransparentBackground: supportsTransparentBackground,
 );
 
-const _allowEgress = AiPrivacyConfig(allowImageEgress: true);
-const _blockEgress = AiPrivacyConfig(allowImageEgress: false);
 
 void main() {
   group('元数据清理与图片魔数校验', () {
@@ -137,7 +135,6 @@ void main() {
         size: '1536x1024',
         count: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       expect(p1.status, ImageProposalStatus.pending);
       expect(p1.mode, ImageGenMode.generations);
@@ -152,7 +149,6 @@ void main() {
         currentProjectRevision: 3,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-test',
       );
       expect(wrongFp.success, isFalse);
@@ -167,7 +163,6 @@ void main() {
         currentProjectRevision: 4,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-test',
       );
       expect(wrongRev.success, isFalse);
@@ -184,7 +179,6 @@ void main() {
         currentProjectRevision: 3,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-test',
       );
       expect(afterReject.success, isFalse);
@@ -201,7 +195,6 @@ void main() {
         size: '1536x1024',
         count: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         ttl: const Duration(minutes: 5),
       );
       now = now.add(const Duration(minutes: 6));
@@ -213,7 +206,6 @@ void main() {
         currentProjectRevision: 3,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-test',
       );
       expect(afterExpire.success, isFalse);
@@ -252,7 +244,6 @@ void main() {
         size: '1024x1024',
         count: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       final oldFp = p1.confirmationFingerprint;
 
@@ -260,7 +251,6 @@ void main() {
         p1.proposalId,
         prompt: '修改后的提示词',
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       expect(p2.confirmationFingerprint, isNot(oldFp));
 
@@ -273,7 +263,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-test',
       );
       expect(staleConfirm.success, isFalse);
@@ -288,7 +277,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-test',
       );
       final f2 = service.confirmAndGenerate(
@@ -299,7 +287,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-test',
       );
       gate.complete();
@@ -333,30 +320,6 @@ void main() {
         bytes: png,
       );
 
-      // 关闭图片外发拦截
-      await expectLater(
-        service.createProposal(
-          sessionId: 's1',
-          projectRevision: 1,
-          configVersion: 1,
-          targetBeatRef: 'b1',
-          usage: ImageUsageKind.background,
-          prompt: '雨夜',
-          size: '1024x1024',
-          count: 1,
-          references: [smallRef],
-          imageConfig: cfg,
-          privacy: _blockEgress,
-        ),
-        throwsA(
-          isA<ImageGenException>().having(
-            (e) => e.code,
-            'code',
-            'IMAGE_EGRESS_DISABLED',
-          ),
-        ),
-      );
-
       // 不支持 /images/edits 拦截
       await expectLater(
         service.createProposal(
@@ -373,7 +336,6 @@ void main() {
             'http://127.0.0.1:9999/v1',
             supportsEdits: false,
           ),
-          privacy: _allowEgress,
         ),
         throwsA(
           isA<ImageGenException>().having(
@@ -397,7 +359,6 @@ void main() {
           count: 1,
           references: [smallRef, smallRef, smallRef],
           imageConfig: cfg,
-          privacy: _allowEgress,
         ),
         throwsA(
           isA<ImageGenException>().having(
@@ -427,7 +388,6 @@ void main() {
             ),
           ],
           imageConfig: cfg,
-          privacy: _allowEgress,
         ),
         throwsA(
           isA<ImageGenException>().having(
@@ -494,7 +454,6 @@ void main() {
         size: '1024x1024',
         count: 1,
         imageConfig: cfg1,
-        privacy: _allowEgress,
       );
       final r1 = await service.confirmAndGenerate(
         proposalId: p1.proposalId,
@@ -504,7 +463,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg1,
-        privacy: _allowEgress,
         imageApiKey: 'sk-img-key',
       );
       expect(r1.success, isTrue);
@@ -535,7 +493,6 @@ void main() {
         size: '1792x1024',
         count: 1,
         imageConfig: cfg2,
-        privacy: _allowEgress,
       );
       final r2 = await service.confirmAndGenerate(
         proposalId: p2.proposalId,
@@ -545,7 +502,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 2,
         imageConfig: cfg2,
-        privacy: _allowEgress,
         imageApiKey: 'sk-img-key',
       );
       expect(r2.success, isTrue);
@@ -600,7 +556,6 @@ void main() {
           ),
         ],
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       expect(pSingle.mode, ImageGenMode.edits);
       final rSingle = await service.confirmAndGenerate(
@@ -611,7 +566,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-img-key',
       );
       expect(rSingle.success, isTrue);
@@ -644,7 +598,6 @@ void main() {
           ),
         ],
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       final rMulti = await service.confirmAndGenerate(
         proposalId: pMulti.proposalId,
@@ -654,7 +607,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-img-key',
       );
       expect(rMulti.success, isTrue);
@@ -734,7 +686,6 @@ void main() {
         size: '1024x1024',
         count: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       final rErr = await service.confirmAndGenerate(
         proposalId: pErr.proposalId,
@@ -744,7 +695,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-secret-key',
       );
       expect(rErr.success, isFalse);
@@ -764,7 +714,6 @@ void main() {
         size: '1024x1024',
         count: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       final rFailDl = await service.confirmAndGenerate(
         proposalId: pUrl.proposalId,
@@ -774,7 +723,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-secret-key',
       );
       expect(rFailDl.success, isFalse);
@@ -926,7 +874,6 @@ void main() {
         size: '1024x1024',
         count: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       final res = await service.confirmAndGenerate(
         proposalId: p.proposalId,
@@ -936,7 +883,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-top-secret',
       );
       expect(res.success, isTrue, reason: res.failure?.sanitizedMessage);
@@ -959,7 +905,6 @@ void main() {
         size: '1024x1024',
         count: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       final r401 = await service.confirmAndGenerate(
         proposalId: p401.proposalId,
@@ -969,7 +914,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-top-secret',
       );
       expect(r401.success, isFalse);
@@ -987,7 +931,6 @@ void main() {
         size: '1024x1024',
         count: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       final rMeta = await service.confirmAndGenerate(
         proposalId: pMeta.proposalId,
@@ -997,7 +940,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-top-secret',
       );
       expect(rMeta.success, isFalse);
@@ -1025,7 +967,6 @@ void main() {
         size: '1024x1024',
         count: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
       );
       final res = await service.confirmAndGenerate(
         proposalId: p.proposalId,
@@ -1035,7 +976,6 @@ void main() {
         currentProjectRevision: 1,
         currentConfigVersion: 1,
         imageConfig: cfg,
-        privacy: _allowEgress,
         imageApiKey: 'sk-test',
       );
       expect(res.success, isFalse);

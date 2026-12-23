@@ -217,7 +217,7 @@ AiSettings _settings({
   bool toolsOk = true,
   bool visionOk = true,
   bool imageEnabled = false,
-  bool allowEgress = true,
+  Map<String, AiModelProfile> modelProfiles = const <String, AiModelProfile>{},
 }) => AiSettings(
   chat: AiChatConfig(
     enabled: true,
@@ -230,6 +230,7 @@ AiSettings _settings({
       toolsOk: toolsOk,
       visionOk: visionOk,
     ),
+    modelProfiles: modelProfiles,
   ),
   image: AiImageConfig(
     enabled: imageEnabled,
@@ -238,10 +239,6 @@ AiSettings _settings({
     status: imageEnabled
         ? ImageServiceStatus.configured
         : ImageServiceStatus.unconfigured,
-  ),
-  privacy: AiPrivacyConfig(
-    allowImageEgress: allowEgress,
-    firstSendNoticeAccepted: true,
   ),
   configVersion: 1,
 );
@@ -489,7 +486,7 @@ void main() {
     expect(delayCommand.args['time'], '0.1');
   });
 
-  test('5a. 开启图片外发与视觉：试播帧经 user 消息回传并区分 sent/cited', () async {
+  test('5a. 默认支持图片输入：试播帧经 user 消息回传并区分 sent/cited', () async {
     final env = await _openEnv(delay: '0.9');
     final adapter = _FakeAdapter([
       (_) async => _patchTurn('p1', '0.1'),
@@ -497,7 +494,7 @@ void main() {
     ]);
     final controller = env.controller(
       adapter,
-      settings: _settings(visionOk: true, allowEgress: true),
+      settings: _settings(visionOk: true),
     );
     controller.attachSession(_writeSession(env));
     await controller.sendUserMessage('修正时间并检查画面');
@@ -520,7 +517,7 @@ void main() {
     expect(controller.lastDelivery?.passed, isTrue);
   });
 
-  test('5b. 关闭图片外发或视觉不可用：请求零图片字节且交付标记待人工复核', () async {
+  test('5b. 模型关闭图片输入或视觉不可用：请求零图片字节且交付标记待人工复核', () async {
     final env = await _openEnv(delay: '0.9');
     final adapter = _FakeAdapter([
       (_) async => _patchTurn('p1', '0.1'),
@@ -528,7 +525,12 @@ void main() {
     ]);
     final controller = env.controller(
       adapter,
-      settings: _settings(visionOk: true, allowEgress: false),
+      settings: _settings(
+        visionOk: true,
+        modelProfiles: const {
+          _modelId: AiModelProfile(modelId: _modelId, supportsVision: false),
+        },
+      ),
     );
     controller.attachSession(_writeSession(env));
     await controller.sendUserMessage(
@@ -546,13 +548,13 @@ void main() {
 
     for (final request in adapter.requests) {
       for (final message in request.messages) {
-        expect(message.images, isEmpty, reason: '关闭外发时任何请求都不得携带图片字节');
+        expect(message.images, isEmpty, reason: '不支持图片输入时任何请求都不得携带图片字节');
       }
     }
     final feedback = adapter.requests[1].messages.lastWhere(
       (m) => m.role == AgentMessageRole.user,
     );
-    expect(feedback.text, contains('图片外发已关闭'));
+    expect(feedback.text, contains('当前模型不支持图片输入'));
     expect(feedback.text, contains('画面待人工复核'));
     expect(controller.sentFrameIds, isEmpty);
     expect(controller.citedFrameIds, isEmpty);

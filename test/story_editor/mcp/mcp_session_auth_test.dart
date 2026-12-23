@@ -260,12 +260,8 @@ void main() {
           McpClientState.authorizedReadWrite);
     });
 
-    test('图片外发必须同时满足全局开关与会话许可，默认禁止', () {
-      var globalAllowed = false;
-      final auth = McpSessionAuth(
-        requirePairingToken: false,
-        isImageEgressAllowed: () => globalAllowed,
-      );
+    test('图片返回仅受会话许可与撤销状态约束', () {
+      final auth = McpSessionAuth(requirePairingToken: false);
       final client = auth.registerClient(clientName: 'image-client');
       final allowedSession = _session(
         auth,
@@ -287,27 +283,11 @@ void main() {
         workspaceSessionId: 'ws-deny',
       );
 
-      expect(auth.canReturnImages(allowedSession), isFalse);
-      expect(auth.canReturnImages(deniedSession), isFalse);
-
-      globalAllowed = true;
       expect(auth.canReturnImages(allowedSession), isTrue);
       expect(auth.canReturnImages(deniedSession), isFalse);
 
       auth.revokeSession(allowedSession.sessionId);
       expect(auth.canReturnImages(allowedSession), isFalse);
-
-      // 未注入全局开关时即便会话允许也禁止外发。
-      final defaultAuth = McpSessionAuth(requirePairingToken: false);
-      final defaultClient = defaultAuth.registerClient(clientName: 'default');
-      final defaultSession = _session(
-        defaultAuth,
-        defaultClient,
-        allowImageReturn: true,
-        projectId: 'p-default',
-      );
-      expect(defaultAuth.imageEgressAllowed, isFalse);
-      expect(defaultAuth.canReturnImages(defaultSession), isFalse);
     });
   });
 

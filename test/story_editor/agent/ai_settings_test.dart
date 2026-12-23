@@ -398,45 +398,106 @@ void main() {
       expect(autoAgain.effectiveSendResponseFormat, isFalse);
     });
 
-    test('McpServerConfig、AiPrivacyConfig 与 AiSettings 往返序列化', () {
+    test('McpServerConfig、AiModelProfile 与 AiSettings 往返序列化', () {
       const mcpDefaults = McpServerConfig();
       expect(mcpDefaults.enabled, isFalse);
       expect(mcpDefaults.allowImageReturn, isFalse);
       expect(mcpDefaults.followFocus, isTrue);
 
-      const privacyDefaults = AiPrivacyConfig();
-      expect(privacyDefaults.allowImageEgress, isTrue);
-      expect(privacyDefaults.firstSendNoticeAccepted, isFalse);
+      const profileDefaults = AiModelProfile(modelId: 'gpt-4.1');
+      expect(profileDefaults.supportsVision, isTrue);
+      expect(profileDefaults.supportsThinking, isFalse);
+      expect(profileDefaults.thinkingMode, ModelThinkingMode.reasoningEffort);
+      expect(profileDefaults.reasoningEffort, ModelReasoningEffort.auto);
+      expect(profileDefaults.shouldSendThinkingParam, isFalse);
 
-      final settings = const AiSettings(
+      final thinkingProfile = const AiModelProfile(
+        modelId: 'o3-mini',
+        displayName: 'O3 Mini',
+        supportsVision: false,
+        supportsThinking: true,
+        thinkingMode: ModelThinkingMode.reasoningEffort,
+        reasoningEffort: ModelReasoningEffort.high,
+      );
+      expect(thinkingProfile.shouldSendThinkingParam, isTrue);
+      expect(AiModelProfile.fromJson(thinkingProfile.toJson()), thinkingProfile);
+
+      final settings = AiSettings(
         chat: AiChatConfig(
           enabled: true,
           baseUrl: 'https://api.example.com/v1',
-          modelId: 'gpt-4.1',
+          modelId: 'o3-mini',
+          modelProfiles: {
+            'gpt-4.1': profileDefaults,
+            'o3-mini': thinkingProfile,
+          },
         ),
-        image: AiImageConfig(
+        image: const AiImageConfig(
           enabled: true,
           baseUrl: 'https://img.example.com/v1',
           modelId: 'gpt-image-1',
           status: ImageServiceStatus.configured,
         ),
-        mcp: McpServerConfig(
+        mcp: const McpServerConfig(
           enabled: true,
           allowImageReturn: true,
           followFocus: false,
-        ),
-        privacy: AiPrivacyConfig(
-          allowImageEgress: false,
-          firstSendNoticeAccepted: true,
         ),
         configVersion: 7,
       );
       final restored = AiSettings.fromJson(settings.toJson());
       expect(restored, settings);
 
-      // 任何未识别字段与缺失字段都能安全回退默认值。
+      // 忽略旧版 privacy 字段，未识别与缺失字段安全回退默认值。
+      final legacy = AiSettings.fromJson({
+        'configVersion': 2,
+        'privacy': {'allowImageEgress': false, 'firstSendNoticeAccepted': true},
+        'chat': {'enabled': true, 'baseUrl': 'https://api.example.com/v1'},
+      });
+      expect(legacy.configVersion, 2);
+      expect(legacy.chat.modelProfiles, isEmpty);
+      expect(legacy.chat.effectiveSupportsVision, isTrue);
+
       final fallback = AiSettings.fromJson({'configVersion': 'bad'});
       expect(fallback, const AiSettings());
+    });
+
+    test('effectiveSupportsVision 优先级：模型配置 > 匹配探测缓存 > 默认允许', () {
+      const base = 'https://api.example.com/v1';
+      const noCache = AiChatConfig(baseUrl: base, modelId: 'm1');
+      expect(noCache.effectiveSupportsVision, isTrue);
+
+      const cacheFalse = AiChatConfig(
+        baseUrl: base,
+        modelId: 'm1',
+        capabilityCache: ModelCapabilityCache(
+          baseUrl: base,
+          modelId: 'm1',
+          authOk: true,
+          toolsOk: true,
+          visionOk: false,
+        ),
+      );
+      expect(cacheFalse.effectiveSupportsVision, isFalse);
+
+      // 模型不匹配时不沿用旧缓存，默认允许。
+      final otherModel = cacheFalse.copyWith(modelId: 'm2');
+      expect(otherModel.effectiveSupportsVision, isTrue);
+
+      // 显式模型配置覆盖探测结果。
+      final overriddenTrue = cacheFalse.copyWith(
+        modelProfiles: const {
+          'm1': AiModelProfile(modelId: 'm1', supportsVision: true),
+        },
+      );
+      expect(overriddenTrue.effectiveSupportsVision, isTrue);
+
+      final overriddenFalse = noCache.copyWith(
+        modelProfiles: const {
+          'm1': AiModelProfile(modelId: 'm1', supportsVision: false),
+        },
+      );
+      expect(overriddenFalse.effectiveSupportsVision, isFalse);
     });
   });
 
@@ -637,14 +698,10 @@ void main() {
       await repo.saveMcpConfig(
         const McpServerConfig(enabled: true, followFocus: false),
       );
-      await repo.savePrivacyConfig(
-        const AiPrivacyConfig(firstSendNoticeAccepted: true),
-      );
 
       var settings = await repo.loadSettings();
       expect(settings.mcp.enabled, isTrue);
       expect(settings.mcp.followFocus, isFalse);
-      expect(settings.privacy.firstSendNoticeAccepted, isTrue);
 
       await repo.clearChatConfig();
       settings = await repo.loadSettings();

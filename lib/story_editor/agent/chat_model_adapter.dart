@@ -380,9 +380,29 @@ class ChatTurnResult {
   final String? finishReason;
 }
 
+/// 从 `/models` 接口解析出的单个模型元数据。
+class DiscoveredModelInfo {
+  const DiscoveredModelInfo({
+    required this.id,
+    this.displayName,
+    this.supportsVision,
+    this.supportsThinking,
+  });
+
+  final String id;
+  final String? displayName;
+
+  /// 仅当服务响应显式声明视觉能力时有值；未声明时为 null。
+  final bool? supportsVision;
+
+  /// 仅当服务响应显式声明思考/推理能力时有值；未声明时为 null。
+  final bool? supportsThinking;
+}
+
 class ModelDiscoveryResult {
   const ModelDiscoveryResult({
     this.candidates = const <String>[],
+    this.modelInfos = const <DiscoveredModelInfo>[],
     this.selectedModel,
     this.needsSelection = false,
     this.listUnavailable = false,
@@ -391,6 +411,7 @@ class ModelDiscoveryResult {
   });
 
   final List<String> candidates;
+  final List<DiscoveredModelInfo> modelInfos;
   final String? selectedModel;
   final bool needsSelection;
   final bool listUnavailable;
@@ -455,6 +476,7 @@ class GuardedAiHttpClient extends http.BaseClient {
     required this.allowedBaseUri,
     http.Client? inner,
     this.cancelToken,
+    this.thinkingProfile,
   }) : _inner = inner ?? http.Client() {
     _onCancel = _abort;
     cancelToken?.addListener(_onCancel);
@@ -462,6 +484,7 @@ class GuardedAiHttpClient extends http.BaseClient {
 
   final Uri allowedBaseUri;
   final AiCancelToken? cancelToken;
+  final AiModelProfile? thinkingProfile;
   final http.Client _inner;
   late final void Function() _onCancel;
 
@@ -500,12 +523,17 @@ class GuardedAiHttpClient extends http.BaseClient {
     }
 
     // 禁止底层自动跟随重定向，避免鉴权头被转发到重定向目标。
-    request.followRedirects = false;
+    var outgoing = request;
+    final profile = thinkingProfile;
+    if (profile != null && profile.shouldSendThinkingParam) {
+      outgoing = _applyThinkingParams(request, profile);
+    }
+    outgoing.followRedirects = false;
 
     _requestCount += 1;
     http.StreamedResponse response;
     try {
-      response = await _inner.send(request);
+      response = await _inner.send(outgoing);
     } on ChatModelException {
       rethrow;
     } catch (_) {
@@ -548,6 +576,55 @@ class GuardedAiHttpClient extends http.BaseClient {
       );
     }
     return response;
+  }
+
+  /// 按模型级思考参数配置向 `/chat/completions` 请求体注入协议字段。
+  static http.BaseRequest _applyThinkingParams(
+    http.BaseRequest request,
+    AiModelProfile profile,
+  ) {
+    if (request is! http.Request) return request;
+    if (request.method.toUpperCase() != 'POST') return request;
+    if (!request.url.path.endsWith('/chat/completions')) return request;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(request.bodyBytes));
+    } on FormatException {
+      return request;
+    }
+    if (decoded is! Map<String, dynamic>) return request;
+    final effort = profile.reasoningEffort;
+    var mutated = false;
+    switch (profile.thinkingMode) {
+      case ModelThinkingMode.reasoningEffort:
+        if (effort != ModelReasoningEffort.auto) {
+          decoded['reasoning_effort'] = effort.apiValue;
+          mutated = true;
+        }
+      case ModelThinkingMode.thinkingToggle:
+        decoded['thinking'] = <String, Object?>{
+          'type': effort == ModelReasoningEffort.none ? 'disabled' : 'enabled',
+        };
+        mutated = true;
+      case ModelThinkingMode.enableThinking:
+        decoded['enable_thinking'] = effort != ModelReasoningEffort.none;
+        mutated = true;
+      case ModelThinkingMode.reasoningSplit:
+        decoded['reasoning_split'] = effort != ModelReasoningEffort.none;
+        mutated = true;
+      case ModelThinkingMode.none:
+        return request;
+    }
+    if (!mutated) return request;
+    final rewritten = http.Request(request.method, request.url)
+      ..followRedirects = false
+      ..persistentConnection = request.persistentConnection;
+    request.headers.forEach((key, value) {
+      if (key.toLowerCase() == 'content-length') return;
+      rewritten.headers[key] = value;
+    });
+    rewritten.bodyBytes = utf8.encode(jsonEncode(decoded));
+    return rewritten;
   }
 
   /// 规范化 OpenAI 兼容网关的 SSE 流：
@@ -808,6 +885,7 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
       final needsSelection = selected == null;
       return ModelDiscoveryResult(
         candidates: List<String>.unmodifiable(candidates),
+        modelInfos: List<DiscoveredModelInfo>.unmodifiable(parsed.infos),
         selectedModel: selected,
         needsSelection: needsSelection,
         listUnavailable: false,
@@ -860,6 +938,7 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
         // 仅声明了默认模型而未提供候选列表。
         return _ParsedModelList(
           candidates: <String>[gatewayDefault],
+          infos: <DiscoveredModelInfo>[DiscoveredModelInfo(id: gatewayDefault)],
           gatewayDefault: gatewayDefault,
         );
       } else {
@@ -872,23 +951,107 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
     }
 
     final candidates = <String>[];
+    final infos = <DiscoveredModelInfo>[];
     final seen = <String>{};
     for (final item in rawList as List) {
       String? id;
+      String? displayName;
+      bool? supportsVision;
+      bool? supportsThinking;
       if (item is String) {
         id = item.trim();
       } else if (item is Map) {
         final rawId = item['id'] ?? item['model'];
         if (rawId is String) id = rawId.trim();
+        final rawName = item['display_name'] ?? item['name'];
+        if (rawName is String) {
+          final trimmed = rawName.trim();
+          if (trimmed.isNotEmpty && trimmed != id) displayName = trimmed;
+        }
+        supportsVision = _parseSupportsVision(item);
+        supportsThinking = _parseSupportsThinking(item);
       }
       if (id != null && id.isNotEmpty && seen.add(id)) {
         candidates.add(id);
+        infos.add(
+          DiscoveredModelInfo(
+            id: id,
+            displayName: displayName,
+            supportsVision: supportsVision,
+            supportsThinking: supportsThinking,
+          ),
+        );
       }
     }
     return _ParsedModelList(
       candidates: candidates,
+      infos: infos,
       gatewayDefault: gatewayDefault,
     );
+  }
+
+  /// 仅解析响应中明确声明的视觉能力字段，避免仅凭模型名称猜测。
+  static bool? _parseSupportsVision(Map<dynamic, dynamic> item) {
+    for (final key in const ['supports_vision', 'supportsVision', 'vision']) {
+      if (item[key] is bool) return item[key] as bool;
+    }
+    final capabilities = item['capabilities'];
+    if (capabilities is Map) {
+      for (final key in const ['vision', 'image_input', 'image', 'multimodal']) {
+        if (capabilities[key] is bool) return capabilities[key] as bool;
+      }
+    }
+    final architecture = item['architecture'];
+    final modalities = architecture is Map
+        ? (architecture['input_modalities'] ?? item['input_modalities'])
+        : item['input_modalities'];
+    if (modalities is List) {
+      final normalized = modalities
+          .whereType<String>()
+          .map((value) => value.trim().toLowerCase())
+          .toSet();
+      if (normalized.isNotEmpty) return normalized.contains('image');
+    }
+    if (architecture is Map && architecture['modality'] is String) {
+      final modality = (architecture['modality'] as String).toLowerCase();
+      final inputPart = modality.split('->').first;
+      if (inputPart.isNotEmpty) return inputPart.contains('image');
+    }
+    return null;
+  }
+
+  /// 仅解析响应中明确声明的思考/推理能力字段。
+  static bool? _parseSupportsThinking(Map<dynamic, dynamic> item) {
+    for (final key in const [
+      'supports_thinking',
+      'supportsThinking',
+      'supports_reasoning',
+      'supportsReasoning',
+      'reasoning',
+    ]) {
+      if (item[key] is bool) return item[key] as bool;
+    }
+    final capabilities = item['capabilities'];
+    if (capabilities is Map) {
+      for (final key in const ['thinking', 'reasoning']) {
+        if (capabilities[key] is bool) return capabilities[key] as bool;
+      }
+    }
+    final supportedParams =
+        item['supported_parameters'] ?? item['supportedParameters'];
+    if (supportedParams is List) {
+      final normalized = supportedParams
+          .whereType<String>()
+          .map((value) => value.trim().toLowerCase())
+          .toSet();
+      if (normalized.isNotEmpty) {
+        return normalized.contains('reasoning') ||
+            normalized.contains('reasoning_effort') ||
+            normalized.contains('thinking') ||
+            normalized.contains('enable_thinking');
+      }
+    }
+    return null;
   }
 
   String? _selectPreferredModel(List<String> candidates) {
@@ -965,7 +1128,10 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
       tools: const <AgentToolSpec>[_echoProbeToolSpec],
       cancelToken: cancelToken,
     );
-    final firstOutcome = await _executeTurn(toolProbeRequest);
+    final firstOutcome = await _executeTurn(
+      toolProbeRequest,
+      applyThinkingProfile: false,
+    );
     requestCount += firstOutcome.requestCount;
     if (firstOutcome.error != null) {
       final error = firstOutcome.error!;
@@ -1004,7 +1170,10 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
           tools: const <AgentToolSpec>[_echoProbeToolSpec],
           cancelToken: cancelToken,
         );
-        final roundTripOutcome = await _executeTurn(roundTripRequest);
+        final roundTripOutcome = await _executeTurn(
+          roundTripRequest,
+          applyThinkingProfile: false,
+        );
         requestCount += roundTripOutcome.requestCount;
         if (roundTripOutcome.error != null) {
           final error = roundTripOutcome.error!;
@@ -1040,7 +1209,10 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
         tools: const <AgentToolSpec>[],
         cancelToken: cancelToken,
       );
-      final visionOutcome = await _executeTurn(visionRequest);
+      final visionOutcome = await _executeTurn(
+        visionRequest,
+        applyThinkingProfile: false,
+      );
       requestCount += visionOutcome.requestCount;
       if (visionOutcome.error != null) {
         final error = visionOutcome.error!;
@@ -1093,7 +1265,10 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
     return outcome.result!;
   }
 
-  Future<_TurnOutcome> _executeTurn(ChatTurnRequest request) async {
+  Future<_TurnOutcome> _executeTurn(
+    ChatTurnRequest request, {
+    bool applyThinkingProfile = true,
+  }) async {
     final cancelToken = request.cancelToken;
     if (cancelToken?.isCancelled ?? false) {
       return _TurnOutcome.failure(
@@ -1134,6 +1309,9 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
     }
 
     final baseUri = Uri.parse(validation.baseUrl);
+    final profile = applyThinkingProfile
+        ? request.config.profileFor(modelId)
+        : null;
     GuardedAiHttpClient? guard;
     OpenAIChatModel? model;
     try {
@@ -1141,6 +1319,7 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
         allowedBaseUri: baseUri,
         inner: _createInnerClient(),
         cancelToken: cancelToken,
+        thinkingProfile: profile,
       );
       final tools = request.tools
           .map(
@@ -1482,10 +1661,12 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
 class _ParsedModelList {
   const _ParsedModelList({
     required this.candidates,
+    required this.infos,
     required this.gatewayDefault,
   });
 
   final List<String> candidates;
+  final List<DiscoveredModelInfo> infos;
   final String? gatewayDefault;
 }
 

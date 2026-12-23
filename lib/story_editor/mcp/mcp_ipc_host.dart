@@ -1040,7 +1040,7 @@ class McpIpcHost extends ChangeNotifier {
       'canWrite': connection?.canWrite ?? false,
       'capabilities': <String, Object?>{
         'tools': kArkarchiveToolNames,
-        'imageEgressAllowed': auth.imageEgressAllowed,
+        'imageEgressAllowed': true,
         'imageReturnRequiresSessionConsent': true,
         'focusSupported': focusHandler != null,
         'unknownToolsRejected': true,
@@ -1053,7 +1053,7 @@ class McpIpcHost extends ChangeNotifier {
       'authorizedProjects': projects,
       'activeSessions': sessions,
       'notes': authorized
-          ? const ['仅返回当前连接已授权的作品与会话；图片外发需全局与会话双重允许。']
+          ? const ['仅返回当前连接已授权的作品与会话；图片返回需当前会话允许。']
           : const ['尚未获得任何作品授权；请用户在应用内选择作品并授权后再调用 story_open。'],
     };
     return _envelope(
@@ -1375,7 +1375,7 @@ class McpIpcHost extends ChangeNotifier {
       if (!canReturn) {
         structured['imageEgressBlocked'] = true;
         structured['visualReviewRequired'] = true;
-        structured['note'] = '图片外发未同时获得全局与当前会话许可，未返回图片字节；画面待人工复核。';
+        structured['note'] = '当前会话未允许返回图片，未返回图片字节；画面待人工复核。';
       } else {
         final thumb = await _thumbnailer(resolved.bytes, size);
         if (thumb == null || thumb.isEmpty) {
@@ -1969,7 +1969,7 @@ class McpIpcHost extends ChangeNotifier {
       if (hasFrames) {
         structured['imageEgressBlocked'] = true;
         structured['visualReviewRequired'] = true;
-        structured['note'] = '图片外发未同时获得全局与当前会话许可，未返回画面字节；画面待人工复核。';
+        structured['note'] = '当前会话未允许返回图片，未返回画面字节；画面待人工复核。';
       }
       return const [];
     }
@@ -2143,7 +2143,7 @@ class McpIpcHost extends ChangeNotifier {
       if (!canReturn) {
         structured['imageEgressBlocked'] = true;
         structured['visualReviewRequired'] = true;
-        structured['note'] = '图片外发未同时获得全局与当前会话许可，未返回画面字节；画面待人工复核。';
+        structured['note'] = '当前会话未允许返回图片，未返回画面字节；画面待人工复核。';
       } else {
         final collected = <Map<String, Object?>>[];
         for (final frame in slice.frames) {

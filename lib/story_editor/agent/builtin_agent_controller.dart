@@ -520,7 +520,7 @@ class BuiltinAgentController extends ChangeNotifier {
       }
     } else if (attachments.any((item) => item.mimeType.startsWith('image/'))) {
       buffer.writeln(
-        '图片外发已关闭或当前模型无视觉能力：未附带任何图片字节，画面待人工复核。',
+        '当前模型不支持图片输入：未附带任何图片字节，画面待人工复核。',
       );
     }
     return AgentChatMessage.user(
@@ -1552,7 +1552,6 @@ class BuiltinAgentController extends ChangeNotifier {
         quality: _str(args['quality']),
         references: references,
         imageConfig: settings.image,
-        privacy: settings.privacy,
       );
       _pendingProposal = proposal;
       try {
@@ -1647,8 +1646,7 @@ class BuiltinAgentController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   bool _canSendImages(AiSettings settings) =>
-      settings.privacy.allowImageEgress &&
-      (settings.chat.capabilityCache?.visionOk ?? false);
+      settings.chat.effectiveSupportsVision;
 
   Future<PreviewReport?> _runPreview({
     required bool wholeStory,
@@ -1866,7 +1864,7 @@ class BuiltinAgentController extends ChangeNotifier {
       }
     } else {
       buffer.writeln(
-        '图片外发已关闭或当前模型无视觉能力：未发送任何图片字节，画面待人工复核。',
+        '当前模型不支持图片输入：未发送任何图片字节，画面待人工复核。',
       );
     }
     final message = AgentChatMessage.user(
@@ -2166,7 +2164,6 @@ class BuiltinAgentController extends ChangeNotifier {
       currentProjectRevision: workspace.revision,
       currentConfigVersion: settings.configVersion,
       imageConfig: settings.image,
-      privacy: settings.privacy,
       imageApiKey: key,
     );
     _lastImageGenResult = result;
@@ -2456,7 +2453,7 @@ class BuiltinAgentController extends ChangeNotifier {
         sanitized.add(message);
         continue;
       }
-      // 关闭图片外发或视觉不可用时，历史里任何图片字节都不得再次发出。
+      // 当前模型不支持图片输入时，历史里任何图片字节都不得再次发出。
       sanitized.add(_stripImages(message));
     }
     return [_systemMessage(settings), ...sanitized];
@@ -2514,8 +2511,7 @@ class BuiltinAgentController extends ChangeNotifier {
         '当前会话：${session?.id ?? '未绑定'}，可写：${session?.canWrite == true}',
       )
       ..writeln(
-        '图片外发：${settings.privacy.allowImageEgress ? '开启' : '关闭'}；'
-        '视觉能力：${settings.chat.capabilityCache?.visionOk == true ? '可用' : '不可用'}',
+        '视觉能力：${settings.chat.effectiveSupportsVision ? '可用' : '不可用'}',
       );
     if (sentences.isNotEmpty) {
       buffer.writeln('[原句索引（压缩历史时必须保留）]');

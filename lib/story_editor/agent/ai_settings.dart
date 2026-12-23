@@ -563,6 +563,153 @@ class ModelCapabilityCache {
   }
 }
 
+/// 向 OpenAI 兼容 `/chat/completions` 接口下发思考参数的方式。
+enum ModelThinkingMode {
+  /// OpenAI 标准 `reasoning_effort` 字段。
+  reasoningEffort('reasoning_effort'),
+
+  /// `thinking: {"type": "enabled" | "disabled"}`。
+  thinkingToggle('thinking'),
+
+  /// `enable_thinking: true | false`。
+  enableThinking('enable_thinking'),
+
+  /// `reasoning_split: true | false`。
+  reasoningSplit('reasoning_split'),
+
+  /// 不向请求体下发任何思考字段。
+  none('不发送');
+
+  const ModelThinkingMode(this.label);
+
+  final String label;
+
+  /// 是否仅区分开启/关闭而不支持多档位数值强度。
+  bool get isBinaryToggle =>
+      this == ModelThinkingMode.thinkingToggle ||
+      this == ModelThinkingMode.enableThinking ||
+      this == ModelThinkingMode.reasoningSplit;
+}
+
+/// 思考强度等级，对齐 OpenAI `reasoning_effort` 常见取值。
+enum ModelReasoningEffort {
+  /// 跟随服务端默认，不显式下发强度字段。
+  auto('auto', '自动（不传）'),
+  none('none', '关闭（none）'),
+  minimal('minimal', '极低（minimal）'),
+  low('low', '低（low）'),
+  medium('medium', '中（medium）'),
+  high('high', '高（high）'),
+  xhigh('xhigh', '极高（xhigh）');
+
+  const ModelReasoningEffort(this.apiValue, this.label);
+
+  final String apiValue;
+  final String label;
+}
+
+/// 单个对话模型的能力与思考参数配置。
+class AiModelProfile {
+  const AiModelProfile({
+    required this.modelId,
+    this.displayName = '',
+    this.supportsVision = true,
+    this.supportsThinking = false,
+    this.thinkingMode = ModelThinkingMode.reasoningEffort,
+    this.reasoningEffort = ModelReasoningEffort.auto,
+  });
+
+  final String modelId;
+  final String displayName;
+  final bool supportsVision;
+  final bool supportsThinking;
+  final ModelThinkingMode thinkingMode;
+  final ModelReasoningEffort reasoningEffort;
+
+  /// 是否需要向 `/chat/completions` 注入思考相关请求字段。
+  bool get shouldSendThinkingParam =>
+      supportsThinking && thinkingMode != ModelThinkingMode.none;
+
+  AiModelProfile copyWith({
+    String? modelId,
+    String? displayName,
+    bool? supportsVision,
+    bool? supportsThinking,
+    ModelThinkingMode? thinkingMode,
+    ModelReasoningEffort? reasoningEffort,
+  }) => AiModelProfile(
+    modelId: modelId ?? this.modelId,
+    displayName: displayName ?? this.displayName,
+    supportsVision: supportsVision ?? this.supportsVision,
+    supportsThinking: supportsThinking ?? this.supportsThinking,
+    thinkingMode: thinkingMode ?? this.thinkingMode,
+    reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+  );
+
+  Map<String, Object?> toJson() => {
+    'modelId': modelId,
+    'displayName': displayName,
+    'supportsVision': supportsVision,
+    'supportsThinking': supportsThinking,
+    'thinkingMode': thinkingMode.name,
+    'reasoningEffort': reasoningEffort.name,
+  };
+
+  factory AiModelProfile.fromJson(Object? raw, {String fallbackModelId = ''}) {
+    if (raw is! Map) {
+      return AiModelProfile(modelId: fallbackModelId.trim());
+    }
+    final rawId = raw['modelId'];
+    final id = (rawId is String && rawId.trim().isNotEmpty)
+        ? rawId.trim()
+        : fallbackModelId.trim();
+    final modeName = raw['thinkingMode'];
+    final thinkingMode = ModelThinkingMode.values.firstWhere(
+      (value) => value.name == modeName,
+      orElse: () => ModelThinkingMode.reasoningEffort,
+    );
+    final effortName = raw['reasoningEffort'];
+    final reasoningEffort = ModelReasoningEffort.values.firstWhere(
+      (value) => value.name == effortName,
+      orElse: () => ModelReasoningEffort.auto,
+    );
+    return AiModelProfile(
+      modelId: id,
+      displayName: raw['displayName'] is String
+          ? (raw['displayName'] as String).trim()
+          : '',
+      supportsVision: raw['supportsVision'] is bool
+          ? raw['supportsVision'] as bool
+          : true,
+      supportsThinking: raw['supportsThinking'] is bool
+          ? raw['supportsThinking'] as bool
+          : false,
+      thinkingMode: thinkingMode,
+      reasoningEffort: reasoningEffort,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is AiModelProfile &&
+      other.modelId == modelId &&
+      other.displayName == displayName &&
+      other.supportsVision == supportsVision &&
+      other.supportsThinking == supportsThinking &&
+      other.thinkingMode == thinkingMode &&
+      other.reasoningEffort == reasoningEffort;
+
+  @override
+  int get hashCode => Object.hash(
+    modelId,
+    displayName,
+    supportsVision,
+    supportsThinking,
+    thinkingMode,
+    reasoningEffort,
+  );
+}
+
 /// 对话模型服务配置（不含 API Key）。
 class AiChatConfig {
   const AiChatConfig({
@@ -571,6 +718,7 @@ class AiChatConfig {
     this.modelId = '',
     this.allowLanHttp = false,
     this.capabilityCache,
+    this.modelProfiles = const <String, AiModelProfile>{},
   });
 
   final bool enabled;
@@ -579,12 +727,42 @@ class AiChatConfig {
   final bool allowLanHttp;
   final ModelCapabilityCache? capabilityCache;
 
+  /// 按模型 ID 保存的能力与思考参数配置，优先于能力探测缓存。
+  final Map<String, AiModelProfile> modelProfiles;
+
+  AiModelProfile? profileFor(String id) {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return null;
+    return modelProfiles[trimmed];
+  }
+
+  AiModelProfile? get activeModelProfile => profileFor(modelId);
+
+  /// 当前模型是否允许发送图片：优先模型级配置，其次匹配的能力探测缓存，默认允许。
+  bool get effectiveSupportsVision {
+    final profile = activeModelProfile;
+    if (profile != null) return profile.supportsVision;
+    final cache = capabilityCache;
+    if (cache != null && cache.matches(baseUrl, modelId)) {
+      return cache.visionOk;
+    }
+    return true;
+  }
+
+  /// 当前模型生效的思考参数配置；未开启思考或不发送参数时返回 null。
+  AiModelProfile? get activeThinkingProfile {
+    final profile = activeModelProfile;
+    if (profile == null || !profile.shouldSendThinkingParam) return null;
+    return profile;
+  }
+
   AiChatConfig copyWith({
     bool? enabled,
     String? baseUrl,
     String? modelId,
     bool? allowLanHttp,
     Object? capabilityCache = _unset,
+    Map<String, AiModelProfile>? modelProfiles,
   }) => AiChatConfig(
     enabled: enabled ?? this.enabled,
     baseUrl: baseUrl ?? this.baseUrl,
@@ -593,6 +771,7 @@ class AiChatConfig {
     capabilityCache: identical(capabilityCache, _unset)
         ? this.capabilityCache
         : capabilityCache as ModelCapabilityCache?,
+    modelProfiles: modelProfiles ?? this.modelProfiles,
   );
 
   Map<String, Object?> toJson() => {
@@ -601,10 +780,27 @@ class AiChatConfig {
     'modelId': modelId,
     'allowLanHttp': allowLanHttp,
     'capabilityCache': capabilityCache?.toJson(),
+    'modelProfiles': {
+      for (final entry in modelProfiles.entries) entry.key: entry.value.toJson(),
+    },
   };
 
   factory AiChatConfig.fromJson(Object? raw) {
     if (raw is! Map) return const AiChatConfig();
+    final parsedProfiles = <String, AiModelProfile>{};
+    final rawProfiles = raw['modelProfiles'];
+    if (rawProfiles is Map) {
+      for (final entry in rawProfiles.entries) {
+        final key = entry.key.toString().trim();
+        if (key.isEmpty) continue;
+        final profile = AiModelProfile.fromJson(
+          entry.value,
+          fallbackModelId: key,
+        );
+        if (profile.modelId.isEmpty) continue;
+        parsedProfiles[profile.modelId] = profile;
+      }
+    }
     return AiChatConfig(
       enabled: raw['enabled'] is bool ? raw['enabled'] as bool : false,
       baseUrl: raw['baseUrl'] is String ? raw['baseUrl'] as String : '',
@@ -615,6 +811,9 @@ class AiChatConfig {
       capabilityCache: raw['capabilityCache'] is Map
           ? ModelCapabilityCache.fromJson(raw['capabilityCache'])
           : null,
+      modelProfiles: parsedProfiles.isEmpty
+          ? const <String, AiModelProfile>{}
+          : Map<String, AiModelProfile>.unmodifiable(parsedProfiles),
     );
   }
 
@@ -625,11 +824,38 @@ class AiChatConfig {
       other.baseUrl == baseUrl &&
       other.modelId == modelId &&
       other.allowLanHttp == allowLanHttp &&
-      other.capabilityCache == capabilityCache;
+      other.capabilityCache == capabilityCache &&
+      _modelProfilesEqual(other.modelProfiles, modelProfiles);
 
   @override
-  int get hashCode =>
-      Object.hash(enabled, baseUrl, modelId, allowLanHttp, capabilityCache);
+  int get hashCode => Object.hash(
+    enabled,
+    baseUrl,
+    modelId,
+    allowLanHttp,
+    capabilityCache,
+    _hashModelProfiles(modelProfiles),
+  );
+
+  static bool _modelProfilesEqual(
+    Map<String, AiModelProfile> a,
+    Map<String, AiModelProfile> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (b[entry.key] != entry.value) return false;
+    }
+    return true;
+  }
+
+  static int _hashModelProfiles(Map<String, AiModelProfile> profiles) {
+    if (profiles.isEmpty) return 0;
+    final keys = profiles.keys.toList()..sort();
+    return Object.hashAll([
+      for (final key in keys) Object.hash(key, profiles[key]),
+    ]);
+  }
 }
 
 /// 生图服务状态。
@@ -823,79 +1049,29 @@ class McpServerConfig {
   int get hashCode => Object.hash(enabled, allowImageReturn, followFocus);
 }
 
-/// AI 隐私与数据出境配置。
-class AiPrivacyConfig {
-  const AiPrivacyConfig({
-    this.allowImageEgress = true,
-    this.firstSendNoticeAccepted = false,
-  });
-
-  final bool allowImageEgress;
-  final bool firstSendNoticeAccepted;
-
-  AiPrivacyConfig copyWith({
-    bool? allowImageEgress,
-    bool? firstSendNoticeAccepted,
-  }) => AiPrivacyConfig(
-    allowImageEgress: allowImageEgress ?? this.allowImageEgress,
-    firstSendNoticeAccepted:
-        firstSendNoticeAccepted ?? this.firstSendNoticeAccepted,
-  );
-
-  Map<String, Object?> toJson() => {
-    'allowImageEgress': allowImageEgress,
-    'firstSendNoticeAccepted': firstSendNoticeAccepted,
-  };
-
-  factory AiPrivacyConfig.fromJson(Object? raw) {
-    if (raw is! Map) return const AiPrivacyConfig();
-    return AiPrivacyConfig(
-      allowImageEgress: raw['allowImageEgress'] is bool
-          ? raw['allowImageEgress'] as bool
-          : true,
-      firstSendNoticeAccepted: raw['firstSendNoticeAccepted'] is bool
-          ? raw['firstSendNoticeAccepted'] as bool
-          : false,
-    );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      other is AiPrivacyConfig &&
-      other.allowImageEgress == allowImageEgress &&
-      other.firstSendNoticeAccepted == firstSendNoticeAccepted;
-
-  @override
-  int get hashCode => Object.hash(allowImageEgress, firstSendNoticeAccepted);
-}
-
 /// 编辑器 AI 完整设置（不含任何 API Key）。
 class AiSettings {
   const AiSettings({
     this.chat = const AiChatConfig(),
     this.image = const AiImageConfig(),
     this.mcp = const McpServerConfig(),
-    this.privacy = const AiPrivacyConfig(),
     this.configVersion = 0,
   });
 
   final AiChatConfig chat;
   final AiImageConfig image;
   final McpServerConfig mcp;
-  final AiPrivacyConfig privacy;
   final int configVersion;
 
   AiSettings copyWith({
     AiChatConfig? chat,
     AiImageConfig? image,
     McpServerConfig? mcp,
-    AiPrivacyConfig? privacy,
     int? configVersion,
   }) => AiSettings(
     chat: chat ?? this.chat,
     image: image ?? this.image,
     mcp: mcp ?? this.mcp,
-    privacy: privacy ?? this.privacy,
     configVersion: configVersion ?? this.configVersion,
   );
 
@@ -904,7 +1080,6 @@ class AiSettings {
     'chat': chat.toJson(),
     'image': image.toJson(),
     'mcp': mcp.toJson(),
-    'privacy': privacy.toJson(),
   };
 
   factory AiSettings.fromJson(Object? raw) {
@@ -913,7 +1088,6 @@ class AiSettings {
       chat: AiChatConfig.fromJson(raw['chat']),
       image: AiImageConfig.fromJson(raw['image']),
       mcp: McpServerConfig.fromJson(raw['mcp']),
-      privacy: AiPrivacyConfig.fromJson(raw['privacy']),
       configVersion: raw['configVersion'] is int
           ? raw['configVersion'] as int
           : 0,
@@ -926,11 +1100,10 @@ class AiSettings {
       other.chat == chat &&
       other.image == image &&
       other.mcp == mcp &&
-      other.privacy == privacy &&
       other.configVersion == configVersion;
 
   @override
-  int get hashCode => Object.hash(chat, image, mcp, privacy, configVersion);
+  int get hashCode => Object.hash(chat, image, mcp, configVersion);
 }
 
 const Object _unset = Object();
@@ -1162,15 +1335,6 @@ class AiSettingsRepository {
     final currentSettings = await _readPersistedSettings();
     final updated = currentSettings.copyWith(
       mcp: next,
-      configVersion: currentSettings.configVersion + 1,
-    );
-    await _writeSettings(updated);
-  }
-
-  Future<void> savePrivacyConfig(AiPrivacyConfig next) async {
-    final currentSettings = await _readPersistedSettings();
-    final updated = currentSettings.copyWith(
-      privacy: next,
       configVersion: currentSettings.configVersion + 1,
     );
     await _writeSettings(updated);

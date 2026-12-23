@@ -53,7 +53,6 @@ AgentChatPanel _panel({
   Key? key,
   bool showHeader = false,
   bool showContextChip = true,
-  bool allowImageUpload = true,
   bool isRunning = false,
   String? statusLabel,
   EditorActiveContext? activeContext,
@@ -91,7 +90,6 @@ AgentChatPanel _panel({
     onStop: onStop ?? () {},
     showHeader: showHeader,
     showContextChip: showContextChip,
-    allowImageUpload: allowImageUpload,
     isRunning: isRunning,
     statusLabel: statusLabel,
     activeContext: activeContext,
@@ -433,7 +431,7 @@ void main() {
     expect(find.text('5/6'), findsOneWidget);
   });
 
-  _testWidgets('缩略图附件芯片渲染、用途切换、移除与图片外发关闭提示', (tester) async {
+  _testWidgets('缩略图附件芯片渲染、用途切换与移除', (tester) async {
     _setSurface(tester);
     final image = AgentAttachmentDraft(
       id: 'img',
@@ -463,7 +461,6 @@ void main() {
       _wrap(
         _panel(
           draftAttachments: [image, audio, text],
-          allowImageUpload: false,
           onRemoveAttachment: (id) => removedId = id,
           onUpdateAttachmentUsages: (id, usages) {
             updatedId = id;
@@ -481,7 +478,6 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('仅本地加入作品，未开启图片外发'), findsOneWidget);
     expect(find.byKey(const Key('agent-attachment-chip-aud')), findsOneWidget);
     expect(find.byKey(const Key('agent-attachment-chip-txt')), findsOneWidget);
     expect(find.text('voice.mp3'), findsOneWidget);
@@ -501,7 +497,7 @@ void main() {
     expect(updatedUsages, contains(AttachmentUsage.understandingReference));
   });
 
-  _testWidgets('默认 allowImageUpload=true 时图片芯片不显示外发关闭提示', (tester) async {
+  _testWidgets('图片附件芯片默认不显示外发关闭提示', (tester) async {
     _setSurface(tester);
     await tester.pumpWidget(
       _wrap(
@@ -963,7 +959,6 @@ void main() {
           showHeader: true,
           isRunning: false,
           statusLabel: '待确认',
-          allowImageUpload: false,
           errorBanner: '上一次发送失败：网络连接超时，请检查网络后重试。',
           activeContext: const EditorActiveContext(
             sceneRef: 'scene:very-long-scene-ref',

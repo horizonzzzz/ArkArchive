@@ -2792,7 +2792,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                   deliverySummary: bridge.deliverySummary,
                   turnSummary: bridge.turnSummary,
                   draftAttachments: bridge.draftAttachments,
-                  allowImageUpload: bridge.allowImageUpload,
                   onAddAttachment: () => unawaited(bridge.addAttachments()),
                   onRemoveAttachment: bridge.removeAttachment,
                   onUpdateAttachmentUsages: bridge.updateAttachmentUsages,

@@ -12,7 +12,6 @@ import 'package:flutter_test/flutter_test.dart';
 import '../shared/test_helpers.dart';
 
 class _Flags {
-  bool imageAllowed = false;
   bool appForeground = true;
   bool focusFollow = true;
 }
@@ -118,7 +117,6 @@ class _Harness {
     final focusState = _FocusState();
     final auth = McpSessionAuth(
       requirePairingToken: requireToken,
-      isImageEgressAllowed: () => flags.imageAllowed,
     );
     final renderer = _TestRenderer(pngBytes(6, 5));
     final previewService = StoryPreviewService(renderer: renderer);
@@ -695,37 +693,7 @@ void main() {
         sourceRef: harness.sourceRef,
       );
 
-      // 全局图片外发关闭，即使会话允许也不返回字节。
-      harness.flags.imageAllowed = false;
-      final blockedAsset = await client.request('asset_preview', {
-        'sessionId': sessionA,
-        'assetRef': harness.imageAsset.key,
-        'size': 64,
-      });
-      final blockedAssetStructured = _resultStructured(blockedAsset);
-      expect(_resultImages(blockedAsset), isEmpty);
-      expect(blockedAssetStructured['imageEgressBlocked'], isTrue);
-      expect(blockedAssetStructured['visualReviewRequired'], isTrue);
-
-      final blockedPreview = await client.request(
-        'story_preview',
-        _previewParams(sessionA, waitMs: 5000),
-      );
-      final blockedPreviewStructured = _resultStructured(blockedPreview);
-      expect(_resultImages(blockedPreview), isEmpty);
-      expect(blockedPreviewStructured['imageEgressBlocked'], isTrue);
-      expect(blockedPreviewStructured['visualReviewRequired'], isTrue);
-      final blockedReportId = blockedPreviewStructured['reportId'] as String;
-
-      final blockedEvidence = await client.request('evidence_read', {
-        'reportId': blockedReportId,
-        'includeImage': true,
-      });
-      final blockedEvidenceStructured = _resultStructured(blockedEvidence);
-      expect(_resultImages(blockedEvidence), isEmpty);
-      expect(blockedEvidenceStructured['imageEgressBlocked'], isTrue);
-
-      // 全局允许但会话未允许（B 为 read-only + allowImageReturn=false）同样不返回字节。
+      // 会话未允许（B 为 read-only + allowImageReturn=false）不返回字节。
       final clientB = await _TestClient.connect(harness.socketPath);
       addTearDown(clientB.close);
       final ackB = await clientB.hello(
@@ -738,7 +706,6 @@ void main() {
         clientB,
         sourceRef: harness.sourceRef,
       );
-      harness.flags.imageAllowed = true;
       final sessionBlockedAsset = await clientB.request('asset_preview', {
         'sessionId': sessionB,
         'assetRef': harness.imageAsset.key,
@@ -881,7 +848,6 @@ void main() {
   group('McpIpcHost 写流程、跨会话隔离、任务与接管', () {
     test('补丁幂等/冲突、预览任务查询取消、证据过期与跨会话隔离', () async {
       final harness = await _Harness.create(title: '写流程作品');
-      harness.flags.imageAllowed = true;
 
       final clientA = await _TestClient.connect(harness.socketPath);
       addTearDown(clientA.close);
