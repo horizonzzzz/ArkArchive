@@ -424,6 +424,21 @@ class McpIpcHost extends ChangeNotifier {
        _thumbnailer = thumbnailer ?? _defaultThumbnailer,
        _clock = clock ?? DateTime.now;
 
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    super.dispose();
+  }
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
   final McpSessionAuth auth;
   final EditorWorkspaceService? _workspace;
   final McpWorkspaceResolver? _workspaceResolver;
@@ -472,6 +487,16 @@ class McpIpcHost extends ChangeNotifier {
 
   /// 暴露给应用内授权界面的客户端列表（不包含令牌）。
   List<McpClientConnection> get clients => auth.clients;
+
+  /// 暴露给设置页的活跃授权会话。
+  List<McpSessionGrant> get activeSessions => auth.activeSessions;
+
+  /// 切换单个活跃会话是否允许向外部 Agent 返回画面。
+  bool setSessionAllowImageReturn(String sessionId, bool allow) {
+    final changed = auth.setSessionAllowImageReturn(sessionId, allow);
+    if (changed) notifyListeners();
+    return changed;
+  }
 
   String rotatePairingToken() {
     final token = auth.rotatePairingToken();

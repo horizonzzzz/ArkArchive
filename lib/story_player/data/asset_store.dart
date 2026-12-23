@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 
 import 'cache_control.dart';
 import 'file_cache.dart';
@@ -124,6 +125,7 @@ class AssetStore {
           backupStateUri,
           backupSecretFallbackUri,
           collectionsUri,
+          aiSettingsRecordUri,
           ...keep,
         },
       );
@@ -381,7 +383,9 @@ class AssetStore {
         final progressBytes = Uint8List.fromList(
           utf8.encode(
             jsonEncode(
-              nextProgresses.values.map((progress) => progress.toJson()).toList(),
+              nextProgresses.values
+                  .map((progress) => progress.toJson())
+                  .toList(),
             ),
           ),
         );

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io' show Directory;
+import 'dart:typed_data' show Uint8List;
 import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
@@ -42,6 +44,13 @@ import 'package:arknights_story_player/story_editor/preview/editor_preview.dart'
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
+import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.dart';
+import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
+import 'package:arknights_story_player/story_editor/shared/agent_session_store.dart';
 import 'package:arknights_story_player/story_player/data/asset_package.dart';
 import 'package:arknights_story_player/story_player/data/cache_control.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
@@ -108,6 +117,15 @@ class _StoryLauncherState extends State<StoryLauncher> {
   bool _editorOpened = false;
   EditorProject? _editorIncoming;
   late final _editorStorage = widget.editorStorage ?? EditorStorage();
+  late final _aiSettingsRepository = AiSettingsRepository(
+    store: _repository.store,
+  );
+  static const ChatModelAdapter _chatModelAdapter = DartanticChatModelAdapter();
+  final ImageGenService _imageGenService = ImageGenService();
+  late final _agentSessionStore = _LazyFileAgentSessionStore(
+    directoryProvider: _editorStorage.directoryPath,
+  );
+  McpIpcHost? _mcpIpcHost;
   late final CollectionsStore _collections = CollectionsStore(
     _repository.store,
   );
@@ -208,6 +226,17 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _collections.addListener(_onCollectionsChanged);
     _searchFocus.addListener(_onSearchFocusChanged);
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+    if (_repository.store.isDesktop) {
+      _mcpIpcHost = McpIpcHost(
+        auth: McpSessionAuth(
+          isImageEgressAllowed: () =>
+              _aiSettingsRepository.current.privacy.allowImageEgress,
+        ),
+        focusHandler: EditorAgentBridge.focusHandler,
+        isFocusFollowEnabled: () =>
+            _aiSettingsRepository.current.mcp.followFocus,
+      );
+    }
     _initialize();
   }
 
@@ -402,9 +431,37 @@ class _StoryLauncherState extends State<StoryLauncher> {
     }
   }
 
+  Future<void> _handleMcpEnabledChanged(bool enabled) async {
+    final host = _mcpIpcHost;
+    if (host == null || !_repository.store.isDesktop) return;
+    try {
+      if (enabled) {
+        await host.start();
+      } else {
+        await host.stop();
+      }
+    } catch (_) {
+      // 启停失败由设置页提示，这里保持启动页可用。
+    }
+  }
+
+  Future<void> _initializeAiAndMcp() async {
+    try {
+      await _aiSettingsRepository.loadSettings();
+      if (mounted &&
+          _repository.store.isDesktop &&
+          _aiSettingsRepository.current.mcp.enabled) {
+        await _mcpIpcHost?.start();
+      }
+    } catch (_) {
+      // AI 设置或 MCP 服务初始化失败不阻塞应用首屏。
+    }
+  }
+
   Future<void> _initialize() async {
     unawaited(_loadAppVersion());
     await _repository.store.loadSettings();
+    unawaited(_initializeAiAndMcp());
     await _collections.load();
     _exportDirectory = await _repository.store.exportDirectory();
     if (mounted) {
@@ -1052,10 +1109,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
             : errors.join('；');
         if (job.deriveOnComplete && mounted) {
           setState(() {
-            _deriveFailure = (
-              entry: job.entry,
-              message: job.error!,
-            );
+            _deriveFailure = (entry: job.entry, message: job.error!);
           });
         }
       }
@@ -1074,15 +1128,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
       }
     } catch (error) {
       job.status = CacheJobStatus.failed;
-      job.error = job.deriveOnComplete
-          ? _describeDeriveError(error)
-          : '$error';
+      job.error = job.deriveOnComplete ? _describeDeriveError(error) : '$error';
       if (job.deriveOnComplete && mounted) {
         setState(() {
-          _deriveFailure = (
-            entry: job.entry,
-            message: job.error!,
-          );
+          _deriveFailure = (entry: job.entry, message: job.error!);
         });
       }
     } finally {
@@ -1620,7 +1669,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
         lower.contains('写入失败')) {
       return '磁盘写入异常：请检查存储空间或目录权限后重试';
     }
-    if (lower.contains('format') || lower.contains('parse') || lower.contains('解析')) {
+    if (lower.contains('format') ||
+        lower.contains('parse') ||
+        lower.contains('解析')) {
       return '脚本解析失败：$text';
     }
     return '派生失败：$text';
@@ -2382,6 +2433,13 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     backupConfigRepository:
                                         _backupConfigRepository,
                                     onBackupRestored: _handleBackupRestored,
+                                    aiSettingsRepository: _aiSettingsRepository,
+                                    chatModelAdapter: _chatModelAdapter,
+                                    imageGenService: _imageGenService,
+                                    mcpIpcHost: _mcpIpcHost,
+                                    onMcpEnabledChanged: (enabled) => unawaited(
+                                      _handleMcpEnabledChanged(enabled),
+                                    ),
                                     directoryBusy:
                                         _movingDirectory ||
                                         _hasActiveJobs ||
@@ -2405,6 +2463,12 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                             _openEditorSourceStory,
                                         sourceStoryTitle: (path) =>
                                             _entryByPath(path)?.title ?? '',
+                                        aiSettingsRepository:
+                                            _aiSettingsRepository,
+                                        chatModelAdapter: _chatModelAdapter,
+                                        imageGenService: _imageGenService,
+                                        agentSessionStore: _agentSessionStore,
+                                        mcpIpcHost: _mcpIpcHost,
                                       ),
                                     )
                                   else
@@ -2434,7 +2498,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
                               ),
                             ),
                           ),
-                          ?_buildDeriveStatusBar(bottomSafeArea: glassNavigation),
+                          ?_buildDeriveStatusBar(
+                            bottomSafeArea: glassNavigation,
+                          ),
                         ],
                       ),
                     ),
@@ -3647,6 +3713,71 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _search.dispose();
     _updateClient.close();
     _ownedAssets?.close();
+    if (_mcpIpcHost != null) {
+      unawaited(_mcpIpcHost!.stop());
+      _mcpIpcHost!.dispose();
+    }
     super.dispose();
   }
+}
+
+class _LazyFileAgentSessionStore implements AgentSessionStore {
+  _LazyFileAgentSessionStore({required this.directoryProvider});
+
+  final Future<String?> Function() directoryProvider;
+  Future<AgentSessionStore>? _delegate;
+  final MemoryAgentSessionStore _fallback = MemoryAgentSessionStore();
+
+  Future<AgentSessionStore> _resolve() => _delegate ??= _create();
+
+  Future<AgentSessionStore> _create() async {
+    try {
+      final path = await directoryProvider();
+      if (path != null && path.isNotEmpty) {
+        return FileAgentSessionStore(Directory(path));
+      }
+    } catch (_) {
+      // 草稿目录不可用时回退内存实现，避免阻断内置剧情助手。
+    }
+    return _fallback;
+  }
+
+  @override
+  Future<AgentProjectSessionData> read(String projectId) async =>
+      (await _resolve()).read(projectId);
+
+  @override
+  Future<void> write(String projectId, AgentProjectSessionData data) async =>
+      (await _resolve()).write(projectId, data);
+
+  @override
+  Future<void> deleteForProject(String projectId) async =>
+      (await _resolve()).deleteForProject(projectId);
+
+  @override
+  Future<void> cleanupTempForProject(String projectId) async =>
+      (await _resolve()).cleanupTempForProject(projectId);
+
+  @override
+  Future<void> writeTemp(
+    String projectId,
+    String name,
+    Uint8List bytes,
+  ) async => (await _resolve()).writeTemp(projectId, name, bytes);
+
+  @override
+  Future<Uint8List?> readTemp(String projectId, String name) async =>
+      (await _resolve()).readTemp(projectId, name);
+
+  @override
+  Future<void> removeTemp(String projectId, String name) async =>
+      (await _resolve()).removeTemp(projectId, name);
+
+  @override
+  Future<List<String>> listTemp(String projectId) async =>
+      (await _resolve()).listTemp(projectId);
+
+  @override
+  Future<int> tempSizeForProject(String projectId) async =>
+      (await _resolve()).tempSizeForProject(projectId);
 }
