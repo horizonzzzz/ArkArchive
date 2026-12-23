@@ -24,6 +24,8 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Files]
+; Release 目录递归收集，包含应用可执行文件、随包 MCP 服务 arkarchive-mcp.exe 及运行数据；
+; Inno Setup 卸载时会自动移除 {app} 下这些由本条目安装的文件。
 Source: "..\..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

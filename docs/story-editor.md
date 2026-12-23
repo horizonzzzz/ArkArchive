@@ -38,6 +38,17 @@
 
 手机端与窄屏（`<960px`）保留「演出」与「分镜」切换，顶栏恢复高频「全局搜索」图标并提供侧滑「结构树」抽屉；作品操作菜单开放独立的「跨分镜批量替换说话人」弹窗，无需依赖桌面剧本台；窄屏指令行将拖拽手柄移至行尾专责重排，行体长按专责进入多选并弹出底部批量条，避免手势冲突。
 
+## AI 剧情助手与桌面 MCP
+
+内置「剧情助手」与外部 Agent 通过模型上下文协议（MCP）接入共用同一套创作能力，手动编辑、试播和已保存作品不依赖模型服务或 MCP。两个入口默认关闭，可分别启用：
+
+- **共享编辑事务**：`lib/story_editor/shared/` 提供作品副本、引用表、权限与接管、批量修改事务、撤销、素材导入校验和会话持久化契约；每次写入先核对版本与写权限，整批落盘后才对外确认。
+- **离屏试播与声学特征**：`lib/story_editor/preview_runner/` 复用 `StoryEngine` 虚拟时钟与离屏绘制，记录执行轨迹、关键帧拼图和音轨事件，并为音频素材提取 `intro`、静音区间、能量峰值与响度摘要等结构化特征，不依赖桌面视频编码器。
+- **内置对话与生图**：`lib/story_editor/agent/` 维护 OpenAI 兼容对话适配、可控工具循环、生图提议与二次确认、图片外发门控以及立绘边缘联通背景去除；采用生成图前由用户在应用内确认，拒绝或关闭确认不会发出请求。
+- **桌面 MCP 服务**：`lib/story_editor/mcp/` 提供应用内 AF_UNIX 本机宿主、配对令牌、作品授权与 14 个受控工具；`tool/arkarchive_mcp/` 是零第三方依赖的纯 Dart `stdio` 服务程序，只做协议转换与 IPC 转发，不直接读写草稿、密钥或启动第二套播放器。桌面发行包随应用同目录分发 `arkarchive-mcp`（Windows 为 `arkarchive-mcp.exe`），Android 不打包 MCP 服务。
+
+内置助手会话数据按作品作为独立本地子项保存到 `agent_sessions/<projectId>.json`，附件暂存放入 `agent_temp/<projectId>/`。这些数据与作品素材目录分离，**不计入 96 MiB 作品资源上限**，也不进入偏好备份、可移植作品包或日志；作品移入 30 天软删除区时保留会话子项，彻底清除作品时一并销毁。设置与密钥持久化约定见 [设置、应用更新与发行](settings-and-updates.md)。
+
 ## 视频导出（桌面端与 Android）
 
 桌面端（Windows / macOS / Linux）与 Android 端在导出菜单顶部提供「导出视频」入口。导出采用确定性虚拟时钟步进（`StoryEngine(manualClock: true)`）配合 `StageFramePainter` 离屏绘制原始 RGBA 帧，并在静止阅读期复用上一帧以减少重复光栅化开销；音频通过 `AudioTimelineRecorder` 捕获精确逻辑时间戳事件，统一解码为 48kHz 立体声浮点 PCM 后在后台 Dart Isolate 内由 `OfflineAudioMixer` 完成 `intro→loop` 无缝衔接、交叉淡化、多通道音效与软限幅混音，再与视频流封装输出。

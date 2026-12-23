@@ -17,6 +17,7 @@ mkdir -p squashfs-root
 cat > squashfs-root/AppRun <<'RUN'
 #!/usr/bin/env bash
 test -x "$1/AppRun"
+test -x "$1/opt/arknights-story-player/arkarchive-mcp"
 test -f "$1/arknights_story_player.desktop"
 test -f "$1/arknights_story_player.png"
 grep -qx 'Exec=arknights_story_player' "$1/arknights_story_player.desktop"
@@ -35,15 +36,19 @@ for arch in x64 arm64; do
   mkdir -p "$bundle/data" "$bundle/lib"
   printf '#!/bin/sh\nexit 0\n' > "$bundle/arknights_story_player"
   chmod +x "$bundle/arknights_story_player"
+  printf '#!/bin/sh\nexit 0\n' > "$bundle/arkarchive-mcp"
+  chmod +x "$bundle/arkarchive-mcp"
   bash "$work/project/packaging/linux/package.sh" "$arch" >/dev/null
   deb="$work/project/dist/arknights_story_player-${tag_version}-linux-$arch.deb"
   expected="$arch"; [[ "$arch" != x64 ]] || expected=amd64
   [[ "$(dpkg-deb -f "$deb" Architecture)" == "$expected" ]]
   dpkg-deb -x "$deb" "$work/unpacked-$arch"
   test -x "$work/unpacked-$arch/opt/arknights-story-player/arknights_story_player"
+  test -x "$work/unpacked-$arch/opt/arknights-story-player/arkarchive-mcp"
   test -f "$work/unpacked-$arch/usr/share/applications/com.example.arknights_story_player.desktop"
   test -f "$work/project/dist/arknights_story_player-${tag_version}-linux-$arch.AppImage"
   tar -tzf "$work/project/dist/arknights_story_player-${tag_version}-linux-$arch.tar.gz" | grep -q './arknights_story_player'
+  tar -tzf "$work/project/dist/arknights_story_player-${tag_version}-linux-$arch.tar.gz" | grep -q './arkarchive-mcp'
   echo "PASS: $arch packaging layout"
 done
 if bash "$work/project/packaging/linux/package.sh" invalid >/dev/null 2>&1; then

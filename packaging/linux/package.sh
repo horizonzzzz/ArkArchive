@@ -15,6 +15,7 @@ version=$(sed -n 's/^version: \([^+]*\).*/\1/p' pubspec.yaml)
 tag_version="v$version"
 bundle="$root/build/linux/$arch/release/bundle"
 test -x "$bundle/arknights_story_player"
+test -x "$bundle/arkarchive-mcp"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p dist "$work/app/usr/share/applications" "$work/app/usr/share/icons/hicolor/192x192/apps" "$work/app/opt/arknights-story-player"
