@@ -151,7 +151,9 @@ jobs:
       - name: Build Desktop MCP Server
         shell: pwsh
         run: |
-          dart compile exe tool/arkarchive_mcp/bin/arkarchive_mcp.dart -o build/windows/x64/runner/Release/arkarchive-mcp.exe
+          dart pub get --directory tool/arkarchive_mcp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dart compile exe --packages=tool/arkarchive_mcp/.dart_tool/package_config.json tool/arkarchive_mcp/bin/arkarchive_mcp.dart -o build/windows/x64/runner/Release/arkarchive-mcp.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build\windows\x64\runner\Release\arkarchive-mcp.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -206,7 +208,8 @@ jobs:
 
       - name: Build Desktop MCP Server
         run: |
-          dart compile exe tool/arkarchive_mcp/bin/arkarchive_mcp.dart -o build/linux/x64/release/bundle/arkarchive-mcp
+          dart pub get --directory tool/arkarchive_mcp
+          dart compile exe --packages=tool/arkarchive_mcp/.dart_tool/package_config.json tool/arkarchive_mcp/bin/arkarchive_mcp.dart -o build/linux/x64/release/bundle/arkarchive-mcp
           chmod +x build/linux/x64/release/bundle/arkarchive-mcp
           ./build/linux/x64/release/bundle/arkarchive-mcp --version
 
@@ -249,7 +252,8 @@ jobs:
 
       - name: Build Desktop MCP Server
         run: |
-          dart compile exe tool/arkarchive_mcp/bin/arkarchive_mcp.dart -o build/linux/arm64/release/bundle/arkarchive-mcp
+          dart pub get --directory tool/arkarchive_mcp
+          dart compile exe --packages=tool/arkarchive_mcp/.dart_tool/package_config.json tool/arkarchive_mcp/bin/arkarchive_mcp.dart -o build/linux/arm64/release/bundle/arkarchive-mcp
           chmod +x build/linux/arm64/release/bundle/arkarchive-mcp
           ./build/linux/arm64/release/bundle/arkarchive-mcp --version
 
@@ -290,10 +294,11 @@ jobs:
       - name: Build Desktop MCP Server (Universal)
         run: |
           set -euo pipefail
+          dart pub get --directory tool/arkarchive_mcp
           mcp_dir="build/macos/mcp"
           mkdir -p "$mcp_dir"
-          dart compile exe --target-os=macos --target-arch=arm64 tool/arkarchive_mcp/bin/arkarchive_mcp.dart -o "$mcp_dir/arkarchive-mcp-arm64"
-          dart compile exe --target-os=macos --target-arch=x64 tool/arkarchive_mcp/bin/arkarchive_mcp.dart -o "$mcp_dir/arkarchive-mcp-x64"
+          dart compile exe --packages=tool/arkarchive_mcp/.dart_tool/package_config.json --target-os=macos --target-arch=arm64 tool/arkarchive_mcp/bin/arkarchive_mcp.dart -o "$mcp_dir/arkarchive-mcp-arm64"
+          dart compile exe --packages=tool/arkarchive_mcp/.dart_tool/package_config.json --target-os=macos --target-arch=x64 tool/arkarchive_mcp/bin/arkarchive_mcp.dart -o "$mcp_dir/arkarchive-mcp-x64"
           app_macos="build/macos/Build/Products/Release/arknights_story_player.app/Contents/MacOS"
           lipo -create "$mcp_dir/arkarchive-mcp-arm64" "$mcp_dir/arkarchive-mcp-x64" -output "$app_macos/arkarchive-mcp"
           chmod +x "$app_macos/arkarchive-mcp"
