@@ -838,7 +838,10 @@ Future<void> testImageContent() async {
     expectEqual(structured['decodeStatus'], 'ok', '解码状态');
   }, handler: app.handle);
 
-  final filteringHandler = (String method, Map<String, dynamic> params) async {
+  Future<Map<String, dynamic>> filteringHandler(
+    String method,
+    Map<String, dynamic> params,
+  ) async {
     return <String, dynamic>{
       'text': '素材预览：未获准外发图片，仅返回文字。',
       'structured': <String, dynamic>{'imageApproved': false, 'decodeStatus': 'ok'},
@@ -849,7 +852,7 @@ Future<void> testImageContent() async {
         <String, dynamic>{'data': kTinyPngBase64, 'mimeType': 'image/jpeg'},
       ],
     };
-  };
+  }
   await withHost((env, host, harness, client) async {
     final preview = await harness.callTool('asset_preview', <String, dynamic>{
       'sessionId': FakeDesktopApp.sessionId,
@@ -1791,7 +1794,7 @@ class McpHarness {
       'jsonrpc': '2.0',
       'id': requestId,
       'method': method,
-      if (params != null) 'params': params,
+      'params': ?params,
     });
   }
 
@@ -1809,7 +1812,7 @@ class McpHarness {
     sendFrame(<String, dynamic>{
       'jsonrpc': '2.0',
       'method': method,
-      if (params != null) 'params': params,
+      'params': ?params,
     });
     await Future<void>.delayed(const Duration(milliseconds: 50));
   }
@@ -1957,7 +1960,7 @@ class FakeDesktopApp {
       'text': text,
       'structured': structured,
       'isError': isError,
-      if (images != null) 'images': images,
+      'images': ?images,
     };
   }
 

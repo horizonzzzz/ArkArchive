@@ -595,8 +595,8 @@ Map<String, dynamic> _inputSchema({
     'type': 'object',
     if (required.isNotEmpty) 'required': required,
     'properties': properties,
-    if (anyOf != null) 'anyOf': anyOf,
-    if (oneOf != null) 'oneOf': oneOf,
+    'anyOf': ?anyOf,
+    'oneOf': ?oneOf,
     'additionalProperties': false,
   };
 }
@@ -644,9 +644,9 @@ class McpStdioServer {
     required StreamSink<List<int>> output,
     void Function(String message)? log,
     Duration clockSyncTimeout = const Duration(seconds: 30),
-  }) : _client = client,
-       _input = input,
-       _output = output,
+  }) : _client = client, // ignore: prefer_initializing_formals
+       _input = input, // ignore: prefer_initializing_formals
+       _output = output, // ignore: prefer_initializing_formals
        _logSink = log,
        _requestTimeout = clockSyncTimeout;
 
@@ -961,7 +961,7 @@ class McpStdioServer {
     final extra = <String, dynamic>{
       'clientVersion': kServerVersion,
       'clientApiVersion': kIpcApiVersion,
-      if (hostApiVersion != null) 'hostApiVersion': hostApiVersion,
+      'hostApiVersion': ?hostApiVersion,
       if (handshake.hostVersion != null) 'hostVersion': handshake.hostVersion,
       if (handshake.hostName != null) 'hostName': handshake.hostName,
       if (handshake.sessionId != null) 'hostSessionId': handshake.sessionId,
@@ -979,7 +979,7 @@ class McpStdioServer {
               : '桌面应用接口版本不兼容：客户端为 $kIpcApiVersion，宿主为 $hostApiVersion。',
           hint: handshake.mismatchMessage,
           details: <String, dynamic>{
-            if (hostApiVersion != null) 'hostApiVersion': hostApiVersion,
+            'hostApiVersion': ?hostApiVersion,
             'clientApiVersion': kIpcApiVersion,
             if (handshake.mismatchMessage != null) 'hostMessage': handshake.mismatchMessage,
           },

@@ -471,7 +471,7 @@ String _homeDirectory(Map<String, String> env, String platform) {
 
 String _joinPath(String platform, String base, [String? first, String? second, String? third]) {
   final separator = platform == 'windows' ? r'\' : '/';
-  final parts = <String>[base, if (first != null) first, if (second != null) second, if (third != null) third];
+  final parts = <String>[base, ?first, ?second, ?third];
   final buffer = StringBuffer();
   for (final part in parts) {
     final value = part;
