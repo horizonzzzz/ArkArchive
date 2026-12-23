@@ -70,7 +70,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
   }
 
   /// 常驻传输条（P0-2）：宽屏单行；窄屏紧凑双行避免位置标签截断。
-  Widget _transportBar({bool compact = false}) {
+  Widget _transportBar() {
     final c = AkControlTheme.colorsOf(context);
     final length = _beatLength;
     final disabled = _busy || length == 0;
@@ -81,6 +81,9 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
         : stops.isEmpty
         ? '指令 ${_command + 1} / $length'
         : '指令 ${_command + 1} / $length · 第 $stopAt / ${stops.length} 句';
+    final shortPosition = _command < 0
+        ? '末态'
+        : '${_command + 1}/$length';
     final positionStyle = TextStyle(
       fontFamily: AkTypography.sans,
       fontSize: AkTypography.overline,
@@ -147,86 +150,106 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           : () => _preview(widget.settings.editorPreviewRange),
       icon: Icons.fullscreen,
     );
-    if (compact) {
-      return AkTransportBar(
-        padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                firstBtn,
-                prevBtn,
-                playBtn,
-                nextBtn,
-                endBtn,
-                const Spacer(),
-                loopBtn,
-                const SizedBox(width: 4),
-                speedBtn,
-                const SizedBox(width: 4),
-                fullBtn,
-              ],
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+    final leading = [firstBtn, prevBtn, playBtn, nextBtn, endBtn];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth;
+        if (maxWidth >= 420) {
+          return AkTransportBar(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: SizedBox(
+              height: 34,
               child: Row(
                 children: [
+                  ...leading,
                   Expanded(
-                    child: Text(
-                      position,
-                      style: positionStyle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Text(
+                        position,
+                        style: positionStyle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
-                  if (_command >= 0)
-                    AkButton(
-                      variant: AkButtonVariant.ghost,
-                      size: AkControlSize.xs,
-                      onPressed: _openMobileInspectorSheet,
-                      icon: Icons.tune,
-                      label: '属性抽屉',
-                    ),
+                  loopBtn,
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: speedBtn,
+                  ),
+                  fullBtn,
                 ],
               ),
             ),
-          ],
-        ),
-      );
-    }
-    return AkTransportBar(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      child: SizedBox(
-        height: 34,
-        child: Row(
-          children: [
-            firstBtn,
-            prevBtn,
-            playBtn,
-            nextBtn,
-            endBtn,
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Text(
-                  position,
-                  style: positionStyle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+          );
+        }
+        if (maxWidth >= 300) {
+          return AkTransportBar(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: SizedBox(
+              height: 34,
+              child: Row(
+                children: [
+                  ...leading,
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(
+                        shortPosition,
+                        style: positionStyle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  loopBtn,
+                  speedBtn,
+                  fullBtn,
+                ],
               ),
             ),
-            loopBtn,
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: speedBtn,
-            ),
-            fullBtn,
-          ],
-        ),
-      ),
+          );
+        }
+        return AkTransportBar(
+          padding: const EdgeInsets.fromLTRB(4, 2, 4, 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(mainAxisSize: MainAxisSize.min, children: leading),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        shortPosition,
+                        style: positionStyle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    loopBtn,
+                    speedBtn,
+                    fullBtn,
+                    if (_command >= 0)
+                      AkIconButton(
+                        tooltip: '属性抽屉',
+                        size: AkControlSize.xs,
+                        onPressed: _openMobileInspectorSheet,
+                        icon: Icons.tune,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -775,9 +798,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           AkIconButton(
             tooltip: '结构树',
             size: AkControlSize.sm,
-            selected: !_structureCollapsed,
-            onPressed: () =>
-                setState(() => _structureCollapsed = !_structureCollapsed),
+            selected: !_structureCollapsed || _structureDrawerOpen,
+            onPressed: _toggleStructureTree,
             icon: Icons.account_tree_outlined,
           ),
           AkIconButton(
@@ -798,7 +820,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             tooltip: '结构树',
             size: AkControlSize.sm,
             selected: _structureDrawerOpen,
-            onPressed: () => setState(() => _structureDrawerOpen = true),
+            onPressed: () =>
+                setState(() => _structureDrawerOpen = !_structureDrawerOpen),
             icon: Icons.account_tree_outlined,
           ),
           AkIconButton(
@@ -829,7 +852,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             label: '剧情助手',
           ),
         AkIconButton(
-          tooltip: '撤销',
+          tooltip: _undoTooltip(),
           size: AkControlSize.sm,
           onPressed: _busy || _undo.isEmpty
               ? null
@@ -837,7 +860,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           icon: Icons.undo,
         ),
         AkIconButton(
-          tooltip: '重做',
+          tooltip: _redoTooltip(),
           size: AkControlSize.sm,
           onPressed: _busy || _redo.isEmpty ? null : () => _history(redo: true),
           icon: Icons.redo,
@@ -1565,6 +1588,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
   List<Widget> _commandRows({required bool inlineInspector}) {
     final c = AkControlTheme.colorsOf(context);
     final multiMode = _multiSelect && _selectedCommands.isNotEmpty;
+    final aiHighlighted = _isAiHighlightedBeat();
     // 只有显式多选态才显示勾选框，轻点单行不影响多选，长按一行才进入多选。
     return [
       if (beat.commands.isEmpty)
@@ -1637,6 +1661,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                 multiSelected: _selectedCommands.contains(i),
                 multiMode: multiMode,
                 skippedInBranch: _skippedCommands.contains(i),
+                aiHighlighted: aiHighlighted,
                 titleText:
                     rawTagNames[entry.tag] ??
                     editorFields[entry.tag]?.$1 ??
@@ -1731,6 +1756,7 @@ class _HoverableCommandRow extends StatefulWidget {
     required this.multiSelected,
     required this.multiMode,
     this.skippedInBranch = false,
+    this.aiHighlighted = false,
     required this.titleText,
     required this.subtitleText,
     required this.onTap,
@@ -1747,6 +1773,7 @@ class _HoverableCommandRow extends StatefulWidget {
   final bool multiSelected;
   final bool multiMode;
   final bool skippedInBranch;
+  final bool aiHighlighted;
   final String titleText;
   final String subtitleText;
   final VoidCallback onTap;
@@ -1800,6 +1827,13 @@ class _HoverableCommandRowState extends State<_HoverableCommandRow> {
         leading: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (widget.aiHighlighted)
+              Container(
+                width: 2,
+                height: 20,
+                margin: const EdgeInsets.only(right: 6),
+                color: c.accent,
+              ),
             if (!widget.inlineInspector) ...[
               // 桌面端固定保留勾选框占位宽度，避免悬停出现多选框时推动手柄与标题造成 UI 跳动。
               SizedBox(
@@ -2073,9 +2107,17 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       imageGenService: widget.imageGenService,
       agentSessionStore: widget.agentSessionStore,
       mcpIpcHost: widget.mcpIpcHost,
-      activeContextProvider: _buildAgentActiveContext,
+      previewService: widget.previewService,
+      materialIndexProvider: () => _resources.materialIndex,
+      catalogProvider: () => _mediaCatalog,
       onProjectMerged: _onAgentProjectMerged,
       onProjectSavedAsNew: _onAgentProjectSavedAsNew,
+      onLivePatchApplied: _onAgentLivePatchApplied,
+      onUndoTurnRequested: _undoAgentTurn,
+      onSnapshotRestored: _onAgentSnapshotRestored,
+      onLocateBeatRefs: _locateBeatRefs,
+      onTurnFinished: _flush,
+      activeContextProvider: _buildAgentActiveContext,
       onPlayWorkingCopy: _onAgentPlayWorkingCopy,
       onCompareBeforeAfter: _onAgentCompareBeforeAfter,
       onLocateIssue: _onAgentLocateIssue,
@@ -2097,18 +2139,263 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
 
   void _toggleAgentPanel() {
     _commitPendingEdits();
-    if (!_agentPanelOpen && _project != null) {
+    if (_agentPanelOpen) {
+      _closeAgentPanel();
+      return;
+    }
+    if (_project != null) {
       final bridge = _ensureAgentBridge();
       if (bridge.workspace?.projectId != _project!.id) {
         unawaited(bridge.bindProject(_project!));
       }
     }
-    setState(() => _agentPanelOpen = !_agentPanelOpen);
+    final W = _lastLayoutWidth;
+    final desktopFocus = W >= 1040 && W < 1440;
+    if (desktopFocus) {
+      _structureCollapsedBeforeAgent = _structureCollapsed;
+      _structureCollapsed = true;
+      _rightDockAgent = true;
+      _structureDrawerOpen = false;
+    }
+    setState(() => _agentPanelOpen = true);
   }
 
   void _closeAgentPanel() {
     if (!_agentPanelOpen) return;
-    setState(() => _agentPanelOpen = false);
+    final W = _lastLayoutWidth;
+    final desktopFocus = W >= 1040 && W < 1440;
+    setState(() {
+      _agentPanelOpen = false;
+      if (desktopFocus && _structureCollapsedBeforeAgent != null) {
+        _structureCollapsed = _structureCollapsedBeforeAgent!;
+        _structureCollapsedBeforeAgent = null;
+      }
+    });
+  }
+
+  void _toggleStructureTree() {
+    final W = _lastLayoutWidth;
+    if (W >= 1040 && W < 1440 && _agentPanelOpen) {
+      setState(() => _structureDrawerOpen = !_structureDrawerOpen);
+      return;
+    }
+    setState(() => _structureCollapsed = !_structureCollapsed);
+  }
+
+  bool _isEditingTextField() {
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus == null) return false;
+    var found = false;
+    focus.context?.visitAncestorElements((element) {
+      final widget = element.widget;
+      if (widget is EditableText ||
+          widget is TextField ||
+          widget is TextFormField) {
+        found = true;
+        return false;
+      }
+      return true;
+    });
+    return found;
+  }
+
+  void _restoreClampedProject(EditorProject next) {
+    final sceneIndex = next.scenes.isEmpty
+        ? 0
+        : _scene.clamp(0, next.scenes.length - 1);
+    final beats = next.scenes.isEmpty
+        ? const <StoryBeat>[]
+        : next.scenes[sceneIndex].beats;
+    final beatIndex = beats.isEmpty ? 0 : _beat.clamp(0, beats.length - 1);
+    final commands = beats.isEmpty
+        ? const <EditCommand>[]
+        : beats[beatIndex].commands;
+    final commandIndex = _command < 0 || commands.isEmpty
+        ? -1
+        : _command.clamp(0, commands.length - 1);
+    _restore((next, sceneIndex, beatIndex, commandIndex));
+  }
+
+  void _onAgentLivePatchApplied(
+    EditorProject next, {
+    required String turnId,
+    required String summary,
+    required List<String> affectedBeatRefs,
+  }) {
+    if (!mounted || _project?.id != next.id) return;
+    _commitPendingEdits();
+    _undo.add(
+      _UndoEntry(
+        _selection,
+        source: _UndoSource.builtinAgent,
+        summary: summary,
+        turnId: turnId,
+      ),
+    );
+    if (_undo.length > 60) _undo.removeAt(0);
+    _redo.clear();
+    _aiHighlightedBeatRefs
+      ..clear()
+      ..addAll(affectedBeatRefs);
+    setState(() {
+      _restoreClampedProject(next);
+      _drafts[next.id] = next;
+      _scriptState.syncProject(next);
+      _validationCache = const [];
+      _validationByAddress = const {};
+    });
+    _queueSave(next);
+    _scheduleValidation(next);
+    if (_agentFollowEnabled &&
+        !_isEditingTextField() &&
+        affectedBeatRefs.isNotEmpty) {
+      final location = _agentBridge?.workspace?.refs.beatLocation(
+        affectedBeatRefs.first,
+      );
+      if (location != null) {
+        _navigateTo(location.scene, location.beat, commandIndex: -1);
+      }
+    }
+  }
+
+  void _onAgentSnapshotRestored(EditorProject restored) {
+    if (!mounted || _project?.id != restored.id) return;
+    _undo.add(
+      _UndoEntry(
+        _selection,
+        source: _UndoSource.builtinAgent,
+        summary: '恢复到会话开始前',
+      ),
+    );
+    if (_undo.length > 60) _undo.removeAt(0);
+    _redo.clear();
+    _aiHighlightedBeatRefs.clear();
+    setState(() {
+      _restoreClampedProject(restored);
+      _drafts[restored.id] = restored;
+      _scriptState.syncProject(restored);
+      _validationCache = const [];
+      _validationByAddress = const {};
+      _status = '已恢复快照';
+    });
+    _agentBridge?.syncManualProject(restored);
+    _queueSave(restored);
+    _scheduleValidation(restored);
+  }
+
+  void _undoAgentTurn(String turnId) {
+    if (_isProjectMutating(_project?.id)) return;
+    final bridge = _agentBridge;
+    if (bridge?.isRunning ?? false) {
+      bridge!.stop();
+      _message('已暂停助手并撤回上一步');
+    }
+    _multiFormKey.currentState?.save();
+    var current = _selection;
+    var count = 0;
+    while (_undo.isNotEmpty && _undo.last.turnId == turnId) {
+      final entry = _undo.removeLast();
+      _redo.add(
+        _UndoEntry(
+          current,
+          source: entry.source,
+          summary: entry.summary,
+          turnId: entry.turnId,
+        ),
+      );
+      current = entry.selection;
+      count++;
+    }
+    if (count == 0) {
+      _message('当前没有可撤回的本轮 AI 修改');
+      return;
+    }
+    _aiHighlightedBeatRefs.clear();
+    _agentBridge?.clearHighlights();
+    _scriptState.clearUndoHint();
+    setState(() => _restore(current));
+    _agentBridge?.syncManualProject(project);
+    _queueSave(project);
+    _scheduleValidation(project);
+    _message('已撤回本轮修改（$count 步）');
+  }
+
+  bool _isAiHighlightedBeat() {
+    if (_aiHighlightedBeatRefs.isEmpty) return false;
+    final ref = _agentBridge?.workspace?.refs.beatRefAt(_scene, _beat);
+    return ref != null && _aiHighlightedBeatRefs.contains(ref);
+  }
+
+  void _locateBeatRefs(List<String> beatRefs) {
+    if (!mounted || _project == null) return;
+    final refs = _agentBridge?.workspace?.refs;
+    if (refs == null) return;
+    ({int scene, int beat})? location;
+    int commandIndex = -1;
+    final resolvedBeats = <String>[];
+    for (final ref in beatRefs) {
+      final beatLoc = refs.beatLocation(ref);
+      if (beatLoc != null) {
+        location ??= beatLoc;
+        final beatRef = refs.beatRefAt(beatLoc.scene, beatLoc.beat);
+        if (beatRef != null && !resolvedBeats.contains(beatRef)) {
+          resolvedBeats.add(beatRef);
+        }
+        continue;
+      }
+      final cmdLoc = refs.commandLocation(ref);
+      if (cmdLoc != null) {
+        if (location == null) {
+          location = (scene: cmdLoc.scene, beat: cmdLoc.beat);
+          commandIndex = cmdLoc.command;
+        }
+        final beatRef = refs.beatRefAt(cmdLoc.scene, cmdLoc.beat);
+        if (beatRef != null && !resolvedBeats.contains(beatRef)) {
+          resolvedBeats.add(beatRef);
+        }
+      }
+    }
+    if (location == null) {
+      _message('当前没有可定位的修改');
+      return;
+    }
+    setState(() {
+      _aiHighlightedBeatRefs
+        ..clear()
+        ..addAll(resolvedBeats);
+    });
+    _navigateTo(location.scene, location.beat, commandIndex: commandIndex);
+  }
+
+  Future<void> _confirmNewAgentConversation() async {
+    final bridge = _ensureAgentBridge();
+    final confirmed = await showAkDialog<bool>(
+      context: context,
+      builder: (dialog) => AkDialog(
+        title: '开始新对话',
+        size: AkDialogSize.sm,
+        content: const Text('将清空当前对话与附件草案，但不会撤回已写入作品的修改。是否继续？'),
+        actions: [
+          AkButton(
+            key: const Key('editor-agent-new-reject'),
+            size: AkControlSize.sm,
+            label: '拒绝',
+            onPressed: () => Navigator.of(dialog).pop(false),
+          ),
+          AkButton(
+            key: const Key('editor-agent-new-accept'),
+            size: AkControlSize.sm,
+            variant: AkButtonVariant.primary,
+            label: '接受',
+            onPressed: () => Navigator.of(dialog).pop(true),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await bridge.clearConversation();
+    if (!mounted) return;
+    setState(() => _aiHighlightedBeatRefs.clear());
   }
 
   EditorActiveContext _buildAgentActiveContext() {
@@ -2141,7 +2428,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
   }) async {
     if (!mounted || _project == null) return;
     if (_agentPanelOpen) {
-      setState(() => _agentPanelOpen = false);
+      _closeAgentPanel();
     }
     _navigateTo(
       sceneIndex,
@@ -2284,8 +2571,112 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     await bridge.takeOverExternalSessions();
   }
 
+  String _undoTooltip() {
+    if (_undo.isEmpty) return '撤销';
+    final entry = _undo.last;
+    final summary = entry.summary;
+    if (entry.source == _UndoSource.builtinAgent &&
+        summary != null &&
+        summary.isNotEmpty) {
+      return '撤回：AI 修改「$summary」';
+    }
+    return '撤销';
+  }
+
+  String _redoTooltip() {
+    if (_redo.isEmpty) return '重做';
+    final entry = _redo.last;
+    final summary = entry.summary;
+    if (entry.source == _UndoSource.builtinAgent &&
+        summary != null &&
+        summary.isNotEmpty) {
+      return '重做：AI 修改「$summary」';
+    }
+    return '重做';
+  }
+
+  Widget _agentStatusDot(AgentPanelHeaderStatus status) {
+    final c = AkControlTheme.colorsOf(context);
+    final (color, detail) = switch (status) {
+      AgentPanelHeaderStatus.running => (c.accent, '助手运行中'),
+      AgentPanelHeaderStatus.awaitingConfirm => (c.warning, '等待确认'),
+      AgentPanelHeaderStatus.error => (c.danger, '出现错误'),
+      AgentPanelHeaderStatus.idle => (c.fgMuted, '空闲'),
+    };
+    return Tooltip(
+      message: detail,
+      child: Container(
+        key: const Key('editor-agent-status-dot'),
+        width: 8,
+        height: 8,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      ),
+    );
+  }
+
+  Widget _agentRightDock() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: 36,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+            child: Row(
+              children: [
+                Expanded(
+                  child: AkButton(
+                    key: const Key('editor-right-dock-inspector'),
+                    size: AkControlSize.xs,
+                    variant: _rightDockAgent
+                        ? AkButtonVariant.ghost
+                        : AkButtonVariant.primary,
+                    selected: !_rightDockAgent,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    icon: Icons.tune,
+                    label: '属性',
+                    onPressed: () {
+                      _commitPendingEdits();
+                      setState(() => _rightDockAgent = false);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: AkButton(
+                    key: const Key('editor-right-dock-agent'),
+                    size: AkControlSize.xs,
+                    variant: _rightDockAgent
+                        ? AkButtonVariant.primary
+                        : AkButtonVariant.ghost,
+                    selected: _rightDockAgent,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    icon: Icons.smart_toy_outlined,
+                    label: '剧情助手',
+                    onPressed: () => setState(() => _rightDockAgent = true),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const AkDivider(),
+        Expanded(
+          child: _rightDockAgent
+              ? _agentPanelPane()
+              : ListView(
+                  padding: const EdgeInsets.all(12),
+                  children: [_buildInspectorWidget()],
+                ),
+        ),
+      ],
+    );
+  }
+
   Widget _agentPanelPane() {
     final bridge = _ensureAgentBridge();
+    final c = AkControlTheme.colorsOf(context);
+    final checklistCount = bridge.checklist.length;
     final panel = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2295,8 +2686,8 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
             padding: const EdgeInsets.symmetric(horizontal: AkSpacing.s2),
             child: Row(
               children: [
-                const Icon(Icons.smart_toy_outlined, size: 16),
-                const SizedBox(width: AkSpacing.s2),
+                _agentStatusDot(bridge.headerStatus),
+                const SizedBox(width: 6),
                 Expanded(
                   child: Text(
                     '剧情助手',
@@ -2306,10 +2697,32 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                       fontFamily: AkTypography.sans,
                       fontSize: AkTypography.sm,
                       fontWeight: FontWeight.w700,
-                      color: AkControlTheme.colorsOf(context).fg,
+                      color: c.fg,
                     ),
                   ),
                 ),
+                AkButton(
+                  key: const Key('editor-agent-checklist'),
+                  tooltip: '约束清单',
+                  variant: AkButtonVariant.ghost,
+                  size: AkControlSize.xs,
+                  selected: _agentChecklistExpanded,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  onPressed: () => setState(
+                    () => _agentChecklistExpanded = !_agentChecklistExpanded,
+                  ),
+                  icon: Icons.checklist,
+                  label: '$checklistCount',
+                ),
+                const SizedBox(width: 2),
+                AkIconButton(
+                  key: const Key('editor-agent-new'),
+                  tooltip: '新对话',
+                  size: AkControlSize.xs,
+                  onPressed: () => unawaited(_confirmNewAgentConversation()),
+                  icon: Icons.add_comment_outlined,
+                ),
+                const SizedBox(width: 2),
                 AkIconButton(
                   key: const Key('editor-agent-close'),
                   tooltip: '关闭剧情助手',
@@ -2373,19 +2786,29 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                   isRunning: bridge.isRunning,
                   statusLabel: bridge.statusLabel,
                   checklist: bridge.checklist,
+                  checklistExpanded: _agentChecklistExpanded,
                   messages: bridge.messageViews,
                   proposalActions: bridge.proposalActions,
                   deliverySummary: bridge.deliverySummary,
+                  turnSummary: bridge.turnSummary,
+                  draftAttachments: bridge.draftAttachments,
+                  allowImageUpload: bridge.allowImageUpload,
+                  onAddAttachment: () => unawaited(bridge.addAttachments()),
+                  onRemoveAttachment: bridge.removeAttachment,
+                  onUpdateAttachmentUsages: bridge.updateAttachmentUsages,
+                  attachmentUsageActions: bridge.attachmentUsageActions,
+                  onLocateChanges: bridge.locateChanges,
+                  onUndoTurn: bridge.requestUndoTurn,
+                  onRestoreSnapshot: () =>
+                      unawaited(bridge.restoreSessionStartSnapshot()),
+                  showHeader: false,
                   onStop: bridge.stop,
                   onSend: (text, attachments) =>
                       unawaited(bridge.sendMessage(text, attachments)),
                   onPlay: () => unawaited(bridge.playWorkingCopy()),
                   onCompareBeforeAfter: bridge.compareBeforeAfter,
                   onLocateIssue: bridge.locateIssue,
-                  onMergeToOriginal: () =>
-                      unawaited(bridge.mergeBackToOriginal()),
                   onSaveAsNew: () => unawaited(bridge.saveAsNewProject()),
-                  onDiscardCopy: () => unawaited(bridge.discardCopy()),
                 ),
         ),
       ],

@@ -8,6 +8,7 @@ import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dar
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -155,6 +156,9 @@ class _Env {
     Future<String?> Function()? imageApiKeyProvider,
     EditorActiveContext? Function()? activeContextProvider,
     Duration Function(int attempt)? retryDelay,
+    void Function(PatchOutcome, String, String)? onPatchCommitted,
+    Future<void> Function()? onBeforeFirstWriteInSession,
+    void Function(String, BuiltinAgentTurnSummary)? onTurnCompleted,
   }) => BuiltinAgentController(
     workspace: workspace,
     previewService: previewService,
@@ -167,15 +171,24 @@ class _Env {
     activeContextProvider: activeContextProvider,
     budget: budget,
     retryDelay: retryDelay,
+    onPatchCommitted: onPatchCommitted,
+    onBeforeFirstWriteInSession: onBeforeFirstWriteInSession,
+    onTurnCompleted: onTurnCompleted,
     previewChecksProvider: (_) => _timingChecks(),
   );
 }
 
-Future<_Env> _openEnv({String delay = '0.1'}) async {
+Future<_Env> _openEnv({
+  String delay = '0.1',
+  EditorMaterialIndex? materialIndex,
+  MediaCatalog? catalog,
+}) async {
   final store = MemoryAgentSessionStore();
   final workspace = await EditorWorkspaceService.open(
     project: _timingProject(delay: delay),
     sessionStore: store,
+    materialIndex: materialIndex,
+    catalog: catalog,
   );
   final renderer = _FakeRenderer();
   final previewService = StoryPreviewService(
@@ -822,5 +835,259 @@ void main() {
       exhaustedAdapter.requests.every((request) => request.config.baseUrl == _chatBaseUrl),
       isTrue,
     );
+  });
+
+  test('10. 消息展示语义：用户提示、自动试播回传与工具消息带 turnId 和 displayKind', () async {
+    final env = await _openEnv(delay: '0.9');
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('p1', '0.1'),
+      (_) async => _turn(text: '已完成核对'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('修正时间并交付');
+
+    final turnId = controller.currentTurnId;
+    expect(turnId, isNotNull);
+    final userMessage = controller.messages.firstWhere(
+      (m) => m.role == AgentMessageRole.user && m.text.contains('修正时间并交付'),
+    );
+    expect(userMessage.displayKind, AgentMessageDisplayKind.userPrompt);
+    expect(userMessage.turnId, turnId);
+    final feedback = adapter.requests[1].messages.lastWhere(
+      (m) => m.role == AgentMessageRole.user,
+    );
+    expect(feedback.displayKind, AgentMessageDisplayKind.previewFeedback);
+    expect(feedback.turnId, turnId);
+    expect(
+      _toolMessages(controller).every(
+        (m) =>
+            m.displayKind == AgentMessageDisplayKind.toolInternal &&
+            m.turnId == turnId,
+      ),
+      isTrue,
+    );
+    final assistant = controller.messages.where(
+      (m) => m.role == AgentMessageRole.assistant && m.text == '已完成核对',
+    );
+    expect(assistant.single.displayKind, AgentMessageDisplayKind.assistantText);
+    expect(assistant.single.turnId, turnId);
+    expect(controller.lastTurnSummary?.turnId, turnId);
+  });
+
+  test('11. 首次写入前快照钩子、写入回调与轮次完成回调共享同一 turnId', () async {
+    final env = await _openEnv(delay: '0.1');
+    final events = <String>[];
+    String? patchTurnId;
+    String? patchSummary;
+    BuiltinAgentTurnSummary? completedSummary;
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('p1', '0.1'),
+      (_) async => _turn(text: '已修正并通过复测'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      onBeforeFirstWriteInSession: () async {
+        events.add('before');
+      },
+      onPatchCommitted: (outcome, turnId, summary) {
+        events.add('patch');
+        patchTurnId = turnId;
+        patchSummary = summary;
+      },
+      onTurnCompleted: (turnId, summary) {
+        events.add('turn');
+        completedSummary = summary;
+      },
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('修正 delay 并交付');
+
+    expect(events, ['before', 'patch', 'turn']);
+    expect(patchTurnId, controller.currentTurnId);
+    expect(patchSummary, contains('修改 1 处指令'));
+    expect(completedSummary, isNotNull);
+    expect(completedSummary!.turnId, patchTurnId);
+    expect(completedSummary!.patchCount, 1);
+    expect(controller.turnSummaries, hasLength(1));
+    expect(controller.lastTurnSummary, same(completedSummary));
+  });
+
+  test('12. asset_search 默认搜索官方素材目录并透传 limit/cursor', () async {
+    final index = EditorMaterialIndex(
+      data: const EditorMaterialIndexData(
+        backgrounds: {'bg_offline': MaterialMetadata(label: '离线背景')},
+      ),
+    );
+    final env = await _openEnv(
+      materialIndex: index,
+      catalog: _catalog(),
+    );
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('a1', 'asset_search', {
+            'keyword': '离线',
+            'type': 'background',
+            'limit': 1,
+            'cursor': 0,
+          }),
+          _call('a2', 'asset_search', {
+            'keyword': '离线',
+            'type': 'background',
+            'includeMaterials': false,
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '检索完成'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('搜索官方背景素材');
+
+    final spec = adapter.requests[0].tools.firstWhere(
+      (tool) => tool.name == 'asset_search',
+    );
+    final properties = spec.inputSchema['properties'] as Map;
+    expect(
+      (properties['includeMaterials'] as Map)['description'],
+      contains('默认 true'),
+    );
+    expect((properties['limit'] as Map)['description'], contains('默认 20'));
+    expect((properties['cursor'] as Map)['description'], contains('分页'));
+    final tools = _toolMessages(controller);
+    expect(tools, hasLength(2));
+    expect(tools[0].text, contains('bg_offline'));
+    expect(tools[1].text, isNot(contains('bg_offline')));
+  });
+
+  test('13. attachment_usage_propose 硬暂停，接受后升级用途可导入，拒绝不入库', () async {
+    final png = base64Decode(_tinyPngBase64);
+    final env = await _openEnv(delay: '0.1');
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('u1', 'attachment_usage_propose', {
+            'attachmentRef': 'att-1',
+            'targetBeatRef': 'b1',
+            'assetCategory': 'background',
+            'reason': '用作场景背景',
+          }),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('u2', 'asset_import', {'attachmentRef': 'att-1'}),
+        ],
+      ),
+      (_) async => _turn(text: '已导入附件素材'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage(
+      '把这张图放进作品作背景',
+      attachments: [
+        UserMessageAttachmentInput(
+          id: 'att-1',
+          name: 'bg.png',
+          bytes: png,
+          mimeType: 'image/png',
+          usages: {UserAttachmentUsage.understand},
+        ),
+      ],
+    );
+    expect(controller.state, BuiltinAgentRunState.awaitingAttachmentConfirmation);
+    final proposal = controller.pendingAttachmentUsageProposal!;
+    expect(proposal.attachmentId, 'att-1');
+    expect(proposal.proposedUsages, contains(UserAttachmentUsage.projectAsset));
+    expect(proposal.thumbnailBytes, isNotNull);
+    expect(adapter.callCount, 1);
+    final proposeTool = _toolMessages(controller).last;
+    expect(proposeTool.displayKind, AgentMessageDisplayKind.toolInternal);
+    expect(proposeTool.text, contains('awaiting_user_confirmation'));
+
+    await controller.acceptAttachmentUsageProposal();
+    expect(controller.pendingAttachmentUsageProposal, isNull);
+    expect(controller.state, BuiltinAgentRunState.completed);
+    expect(
+      controller.messages.any(
+        (m) =>
+            m.displayKind == AgentMessageDisplayKind.systemNotice &&
+            m.text.contains('用户已确认'),
+      ),
+      isTrue,
+    );
+    final importTool = _toolMessages(controller).last;
+    expect(importTool.text, contains('"ok":true'));
+    final staged = await env.workspace.assetSearch(
+      keyword: 'bg.png',
+      includeMaterials: false,
+    );
+    expect(
+      staged.items.any((item) => item.name == 'bg.png' && item.source == 'staged'),
+      isTrue,
+    );
+
+    final rejectEnv = await _openEnv(delay: '0.1');
+    final rejectAdapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('r1', 'attachment_usage_propose', {'attachmentRef': 'att-2'}),
+        ],
+      ),
+    ]);
+    final rejectController = rejectEnv.controller(rejectAdapter);
+    rejectController.attachSession(_writeSession(rejectEnv));
+    await rejectController.sendUserMessage(
+      '仅参考这张图理解剧情',
+      attachments: [
+        UserMessageAttachmentInput(
+          id: 'att-2',
+          name: 'ref.png',
+          bytes: png,
+          mimeType: 'image/png',
+          usages: {UserAttachmentUsage.understand},
+        ),
+      ],
+    );
+    expect(
+      rejectController.state,
+      BuiltinAgentRunState.awaitingAttachmentConfirmation,
+    );
+    await rejectController.rejectAttachmentUsageProposal();
+    expect(rejectController.state, BuiltinAgentRunState.idle);
+    expect(rejectController.pendingAttachmentUsageProposal, isNull);
+    expect(rejectAdapter.callCount, 1);
+    expect(rejectEnv.workspace.project.assets, isEmpty);
+    expect(
+      rejectController.messages.last.displayKind,
+      AgentMessageDisplayKind.systemNotice,
+    );
+    expect(rejectController.messages.last.text, contains('用户拒绝'));
+  });
+
+  test('14. clearConversation 清空消息、轮次摘要与持久化，不撤销已保存修改', () async {
+    final env = await _openEnv(delay: '0.1');
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('p1', '0.1'),
+      (_) async => _turn(text: '已修正并通过复测'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('修正 delay 并交付');
+    final revisionBefore = env.workspace.revision;
+    expect(revisionBefore, greaterThan(0));
+    expect(controller.messages, isNotEmpty);
+    expect(controller.turnSummaries, isNotEmpty);
+
+    await controller.clearConversation();
+    expect(controller.messages, isEmpty);
+    expect(controller.lastTurnSummary, isNull);
+    expect(controller.turnSummaries, isEmpty);
+    expect(controller.currentTurnId, isNull);
+    expect(controller.state, BuiltinAgentRunState.idle);
+    expect(env.workspace.revision, revisionBefore);
+    final stored = await env.store.read(env.workspace.projectId);
+    expect(stored.messages, isEmpty);
   });
 }

@@ -4,6 +4,9 @@ import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/builtin_agent_controller.dart';
 import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.dart';
+import 'package:arknights_story_player/story_editor/agent/agent_chat_panel.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
@@ -145,6 +148,9 @@ Future<void> _pumpEditor(
       ),
     ),
   );
+  await tester.pumpAndSettle();
+  // 等待可选的素材索引/目录加载超时降级，并完成工作副本初始化。
+  await tester.pump(const Duration(seconds: 3));
   await tester.pumpAndSettle();
 }
 
@@ -474,5 +480,174 @@ void main() {
     await tester.tap(find.byKey(const Key('editor-agent-toggle')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('editor-agent-chat-panel')), findsNothing);
+  });
+
+  testWidgets('V2 集成：实时直改、手动同步无假冲突、附件透传与官方素材注入', (tester) async {
+    final storage = EditorStorageFake();
+    final original = sampleProject(title: 'V2 作品');
+    storage.projects[original.id] = original;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('call-1', 'story_patch', {
+            'operations': [
+              {
+                'op': 'update_args',
+                'commandRef': 'c2',
+                'args': {'time': '3'},
+              },
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已改为 3 秒'),
+      (_) async => _turn(
+        toolCalls: [
+          _call('call-2', 'story_patch', {
+            'operations': [
+              {
+                'op': 'update_args',
+                'commandRef': 'c2',
+                'args': {'time': '5'},
+              },
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已改为 5 秒'),
+    ]);
+    final index = EditorMaterialIndex(
+      data: const EditorMaterialIndexData(
+        backgrounds: {
+          'bg_official_test': MaterialMetadata(
+            label: '官方测试背景',
+            scriptCount: 1,
+          ),
+        },
+      ),
+    );
+    final catalog = MediaCatalog(
+      variables: const {},
+      characters: const {},
+      backgroundPpu: const {'bg_official_test': 1.0},
+    );
+    final notices = <String>[];
+    EditorProject? liveProject;
+    String? liveTurnId;
+    String? liveSummary;
+    List<String> affected = const [];
+    var liveCount = 0;
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: settings,
+      chatModelAdapter: adapter,
+      imageGenService: ImageGenService(),
+      agentSessionStore: MemoryAgentSessionStore(),
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      materialIndexProvider: () async => index,
+      catalogProvider: () async => catalog,
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (message, {isError = false}) => notices.add(message),
+      onLivePatchApplied:
+          (next, {required turnId, required summary, required affectedBeatRefs}) {
+            liveCount++;
+            liveProject = next;
+            liveTurnId = turnId;
+            liveSummary = summary;
+            affected = affectedBeatRefs;
+          },
+    );
+    addTearDown(bridge.dispose);
+    await bridge.bindProject(original);
+    expect(bridge.isReady, isTrue);
+
+    // 官方素材索引与目录已注入工作区，不阻断编辑器打开。
+    final search = await bridge.workspace!.assetSearch(keyword: '官方测试背景');
+    expect(
+      search.items.any(
+        (item) => item.source == 'official' && item.name.contains('官方测试背景'),
+      ),
+      isTrue,
+    );
+
+    // 附件透传：用途映射、工作区登记、发送后清空草案。
+    await bridge.sendMessage('参考附件把等待时间改为 3 秒', [
+      AgentAttachmentDraft(
+        id: 'att-1',
+        fileName: 'note.txt',
+        sizeBytes: 4,
+        mimeType: 'text/plain',
+        bytes: Uint8List.fromList([1, 2, 3, 4]),
+        usages: const {AttachmentUsage.addToProject},
+      ),
+      AgentAttachmentDraft(
+        id: 'att-2',
+        fileName: 'ref.txt',
+        sizeBytes: 2,
+        mimeType: 'text/plain',
+        bytes: Uint8List.fromList([5, 6]),
+      ),
+    ]);
+    expect(adapter.requests, hasLength(2));
+    final userText = adapter.requests.first.messages
+        .firstWhere((message) => message.role == AgentMessageRole.user)
+        .text;
+    expect(userText, contains('id=att-1'));
+    expect(userText, contains('usages=projectAsset'));
+    expect(userText, contains('id=att-2'));
+    expect(userText, contains('usages=understand'));
+    expect(
+      bridge.workspace!.attachments.any((item) => item.ref == 'att-1'),
+      isTrue,
+    );
+    expect(bridge.draftAttachments, isEmpty);
+
+    // 实时直改：回调拿到最新作品、受影响分镜与轮次摘要。
+    expect(liveCount, 1);
+    expect(liveProject, isNotNull);
+    expect(
+      liveProject!.scenes.first.beats.first.commands[1].args['time'],
+      '3',
+    );
+    expect(liveTurnId, isNotEmpty);
+    expect(liveSummary, isNotEmpty);
+    expect(affected, isNotEmpty);
+    expect(bridge.highlightedBeatRefs, isNotEmpty);
+    expect(bridge.turnSummary, isNotNull);
+    expect(bridge.hasRollbackSnapshot, isTrue);
+    expect(
+      bridge.messageViews.where((view) => view.activityGroup != null),
+      isNotEmpty,
+    );
+    expect(
+      bridge.messageViews.every((view) => !view.body.startsWith('工具：')),
+      isTrue,
+    );
+
+    // 手动修改通过 syncManualProject 对齐，后续 AI 写入不报假冲突且保留手动内容。
+    final manual = bridge.workspace!.project.copyWith(title: '手动改名');
+    bridge.syncManualProject(manual);
+    expect(bridge.workspace!.project.title, '手动改名');
+    await bridge.sendMessage('继续改为 5 秒', const []);
+    expect(adapter.requests, hasLength(4));
+    expect(bridge.workspace!.project.title, '手动改名');
+    expect(
+      bridge.workspace!.project.scenes.first.beats.first.commands[1].args['time'],
+      '5',
+    );
+    expect(
+      notices.where((text) => text.contains('冲突') || text.contains('外部修改')),
+      isEmpty,
+    );
+    expect(liveCount, 2);
   });
 }

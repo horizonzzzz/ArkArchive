@@ -1,12 +1,15 @@
-import 'dart:typed_data';
 
 import 'package:arknights_story_player/app/theme/ak_control_theme.dart';
 import 'package:arknights_story_player/app/theme/components/components.dart';
 import 'package:arknights_story_player/app/theme/tokens/tokens.dart';
+import 'package:arknights_story_player/story_editor/agent/agent_markdown.dart';
+import 'package:arknights_story_player/story_editor/agent/attachment_usage_proposal_card.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/agent/image_proposal_card.dart';
 import 'package:arknights_story_player/story_editor/agent/sprite_matting_dialog.dart';
 import 'package:arknights_story_player/story_editor/shared/editor_refs.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 用户附件在一条消息中可授予的用途。
@@ -46,6 +49,9 @@ class AgentAttachmentDraft {
     this.usages = const {AttachmentUsage.understandingReference},
     this.assetCategory,
     this.targetBeatHint,
+    this.mimeType,
+    this.bytes,
+    this.thumbnailBytes,
   });
 
   final String id;
@@ -54,11 +60,17 @@ class AgentAttachmentDraft {
   final Set<AttachmentUsage> usages;
   final AgentAssetCategory? assetCategory;
   final String? targetBeatHint;
+  final String? mimeType;
+  final Uint8List? bytes;
+  final Uint8List? thumbnailBytes;
 
   AgentAttachmentDraft copyWith({
     Set<AttachmentUsage>? usages,
     AgentAssetCategory? assetCategory,
     String? targetBeatHint,
+    String? mimeType,
+    Uint8List? bytes,
+    Uint8List? thumbnailBytes,
   }) => AgentAttachmentDraft(
     id: id,
     fileName: fileName,
@@ -66,7 +78,88 @@ class AgentAttachmentDraft {
     usages: usages ?? this.usages,
     assetCategory: assetCategory ?? this.assetCategory,
     targetBeatHint: targetBeatHint ?? this.targetBeatHint,
+    mimeType: mimeType ?? this.mimeType,
+    bytes: bytes ?? this.bytes,
+    thumbnailBytes: thumbnailBytes ?? this.thumbnailBytes,
   );
+}
+
+/// 折叠式执行活动条中单个步骤的状态。
+enum AgentActivityStepStatus { running, done, warning, failed }
+
+/// 执行活动步骤（面向用户的中文标签，可附带脱敏 JSON 与帧截图）。
+class AgentActivityStep {
+  const AgentActivityStep({
+    required this.id,
+    required this.label,
+    this.status = AgentActivityStepStatus.done,
+    this.detailJson,
+    this.durationMs,
+    this.frameBytes,
+    this.frameTimecode,
+  });
+
+  final String id;
+  final String label;
+  final AgentActivityStepStatus status;
+  final String? detailJson;
+  final int? durationMs;
+  final Uint8List? frameBytes;
+  final String? frameTimecode;
+}
+
+/// 一轮执行活动分组：默认折叠为单行摘要，展开后显示中文步骤列表。
+class AgentActivityGroup {
+  const AgentActivityGroup({
+    required this.id,
+    required this.summary,
+    required this.steps,
+    this.isRunning = false,
+    this.hasWarning = false,
+    this.durationMs,
+    this.previewFrames = const [],
+  });
+
+  final String id;
+  final String summary;
+  final List<AgentActivityStep> steps;
+  final bool isRunning;
+  final bool hasWarning;
+  final int? durationMs;
+  final List<({String frameId, String timecode, Uint8List bytes})> previewFrames;
+}
+
+/// 附件用途升级确认卡的展示数据（避免面板直接依赖控制器类型）。
+class AgentAttachmentUsageProposalView {
+  const AgentAttachmentUsageProposalView({
+    required this.proposalId,
+    required this.fileName,
+    required this.mimeType,
+    this.thumbnailBytes,
+    this.targetBeatRef,
+    this.assetCategory,
+    this.reason,
+    this.statusLabel,
+    this.isPending = true,
+  });
+
+  final String proposalId;
+  final String fileName;
+  final String mimeType;
+  final Uint8List? thumbnailBytes;
+  final String? targetBeatRef;
+  final String? assetCategory;
+  final String? reason;
+  final String? statusLabel;
+  final bool isPending;
+}
+
+/// 附件用途升级确认卡的动作容器。
+class AgentAttachmentUsageActions {
+  const AgentAttachmentUsageActions({this.onAccept, this.onReject});
+
+  final VoidCallback? onAccept;
+  final VoidCallback? onReject;
 }
 
 /// 约束清单条目类型。
@@ -124,6 +217,8 @@ class AgentChatMessageView {
     this.proposalImages = const [],
     this.proposalFailure,
     this.proposalDownloadHost,
+    this.activityGroup,
+    this.attachmentUsageProposal,
   });
 
   final String id;
@@ -138,9 +233,11 @@ class AgentChatMessageView {
   final List<GeneratedImage> proposalImages;
   final ImageGenFailure? proposalFailure;
   final String? proposalDownloadHost;
+  final AgentActivityGroup? activityGroup;
+  final AgentAttachmentUsageProposalView? attachmentUsageProposal;
 }
 
-/// 交付摘要展示模型。
+/// 旧版交付摘要展示模型（轻量摘要条仍兼容展示）。
 class AgentDeliverySummary {
   const AgentDeliverySummary({
     required this.versionLabel,
@@ -152,6 +249,27 @@ class AgentDeliverySummary {
 
   final String versionLabel;
   final String statusLabel;
+  final List<String> warnings;
+  final bool visuallyVerified;
+  final String? manualReviewNote;
+}
+
+/// 轻量「本轮变更摘要」条数据模型。
+class AgentTurnChangeSummary {
+  const AgentTurnChangeSummary({
+    required this.turnId,
+    required this.patchCount,
+    required this.summary,
+    this.statusLabel,
+    this.warnings = const [],
+    this.visuallyVerified = false,
+    this.manualReviewNote,
+  });
+
+  final String turnId;
+  final int patchCount;
+  final String summary;
+  final String? statusLabel;
   final List<String> warnings;
   final bool visuallyVerified;
   final String? manualReviewNote;
@@ -206,10 +324,12 @@ class AgentChatPanel extends StatefulWidget {
     this.isRunning = false,
     this.statusLabel,
     this.checklist = const [],
-    this.checklistInitiallyExpanded = true,
+    this.checklistExpanded = false,
+    this.checklistInitiallyExpanded = false,
     this.messages = const [],
     this.proposalActions = const AgentProposalActions(),
     this.deliverySummary,
+    this.turnSummary,
     this.draftAttachments = const [],
     this.maxAttachments = 6,
     this.onAddAttachment,
@@ -219,9 +339,19 @@ class AgentChatPanel extends StatefulWidget {
     this.onPlay,
     this.onCompareBeforeAfter,
     this.onLocateIssue,
+    this.onLocateChanges,
+    this.onUndoTurn,
+    this.onRestoreSnapshot,
     this.onMergeToOriginal,
     this.onSaveAsNew,
     this.onDiscardCopy,
+    this.onClearError,
+    this.errorBanner,
+    this.onLinkTap,
+    this.showHeader = false,
+    this.showContextChip = true,
+    this.allowImageUpload = true,
+    this.attachmentUsageActions = const AgentAttachmentUsageActions(),
     this.isCompact,
   });
 
@@ -232,10 +362,14 @@ class AgentChatPanel extends StatefulWidget {
   final String? statusLabel;
   final VoidCallback onStop;
   final List<AgentShotChecklistItem> checklist;
+  final bool checklistExpanded;
+
+  /// 旧版参数，保留用于向后兼容；与 [checklistExpanded] 任一为 true 即展开。
   final bool checklistInitiallyExpanded;
   final List<AgentChatMessageView> messages;
   final AgentProposalActions proposalActions;
   final AgentDeliverySummary? deliverySummary;
+  final AgentTurnChangeSummary? turnSummary;
   final List<AgentAttachmentDraft> draftAttachments;
   final int maxAttachments;
   final VoidCallback? onAddAttachment;
@@ -247,9 +381,19 @@ class AgentChatPanel extends StatefulWidget {
   final VoidCallback? onPlay;
   final VoidCallback? onCompareBeforeAfter;
   final VoidCallback? onLocateIssue;
+  final VoidCallback? onLocateChanges;
+  final VoidCallback? onUndoTurn;
+  final VoidCallback? onRestoreSnapshot;
   final VoidCallback? onMergeToOriginal;
   final VoidCallback? onSaveAsNew;
   final VoidCallback? onDiscardCopy;
+  final VoidCallback? onClearError;
+  final String? errorBanner;
+  final void Function(String label, String url)? onLinkTap;
+  final bool showHeader;
+  final bool showContextChip;
+  final bool allowImageUpload;
+  final AgentAttachmentUsageActions attachmentUsageActions;
   final bool? isCompact;
 
   @override
@@ -258,11 +402,81 @@ class AgentChatPanel extends StatefulWidget {
 
 class _AgentChatPanelState extends State<AgentChatPanel> {
   final TextEditingController _inputCtrl = TextEditingController();
+  final FocusNode _inputFocus = FocusNode();
+  final ScrollController _scroll = ScrollController();
+
+  bool _inputFocused = false;
+  bool _contextDismissed = false;
+  bool _stickToBottom = true;
+  bool _justSent = false;
+  bool _summaryWarningsExpanded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _inputFocus.addListener(_onInputFocusChanged);
+    _scroll.addListener(_onScroll);
+  }
+
+  @override
+  void didUpdateWidget(AgentChatPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_contextSignature(widget.activeContext) !=
+        _contextSignature(oldWidget.activeContext)) {
+      _contextDismissed = false;
+    }
+    if (widget.turnSummary?.turnId != oldWidget.turnSummary?.turnId) {
+      _summaryWarningsExpanded = false;
+    }
+    final oldLast = oldWidget.messages.isEmpty
+        ? null
+        : oldWidget.messages.last.id;
+    final newLast = widget.messages.isEmpty
+        ? null
+        : widget.messages.last.id;
+    final hasNewMessage =
+        widget.messages.length > oldWidget.messages.length ||
+        (newLast != null && newLast != oldLast);
+    if (hasNewMessage && (_stickToBottom || _justSent)) {
+      _justSent = false;
+      _scrollToBottomSoon();
+    }
+  }
 
   @override
   void dispose() {
+    _inputFocus.removeListener(_onInputFocusChanged);
+    _scroll.removeListener(_onScroll);
+    _inputFocus.dispose();
     _inputCtrl.dispose();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  void _onInputFocusChanged() {
+    if (mounted && _inputFocused != _inputFocus.hasFocus) {
+      setState(() => _inputFocused = _inputFocus.hasFocus);
+    }
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final position = _scroll.position;
+    _stickToBottom = position.maxScrollExtent - position.pixels <= 80;
+  }
+
+  void _scrollToBottomSoon() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      _stickToBottom = true;
+    });
+  }
+
+  String _contextSignature(EditorActiveContext? ctx) {
+    if (ctx == null) return '';
+    return '${ctx.sceneRef}|${ctx.beatRef}|${ctx.playheadTimeMs}|'
+        '${ctx.commandRefs.join(',')}';
   }
 
   bool get _overLimit => widget.draftAttachments.length > widget.maxAttachments;
@@ -270,182 +484,190 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
   bool get _canSend =>
       !widget.isRunning &&
       !_overLimit &&
-      _inputCtrl.text.trim().isNotEmpty &&
+      (_inputCtrl.text.trim().isNotEmpty ||
+          widget.draftAttachments.isNotEmpty) &&
       widget.onSend != null;
+
+  static bool get _isMobilePlatform =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
 
   void _send() {
     if (!_canSend) return;
     final text = _inputCtrl.text.trim();
     widget.onSend?.call(text, List.unmodifiable(widget.draftAttachments));
     _inputCtrl.clear();
+    _justSent = true;
+    _scrollToBottomSoon();
     setState(() {});
+  }
+
+  void _insertNewline() {
+    final value = _inputCtrl.value;
+    final selection = value.selection;
+    final text = value.text;
+    final start = selection.isValid ? selection.start : text.length;
+    final end = selection.isValid ? selection.end : text.length;
+    final next = text.replaceRange(start, end, '\n');
+    _inputCtrl.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + 1),
+    );
+    setState(() {});
+  }
+
+  KeyEventResult _handlePanelKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
+        widget.isRunning) {
+      widget.onStop();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
+    if (_isMobilePlatform) return KeyEventResult.ignored;
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isShiftPressed) {
+      _insertNewline();
+      return KeyEventResult.handled;
+    }
+    if (keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    // IME 组合输入期间回车用于上屏候选词，绝不当作发送。
+    if (!_inputCtrl.value.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    if (_canSend) _send();
+    return KeyEventResult.handled;
   }
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact =
-            widget.isCompact ?? constraints.maxWidth < AkSizing.compactBreakpoint;
-        if (compact) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildHeader(context),
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(AkSpacing.s3),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (widget.checklist.isNotEmpty) ...[
-                        _buildChecklist(context),
-                        const SizedBox(height: AkSpacing.s3),
-                      ],
-                      ..._buildMessages(context),
-                      if (widget.deliverySummary != null) ...[
-                        const SizedBox(height: AkSpacing.s3),
-                        _buildDeliveryCard(context, widget.deliverySummary!),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              _buildComposer(context),
-            ],
-          );
-        }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildHeader(context),
-            Expanded(
-              child: Row(
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _handlePanelKeyEvent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.showHeader) _buildHeader(context),
+          Expanded(
+            child: SingleChildScrollView(
+              controller: _scroll,
+              padding: const EdgeInsets.all(AkSpacing.s3),
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.all(AkSpacing.s3),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: _buildMessages(context),
-                            ),
-                          ),
-                        ),
-                        _buildComposer(context),
-                      ],
-                    ),
-                  ),
-                  if (widget.checklist.isNotEmpty ||
+                  if (widget.checklist.isNotEmpty) ...[
+                    _buildChecklist(context),
+                    const SizedBox(height: AkSpacing.s2),
+                  ],
+                  ..._buildMessages(context),
+                  if (widget.turnSummary != null ||
                       widget.deliverySummary != null) ...[
-                    const VerticalDivider(width: 1),
-                    SizedBox(
-                      width: 320,
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(AkSpacing.s3),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (widget.checklist.isNotEmpty) ...[
-                              _buildChecklist(context),
-                              const SizedBox(height: AkSpacing.s3),
-                            ],
-                            if (widget.deliverySummary != null)
-                              _buildDeliveryCard(
-                                context,
-                                widget.deliverySummary!,
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
+                    const SizedBox(height: AkSpacing.s3),
+                    _buildSummaryCard(context),
                   ],
                 ],
               ),
             ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildHeader(BuildContext context) {
-    final c = AkControlTheme.colorsOf(context);
-    final ctx = widget.activeContext;
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AkSpacing.s3,
-        vertical: AkSpacing.s2,
-      ),
-      decoration: BoxDecoration(
-        color: c.bgSurface,
-        border: Border(bottom: BorderSide(color: c.border)),
-      ),
-      child: Wrap(
-        spacing: AkSpacing.s2,
-        runSpacing: AkSpacing.s1,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Icon(Icons.smart_toy_outlined, size: 18, color: c.accent),
-          Text(
-            widget.workingCopyName,
-            key: const Key('agent-chat-working-copy'),
-            style: TextStyle(
-              color: c.fg,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
+          ),
+          if (widget.errorBanner != null &&
+              widget.errorBanner!.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AkSpacing.s3,
+                AkSpacing.s2,
+                AkSpacing.s3,
+                0,
+              ),
+              child: AkNotice(
+                key: const Key('agent-chat-error'),
+                text: widget.errorBanner!,
+                tone: AkNoticeTone.danger,
+                icon: Icons.error_outline,
+                trailing: widget.onClearError == null
+                    ? null
+                    : AkIconButton(
+                        key: const Key('agent-chat-error-clear'),
+                        icon: Icons.close,
+                        size: AkControlSize.xs,
+                        iconSize: 14,
+                        tooltip: '关闭错误提示',
+                        onPressed: widget.onClearError,
+                      ),
+              ),
             ),
-          ),
-          AkTag(
-            '可写范围：${widget.writableScopeLabel}',
-            tone: AkTagTone.outline,
-          ),
-          if (ctx != null)
-            AkTag(
-              _contextSummary(ctx),
-              tone: AkTagTone.subtle,
-              icon: Icons.my_location_outlined,
-            ),
-          AkTag(
-            widget.statusLabel ?? (widget.isRunning ? '运行中' : '空闲'),
-            tone: widget.isRunning ? AkTagTone.accent : AkTagTone.subtle,
-          ),
-          AkButton(
-            key: const Key('agent-chat-stop'),
-            label: '停止',
-            icon: Icons.stop_circle_outlined,
-            size: AkControlSize.sm,
-            variant: AkButtonVariant.danger,
-            onPressed: widget.isRunning ? widget.onStop : widget.onStop,
-          ),
+          _buildComposer(context),
         ],
       ),
     );
   }
 
-  String _contextSummary(EditorActiveContext ctx) {
-    final parts = <String>[];
-    if (ctx.sceneRef != null) parts.add('场景 ${ctx.sceneRef}');
-    if (ctx.beatRef != null) parts.add('分镜 ${ctx.beatRef}');
-    if (ctx.playheadTimeMs != null) {
-      parts.add('时间码 ${_formatMs(ctx.playheadTimeMs!)}');
+  Color _headerDotColor(AkSemantic c) {
+    if (widget.isRunning) return c.accent;
+    if (widget.errorBanner != null && widget.errorBanner!.trim().isNotEmpty) {
+      return c.danger;
     }
-    if (ctx.commandRefs.isNotEmpty) {
-      parts.add('选区 ${ctx.commandRefs.length} 条');
-    }
-    if (parts.isEmpty) return '当前未选择分镜';
-    return parts.join(' · ');
+    return c.fgMuted;
   }
 
-  String _formatMs(int ms) {
-    final totalSeconds = ms ~/ 1000;
-    final m = totalSeconds ~/ 60;
-    final s = totalSeconds % 60;
-    return '$m:${s.toString().padLeft(2, '0')}';
+  Widget _buildHeader(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final label = widget.statusLabel ?? (widget.isRunning ? '运行中' : '空闲');
+    return Container(
+      key: const Key('agent-chat-header'),
+      height: 40,
+      padding: const EdgeInsets.symmetric(horizontal: AkSpacing.s3),
+      decoration: BoxDecoration(
+        color: c.bgSurface,
+        border: Border(bottom: BorderSide(color: c.border)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              color: _headerDotColor(c),
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: AkSpacing.s2),
+          Expanded(
+            child: Text(
+              widget.workingCopyName,
+              key: const Key('agent-chat-working-copy'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                color: c.fg,
+                fontSize: AkTypography.base,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+              ),
+            ),
+          ),
+          const SizedBox(width: AkSpacing.s2),
+          AkTag(
+            label,
+            tone: widget.isRunning ? AkTagTone.accent : AkTagTone.subtle,
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildChecklist(BuildContext context) {
@@ -453,7 +675,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     return AkAccordion(
       title: '分镜与约束清单',
       subtitle: '${widget.checklist.length} 项',
-      initiallyExpanded: widget.checklistInitiallyExpanded,
+      initiallyExpanded:
+          widget.checklistExpanded || widget.checklistInitiallyExpanded,
       children: [
         for (final item in widget.checklist)
           Padding(
@@ -475,11 +698,13 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                   child: Text(
                     item.label,
                     style: TextStyle(
+                      fontFamily: AkTypography.sans,
                       color: item.completed ? c.fgSecondary : c.fg,
-                      fontSize: 12,
+                      fontSize: AkTypography.sm,
                       height: 1.4,
-                      decoration:
-                          item.completed ? TextDecoration.lineThrough : null,
+                      decoration: item.completed
+                          ? TextDecoration.lineThrough
+                          : null,
                     ),
                   ),
                 ),
@@ -497,9 +722,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
   };
 
   List<Widget> _buildMessages(BuildContext context) {
-    final c = AkControlTheme.colorsOf(context);
     if (widget.messages.isEmpty) {
-      return [
+      return const [
         AkEmpty(
           icon: Icons.chat_bubble_outline,
           title: '还没有对话',
@@ -510,215 +734,454 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     return [
       for (var i = 0; i < widget.messages.length; i++) ...[
         if (i > 0) const SizedBox(height: AkSpacing.s2),
-        _buildMessage(context, c, widget.messages[i]),
+        _buildMessage(context, widget.messages[i]),
       ],
     ];
   }
 
-  Widget _buildMessage(
-    BuildContext context,
-    AkSemantic c,
-    AgentChatMessageView msg,
-  ) {
-    final isUser = msg.role == AgentChatRole.user;
-    return Container(
-      key: Key('agent-message-${msg.id}'),
-      padding: const EdgeInsets.all(AkSpacing.s2),
-      decoration: BoxDecoration(
-        color: isUser ? c.accentSubtle : c.bgSurface,
-        border: Border.all(color: c.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              AkTag(
-                msg.role.label,
-                tone: isUser ? AkTagTone.accent : AkTagTone.subtle,
-              ),
-              if (msg.toolSummary != null) ...[
-                const SizedBox(width: AkSpacing.s1),
-                Flexible(
-                  child: AkTag(
-                    '工具：${msg.toolSummary}',
-                    tone: AkTagTone.outline,
-                    icon: Icons.build_outlined,
-                  ),
+  Widget _buildMessage(BuildContext context, AgentChatMessageView msg) {
+    final c = AkControlTheme.colorsOf(context);
+    if (msg.role == AgentChatRole.user) {
+      return Container(
+        key: Key('agent-message-${msg.id}'),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AkSpacing.s3,
+          vertical: AkSpacing.s2,
+        ),
+        decoration: BoxDecoration(
+          color: c.accentSubtle,
+          border: Border.all(color: c.borderSubtle),
+          borderRadius: AkRadius.none,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (msg.body.isNotEmpty)
+              SelectableText(
+                msg.body,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  color: c.fg,
+                  fontSize: AkTypography.md,
+                  height: 1.5,
                 ),
-              ],
-            ],
-          ),
-          if (msg.body.isNotEmpty) ...[
-            const SizedBox(height: AkSpacing.s1),
-            SelectableText(
-              msg.body,
-              style: TextStyle(color: c.fg, fontSize: 13, height: 1.45),
-            ),
-          ],
-          if (msg.attachments.isNotEmpty) ...[
-            const SizedBox(height: AkSpacing.s1),
-            Wrap(
-              spacing: AkSpacing.s1,
-              runSpacing: AkSpacing.s1,
-              children: [
-                for (final a in msg.attachments)
-                  AkChip(
-                    label: '${a.fileName}（${_formatBytes(a.sizeBytes)}）',
-                    icon: Icons.attach_file,
-                  ),
-              ],
-            ),
-          ],
-          if (msg.previewTimecode != null || msg.previewFrameNote != null) ...[
-            const SizedBox(height: AkSpacing.s2),
-            Container(
-              padding: const EdgeInsets.all(AkSpacing.s2),
-              decoration: BoxDecoration(
-                color: c.bgSurface2,
-                border: Border.all(color: c.borderSubtle),
               ),
-              child: Row(
+            if (msg.attachments.isNotEmpty) ...[
+              const SizedBox(height: AkSpacing.s1),
+              Wrap(
+                spacing: AkSpacing.s1,
+                runSpacing: AkSpacing.s1,
                 children: [
-                  if (msg.previewFrameBytes != null) ...[
-                    SizedBox(
-                      width: 52,
-                      height: 52,
-                      child: Image.memory(
-                        msg.previewFrameBytes!,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => Icon(
-                          Icons.movie_outlined,
-                          color: c.fgMuted,
-                        ),
-                      ),
+                  for (final a in msg.attachments)
+                    AkChip(
+                      label:
+                          '${a.fileName}（${_formatBytes(a.sizeBytes)}）',
+                      icon: Icons.attach_file,
                     ),
-                    const SizedBox(width: AkSpacing.s2),
-                  ] else ...[
-                    Icon(Icons.movie_outlined, size: 18, color: c.fgMuted),
-                    const SizedBox(width: AkSpacing.s1),
-                  ],
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (msg.previewTimecode != null)
-                          Text(
-                            '试播时间码 ${msg.previewTimecode}',
-                            style: TextStyle(
-                              color: c.fg,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        if (msg.previewFrameNote != null)
-                          Text(
-                            '帧缩略图：${msg.previewFrameNote}',
-                            style: TextStyle(color: c.fgSecondary, fontSize: 11),
-                          ),
-                      ],
-                    ),
-                  ),
                 ],
               ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    final isPlainSystem = msg.role == AgentChatRole.system &&
+        msg.activityGroup == null &&
+        msg.proposal == null &&
+        msg.attachmentUsageProposal == null &&
+        msg.previewTimecode == null &&
+        msg.previewFrameNote == null &&
+        msg.previewFrameBytes == null;
+    if (isPlainSystem) {
+      return Container(
+        key: Key('agent-message-${msg.id}'),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AkSpacing.s2,
+          vertical: AkSpacing.s1,
+        ),
+        decoration: BoxDecoration(
+          color: c.bgSurface2,
+          border: Border(
+            left: BorderSide(color: c.borderStrong, width: 2),
+          ),
+          borderRadius: AkRadius.none,
+        ),
+        child: SelectableText(
+          msg.body,
+          style: TextStyle(
+            fontFamily: AkTypography.sans,
+            color: c.fgMuted,
+            fontSize: AkTypography.sm,
+            height: 1.45,
+          ),
+        ),
+      );
+    }
+
+    final children = <Widget>[];
+    if (msg.activityGroup != null) {
+      children.add(_AgentActivityGroupView(group: msg.activityGroup!));
+    }
+    if (msg.body.isNotEmpty) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: AkSpacing.s2));
+      if (msg.role == AgentChatRole.assistant) {
+        children.add(
+          AgentMarkdown(
+            data: msg.body,
+            baseStyle: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.md,
+              color: c.fg,
+              height: 1.55,
+            ),
+            onLinkTap: widget.onLinkTap,
+          ),
+        );
+      } else {
+        children.add(
+          SelectableText(
+            msg.body,
+            style: TextStyle(
+              fontFamily: AkTypography.sans,
+              fontSize: AkTypography.sm,
+              color: c.fgSecondary,
+              height: 1.5,
+            ),
+          ),
+        );
+      }
+    }
+    if (msg.toolSummary != null &&
+        msg.toolSummary!.isNotEmpty &&
+        msg.activityGroup == null) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: AkSpacing.s1));
+      children.add(
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(Icons.build_outlined, size: 11, color: c.fgMuted),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                msg.toolSummary!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.xs,
+                  color: c.fgMuted,
+                  height: 1.35,
+                ),
+              ),
             ),
           ],
-          if (msg.proposal != null) ...[
-            const SizedBox(height: AkSpacing.s2),
-            ImageProposalCard(
-              proposal: msg.proposal!,
-              images: msg.proposalImages,
-              failure: msg.proposalFailure,
-              downloadHost: msg.proposalDownloadHost,
-              onUpdateProposal: widget.proposalActions.onUpdateProposal,
-              onAddReference: widget.proposalActions.onAddReference,
-              onRemoveReference: widget.proposalActions.onRemoveReference,
-              onConfirm: widget.proposalActions.onConfirm,
-              onTextOnly: widget.proposalActions.onTextOnly,
-              onUseExistingAsset: widget.proposalActions.onUseExistingAsset,
-              onSkip: widget.proposalActions.onSkip,
-              onCancel: widget.proposalActions.onCancel,
-              onReEdit: widget.proposalActions.onReEdit,
-              onRetryDownload: widget.proposalActions.onRetryDownload,
-              onAbandon: widget.proposalActions.onAbandon,
-              onRegenerate: widget.proposalActions.onRegenerate,
-              onApplyToBeat: widget.proposalActions.onApplyToBeat,
-              onDiscard: widget.proposalActions.onDiscard,
-              onMattingApplied: widget.proposalActions.onMattingApplied,
-            ),
+        ),
+      );
+    }
+    if (msg.previewTimecode != null ||
+        msg.previewFrameNote != null ||
+        msg.previewFrameBytes != null) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: AkSpacing.s2));
+      children.add(_buildPreviewBox(context, msg));
+    }
+    if (msg.attachmentUsageProposal != null) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: AkSpacing.s2));
+      final p = msg.attachmentUsageProposal!;
+      children.add(
+        AttachmentUsageProposalCard(
+          key: Key('agent-usage-proposal-${p.proposalId}'),
+          fileName: p.fileName,
+          mimeType: p.mimeType,
+          thumbnailBytes: p.thumbnailBytes,
+          targetBeatRef: p.targetBeatRef,
+          assetCategory: p.assetCategory,
+          reason: p.reason,
+          statusLabel: p.statusLabel,
+          isPending: p.isPending,
+          onAccept: widget.attachmentUsageActions.onAccept,
+          onReject: widget.attachmentUsageActions.onReject,
+        ),
+      );
+    }
+    if (msg.proposal != null) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: AkSpacing.s2));
+      children.add(
+        ImageProposalCard(
+          proposal: msg.proposal!,
+          images: msg.proposalImages,
+          failure: msg.proposalFailure,
+          downloadHost: msg.proposalDownloadHost,
+          onUpdateProposal: widget.proposalActions.onUpdateProposal,
+          onAddReference: widget.proposalActions.onAddReference,
+          onRemoveReference: widget.proposalActions.onRemoveReference,
+          onConfirm: widget.proposalActions.onConfirm,
+          onTextOnly: widget.proposalActions.onTextOnly,
+          onUseExistingAsset: widget.proposalActions.onUseExistingAsset,
+          onSkip: widget.proposalActions.onSkip,
+          onCancel: widget.proposalActions.onCancel,
+          onReEdit: widget.proposalActions.onReEdit,
+          onRetryDownload: widget.proposalActions.onRetryDownload,
+          onAbandon: widget.proposalActions.onAbandon,
+          onRegenerate: widget.proposalActions.onRegenerate,
+          onApplyToBeat: widget.proposalActions.onApplyToBeat,
+          onDiscard: widget.proposalActions.onDiscard,
+          onMattingApplied: widget.proposalActions.onMattingApplied,
+        ),
+      );
+    }
+    return Column(
+      key: Key('agent-message-${msg.id}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+
+  Widget _buildPreviewBox(BuildContext context, AgentChatMessageView msg) {
+    final c = AkControlTheme.colorsOf(context);
+    final frame = msg.previewFrameBytes;
+    Widget frameWidget = Container(
+      width: 48,
+      height: 48,
+      alignment: Alignment.center,
+      color: c.bgInset,
+      child: Icon(Icons.movie_outlined, size: 18, color: c.fgMuted),
+    );
+    if (frame != null) {
+      frameWidget = Container(
+        width: 48,
+        height: 48,
+        color: c.bgInset,
+        child: Image.memory(
+          frame,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) =>
+              Icon(Icons.movie_outlined, color: c.fgMuted),
+        ),
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.all(AkSpacing.s2),
+      decoration: BoxDecoration(
+        color: c.bgSurface2,
+        border: Border.all(color: c.borderSubtle),
+        borderRadius: AkRadius.none,
+      ),
+      child: Row(
+        children: [
+          if (frame != null)
+            GestureDetector(
+              key: const Key('agent-preview-frame'),
+              onTap: () => _showFramePreview(
+                context,
+                frame,
+                msg.previewTimecode,
+                '试播帧',
+              ),
+              child: frameWidget,
+            )
+          else ...[
+            Icon(Icons.movie_outlined, size: 18, color: c.fgMuted),
+            const SizedBox(width: AkSpacing.s1),
           ],
+          if (frame != null) const SizedBox(width: AkSpacing.s2),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (msg.previewTimecode != null)
+                  Text(
+                    '试播时间码 ${msg.previewTimecode}',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      color: c.fg,
+                      fontSize: AkTypography.sm,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                if (msg.previewFrameNote != null)
+                  Text(
+                    '帧缩略图：${msg.previewFrameNote}',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      color: c.fgSecondary,
+                      fontSize: AkTypography.xs,
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildDeliveryCard(BuildContext context, AgentDeliverySummary summary) {
+  Widget _buildSummaryCard(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
+    final turn = widget.turnSummary;
+    final legacy = widget.deliverySummary;
+    final summaryText = turn != null
+        ? turn.summary
+        : '交付摘要 · ${legacy!.versionLabel}';
+    final statusLabel = turn != null ? turn.statusLabel : legacy!.statusLabel;
+    final warnings = turn != null ? turn.warnings : legacy!.warnings;
+    final visuallyVerified = turn != null
+        ? turn.visuallyVerified
+        : legacy!.visuallyVerified;
+    final manualReviewNote = turn != null
+        ? turn.manualReviewNote
+        : legacy!.manualReviewNote;
+    final canUndoTurn = turn != null && widget.onUndoTurn != null;
+    final dotColor = warnings.isNotEmpty
+        ? c.warning
+        : (visuallyVerified ? c.success : c.accent);
+
     return AkCard(
-      key: const Key('agent-delivery-card'),
+      key: const Key('agent-turn-summary'),
       padding: const EdgeInsets.all(AkSpacing.s3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.verified_outlined, size: 18, color: c.accent),
-              const SizedBox(width: AkSpacing.s1),
-              Expanded(
-                child: Text(
-                  '交付摘要',
-                  style: TextStyle(
-                    color: c.fg,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
                   ),
                 ),
               ),
-              AkTag(summary.versionLabel, tone: AkTagTone.outline),
-              const SizedBox(width: AkSpacing.s1),
-              AkTag(summary.statusLabel, tone: AkTagTone.accentSoft),
-            ],
-          ),
-          const SizedBox(height: AkSpacing.s2),
-          Wrap(
-            spacing: AkSpacing.s1,
-            runSpacing: AkSpacing.s1,
-            children: [
-              AkTag(
-                summary.visuallyVerified ? '已完成视觉验证' : '未进行视觉验证',
-                tone: summary.visuallyVerified
-                    ? AkTagTone.successSoft
-                    : AkTagTone.warningSoft,
-              ),
-            ],
-          ),
-          if (summary.manualReviewNote != null) ...[
-            const SizedBox(height: AkSpacing.s2),
-            AkNotice(
-              text: '待人工复核：${summary.manualReviewNote}',
-              tone: AkNoticeTone.info,
-              icon: Icons.fact_check_outlined,
-            ),
-          ],
-          if (summary.warnings.isNotEmpty) ...[
-            const SizedBox(height: AkSpacing.s2),
-            for (final warning in summary.warnings)
-              Padding(
-                padding: const EdgeInsets.only(bottom: AkSpacing.s1),
-                child: AkNotice(
-                  text: warning,
-                  tone: AkNoticeTone.warning,
-                  icon: Icons.warning_amber_outlined,
+              const SizedBox(width: AkSpacing.s2),
+              Expanded(
+                child: Text(
+                  summaryText,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    color: c.fg,
+                    fontSize: AkTypography.md,
+                    fontWeight: FontWeight.w600,
+                    height: 1.4,
+                  ),
                 ),
               ),
+              if (statusLabel != null) ...[
+                const SizedBox(width: AkSpacing.s1),
+                AkTag(statusLabel, tone: AkTagTone.accentSoft),
+              ],
+              if (visuallyVerified) ...[
+                const SizedBox(width: AkSpacing.s1),
+                Tooltip(
+                  message: '已完成视觉验证',
+                  child: Icon(
+                    Icons.check_circle_outline,
+                    key: const Key('agent-summary-verified'),
+                    size: 15,
+                    color: c.success,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (warnings.isNotEmpty) ...[
+            const SizedBox(height: AkSpacing.s1),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Icon(
+                    Icons.warning_amber_outlined,
+                    size: 13,
+                    color: c.warning,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    warnings.first,
+                    maxLines: _summaryWarningsExpanded ? null : 2,
+                    overflow: _summaryWarningsExpanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.xs,
+                      color: c.warning,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+                if (warnings.length > 1)
+                  AkButton(
+                    key: const Key('agent-summary-warnings-toggle'),
+                    label: _summaryWarningsExpanded ? '收起' : '全部 ${warnings.length}',
+                    variant: AkButtonVariant.ghost,
+                    size: AkControlSize.xs,
+                    onPressed: () => setState(
+                      () => _summaryWarningsExpanded = !_summaryWarningsExpanded,
+                    ),
+                  ),
+              ],
+            ),
+            if (_summaryWarningsExpanded)
+              for (final warning in warnings.skip(1))
+                Padding(
+                  padding: const EdgeInsets.only(left: 17, top: 2),
+                  child: Text(
+                    warning,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.xs,
+                      color: c.warning,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+          ],
+          if (manualReviewNote != null) ...[
+            const SizedBox(height: AkSpacing.s1),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Icon(
+                    Icons.fact_check_outlined,
+                    size: 13,
+                    color: c.fgMuted,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    '待人工复核：$manualReviewNote',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.xs,
+                      color: c.fgSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ],
           const SizedBox(height: AkSpacing.s2),
           Wrap(
             spacing: AkSpacing.s2,
             runSpacing: AkSpacing.s1,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               AkButton(
-                key: const Key('agent-delivery-play'),
+                key: const Key('agent-summary-play'),
                 label: '播放',
                 icon: Icons.play_arrow,
                 size: AkControlSize.sm,
@@ -726,174 +1189,547 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                 onPressed: widget.onPlay,
               ),
               AkButton(
-                key: const Key('agent-delivery-compare'),
-                label: '查看前后对比',
-                icon: Icons.compare_arrows,
-                size: AkControlSize.sm,
-                onPressed: widget.onCompareBeforeAfter,
-              ),
-              AkButton(
-                key: const Key('agent-delivery-locate'),
-                label: '定位问题',
+                key: const Key('agent-summary-locate'),
+                label: '定位',
                 icon: Icons.flag_outlined,
                 size: AkControlSize.sm,
-                onPressed: widget.onLocateIssue,
+                onPressed: widget.onLocateChanges ?? widget.onLocateIssue,
               ),
-              AkButton(
-                key: const Key('agent-delivery-merge'),
-                label: '合并回原作品',
-                icon: Icons.merge_type,
+              if (canUndoTurn)
+                AkButton(
+                  key: const Key('agent-summary-undo-turn'),
+                  label: '撤回本轮',
+                  icon: Icons.undo,
+                  size: AkControlSize.sm,
+                  variant: AkButtonVariant.outline,
+                  onPressed: widget.onUndoTurn,
+                ),
+              AkMenuButton<String>(
+                key: const Key('agent-summary-more'),
+                icon: Icons.more_horiz,
+                tooltip: '更多操作',
+                mobileSheetTitle: '本轮变更操作',
                 size: AkControlSize.sm,
-                variant: AkButtonVariant.outline,
-                onPressed: widget.onMergeToOriginal,
-              ),
-              AkButton(
-                key: const Key('agent-delivery-save-as-new'),
-                label: '另存为新作品',
-                icon: Icons.save_alt,
-                size: AkControlSize.sm,
-                variant: AkButtonVariant.outline,
-                onPressed: widget.onSaveAsNew,
-              ),
-              AkButton(
-                key: const Key('agent-delivery-discard-copy'),
-                label: '放弃副本',
-                icon: Icons.delete_outline,
-                size: AkControlSize.sm,
-                variant: AkButtonVariant.danger,
-                onPressed: widget.onDiscardCopy,
+                itemBuilder: (_) => [
+                  AkMenuEntry(
+                    value: 'compare',
+                    label: '查看前后对比',
+                    icon: Icons.compare_arrows,
+                    enabled: widget.onCompareBeforeAfter != null,
+                  ),
+                  AkMenuEntry(
+                    value: 'save-as-new',
+                    label: '另存为新作品…',
+                    icon: Icons.save_alt,
+                    enabled: widget.onSaveAsNew != null,
+                  ),
+                  if (widget.onMergeToOriginal != null)
+                    const AkMenuEntry(
+                      value: 'merge',
+                      label: '合并回原作品',
+                      icon: Icons.merge_type,
+                    ),
+                  if (widget.onDiscardCopy != null)
+                    const AkMenuEntry(
+                      value: 'discard',
+                      label: '放弃副本',
+                      icon: Icons.delete_outline,
+                      danger: true,
+                    ),
+                  AkMenuEntry(
+                    value: 'restore',
+                    label: '恢复到会话开始前',
+                    icon: Icons.restore,
+                    danger: true,
+                    enabled: widget.onRestoreSnapshot != null,
+                  ),
+                ],
+                onSelected: (action) {
+                  switch (action) {
+                    case 'compare':
+                      widget.onCompareBeforeAfter?.call();
+                    case 'save-as-new':
+                      widget.onSaveAsNew?.call();
+                    case 'merge':
+                      widget.onMergeToOriginal?.call();
+                    case 'discard':
+                      widget.onDiscardCopy?.call();
+                    case 'restore':
+                      widget.onRestoreSnapshot?.call();
+                  }
+                },
               ),
             ],
           ),
         ],
       ),
     );
+  }
+
+  String _contextChipLabel(EditorActiveContext ctx) {
+    final parts = <String>[];
+    final refs = [
+      if (ctx.sceneRef != null) ctx.sceneRef!,
+      if (ctx.beatRef != null) ctx.beatRef!,
+    ];
+    if (refs.isNotEmpty) parts.add(refs.join(' / '));
+    if (ctx.playheadTimeMs != null) {
+      parts.add(_formatMs(ctx.playheadTimeMs!));
+    }
+    if (ctx.commandRefs.isNotEmpty) {
+      parts.add('已选 ${ctx.commandRefs.length} 条');
+    }
+    if (parts.isEmpty) return '◎ 当前未选择分镜';
+    return '◎ ${parts.join(' · ')}';
+  }
+
+  String _formatMs(int ms) {
+    final totalSeconds = ms ~/ 1000;
+    final m = totalSeconds ~/ 60;
+    final s = totalSeconds % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
   }
 
   Widget _buildComposer(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
-    return Container(
-      padding: const EdgeInsets.all(AkSpacing.s3),
-      decoration: BoxDecoration(
-        color: c.bgSurface,
-        border: Border(top: BorderSide(color: c.border)),
+    final ctx = widget.activeContext;
+    final showChip =
+        widget.showContextChip && ctx != null && !_contextDismissed;
+    final draftCount = widget.draftAttachments.length;
+    final showCount = draftCount >= widget.maxAttachments - 1;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AkSpacing.s3,
+        AkSpacing.s2,
+        AkSpacing.s3,
+        AkSpacing.s3,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (widget.draftAttachments.isNotEmpty) ...[
-            for (final a in widget.draftAttachments)
-              _buildDraftAttachment(context, a),
-            const SizedBox(height: AkSpacing.s1),
-          ],
-          if (_overLimit) ...[
-            AkNotice(
-              key: const Key('agent-chat-attachment-limit'),
-              text:
-                  '单条消息最多 ${widget.maxAttachments} 个文件，请分批发送',
-              tone: AkNoticeTone.danger,
-              icon: Icons.error_outline,
-            ),
-            const SizedBox(height: AkSpacing.s2),
-          ],
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              AkButton(
-                key: const Key('agent-chat-add-attachment'),
-                label: '添加附件',
-                icon: Icons.attach_file,
-                size: AkControlSize.sm,
-                variant: AkButtonVariant.outline,
-                onPressed: widget.onAddAttachment,
+      child: Container(
+        key: const Key('agent-chat-composer'),
+        decoration: BoxDecoration(
+          color: c.bgSurface2,
+          border: Border.all(
+            color: _inputFocused ? c.accent : c.borderStrong,
+          ),
+          borderRadius: AkRadius.none,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (showChip)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 6, 6, 0),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    key: const Key('agent-context-chip'),
+                    padding: const EdgeInsets.fromLTRB(6, 2, 2, 2),
+                    decoration: BoxDecoration(
+                      color: c.accentSubtle,
+                      border: Border.all(color: c.borderSubtle),
+                      borderRadius: AkRadius.none,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.my_location_outlined,
+                          size: 12,
+                          color: c.accent,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            _contextChipLabel(ctx),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: AkTypography.sans,
+                              fontSize: AkTypography.xs,
+                              color: c.fgSecondary,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                        AkIconButton(
+                          key: const Key('agent-context-chip-dismiss'),
+                          icon: Icons.close,
+                          size: AkControlSize.xs,
+                          iconSize: 12,
+                          tooltip: '移除上下文引用',
+                          onPressed: () =>
+                              setState(() => _contextDismissed = true),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
-              const SizedBox(width: AkSpacing.s2),
-              Expanded(
-                child: AkInput(
+            if (widget.draftAttachments.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final a in widget.draftAttachments)
+                      _buildDraftAttachment(context, a),
+                  ],
+                ),
+              ),
+            if (_overLimit)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(6, 6, 6, 0),
+                child: AkNotice(
+                  key: const Key('agent-chat-attachment-limit'),
+                  text: '单条消息最多 ${widget.maxAttachments} 个文件，请分批发送',
+                  tone: AkNoticeTone.danger,
+                  icon: Icons.error_outline,
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+              child: Focus(
+                onKeyEvent: _handleInputKeyEvent,
+                child: TextField(
                   key: const Key('agent-chat-input'),
                   controller: _inputCtrl,
-                  hintText: '描述你想修改的分镜、剧情或素材…',
+                  focusNode: _inputFocus,
                   minLines: 1,
-                  maxLines: 3,
-                  enabled: !widget.isRunning,
+                  maxLines: 6,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
+                  cursorColor: c.accent,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.md,
+                    color: c.fg,
+                    height: 1.45,
+                  ),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    isCollapsed: true,
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    errorBorder: InputBorder.none,
+                    contentPadding: EdgeInsets.zero,
+                    hintText: '描述你想修改的分镜、剧情或素材…',
+                    hintStyle: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.md,
+                      color: c.fgSubtle,
+                    ),
+                  ),
                   onChanged: (_) => setState(() {}),
                 ),
               ),
-              const SizedBox(width: AkSpacing.s2),
-              AkButton(
-                key: const Key('agent-chat-send'),
-                label: '发送',
-                icon: Icons.send,
-                size: AkControlSize.sm,
-                variant: AkButtonVariant.primary,
-                loading: widget.isRunning,
-                onPressed: _canSend ? _send : null,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 2, 6, 6),
+              child: Row(
+                children: [
+                  AkIconButton(
+                    key: const Key('agent-chat-add-attachment'),
+                    icon: Icons.add,
+                    tooltip:
+                        '添加附件（支持图片、音频、TXT/MD，最多 ${widget.maxAttachments} 个）',
+                    onPressed: widget.onAddAttachment,
+                  ),
+                  if (showCount)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 2),
+                      child: Text(
+                        '$draftCount/${widget.maxAttachments}',
+                        key: const Key('agent-attachment-count'),
+                        style: TextStyle(
+                          fontFamily: AkTypography.sans,
+                          fontSize: AkTypography.xs,
+                          color: _overLimit ? c.danger : c.fgMuted,
+                        ),
+                      ),
+                    ),
+                  const Spacer(),
+                  KeyedSubtree(
+                    key: const Key('agent-chat-primary-action'),
+                    child: _buildPrimaryAction(context),
+                  ),
+                ],
               ),
-            ],
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildDraftAttachment(BuildContext context, AgentAttachmentDraft a) {
+  Widget _buildPrimaryAction(BuildContext context) {
+    if (widget.isRunning) {
+      return AkButton(
+        key: const Key('agent-chat-stop'),
+        variant: AkButtonVariant.danger,
+        size: AkControlSize.sm,
+        icon: Icons.stop,
+        label: '停止',
+        onPressed: widget.onStop,
+      );
+    }
+    return AkButton(
+      key: const Key('agent-chat-send'),
+      variant: AkButtonVariant.primary,
+      size: AkControlSize.sm,
+      icon: Icons.arrow_upward,
+      label: '发送',
+      onPressed: _canSend ? _send : null,
+    );
+  }
+
+  bool _isImageAttachment(AgentAttachmentDraft a) {
+    final mime = a.mimeType?.toLowerCase();
+    if (mime != null && mime.startsWith('image/')) return true;
+    if (a.thumbnailBytes != null) return true;
+    final name = a.fileName.toLowerCase();
+    return name.endsWith('.png') ||
+        name.endsWith('.jpg') ||
+        name.endsWith('.jpeg') ||
+        name.endsWith('.webp') ||
+        name.endsWith('.gif') ||
+        name.endsWith('.bmp');
+  }
+
+  bool _isAudioAttachment(AgentAttachmentDraft a) {
+    final mime = a.mimeType?.toLowerCase();
+    if (mime != null && mime.startsWith('audio/')) return true;
+    final name = a.fileName.toLowerCase();
+    return name.endsWith('.mp3') ||
+        name.endsWith('.wav') ||
+        name.endsWith('.ogg') ||
+        name.endsWith('.m4a') ||
+        name.endsWith('.aac') ||
+        name.endsWith('.flac');
+  }
+
+  Widget _buildDraftAttachment(
+    BuildContext context,
+    AgentAttachmentDraft a,
+  ) {
     final c = AkControlTheme.colorsOf(context);
+    final isImage = _isImageAttachment(a);
+    final isAudio = _isAudioAttachment(a);
+
+    Widget preview;
+    if (isImage) {
+      Widget thumb;
+      if (a.thumbnailBytes != null) {
+        thumb = Image.memory(
+          a.thumbnailBytes!,
+          width: 40,
+          height: 40,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => Container(
+            width: 40,
+            height: 40,
+            alignment: Alignment.center,
+            color: c.bgInset,
+            child: Icon(Icons.image_outlined, size: 18, color: c.fgMuted),
+          ),
+        );
+      } else {
+        thumb = Container(
+          width: 40,
+          height: 40,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: c.bgInset,
+            border: Border.all(color: c.borderSubtle),
+          ),
+          child: Icon(Icons.image_outlined, size: 18, color: c.fgMuted),
+        );
+      }
+      preview = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          thumb,
+          if (!widget.allowImageUpload)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 96),
+                child: Text(
+                  '仅本地加入作品，未开启图片外发',
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: 9.5,
+                    color: c.warning,
+                    height: 1.2,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    } else {
+      preview = Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 5),
+        decoration: BoxDecoration(
+          color: c.bgInset,
+          border: Border.all(color: c.borderSubtle),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isAudio ? Icons.audiotrack_outlined : Icons.description_outlined,
+              size: 14,
+              color: c.fgSecondary,
+            ),
+            const SizedBox(width: 4),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 110),
+              child: Text(
+                a.fileName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.xs,
+                  color: c.fg,
+                  height: 1.2,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Container(
-      margin: const EdgeInsets.only(bottom: AkSpacing.s1),
-      padding: const EdgeInsets.all(AkSpacing.s1),
+      key: Key('agent-attachment-tile-${a.id}'),
+      padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
-        color: c.bgSurface2,
+        color: c.bgSurface3,
         border: Border.all(color: c.borderSubtle),
+        borderRadius: AkRadius.none,
       ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.insert_drive_file_outlined, size: 14, color: c.fgMuted),
-              const SizedBox(width: AkSpacing.s1),
-              Expanded(
-                child: Text(
-                  '${a.fileName} · ${_formatBytes(a.sizeBytes)}'
-                  '${a.assetCategory != null ? ' · ${a.assetCategory!.label}' : ''}'
-                  '${a.targetBeatHint != null ? ' · 目标分镜 ${a.targetBeatHint}' : ''}',
-                  style: TextStyle(color: c.fg, fontSize: 12),
-                ),
+              AkMenuButton<AttachmentUsage>(
+                key: Key('agent-attachment-chip-${a.id}'),
+                tooltip: '切换用途：${a.fileName}',
+                size: AkControlSize.xs,
+                mobileSheetTitle: '附件用途',
+                itemBuilder: (_) => [
+                  for (final usage in AttachmentUsage.values)
+                    AkMenuEntry(
+                      value: usage,
+                      label: usage.label,
+                      icon: switch (usage) {
+                        AttachmentUsage.understandingReference =>
+                          Icons.menu_book_outlined,
+                        AttachmentUsage.imageReference =>
+                          Icons.image_outlined,
+                        AttachmentUsage.addToProject => Icons.library_add_outlined,
+                      },
+                      selected: a.usages.contains(usage),
+                    ),
+                ],
+                onSelected: (usage) {
+                  final next = {...a.usages};
+                  if (!next.remove(usage)) next.add(usage);
+                  widget.onUpdateAttachmentUsages?.call(a.id, next);
+                },
+                child: preview,
               ),
-              AkButton(
+              AkIconButton(
                 key: Key('agent-attachment-remove-${a.id}'),
-                label: '移除',
                 icon: Icons.close,
                 size: AkControlSize.xs,
-                variant: AkButtonVariant.ghost,
+                iconSize: 12,
+                tooltip: '移除附件',
                 onPressed: widget.onRemoveAttachment == null
                     ? null
                     : () => widget.onRemoveAttachment!(a.id),
               ),
             ],
           ),
-          const SizedBox(height: AkSpacing.s1),
-          Wrap(
-            spacing: AkSpacing.s1,
-            runSpacing: AkSpacing.s1,
-            children: [
-              for (final usage in AttachmentUsage.values)
-                AkChip(
-                  key: Key('agent-attachment-${a.id}-usage-${usage.name}'),
-                  label: usage.label,
-                  selected: a.usages.contains(usage),
-                  onTap: widget.onUpdateAttachmentUsages == null
-                      ? null
-                      : () {
-                          final next = {...a.usages};
-                          if (!next.remove(usage)) next.add(usage);
-                          widget.onUpdateAttachmentUsages!(a.id, next);
-                        },
+          if (a.usages.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 0, 2, 2),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 132),
+                child: Text(
+                  a.usages.map((u) => u.label).join(' / '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: 9.5,
+                    color: c.fgMuted,
+                    height: 1.2,
+                  ),
                 ),
-            ],
-          ),
+              ),
+            ),
         ],
       ),
+    );
+  }
+
+  Future<void> _showFramePreview(
+    BuildContext context,
+    Uint8List bytes,
+    String? timecode,
+    String? label,
+  ) {
+    return showAkDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final c = AkControlTheme.colorsOf(dialogContext);
+        final title = timecode == null
+            ? (label ?? '帧预览')
+            : '${label ?? '帧预览'} · $timecode';
+        return AkDialog(
+          title: title,
+          size: AkDialogSize.lg,
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.62,
+            ),
+            child: InteractiveViewer(
+              minScale: 0.5,
+              maxScale: 4,
+              child: Center(
+                child: Image.memory(
+                  bytes,
+                  key: const Key('agent-frame-preview-image'),
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) =>
+                      Icon(Icons.broken_image_outlined, color: c.fgMuted),
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            AkButton(
+              label: '关闭',
+              size: AkControlSize.sm,
+              onPressed: () => Navigator.of(dialogContext).pop(),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -903,5 +1739,398 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       return '${(bytes / 1024).toStringAsFixed(1)} KB';
     }
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+}
+
+class _AgentActivityGroupView extends StatefulWidget {
+  const _AgentActivityGroupView({required this.group});
+
+  final AgentActivityGroup group;
+
+  @override
+  State<_AgentActivityGroupView> createState() =>
+      _AgentActivityGroupViewState();
+}
+
+class _AgentActivityGroupViewState extends State<_AgentActivityGroupView> {
+  bool _expanded = false;
+  String? _openDetailStepId;
+  String? _copiedStepId;
+
+  Color _dotColor(AkSemantic c, AgentActivityGroup group) {
+    if (group.isRunning) return c.accent;
+    if (group.steps.any(
+      (s) => s.status == AgentActivityStepStatus.failed,
+    )) {
+      return c.danger;
+    }
+    if (group.hasWarning ||
+        group.steps.any((s) => s.status == AgentActivityStepStatus.warning)) {
+      return c.warning;
+    }
+    return c.fgMuted;
+  }
+
+  Color _stepColor(AkSemantic c, AgentActivityStepStatus status) =>
+      switch (status) {
+        AgentActivityStepStatus.running => c.accent,
+        AgentActivityStepStatus.done => c.fgMuted,
+        AgentActivityStepStatus.warning => c.warning,
+        AgentActivityStepStatus.failed => c.danger,
+      };
+
+  Widget _dot(Color color, double size) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+  );
+
+  String _formatDuration(int ms) {
+    if (ms < 1000) return '${ms}ms';
+    if (ms < 60000) return '${(ms / 1000).toStringAsFixed(1)}s';
+    final minutes = ms ~/ 60000;
+    final seconds = (ms % 60000) / 1000;
+    return '${minutes}m${seconds.toStringAsFixed(1)}s';
+  }
+
+  Widget _thumb(
+    BuildContext context,
+    Uint8List bytes, {
+    required double width,
+    required double height,
+  }) {
+    final c = AkControlTheme.colorsOf(context);
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: c.bgInset,
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Image.memory(
+        bytes,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) =>
+            Icon(Icons.image_outlined, size: 16, color: c.fgMuted),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final group = widget.group;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => _expanded = !_expanded),
+          child: Container(
+            key: Key('agent-activity-${group.id}'),
+            padding: const EdgeInsets.symmetric(
+              horizontal: AkSpacing.s2,
+              vertical: 6,
+            ),
+            decoration: BoxDecoration(
+              color: c.bgSurface2,
+              border: Border.all(color: c.borderSubtle),
+              borderRadius: AkRadius.none,
+            ),
+            child: Row(
+              children: [
+                _dot(_dotColor(c, group), 7),
+                const SizedBox(width: 6),
+                Text(
+                  _expanded ? '▾' : '▸',
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: 10,
+                    color: c.fgMuted,
+                    height: 1,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    group.summary,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.sm,
+                      color: c.fgSecondary,
+                      height: 1.3,
+                    ),
+                  ),
+                ),
+                if (group.isRunning) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '运行中',
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: 10.5,
+                      color: c.accent,
+                      height: 1.2,
+                    ),
+                  ),
+                ],
+                if (group.durationMs != null) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    _formatDuration(group.durationMs!),
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: 10.5,
+                      color: c.fgMuted,
+                      height: 1.2,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (_expanded)
+          Padding(
+            padding: const EdgeInsets.only(left: 8, right: 4, top: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final step in group.steps) _buildStep(context, c, step),
+                if (group.previewFrames.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4, bottom: 4),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final frame in group.previewFrames)
+                          GestureDetector(
+                            key: Key(
+                              'agent-activity-preview-${frame.frameId}',
+                            ),
+                            onTap: () => _showFramePreview(
+                              context,
+                              frame.bytes,
+                              frame.timecode,
+                              '帧 ${frame.frameId}',
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _thumb(
+                                  context,
+                                  frame.bytes,
+                                  width: 64,
+                                  height: 40,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  frame.timecode,
+                                  style: TextStyle(
+                                    fontFamily: AkTypography.sans,
+                                    fontSize: 10,
+                                    color: c.fgMuted,
+                                    height: 1.2,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildStep(
+    BuildContext context,
+    AkSemantic c,
+    AgentActivityStep step,
+  ) {
+    final detailOpen = _openDetailStepId == step.id;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              _dot(_stepColor(c, step.status), 6),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  step.label,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.sm,
+                    color: c.fg,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+              if (step.durationMs != null)
+                Text(
+                  _formatDuration(step.durationMs!),
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: 10.5,
+                    color: c.fgMuted,
+                  ),
+                ),
+              if (step.detailJson != null)
+                AkButton(
+                  key: Key('agent-activity-step-detail-${step.id}'),
+                  label: detailOpen ? '收起详情' : '查看详情',
+                  variant: AkButtonVariant.ghost,
+                  size: AkControlSize.xs,
+                  onPressed: () => setState(() {
+                    _openDetailStepId = detailOpen ? null : step.id;
+                  }),
+                ),
+            ],
+          ),
+          if (step.frameBytes != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 12, top: 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: GestureDetector(
+                  key: Key('agent-activity-frame-${step.id}'),
+                  onTap: () => _showFramePreview(
+                    context,
+                    step.frameBytes!,
+                    step.frameTimecode,
+                    step.label,
+                  ),
+                  child: _thumb(
+                    context,
+                    step.frameBytes!,
+                    width: 72,
+                    height: 44,
+                  ),
+                ),
+              ),
+            ),
+          if (step.detailJson != null && detailOpen)
+            Padding(
+              padding: const EdgeInsets.only(left: 12, top: 4),
+              child: Container(
+                key: Key('agent-activity-detail-${step.id}'),
+                constraints: const BoxConstraints(maxHeight: 170),
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: c.bgInset,
+                  border: Border.all(color: c.borderSubtle),
+                  borderRadius: AkRadius.none,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '脱敏详情 JSON',
+                            style: TextStyle(
+                              fontFamily: AkTypography.sans,
+                              fontSize: 10,
+                              color: c.fgMuted,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                        AkIconButton(
+                          key: Key('agent-activity-copy-${step.id}'),
+                          icon: _copiedStepId == step.id
+                              ? Icons.check
+                              : Icons.copy,
+                          size: AkControlSize.xs,
+                          iconSize: 12,
+                          tooltip: '复制 JSON',
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(text: step.detailJson!),
+                            );
+                            setState(() => _copiedStepId = step.id);
+                          },
+                        ),
+                      ],
+                    ),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: SelectableText(
+                          step.detailJson!,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                            color: c.fgSecondary,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showFramePreview(
+    BuildContext context,
+    Uint8List bytes,
+    String? timecode,
+    String? label,
+  ) {
+    return showAkDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final c = AkControlTheme.colorsOf(dialogContext);
+        final title = timecode == null
+            ? (label ?? '帧预览')
+            : '${label ?? '帧预览'} · $timecode';
+        return AkDialog(
+          title: title,
+          size: AkDialogSize.lg,
+          content: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.62,
+            ),
+            child: InteractiveViewer(
+              minScale: 0.5,
+              maxScale: 4,
+              child: Center(
+                child: Image.memory(
+                  bytes,
+                  key: const Key('agent-frame-preview-image'),
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) =>
+                      Icon(Icons.broken_image_outlined, color: c.fgMuted),
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            AkButton(
+              label: '关闭',
+              size: AkControlSize.sm,
+              onPressed: () => Navigator.of(dialogContext).pop(),
+            ),
+          ],
+        );
+      },
+    );
   }
 }

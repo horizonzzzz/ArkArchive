@@ -59,6 +59,7 @@ class PlaybackSettings {
     this.editorBoardTimelineRatio = 0.60,
     this.editorTimelinePanelWidth,
     this.editorTimelinePanelCollapsed = false,
+    this.editorAgentPanelWidth,
     this.editorFfmpegPath = '',
     this.editorLastProjectId,
   });
@@ -102,6 +103,9 @@ class PlaybackSettings {
   /// 编排台右侧检视面板是否处于折叠状态。
   final bool editorTimelinePanelCollapsed;
 
+  /// 剧情助手栏宽度（null 表示按布局自适应，拖拽后记录具体像素值）。
+  final double? editorAgentPanelWidth;
+
   /// 桌面端视频导出自定义 FFmpeg 可执行文件路径（空串表示自动探测系统 PATH）。
   final String editorFfmpegPath;
 
@@ -129,6 +133,8 @@ class PlaybackSettings {
     double? editorBoardTimelineRatio,
     double? editorTimelinePanelWidth,
     bool clearEditorTimelinePanelWidth = false,
+    double? editorAgentPanelWidth,
+    bool clearEditorAgentPanelWidth = false,
     bool? editorTimelinePanelCollapsed,
     String? editorFfmpegPath,
     String? editorLastProjectId,
@@ -162,6 +168,9 @@ class PlaybackSettings {
     editorTimelinePanelWidth: clearEditorTimelinePanelWidth
         ? null
         : (editorTimelinePanelWidth ?? this.editorTimelinePanelWidth),
+    editorAgentPanelWidth: clearEditorAgentPanelWidth
+        ? null
+        : (editorAgentPanelWidth ?? this.editorAgentPanelWidth),
     editorTimelinePanelCollapsed:
         editorTimelinePanelCollapsed ?? this.editorTimelinePanelCollapsed,
     editorFfmpegPath: editorFfmpegPath != null
@@ -193,6 +202,7 @@ class PlaybackSettings {
     'editorBoardTimelineRatio': editorBoardTimelineRatio,
     'editorTimelinePanelWidth': ?editorTimelinePanelWidth,
     'editorTimelinePanelCollapsed': editorTimelinePanelCollapsed,
+    'editorAgentPanelWidth': ?editorAgentPanelWidth,
     'editorFfmpegPath': editorFfmpegPath,
     'editorLastProjectId': ?editorLastProjectId,
   };
@@ -278,6 +288,11 @@ class PlaybackSettings {
       ),
       editorTimelinePanelCollapsed:
           json['editorTimelinePanelCollapsed'] == true,
+      editorAgentPanelWidth: optionalValue(
+        'editorAgentPanelWidth',
+        300,
+        520,
+      ),
       editorFfmpegPath: json['editorFfmpegPath'] is String
           ? (json['editorFfmpegPath'] as String).trim()
           : '',

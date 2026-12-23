@@ -65,3 +65,135 @@ Future<Uint8List?> pickEditorScriptFile() async {
   }
   return file.readAsBytes();
 }
+
+/// 单条消息最多携带的助手附件数量。
+const maxAgentAttachmentsPerMessage = 6;
+
+/// 文本附件字节上限（2 MiB）。
+const maxAgentTextBytes = 2 * 1024 * 1024;
+
+class PickedAgentAttachment {
+  const PickedAgentAttachment({
+    required this.name,
+    required this.bytes,
+    required this.mimeType,
+  });
+
+  final String name;
+  final Uint8List bytes;
+  final String mimeType;
+
+  bool get isImage => mimeType.startsWith('image/');
+  bool get isAudio => mimeType.startsWith('audio/');
+  bool get isText => mimeType.startsWith('text/');
+}
+
+class PickAgentAttachmentsResult {
+  const PickAgentAttachmentsResult({
+    required this.items,
+    this.rejectedReasons = const [],
+    this.truncatedCount = 0,
+  });
+
+  final List<PickedAgentAttachment> items;
+  final List<String> rejectedReasons;
+  final int truncatedCount;
+}
+
+/// 根据扩展名推断助手附件 MIME；不支持的类型返回 null。
+String? inferAgentAttachmentMimeType(String fileName) {
+  final dot = fileName.lastIndexOf('.');
+  if (dot < 0 || dot == fileName.length - 1) return null;
+  return switch (fileName.substring(dot + 1).toLowerCase()) {
+    'png' => 'image/png',
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'webp' => 'image/webp',
+    'mp3' => 'audio/mpeg',
+    'wav' => 'audio/wav',
+    'm4a' => 'audio/mp4',
+    'ogg' => 'audio/ogg',
+    'txt' => 'text/plain',
+    'md' => 'text/markdown',
+    _ => null,
+  };
+}
+
+const _agentImageTypeGroup = XTypeGroup(
+  label: '图片',
+  extensions: ['png', 'jpg', 'jpeg', 'webp'],
+  mimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
+  uniformTypeIdentifiers: [
+    'public.png',
+    'public.jpeg',
+    'org.webmproject.webp',
+  ],
+);
+
+const _agentAudioTypeGroup = XTypeGroup(
+  label: '音频',
+  extensions: ['mp3', 'wav', 'm4a', 'ogg'],
+  mimeTypes: ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg'],
+  uniformTypeIdentifiers: [
+    'public.mp3',
+    'com.microsoft.waveform-audio',
+    'public.mpeg-4-audio',
+    'org.xiph.ogg',
+  ],
+);
+
+const _agentTextTypeGroup = XTypeGroup(
+  label: '剧本文本',
+  extensions: ['txt', 'md'],
+  mimeTypes: ['text/plain', 'text/markdown'],
+  uniformTypeIdentifiers: ['public.plain-text'],
+);
+
+/// 选择并校验助手附件：不支持或超限的文件进入 rejectedReasons，超量部分计入 truncatedCount。
+Future<PickAgentAttachmentsResult> pickAgentAttachments({
+  int maxCount = maxAgentAttachmentsPerMessage,
+}) async {
+  final files = await openFiles(
+    acceptedTypeGroups: const [
+      _agentImageTypeGroup,
+      _agentAudioTypeGroup,
+      _agentTextTypeGroup,
+    ],
+  );
+  final items = <PickedAgentAttachment>[];
+  final rejectedReasons = <String>[];
+  var truncatedCount = 0;
+  final limit = maxCount < 0 ? 0 : maxCount;
+  for (final file in files) {
+    final mimeType = inferAgentAttachmentMimeType(file.name);
+    if (mimeType == null) {
+      rejectedReasons.add('不支持的文件类型：${file.name}');
+      continue;
+    }
+    final isText = mimeType.startsWith('text/');
+    final size = await file.length();
+    if (size > (isText ? maxAgentTextBytes : maxAssetBytes)) {
+      rejectedReasons.add(
+        isText
+            ? '文本文件不能超过 2 MiB：${file.name}'
+            : '图片或音频不能超过 32 MiB：${file.name}',
+      );
+      continue;
+    }
+    if (items.length >= limit) {
+      truncatedCount += 1;
+      continue;
+    }
+    items.add(
+      PickedAgentAttachment(
+        name: file.name,
+        bytes: await file.readAsBytes(),
+        mimeType: mimeType,
+      ),
+    );
+  }
+  return PickAgentAttachmentsResult(
+    items: items,
+    rejectedReasons: rejectedReasons,
+    truncatedCount: truncatedCount,
+  );
+}

@@ -178,6 +178,15 @@ class AgentImageAttachment {
 
 enum AgentMessageRole { system, user, assistant, tool }
 
+/// 用于 UI 决定消息呈现方式，避免将内部协议消息或自动试播回传渲染为用户气泡。
+enum AgentMessageDisplayKind {
+  userPrompt,
+  assistantText,
+  previewFeedback,
+  toolInternal,
+  systemNotice,
+}
+
 class AgentChatMessage {
   AgentChatMessage._({
     required this.role,
@@ -186,6 +195,8 @@ class AgentChatMessage {
     List<AgentToolCall> toolCalls = const <AgentToolCall>[],
     this.toolCallId,
     this.toolName,
+    this.displayKind,
+    this.turnId,
   }) : images = List<AgentImageAttachment>.unmodifiable(images),
        toolCalls = List<AgentToolCall>.unmodifiable(toolCalls);
 
@@ -195,40 +206,61 @@ class AgentChatMessage {
   final List<AgentToolCall> toolCalls;
   final String? toolCallId;
   final String? toolName;
+  final AgentMessageDisplayKind? displayKind;
+  final String? turnId;
 
   /// 工具结果的便捷别名，与 [text] 指向同一内容。
   String get content => text;
-
-  factory AgentChatMessage.system(String text) =>
-      AgentChatMessage._(role: AgentMessageRole.system, text: text);
+  factory AgentChatMessage.system(
+    String text, {
+    AgentMessageDisplayKind? displayKind,
+    String? turnId,
+  }) => AgentChatMessage._(
+    role: AgentMessageRole.system,
+    text: text,
+    displayKind: displayKind,
+    turnId: turnId,
+  );
 
   factory AgentChatMessage.user(
     String text, {
     List<AgentImageAttachment> images = const <AgentImageAttachment>[],
+    AgentMessageDisplayKind? displayKind,
+    String? turnId,
   }) => AgentChatMessage._(
     role: AgentMessageRole.user,
     text: text,
     images: images,
+    displayKind: displayKind,
+    turnId: turnId,
   );
 
   factory AgentChatMessage.assistant(
     String text, {
     List<AgentToolCall> toolCalls = const <AgentToolCall>[],
+    AgentMessageDisplayKind? displayKind,
+    String? turnId,
   }) => AgentChatMessage._(
     role: AgentMessageRole.assistant,
     text: text,
     toolCalls: toolCalls,
+    displayKind: displayKind,
+    turnId: turnId,
   );
 
   factory AgentChatMessage.tool({
     required String toolCallId,
     required String toolName,
     required String content,
+    AgentMessageDisplayKind? displayKind,
+    String? turnId,
   }) => AgentChatMessage._(
     role: AgentMessageRole.tool,
     text: content,
     toolCallId: toolCallId,
     toolName: toolName,
+    displayKind: displayKind,
+    turnId: turnId,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -243,6 +275,8 @@ class AgentChatMessage {
           .toList(growable: false),
     if (toolCallId != null) 'toolCallId': toolCallId,
     if (toolName != null) 'toolName': toolName,
+    if (displayKind != null) 'displayKind': displayKind!.name,
+    if (turnId != null) 'turnId': turnId,
   };
 
   factory AgentChatMessage.fromJson(Map<String, Object?> json) {
@@ -292,7 +326,17 @@ class AgentChatMessage {
       toolName: json['toolName'] is String
           ? json['toolName']! as String
           : null,
+      displayKind: _parseDisplayKind(json['displayKind']),
+      turnId: json['turnId'] is String ? json['turnId']! as String : null,
     );
+  }
+
+  static AgentMessageDisplayKind? _parseDisplayKind(Object? raw) {
+    if (raw is! String) return null;
+    for (final value in AgentMessageDisplayKind.values) {
+      if (value.name == raw) return value;
+    }
+    return null;
   }
 }
 

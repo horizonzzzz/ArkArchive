@@ -258,12 +258,12 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
         ),
         actions: [
           AkButton(
-            label: '取消',
+            label: '拒绝',
             variant: AkButtonVariant.ghost,
             onPressed: () => Navigator.of(context).pop(false),
           ),
           AkButton(
-            label: '确认重新生成',
+            label: '接受',
             variant: AkButtonVariant.primary,
             onPressed: () => Navigator.of(context).pop(true),
           ),
@@ -376,9 +376,22 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            '提示词',
-            style: TextStyle(color: c.fgMuted, fontSize: 11),
+          Row(
+            children: [
+              Text(
+                '提示词',
+                style: TextStyle(color: c.fgMuted, fontSize: 11),
+              ),
+              const Spacer(),
+              if (widget.proposal.status == ImageProposalStatus.pending)
+                AkIconButton(
+                  key: const Key('image-proposal-edit'),
+                  icon: Icons.edit_outlined,
+                  tooltip: '编辑提示词与参考图',
+                  size: AkControlSize.xs,
+                  onPressed: _openEditor,
+                ),
+            ],
           ),
           const SizedBox(height: 4),
           SelectableText(
@@ -532,45 +545,22 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
             icon: Icons.pending_actions_outlined,
           ),
           const SizedBox(height: AkSpacing.s2),
-          Wrap(
-            spacing: AkSpacing.s2,
-            runSpacing: AkSpacing.s1,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
             children: [
               AkButton(
-                key: const Key('image-proposal-edit'),
-                label: '编辑提示词与参考图',
-                icon: Icons.edit_outlined,
-                variant: AkButtonVariant.standard,
-                onPressed: _openEditor,
+                key: const Key('image-proposal-skip'),
+                label: '拒绝',
+                variant: AkButtonVariant.ghost,
+                onPressed: widget.onSkip,
               ),
+              const SizedBox(width: AkSpacing.s2),
               AkButton(
                 key: const Key('image-proposal-confirm'),
-                label: '确认生成 ${widget.proposal.count} 张',
-                icon: Icons.auto_awesome,
+                label: '接受',
                 variant: AkButtonVariant.primary,
                 loading: _submitLocked,
                 onPressed: _handleConfirm,
-              ),
-              if (widget.proposal.references.isNotEmpty)
-                AkButton(
-                  key: const Key('image-proposal-text-only'),
-                  label: '仅用文字生成',
-                  icon: Icons.text_fields,
-                  variant: AkButtonVariant.outline,
-                  onPressed: widget.onTextOnly,
-                ),
-              AkButton(
-                key: const Key('image-proposal-existing-asset'),
-                label: '改用已有素材',
-                icon: Icons.collections_outlined,
-                variant: AkButtonVariant.ghost,
-                onPressed: widget.onUseExistingAsset,
-              ),
-              AkButton(
-                key: const Key('image-proposal-skip'),
-                label: '跳过',
-                variant: AkButtonVariant.ghost,
-                onPressed: widget.onSkip,
               ),
             ],
           ),
@@ -696,15 +686,46 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
     final selected = images.isEmpty
         ? null
         : images[_selectedImage.clamp(0, images.length - 1)];
+    final mattingImage =
+        selected != null &&
+            _canMatting &&
+            (_detections[selected.sha256]?.hasSolidBackground ?? false)
+        ? selected
+        : null;
     return [
       if (images.isNotEmpty) ...[
-        Text(
-          '生成结果（${images.length} 张）',
-          style: TextStyle(
-            color: c.fg,
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '生成结果（${images.length} 张）',
+                style: TextStyle(
+                  color: c.fg,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (mattingImage != null)
+              AkButton(
+                key: Key('image-proposal-matting-${mattingImage.sha256}'),
+                label: '边缘去底',
+                icon: Icons.auto_fix_high_outlined,
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.xs,
+                onPressed: () => _handleMatting(mattingImage),
+              ),
+            if (widget.onRegenerate != null) ...[
+              if (mattingImage != null) const SizedBox(width: AkSpacing.s1),
+              AkIconButton(
+                key: const Key('image-proposal-regenerate'),
+                icon: Icons.refresh,
+                tooltip: '重新生成',
+                size: AkControlSize.xs,
+                onPressed: _handleRegenerate,
+              ),
+            ],
+          ],
         ),
         const SizedBox(height: AkSpacing.s2),
         Wrap(
@@ -721,25 +742,6 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
               ),
           ],
         ),
-        if (_canMatting) ...[
-          const SizedBox(height: AkSpacing.s2),
-          for (final image in images)
-            if (_detections[image.sha256]?.hasSolidBackground ?? false)
-              Padding(
-                padding: const EdgeInsets.only(bottom: AkSpacing.s1),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: AkButton(
-                    key: Key('image-proposal-matting-${image.sha256}'),
-                    label: '边缘纯色去底',
-                    icon: Icons.auto_fix_high_outlined,
-                    variant: AkButtonVariant.outline,
-                    size: AkControlSize.sm,
-                    onPressed: () => _handleMatting(image),
-                  ),
-                ),
-              ),
-        ],
         const SizedBox(height: AkSpacing.s2),
       ] else
         AkNotice(
@@ -747,31 +749,23 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
           tone: AkNoticeTone.warning,
           icon: Icons.image_not_supported_outlined,
         ),
-      Wrap(
-        spacing: AkSpacing.s2,
-        runSpacing: AkSpacing.s1,
+      Row(
+        mainAxisAlignment: MainAxisAlignment.end,
         children: [
           AkButton(
+            key: const Key('image-proposal-discard'),
+            label: '拒绝',
+            variant: AkButtonVariant.ghost,
+            onPressed: widget.onDiscard ?? widget.onSkip,
+          ),
+          const SizedBox(width: AkSpacing.s2),
+          AkButton(
             key: const Key('image-proposal-apply'),
-            label: '用于此镜',
-            icon: Icons.check,
+            label: '接受',
             variant: AkButtonVariant.primary,
             onPressed: selected == null
                 ? null
                 : () => widget.onApplyToBeat?.call(selected),
-          ),
-          AkButton(
-            key: const Key('image-proposal-regenerate'),
-            label: '重新生成（需再次确认）',
-            icon: Icons.refresh,
-            variant: AkButtonVariant.outline,
-            onPressed: widget.onRegenerate == null ? null : _handleRegenerate,
-          ),
-          AkButton(
-            key: const Key('image-proposal-discard'),
-            label: '丢弃',
-            variant: AkButtonVariant.ghost,
-            onPressed: widget.onDiscard ?? widget.onSkip,
           ),
         ],
       ),

@@ -10,11 +10,17 @@ import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dar
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
-import 'package:arknights_story_player/story_editor/preview_runner/story_preview_service.dart';
+import 'package:arknights_story_player/story_editor/platform/editor_file_picker.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
+import 'package:arknights_story_player/story_editor/preview_runner/story_preview_service.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+
+/// 助手面板单层头部状态灯。
+enum AgentPanelHeaderStatus { idle, running, awaitingConfirm, error }
 
 /// 外部 MCP 会话当前占用作品的只读快照，用于编辑器顶部横幅。
 class EditorExternalSessionInfo {
@@ -71,6 +77,21 @@ class EditorAgentBridge extends ChangeNotifier {
     AgentSessionStore? agentSessionStore,
     McpIpcHost? mcpIpcHost,
     StoryPreviewService? previewService,
+    Future<EditorMaterialIndex> Function()? materialIndexProvider,
+    Future<MediaCatalog> Function()? catalogProvider,
+    Future<PickAgentAttachmentsResult> Function({int maxCount})?
+    attachmentPicker,
+    void Function(
+      EditorProject next, {
+      required String turnId,
+      required String summary,
+      required List<String> affectedBeatRefs,
+    })?
+    onLivePatchApplied,
+    void Function(String turnId)? onUndoTurnRequested,
+    void Function(EditorProject restored)? onSnapshotRestored,
+    void Function(List<String> beatRefs)? onLocateBeatRefs,
+    VoidCallback? onTurnFinished,
   }) : _previewService = previewService,
        _storage = storage,
        _activeContextProvider = activeContextProvider,
@@ -80,6 +101,14 @@ class EditorAgentBridge extends ChangeNotifier {
        _onCompareBeforeAfter = onCompareBeforeAfter,
        _onLocateIssue = onLocateIssue,
        _onNotice = onNotice,
+       _materialIndexProvider = materialIndexProvider,
+       _catalogProvider = catalogProvider,
+       _attachmentPicker = attachmentPicker ?? pickAgentAttachments,
+       _onLivePatchApplied = onLivePatchApplied,
+       _onUndoTurnRequested = onUndoTurnRequested,
+       _onSnapshotRestored = onSnapshotRestored,
+       _onLocateBeatRefs = onLocateBeatRefs,
+       _onTurnFinished = onTurnFinished,
        _settingsRepository =
            aiSettingsRepository ??
            AiSettingsRepository(store: store, secretStore: MemoryAiSecretStore()),
@@ -111,6 +140,21 @@ class EditorAgentBridge extends ChangeNotifier {
   final AgentSessionStore _sessionStore;
   final McpIpcHost? _mcpIpcHost;
   final StoryPreviewService? _previewService;
+  final Future<EditorMaterialIndex> Function()? _materialIndexProvider;
+  final Future<MediaCatalog> Function()? _catalogProvider;
+  final Future<PickAgentAttachmentsResult> Function({int maxCount})
+  _attachmentPicker;
+  final void Function(
+    EditorProject next, {
+    required String turnId,
+    required String summary,
+    required List<String> affectedBeatRefs,
+  })?
+  _onLivePatchApplied;
+  final void Function(String turnId)? _onUndoTurnRequested;
+  final void Function(EditorProject restored)? _onSnapshotRestored;
+  final void Function(List<String> beatRefs)? _onLocateBeatRefs;
+  final VoidCallback? _onTurnFinished;
   static final List<EditorAgentBridge> _focusTargets = [];
 
   /// 交给 `McpIpcHost(focusHandler: ...)` 的全局温和定位入口。
@@ -149,14 +193,27 @@ class EditorAgentBridge extends ChangeNotifier {
   String? _lastActionMessage;
   bool _lastActionIsError = false;
   String? _lastErrorText;
+  Timer? _bindTimeoutTimer;
+  bool _hasRollbackSnapshot = false;
+  final List<AgentAttachmentDraft> _draftAttachments = [];
+  final Set<String> _highlightedBeatRefs = <String>{};
+  int _draftSeq = 0;
 
   EditorWorkspaceService? get workspace => _workspace;
   EditorProject? get originalProject => _originalProject;
   BuiltinAgentController? get controller => _controller;
   bool get isReady => _workspace != null && _controller != null;
   bool get isBusy => _busy;
+  bool get hasRollbackSnapshot => _hasRollbackSnapshot;
   String? get lastActionMessage => _lastActionMessage;
   bool get lastActionIsError => _lastActionIsError;
+  Set<String> get highlightedBeatRefs =>
+      Set<String>.unmodifiable(_highlightedBeatRefs);
+  List<AgentAttachmentDraft> get draftAttachments =>
+      List<AgentAttachmentDraft>.unmodifiable(_draftAttachments);
+
+  /// 当前隐私设置是否允许把图片字节发给模型；未开启时附件仍可作为理解参考。
+  bool get allowImageUpload => _settingsRepository.current.privacy.allowImageEgress;
 
   /// 是否已配置可用的对话模型；未配置时面板内给出引导。
   bool get isChatConfigured {
@@ -195,17 +252,92 @@ class EditorAgentBridge extends ChangeNotifier {
     _followEnabled = followEnabled;
   }
 
+  Future<EditorMaterialIndex?> _loadMaterialIndexSafely() async {
+    final provider = _materialIndexProvider;
+    if (provider == null) return null;
+    try {
+      return await provider();
+    } catch (_) {
+      // 官方素材库不可用时降级为空索引，不影响编辑器正常打开。
+      return null;
+    }
+  }
+
+  Future<MediaCatalog?> _loadCatalogSafely() async {
+    final provider = _catalogProvider;
+    if (provider == null) return null;
+    try {
+      return await provider();
+    } catch (_) {
+      // 素材目录读取失败时降级，后续按需重试。
+      return null;
+    }
+  }
+
+  Future<List<Object?>> _loadMaterialsWithTimeout() {
+    final completer = Completer<List<Object?>>();
+    _bindTimeoutTimer?.cancel();
+    final timer = Timer(const Duration(seconds: 2), () {
+      if (!completer.isCompleted) {
+        completer.complete(const <Object?>[null, null]);
+      }
+    });
+    _bindTimeoutTimer = timer;
+    Future.wait<Object?>([
+      _loadMaterialIndexSafely(),
+      _loadCatalogSafely(),
+    ]).then(
+      (result) {
+        if (identical(_bindTimeoutTimer, timer)) {
+          _bindTimeoutTimer = null;
+        }
+        timer.cancel();
+        if (!completer.isCompleted) completer.complete(result);
+      },
+      onError: (_) {
+        if (identical(_bindTimeoutTimer, timer)) {
+          _bindTimeoutTimer = null;
+        }
+        timer.cancel();
+        if (!completer.isCompleted) {
+          completer.complete(const <Object?>[null, null]);
+        }
+      },
+    );
+    return completer.future;
+  }
+
+  void _cancelBindTimeout() {
+    _bindTimeoutTimer?.cancel();
+    _bindTimeoutTimer = null;
+  }
+
   Future<void> bindProject(EditorProject project) async {
     final generation = ++_bindGeneration;
+    _cancelBindTimeout();
+    _originalProject = project;
+    _draftAttachments.clear();
+    _highlightedBeatRefs.clear();
+    _hasRollbackSnapshot = false;
     await _detachController();
+    final loaded = await _loadMaterialsWithTimeout();
     final workspace = await EditorWorkspaceService.open(
       project: project,
       sessionStore: _sessionStore,
       repository: EditorStorageWorkspaceRepository(_storage),
+      materialIndex: loaded[0] as EditorMaterialIndex?,
+      catalog: loaded[1] as MediaCatalog?,
     );
     if (_disposed || generation != _bindGeneration) return;
     _workspace = workspace;
     _originalProject = project;
+    try {
+      _hasRollbackSnapshot =
+          (await workspace.listRollbackSnapshots()).isNotEmpty;
+    } catch (_) {
+      _hasRollbackSnapshot = false;
+    }
+    if (_disposed || generation != _bindGeneration) return;
     final controller = BuiltinAgentController(
       workspace: workspace,
       previewService:
@@ -218,6 +350,33 @@ class EditorAgentBridge extends ChangeNotifier {
       chatApiKeyProvider: _settingsRepository.readChatApiKey,
       imageApiKeyProvider: _settingsRepository.readImageApiKey,
       activeContextProvider: () => _activeContextProvider(),
+      onBeforeFirstWriteInSession: () async {
+        try {
+          await workspace.saveRollbackSnapshot(label: 'session_start');
+          _hasRollbackSnapshot = true;
+          if (!_disposed) notifyListeners();
+        } catch (_) {
+          // 快照写入失败不能阻断正常写入，面板仅不再提示可恢复。
+        }
+      },
+      onPatchCommitted: (outcome, turnId, summary) {
+        if (_disposed || generation != _bindGeneration) return;
+        _originalProject = outcome.project;
+        final affected = _extractBeatRefs(outcome);
+        _highlightedBeatRefs.addAll(affected);
+        _onLivePatchApplied?.call(
+          outcome.project,
+          turnId: turnId,
+          summary: summary,
+          affectedBeatRefs: affected,
+        );
+        notifyListeners();
+      },
+      onTurnCompleted: (turnId, summary) {
+        if (_disposed || generation != _bindGeneration) return;
+        _onTurnFinished?.call();
+        notifyListeners();
+      },
     );
     _controller = controller;
     controller.addListener(_onControllerChanged);
@@ -233,14 +392,36 @@ class EditorAgentBridge extends ChangeNotifier {
     notifyListeners();
   }
 
+  List<String> _extractBeatRefs(PatchOutcome outcome) {
+    final refs = outcome.refs;
+    final result = <String>[];
+    for (final ref in outcome.affectedRefs) {
+      final beatLocation = refs.beatLocation(ref);
+      final commandLocation = beatLocation == null
+          ? refs.commandLocation(ref)
+          : null;
+      final scene = beatLocation?.scene ?? commandLocation?.scene;
+      final beat = beatLocation?.beat ?? commandLocation?.beat;
+      if (scene == null || beat == null) continue;
+      final beatRef = refs.beatRefAt(scene, beat);
+      if (beatRef == null) continue;
+      if (!result.contains(beatRef)) result.add(beatRef);
+    }
+    return result;
+  }
+
   Future<void> unbind() async {
     _bindGeneration++;
+    _cancelBindTimeout();
     await _detachController();
     _workspace = null;
     _originalProject = null;
     _lastActionMessage = null;
     _lastActionIsError = false;
     _lastErrorText = null;
+    _draftAttachments.clear();
+    _highlightedBeatRefs.clear();
+    _hasRollbackSnapshot = false;
     notifyListeners();
   }
 
@@ -326,7 +507,24 @@ class EditorAgentBridge extends ChangeNotifier {
 
   bool get isRunning =>
       runState == BuiltinAgentRunState.running ||
-      runState == BuiltinAgentRunState.awaitingImageConfirmation;
+      runState == BuiltinAgentRunState.awaitingImageConfirmation ||
+      runState == BuiltinAgentRunState.awaitingAttachmentConfirmation;
+
+  AgentPanelHeaderStatus get headerStatus {
+    if (runState == BuiltinAgentRunState.awaitingImageConfirmation ||
+        runState == BuiltinAgentRunState.awaitingAttachmentConfirmation) {
+      return AgentPanelHeaderStatus.awaitingConfirm;
+    }
+    if (runState == BuiltinAgentRunState.running) {
+      return AgentPanelHeaderStatus.running;
+    }
+    if (runState == BuiltinAgentRunState.failed ||
+        _lastErrorText != null ||
+        (_controller?.lastError != null && runState == BuiltinAgentRunState.idle)) {
+      return AgentPanelHeaderStatus.error;
+    }
+    return AgentPanelHeaderStatus.idle;
+  }
 
   String get statusLabel {
     if (_lastErrorText != null && runState == BuiltinAgentRunState.idle) {
@@ -336,6 +534,7 @@ class EditorAgentBridge extends ChangeNotifier {
       BuiltinAgentRunState.idle => '空闲',
       BuiltinAgentRunState.running => '正在检查并修改工作副本',
       BuiltinAgentRunState.awaitingImageConfirmation => '等待确认生图',
+      BuiltinAgentRunState.awaitingAttachmentConfirmation => '等待确认附件用途',
       BuiltinAgentRunState.stopped => '已停止',
       BuiltinAgentRunState.failed => '运行失败',
       BuiltinAgentRunState.completed => '已交付',
@@ -351,25 +550,86 @@ class EditorAgentBridge extends ChangeNotifier {
     if (controller == null) return const [];
     final views = <AgentChatMessageView>[];
     final messages = controller.messages;
-    for (var i = 0; i < messages.length; i++) {
-      final message = messages[i];
-      final role = switch (message.role) {
-        AgentMessageRole.user => AgentChatRole.user,
-        AgentMessageRole.assistant => AgentChatRole.assistant,
-        AgentMessageRole.system || AgentMessageRole.tool => AgentChatRole.system,
-      };
-      final toolSummary = message.role == AgentMessageRole.tool
-          ? '工具 · ${message.toolName ?? '执行完成'}'
-          : null;
+    _ActivityDraft? draft;
+
+    void flush({required bool isLast}) {
+      final current = draft;
+      draft = null;
+      if (current == null || current.steps.isEmpty) return;
+      final running =
+          isLast && controller.state == BuiltinAgentRunState.running;
+      final steps = List<AgentActivityStep>.of(current.steps);
+      if (running && steps.isNotEmpty) {
+        final last = steps.last;
+        if (last.status == AgentActivityStepStatus.done) {
+          steps[steps.length - 1] = AgentActivityStep(
+            id: last.id,
+            label: last.label,
+            status: AgentActivityStepStatus.running,
+            detailJson: last.detailJson,
+            durationMs: last.durationMs,
+            frameBytes: last.frameBytes,
+            frameTimecode: last.frameTimecode,
+          );
+        }
+      }
+      final summary = _activitySummary(
+        shortLabels: current.shortLabels,
+        stepCount: steps.length,
+        running: running,
+      );
       views.add(
         AgentChatMessageView(
-          id: 'msg-$i',
-          role: role,
-          body: message.text,
-          toolSummary: toolSummary,
+          id: 'act-${current.startIndex}',
+          role: AgentChatRole.system,
+          body: '',
+          activityGroup: AgentActivityGroup(
+            id: 'act-${current.startIndex}',
+            summary: summary,
+            steps: steps,
+            isRunning: running,
+            hasWarning: steps.any(
+              (step) =>
+                  step.status == AgentActivityStepStatus.warning ||
+                  step.status == AgentActivityStepStatus.failed,
+            ),
+          ),
         ),
       );
     }
+
+    for (var i = 0; i < messages.length; i++) {
+      final message = messages[i];
+      if (_isVisibleUser(message)) {
+        flush(isLast: false);
+        views.add(
+          AgentChatMessageView(
+            id: 'msg-$i',
+            role: AgentChatRole.user,
+            body: message.text,
+          ),
+        );
+        continue;
+      }
+      if (_isVisibleAssistant(message)) {
+        flush(isLast: false);
+        views.add(
+          AgentChatMessageView(
+            id: 'msg-$i',
+            role: AgentChatRole.assistant,
+            body: message.text,
+          ),
+        );
+        continue;
+      }
+      final step = _internalStep(message, i);
+      if (step == null) continue;
+      draft ??= _ActivityDraft(i);
+      draft!.steps.add(step.$1);
+      draft!.shortLabels.add(step.$2);
+    }
+    flush(isLast: true);
+
     final proposal = controller.pendingImageProposal;
     if (proposal != null) {
       views.add(
@@ -384,8 +644,206 @@ class EditorAgentBridge extends ChangeNotifier {
         ),
       );
     }
+    final attachmentProposal = controller.pendingAttachmentUsageProposal;
+    if (attachmentProposal != null) {
+      AgentAttachmentDraft? draftAttachment;
+      for (final item in _draftAttachments) {
+        if (item.id == attachmentProposal.attachmentId) {
+          draftAttachment = item;
+          break;
+        }
+      }
+      views.add(
+        AgentChatMessageView(
+          id: 'attachment-proposal-${attachmentProposal.proposalId}',
+          role: AgentChatRole.system,
+          body: '',
+          attachmentUsageProposal: AgentAttachmentUsageProposalView(
+            proposalId: attachmentProposal.proposalId,
+            fileName: attachmentProposal.fileName,
+            mimeType: attachmentProposal.mimeType,
+            thumbnailBytes:
+                attachmentProposal.thumbnailBytes ??
+                draftAttachment?.thumbnailBytes,
+            targetBeatRef: attachmentProposal.targetBeatRef,
+            assetCategory: attachmentProposal.assetCategory,
+            reason: attachmentProposal.reason.trim().isEmpty
+                ? null
+                : attachmentProposal.reason.trim(),
+            statusLabel: '等待确认附件用途',
+          ),
+        ),
+      );
+    }
     return views;
   }
+
+  bool _isVisibleUser(AgentChatMessage message) {
+    if (message.role != AgentMessageRole.user) return false;
+    if (message.displayKind == AgentMessageDisplayKind.userPrompt) return true;
+    return message.displayKind == null && message.text.trim().isNotEmpty;
+  }
+
+  bool _isVisibleAssistant(AgentChatMessage message) {
+    if (message.role != AgentMessageRole.assistant) return false;
+    if (message.text.trim().isEmpty) return false;
+    if (message.displayKind == AgentMessageDisplayKind.assistantText) return true;
+    return message.displayKind == null;
+  }
+
+  (AgentActivityStep, String)? _internalStep(
+    AgentChatMessage message,
+    int index,
+  ) {
+    final id = 'step-$index';
+    if (message.role == AgentMessageRole.tool ||
+        message.displayKind == AgentMessageDisplayKind.toolInternal) {
+      final toolName = message.toolName ?? '';
+      if (message.role == AgentMessageRole.assistant) {
+        // 仅有 toolCalls 的空助手消息只是协议包装，不额外刷一条步骤。
+        if (message.text.trim().isEmpty) return null;
+        return (
+          AgentActivityStep(
+            id: id,
+            label: '整理下一步操作',
+            detailJson: _sanitizeDetail(message.text),
+          ),
+          '规划步骤',
+        );
+      }
+      final error = _toolFailed(message.text);
+      final paused = message.text.contains('PAUSED_FOR_');
+      return (
+        AgentActivityStep(
+          id: id,
+          label: _toolLabel(toolName),
+          status: error
+              ? AgentActivityStepStatus.failed
+              : paused
+              ? AgentActivityStepStatus.warning
+              : AgentActivityStepStatus.done,
+          detailJson: _sanitizeDetail(message.text),
+        ),
+        _toolShort(toolName),
+      );
+    }
+    if (message.displayKind == AgentMessageDisplayKind.previewFeedback) {
+      final image = message.images.isEmpty ? null : message.images.first;
+      return (
+        AgentActivityStep(
+          id: id,
+          label: '试播反馈复核',
+          detailJson: _sanitizeDetail(message.text),
+          frameBytes: image?.bytes,
+          frameTimecode: image?.label,
+        ),
+        '试播复核',
+      );
+    }
+    final isSystem =
+        message.displayKind == AgentMessageDisplayKind.systemNotice ||
+        message.role == AgentMessageRole.system;
+    if (isSystem) {
+      if (message.text.trim().isEmpty) return null;
+      final label = _noticeLabel(message.text);
+      return (
+        AgentActivityStep(
+          id: id,
+          label: label.$1,
+          detailJson: _sanitizeDetail(message.text),
+        ),
+        label.$2,
+      );
+    }
+    if (message.role == AgentMessageRole.user &&
+        message.displayKind == null &&
+        message.text.trim().isEmpty) {
+      return null;
+    }
+    if (message.role == AgentMessageRole.assistant &&
+        message.text.trim().isNotEmpty) {
+      return (
+        AgentActivityStep(
+          id: id,
+          label: '整理内部记录',
+          detailJson: _sanitizeDetail(message.text),
+        ),
+        '内部记录',
+      );
+    }
+    return null;
+  }
+
+  bool _toolFailed(String raw) {
+    final compact = raw.replaceAll(' ', '');
+    return compact.contains('"ok":false') ||
+        compact.contains('"success":false') ||
+        compact.startsWith('{"error"');
+  }
+
+  String _activitySummary({
+    required List<String> shortLabels,
+    required int stepCount,
+    required bool running,
+  }) {
+    final names = shortLabels.take(4).join('、');
+    final suffix = shortLabels.length > 4 ? '等' : '';
+    final prefix = running ? '正在执行' : '已完成';
+    if (names.isEmpty) return '$prefix $stepCount 步';
+    return '$prefix $stepCount 步（$names$suffix）';
+  }
+
+  String _sanitizeDetail(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final scrubbed = trimmed.replaceAll(
+      RegExp(r'sk-[A-Za-z0-9_\-]{8,}'),
+      'sk-***',
+    );
+    if (scrubbed.length <= 4000) return scrubbed;
+    return '${scrubbed.substring(0, 4000)}…（已截断）';
+  }
+
+  (String, String) _noticeLabel(String text) {
+    if (text.contains('附件')) return ('确认附件用途', '附件确认');
+    if (text.contains('生图')) return ('处理生图提议', '生图确认');
+    if (text.contains('交付') || text.contains('终检')) return ('交付前终检', '终检');
+    return ('记录任务状态', '状态更新');
+  }
+
+  String _toolLabel(String name) => switch (name) {
+    'story_read' => '读取分镜结构',
+    'story_patch' => '应用修改批次',
+    'story_validate' => '静态校验',
+    'story_preview' => '离屏试播',
+    'asset_search' => '检索素材',
+    'asset_preview' => '预览素材',
+    'asset_import' => '导入素材',
+    'command_catalog' => '查询指令目录',
+    'image_propose' => '拟定生图方案',
+    'image_generate' => '生成图片',
+    'attachment_usage_propose' => '请求确认附件用途',
+    'source_read' => '读取原始资料',
+    'evidence_read' => '读取试播证据',
+    _ => '执行内部步骤',
+  };
+
+  String _toolShort(String name) => switch (name) {
+    'story_read' => '读取结构',
+    'story_patch' => '应用修改',
+    'story_validate' => '静态校验',
+    'story_preview' => '离屏试播',
+    'asset_search' => '检索素材',
+    'asset_preview' => '预览素材',
+    'asset_import' => '导入素材',
+    'command_catalog' => '指令目录',
+    'image_propose' => '生图方案',
+    'image_generate' => '生成图片',
+    'attachment_usage_propose' => '附件确认',
+    'source_read' => '读取资料',
+    'evidence_read' => '试播证据',
+    _ => '内部步骤',
+  };
 
   List<AgentShotChecklistItem> get checklist {
     final controller = _controller;
@@ -423,6 +881,29 @@ class EditorAgentBridge extends ChangeNotifier {
       manualReviewNote: delivery.visualPendingReview
           ? '视觉检查尚未人工复核，请播放确认。'
           : (delivery.summary.trim().isEmpty ? null : delivery.summary),
+    );
+  }
+
+  /// 只展示确实写入过作品的轮次摘要，避免无改动对话弹出摘要条。
+  AgentTurnChangeSummary? get turnSummary {
+    final summary = _controller?.lastTurnSummary;
+    if (summary == null || summary.patchCount <= 0) return null;
+    final statusLabel = switch (summary.verdict) {
+      PreviewVerdict.passed => '通过',
+      PreviewVerdict.partial => '部分通过',
+      PreviewVerdict.failed => '未通过',
+    };
+    final delivery = _controller?.lastDelivery;
+    final note = delivery?.visualPendingReview ?? false
+        ? '视觉检查尚未人工复核，请播放确认。'
+        : null;
+    return AgentTurnChangeSummary(
+      turnId: summary.turnId,
+      patchCount: summary.patchCount,
+      summary: summary.summary,
+      statusLabel: statusLabel,
+      visuallyVerified: summary.visualVerified,
+      manualReviewNote: note,
     );
   }
 
@@ -470,6 +951,119 @@ class EditorAgentBridge extends ChangeNotifier {
     );
   }
 
+  AgentAttachmentUsageActions get attachmentUsageActions {
+    final controller = _controller;
+    if (controller == null) return const AgentAttachmentUsageActions();
+    return AgentAttachmentUsageActions(
+      onAccept: () => unawaited(controller.acceptAttachmentUsageProposal()),
+      onReject: () => unawaited(controller.rejectAttachmentUsageProposal()),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 附件草案
+  // ---------------------------------------------------------------------------
+
+  Future<void> addAttachments() async {
+    if (_draftAttachments.length >= maxAgentAttachmentsPerMessage) {
+      _setNotice(
+        '单条消息最多 $maxAgentAttachmentsPerMessage 个附件，请先发送或移除部分附件',
+        isError: true,
+      );
+      return;
+    }
+    try {
+      final picked = await _attachmentPicker(
+        maxCount: maxAgentAttachmentsPerMessage,
+      );
+      final room =
+          maxAgentAttachmentsPerMessage - _draftAttachments.length;
+      final acceptedItems = room <= 0
+          ? const <PickedAgentAttachment>[]
+          : picked.items.take(room).toList(growable: false);
+      final overflow =
+          picked.items.length - acceptedItems.length + picked.truncatedCount;
+      final added = <AgentAttachmentDraft>[
+        for (final item in acceptedItems) _draftFromPicked(item),
+      ];
+      _draftAttachments.addAll(added);
+      final notes = <String>[];
+      if (picked.rejectedReasons.isNotEmpty) {
+        notes.add(picked.rejectedReasons.join('；'));
+      }
+      if (overflow > 0) {
+        notes.add('超过单条消息上限 $maxAgentAttachmentsPerMessage 个，已忽略 $overflow 个');
+      }
+      if (notes.isNotEmpty) {
+        _setNotice('附件部分未添加：${notes.join('；')}', isError: true);
+      } else {
+        notifyListeners();
+      }
+    } catch (error) {
+      _setNotice('选择附件失败：$error', isError: true);
+    }
+  }
+
+  AgentAttachmentDraft _draftFromPicked(PickedAgentAttachment item) {
+    final usages = item.isAudio
+        ? {AttachmentUsage.addToProject}
+        : {AttachmentUsage.understandingReference};
+    return AgentAttachmentDraft(
+      id: 'att-${DateTime.now().microsecondsSinceEpoch}-${_draftSeq++}',
+      fileName: item.name,
+      sizeBytes: item.bytes.length,
+      usages: usages,
+      mimeType: item.mimeType,
+      bytes: item.bytes,
+      // 图片直接复用原始字节作为缩略图，避免额外的编解码开销。
+      thumbnailBytes: item.isImage ? item.bytes : null,
+    );
+  }
+
+  void removeAttachment(String id) {
+    final before = _draftAttachments.length;
+    _draftAttachments.removeWhere((item) => item.id == id);
+    if (_draftAttachments.length != before) notifyListeners();
+  }
+
+  void updateAttachmentUsages(String id, Set<AttachmentUsage> usages) {
+    final index = _draftAttachments.indexWhere((item) => item.id == id);
+    if (index < 0) return;
+    _draftAttachments[index] = _draftAttachments[index].copyWith(usages: usages);
+    notifyListeners();
+  }
+
+  List<UserMessageAttachmentInput> _toControllerAttachments(
+    List<AgentAttachmentDraft> drafts,
+  ) {
+    return [
+      for (final draft in drafts)
+        UserMessageAttachmentInput(
+          id: draft.id,
+          name: draft.fileName,
+          bytes: draft.bytes ?? Uint8List(0),
+          mimeType:
+              draft.mimeType ??
+              inferAgentAttachmentMimeType(draft.fileName) ??
+              'application/octet-stream',
+          usages: draft.usages
+              .map(
+                (usage) => switch (usage) {
+                  AttachmentUsage.understandingReference =>
+                    UserAttachmentUsage.understand,
+                  AttachmentUsage.imageReference =>
+                    UserAttachmentUsage.imageReference,
+                  AttachmentUsage.addToProject =>
+                    UserAttachmentUsage.projectAsset,
+                },
+              )
+              .toSet(),
+          assetCategory: draft.assetCategory?.name,
+          targetBeatHint: draft.targetBeatHint,
+        ),
+    ];
+  }
+
   // ---------------------------------------------------------------------------
   // 动作
   // ---------------------------------------------------------------------------
@@ -497,7 +1091,99 @@ class EditorAgentBridge extends ChangeNotifier {
       _attachWritableSession(workspace);
     }
     _lastErrorText = null;
-    await controller.sendUserMessage(trimmed);
+    final converted = _toControllerAttachments(attachments);
+    final beforeCount = controller.messages.length;
+    final future = controller.sendUserMessage(
+      trimmed,
+      attachments: converted,
+    );
+    // 控制器同步校验通过后已写入用户消息，此时即可清空附件草案。
+    if (controller.messages.length > beforeCount) {
+      _draftAttachments.clear();
+      notifyListeners();
+    }
+    await future;
+  }
+
+  void syncManualProject(EditorProject next) {
+    if (_disposed) return;
+    final workspace = _workspace;
+    if (workspace == null || workspace.projectId != next.id) return;
+    try {
+      workspace.syncExternalProject(next, bumpRevision: true);
+      _originalProject = next;
+    } catch (_) {
+      // 同步失败不影响手动编辑本身，下一次助手写入会重新对齐引用。
+    }
+  }
+
+  Future<void> clearConversation() async {
+    final controller = _controller;
+    if (controller != null) {
+      try {
+        await controller.clearConversation();
+      } catch (_) {
+        // 清空失败时保留后续提示，不阻断用户继续操作。
+      }
+    }
+    _draftAttachments.clear();
+    _highlightedBeatRefs.clear();
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> restoreSessionStartSnapshot() async {
+    final workspace = _workspace;
+    if (workspace == null) {
+      _setNotice('当前没有可恢复的会话快照', isError: true);
+      return;
+    }
+    try {
+      final snapshots = await workspace.listRollbackSnapshots();
+      if (snapshots.isEmpty) {
+        _hasRollbackSnapshot = false;
+        _setNotice('暂无可恢复的会话快照', isError: true);
+        return;
+      }
+      final restored = await workspace.loadRollbackSnapshot(snapshots.first);
+      if (restored == null) {
+        _setNotice('快照已损坏，无法恢复', isError: true);
+        return;
+      }
+      workspace.syncExternalProject(restored, bumpRevision: true);
+      _originalProject = restored;
+      _highlightedBeatRefs.clear();
+      _onSnapshotRestored?.call(restored);
+      _setNotice('已恢复到会话开始前的快照，可继续撤回');
+    } catch (_) {
+      _setNotice('恢复会话快照失败，请稍后重试', isError: true);
+    }
+  }
+
+  void requestUndoTurn() {
+    final turnId = _controller?.lastTurnSummary?.turnId;
+    if (turnId == null || turnId.isEmpty) {
+      _setNotice('当前没有可撤回的 AI 修改', isError: true);
+      return;
+    }
+    _onUndoTurnRequested?.call(turnId);
+  }
+
+  void locateChanges() {
+    final summaryRefs = _controller?.lastTurnSummary?.affectedBeatRefs;
+    final refs = (summaryRefs != null && summaryRefs.isNotEmpty)
+        ? summaryRefs
+        : _highlightedBeatRefs.toList(growable: false);
+    if (refs.isEmpty) {
+      _setNotice('当前没有可定位的修改');
+      return;
+    }
+    _onLocateBeatRefs?.call(List<String>.from(refs));
+  }
+
+  void clearHighlights() {
+    if (_highlightedBeatRefs.isEmpty) return;
+    _highlightedBeatRefs.clear();
+    if (!_disposed) notifyListeners();
   }
 
   void stop() {
@@ -793,6 +1479,7 @@ class EditorAgentBridge extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelBindTimeout();
     _focusTargets.remove(this);
     _mcpIpcHost?.removeListener(_onHostChanged);
     final controller = _controller;
@@ -806,4 +1493,12 @@ class EditorAgentBridge extends ChangeNotifier {
     }
     super.dispose();
   }
+}
+
+class _ActivityDraft {
+  _ActivityDraft(this.startIndex);
+
+  final int startIndex;
+  final List<AgentActivityStep> steps = <AgentActivityStep>[];
+  final List<String> shortLabels = <String>[];
 }

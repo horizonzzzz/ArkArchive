@@ -1077,4 +1077,68 @@ void main() {
       expect(turn.toolCalls.first.arguments, <String, Object?>{'token': 'ping'});
     });
   });
+
+  group('AgentChatMessage 展示元数据', () {
+    test('displayKind 与 turnId 经 JSON 往返保留', () {
+      final messages = <AgentChatMessage>[
+        AgentChatMessage.user(
+          '请调整节奏',
+          displayKind: AgentMessageDisplayKind.userPrompt,
+          turnId: 'turn-1',
+        ),
+        AgentChatMessage.assistant(
+          '已修改',
+          displayKind: AgentMessageDisplayKind.assistantText,
+          turnId: 'turn-1',
+        ),
+        AgentChatMessage.user(
+          '试播回传',
+          displayKind: AgentMessageDisplayKind.previewFeedback,
+          turnId: 'turn-1',
+        ),
+        AgentChatMessage.tool(
+          toolCallId: 'call_1',
+          toolName: 'story_patch',
+          content: '{}',
+          displayKind: AgentMessageDisplayKind.toolInternal,
+          turnId: 'turn-1',
+        ),
+        AgentChatMessage.system(
+          '内部提示',
+          displayKind: AgentMessageDisplayKind.systemNotice,
+          turnId: 'turn-2',
+        ),
+      ];
+      for (final message in messages) {
+        final json = jsonDecode(jsonEncode(message.toJson())) as Map;
+        final restored = AgentChatMessage.fromJson(
+          json.map((key, value) => MapEntry(key.toString(), value)),
+        );
+        expect(restored.role, message.role);
+        expect(restored.text, message.text);
+        expect(restored.displayKind, message.displayKind);
+        expect(restored.turnId, message.turnId);
+      }
+    });
+
+    test('旧 JSON 缺少展示字段时保持 null 且正常解析', () {
+      final restored = AgentChatMessage.fromJson(<String, Object?>{
+        'role': 'user',
+        'text': '旧消息',
+      });
+      expect(restored.role, AgentMessageRole.user);
+      expect(restored.text, '旧消息');
+      expect(restored.displayKind, isNull);
+      expect(restored.turnId, isNull);
+
+      final unknownKind = AgentChatMessage.fromJson(<String, Object?>{
+        'role': 'assistant',
+        'text': '未知枚举',
+        'displayKind': 'legacyUnknown',
+        'turnId': 'turn-old',
+      });
+      expect(unknownKind.displayKind, isNull);
+      expect(unknownKind.turnId, 'turn-old');
+    });
+  });
 }

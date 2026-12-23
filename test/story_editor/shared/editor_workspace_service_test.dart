@@ -3,6 +3,9 @@ import 'dart:typed_data';
 
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 
 import 'test_helpers.dart';
 
@@ -423,6 +426,391 @@ void main() {
       );
       final temps = await store.listTemp(original.id);
       expect(temps.any((name) => name.startsWith('rollback_')), isTrue);
+    });
+  });
+
+  group('素材检索 V2：类型过滤、分页、官方目录与实时同步', () {
+    test('assetSearch 本地来源按类型过滤、去重并分页', () async {
+      final tempDir = await Directory.systemTemp.createTemp('ark_ws_assets_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      await File(
+        '${tempDir.path}${Platform.pathSeparator}bg_dir.png',
+      ).writeAsBytes(pngBytes(16, 16));
+      await File(
+        '${tempDir.path}${Platform.pathSeparator}sfx.ogg',
+      ).writeAsBytes(Uint8List.fromList([1, 2, 3, 4]));
+
+      final png = EditorAsset.create(
+        'bg_project.png',
+        pngBytes(64, 32),
+        width: 64,
+        height: 32,
+      );
+      final base = sampleProject().copyWith(assets: {png.key: png});
+      final ws = await EditorWorkspaceService.open(
+        project: base,
+        sessionStore: MemoryAgentSessionStore(),
+        attachments: [
+          EditorAttachment(
+            ref: 'att1',
+            name: 'att.png',
+            bytes: pngBytes(32, 32),
+            mediaType: 'image/png',
+          ),
+        ],
+      );
+      final w = ws.openSession(
+        ownerKind: EditorSessionOwnerKind.builtinAgent,
+        permission: SessionPermission.readWrite(
+          allowedAttachmentRefs: const {'att1'},
+          allowedImportDirs: {tempDir.path},
+        ),
+      );
+      await ws.assetImport(
+        sessionId: w.id,
+        leaseToken: w.leaseToken!,
+        bytes: mp3Bytes(),
+        name: 'theme.mp3',
+      );
+
+      final all = await ws.assetSearch(
+        sessionId: w.id,
+        includeMaterials: false,
+      );
+      expect(all.totalCount, 5);
+      expect(all.nextCursor, isNull);
+      expect(
+        all.items.take(3).map((item) => item.source),
+        ['project', 'staged', 'attachment'],
+      );
+      expect(
+        all.items.skip(3).every((item) => item.source == 'importDir'),
+        isTrue,
+      );
+
+      final images = await ws.assetSearch(
+        sessionId: w.id,
+        type: 'image',
+        includeMaterials: false,
+      );
+      expect(images.items.length, 3);
+      expect(images.items.every((item) => item.kind == 'image'), isTrue);
+
+      final backgrounds = await ws.assetSearch(
+        sessionId: w.id,
+        type: 'background',
+        includeMaterials: false,
+      );
+      expect(backgrounds.items.length, 3);
+      expect(backgrounds.items.every((item) => item.kind == 'image'), isTrue);
+
+      final music = await ws.assetSearch(
+        sessionId: w.id,
+        type: 'music',
+        includeMaterials: false,
+      );
+      expect(music.items.length, 2);
+      expect(music.items.every((item) => item.kind == 'audio'), isTrue);
+
+      final page1 = await ws.assetSearch(
+        sessionId: w.id,
+        includeMaterials: false,
+        limit: 2,
+      );
+      expect(page1.items.length, 2);
+      expect(page1.totalCount, 5);
+      expect(page1.nextCursor, 2);
+
+      final page2 = await ws.assetSearch(
+        sessionId: w.id,
+        includeMaterials: false,
+        cursor: 2,
+        limit: 2,
+      );
+      expect(page2.items.length, 2);
+      expect(page2.nextCursor, 4);
+
+      final page3 = await ws.assetSearch(
+        sessionId: w.id,
+        includeMaterials: false,
+        cursor: 4,
+        limit: 2,
+      );
+      expect(page3.items.length, 1);
+      expect(page3.nextCursor, isNull);
+    });
+
+    test('assetSearch 默认包含官方目录并按来源优先级排序', () async {
+      final catalog = MediaCatalog(
+        variables: const {
+          'bgm1': 'sound_beta_2/music/test',
+          'sfx1': 'sound_beta_2/sound/test',
+        },
+        characters: const {
+          'char_002_amiya': {
+            'size': {'x': 100, 'y': 100},
+            'pos': {'x': 0, 'y': 0},
+            'array': [
+              {
+                'image': 'char/0',
+                'body': 0,
+                'index': 0,
+                'alias': '',
+              },
+            ],
+          },
+        },
+        backgroundPpu: const {'bg_corridor': {}},
+      );
+      final index = EditorMaterialIndex(
+        data: const EditorMaterialIndexData(
+          backgrounds: {'bg_offline': MaterialMetadata(label: '离线背景')},
+          cgs: {'cg_test': MaterialMetadata(label: '测试 CG', scriptCount: 2)},
+        ),
+      );
+      final png = EditorAsset.create(
+        'local_bg.png',
+        pngBytes(32, 32),
+        width: 32,
+        height: 32,
+      );
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject().copyWith(assets: {png.key: png}),
+        sessionStore: MemoryAgentSessionStore(),
+        materialIndex: index,
+        catalog: catalog,
+      );
+
+      final all = await ws.assetSearch();
+      expect(all.totalCount, 7);
+      expect(
+        all.items.map((item) => item.key),
+        [
+          png.key,
+          'bg_corridor',
+          'char_002_amiya',
+          'cg_test',
+          r'$bgm1',
+          r'$sfx1',
+          'bg_offline',
+        ],
+      );
+      expect(all.items[0].source, 'project');
+      expect(all.items[1].status, 'online');
+      expect(all.items[1].kind, 'image');
+      expect(all.items[2].status, 'online');
+      expect(all.items[2].kind, 'character');
+      expect(all.items[3].status, 'online');
+      expect(all.items[4].status, 'online');
+      expect(all.items[4].kind, 'audio');
+      expect(all.items[4].uri, isNotNull);
+      expect(all.items[6].status, 'unavailable');
+
+      final backgrounds = await ws.assetSearch(type: 'background');
+      expect(backgrounds.items.map((item) => item.key), [
+        png.key,
+        'bg_corridor',
+        'bg_offline',
+      ]);
+
+      final characters = await ws.assetSearch(type: 'character');
+      expect(characters.items.last.key, 'char_002_amiya');
+
+      final cg = await ws.assetSearch(type: 'cg');
+      expect(
+        cg.items.firstWhere((item) => item.source == 'official').name,
+        '测试 CG',
+      );
+
+      final music = await ws.assetSearch(type: 'music');
+      expect(music.items.single.key, r'$bgm1');
+
+      final sound = await ws.assetSearch(type: 'sound');
+      expect(sound.items.single.key, r'$sfx1');
+
+      final audio = await ws.assetSearch(type: 'audio');
+      expect(audio.items.length, 2);
+      expect(audio.items.every((item) => item.kind == 'audio'), isTrue);
+
+      final images = await ws.assetSearch(type: 'image');
+      expect(images.items.length, 5);
+
+      final byKeyword = await ws.assetSearch(keyword: 'amiya');
+      expect(byKeyword.items.single.key, 'char_002_amiya');
+
+      final localOnly = await ws.assetSearch(includeMaterials: false);
+      expect(localOnly.items.single.key, png.key);
+
+      final firstPage = await ws.assetSearch(type: 'image', limit: 2);
+      expect(firstPage.totalCount, 5);
+      expect(firstPage.items.length, 2);
+      expect(firstPage.nextCursor, 2);
+      final secondPage = await ws.assetSearch(
+        type: 'image',
+        cursor: 2,
+        limit: 3,
+      );
+      expect(secondPage.items.length, 3);
+      expect(secondPage.nextCursor, isNull);
+    });
+
+    test('syncExternalProject 同步外部编辑并保持合并校验一致', () async {
+      final base = sampleProject();
+      final repo = FakeWorkspaceRepository([base]);
+      final ws = await EditorWorkspaceService.open(
+        project: base,
+        sessionStore: MemoryAgentSessionStore(),
+        repository: repo,
+      );
+      final w = ws.openSession(
+        ownerKind: EditorSessionOwnerKind.builtinAgent,
+        permission: const SessionPermission.readWrite(),
+      );
+
+      final edited = ws.project.copyWith(title: '手动编辑标题');
+      repo.projects[base.id] = edited;
+      expect(ws.syncExternalProject(edited), 1);
+      expect(ws.revision, 1);
+      expect(ws.project.title, '手动编辑标题');
+
+      final structural = ws.project.copyWith(
+        scenes: [
+          EditorScene('新幕', [
+            StoryBeat('新镜', [
+              const EditCommand('delay', {'time': '1'}),
+            ]),
+          ]),
+        ],
+      );
+      repo.projects[base.id] = structural;
+      expect(
+        ws.syncExternalProject(structural, bumpRevision: false),
+        1,
+      );
+      final detail = await ws.storyRead(view: 'detail', ref: 'b1');
+      expect(detail.items, isNotEmpty);
+
+      // 外部编辑同步后，助手基于新基线提交并合并回原作品不再误报冲突
+      await ws.applyPatch(
+        sessionId: w.id,
+        leaseToken: w.leaseToken!,
+        baseRevision: 1,
+        operations: [
+          {
+            'op': 'update_args',
+            'commandRef': 'c1',
+            'args': {'time': '3'},
+          },
+        ],
+      );
+      final merged = await ws.mergeBackToOriginal(
+        sessionId: w.id,
+        leaseToken: w.leaseToken!,
+      );
+      expect(
+        merged.project.scenes[0].beats[0].commands[0].args['time'],
+        '3',
+      );
+    });
+
+    test('syncExternalProject 可清空历史快照只保留当前版本', () async {
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+      );
+      final w = ws.openSession(
+        ownerKind: EditorSessionOwnerKind.builtinAgent,
+        permission: const SessionPermission.readWrite(),
+      );
+      await ws.applyPatch(
+        sessionId: w.id,
+        leaseToken: w.leaseToken!,
+        baseRevision: 0,
+        operations: [
+          {'op': 'set_metadata', 'title': '版本一'},
+        ],
+      );
+      await ws.applyPatch(
+        sessionId: w.id,
+        leaseToken: w.leaseToken!,
+        baseRevision: 1,
+        operations: [
+          {'op': 'set_metadata', 'title': '版本二'},
+        ],
+      );
+      expect(ws.revision, 2);
+      ws.syncExternalProject(
+        ws.project,
+        bumpRevision: false,
+        invalidateSnapshots: true,
+      );
+      expect(ws.revision, 2);
+      await expectLater(
+        ws.storyRead(view: 'diff', compareRevision: 0),
+        throwsA(
+          isA<EditorToolError>().having(
+            (e) => e.code,
+            'code',
+            EditorToolError.invalidOperation,
+          ),
+        ),
+      );
+      final current = await ws.storyRead(view: 'diff', compareRevision: 2);
+      expect(current.items, isEmpty);
+    });
+
+    test('回退快照保存、时间倒序列表、读取校验与路径穿越防护', () async {
+      final store = MemoryAgentSessionStore();
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(title: '快照标题'),
+        sessionStore: store,
+      );
+      final w = ws.openSession(
+        ownerKind: EditorSessionOwnerKind.builtinAgent,
+        permission: const SessionPermission.readWrite(),
+      );
+      await ws.applyPatch(
+        sessionId: w.id,
+        leaseToken: w.leaseToken!,
+        baseRevision: 0,
+        operations: [
+          {'op': 'set_metadata', 'title': '保存前标题'},
+        ],
+      );
+      final saved = await ws.saveRollbackSnapshot(label: 'manual');
+      expect(saved, startsWith('rollback_'));
+      expect(saved, endsWith('.json'));
+      expect(await ws.listRollbackSnapshots(), [saved]);
+      final loaded = await ws.loadRollbackSnapshot(saved);
+      expect(loaded?.title, '保存前标题');
+
+      expect(await ws.loadRollbackSnapshot('../$saved'), isNull);
+      expect(await ws.loadRollbackSnapshot('rollback_../x.json'), isNull);
+      expect(await ws.loadRollbackSnapshot('not_snapshot.json'), isNull);
+      expect(await ws.loadRollbackSnapshot('rollback_missing.json'), isNull);
+      await store.writeTemp(
+        ws.projectId,
+        'rollback_bad.json',
+        Uint8List.fromList([1, 2, 3]),
+      );
+      expect(await ws.loadRollbackSnapshot('rollback_bad.json'), isNull);
+    });
+
+    test('回退快照仅保留最近 5 份', () async {
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+      );
+      for (var i = 0; i < 7; i++) {
+        await ws.saveRollbackSnapshot(label: 's$i');
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      final names = await ws.listRollbackSnapshots();
+      expect(names.length, 5);
+      // 列表按时间倒序：最新保存的在最前
+      expect(names.first.compareTo(names.last), greaterThan(0));
     });
   });
 }

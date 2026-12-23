@@ -61,6 +61,7 @@ dependencies:
   share_plus: ^13.3.1
   flutter_secure_storage: ^11.2.0
   dartantic_ai: ^3.4.2
+  markdown: 7.4.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

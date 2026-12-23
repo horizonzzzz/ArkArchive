@@ -247,14 +247,22 @@ class AssetCandidate {
 }
 
 class AssetSearchResult {
-  const AssetSearchResult({required this.items, this.note = ''});
+  const AssetSearchResult({
+    required this.items,
+    this.note = '',
+    this.totalCount,
+    this.nextCursor,
+  });
 
   final List<AssetCandidate> items;
   final String note;
+  final int? totalCount, nextCursor;
 
   Map<String, Object?> toJson() => {
     'items': [for (final item in items) item.toJson()],
     if (note.isNotEmpty) 'note': note,
+    if (totalCount != null) 'totalCount': totalCount,
+    if (nextCursor != null) 'nextCursor': nextCursor,
   };
 }
 
@@ -485,7 +493,7 @@ class EditorWorkspaceService {
       constraints: data.constraints,
       unknownBilling: data.unknownBilling,
       pendingCandidates: data.pendingCandidates,
-      attachments: attachments,
+      attachments: List<EditorAttachment>.of(attachments),
       stagedAssets: staged,
       materialIndex: materialIndex,
       catalog: catalog,
@@ -1312,17 +1320,29 @@ class EditorWorkspaceService {
     String? sessionId,
     String? keyword,
     String? type,
-    bool includeMaterials = false,
+    bool includeMaterials = true,
+    int? limit,
+    int? cursor,
   }) async {
     final session = sessionId == null ? null : _requireSession(sessionId);
     final query = (keyword ?? '').trim().toLowerCase();
+    final normalizedType = (type ?? '').trim().toLowerCase();
     bool matches(String value) =>
         query.isEmpty || value.toLowerCase().contains(query);
+    bool kindMatches(String kind) => switch (normalizedType) {
+      '' => true,
+      'background' || 'cg' || 'character' => kind == 'image',
+      'music' || 'sound' => kind == 'audio',
+      'image' || 'audio' => kind == normalizedType,
+      _ => false,
+    };
+    final seenKeys = <String>{};
     final items = <AssetCandidate>[];
     for (final asset in _project.assets.values) {
-      if (!matches('${asset.key} ${asset.name}')) continue;
       final kind = asset.isImage ? 'image' : 'audio';
-      if (type != null && type.isNotEmpty && type != kind) continue;
+      if (!kindMatches(kind)) continue;
+      if (!matches('${asset.key} ${asset.name}')) continue;
+      if (!seenKeys.add(asset.key)) continue;
       items.add(
         AssetCandidate(
           key: asset.key,
@@ -1338,9 +1358,10 @@ class EditorWorkspaceService {
       );
     }
     for (final asset in _stagedAssets.values) {
-      if (!matches('${asset.key} ${asset.name}')) continue;
       final kind = asset.isImage ? 'image' : 'audio';
-      if (type != null && type.isNotEmpty && type != kind) continue;
+      if (!kindMatches(kind)) continue;
+      if (!matches('${asset.key} ${asset.name}')) continue;
+      if (!seenKeys.add(asset.key)) continue;
       items.add(
         AssetCandidate(
           key: asset.key,
@@ -1360,9 +1381,10 @@ class EditorWorkspaceService {
           !session.permission.allowsAttachment(attachment.ref)) {
         continue;
       }
-      if (!matches('${attachment.ref} ${attachment.name}')) continue;
       final kind = attachment.isImage ? 'image' : 'audio';
-      if (type != null && type.isNotEmpty && type != kind) continue;
+      if (!kindMatches(kind)) continue;
+      if (!matches('${attachment.ref} ${attachment.name}')) continue;
+      if (!seenKeys.add(attachment.ref)) continue;
       items.add(
         AssetCandidate(
           key: attachment.ref,
@@ -1394,8 +1416,9 @@ class EditorWorkspaceService {
                 ? 'audio'
                 : '';
             if (kind.isEmpty) continue;
-            if (type != null && type.isNotEmpty && type != kind) continue;
+            if (!kindMatches(kind)) continue;
             if (!matches(name)) continue;
+            if (!seenKeys.add(entity.path)) continue;
             final size = await entity.length();
             items.add(
               AssetCandidate(
@@ -1414,44 +1437,105 @@ class EditorWorkspaceService {
         }
       }
     }
-    if (includeMaterials && _materialIndex != null) {
-      final fieldType = switch (type) {
-        'image' || null || '' => FieldType.background,
-        'audio' => FieldType.music,
-        _ => FieldType.background,
+    if (includeMaterials && _materialIndex != null && _catalog != null) {
+      final index = _materialIndex;
+      final catalog = _catalog;
+      final categories = switch (normalizedType) {
+        '' => const ['background', 'character', 'cg', 'music', 'sound'],
+        'image' => const ['background', 'character', 'cg'],
+        'audio' => const ['music', 'sound'],
+        'background' || 'character' || 'cg' || 'music' || 'sound' => [
+          normalizedType,
+        ],
+        _ => const <String>[],
       };
-      final materialItems = _catalog == null
-          ? const <EditorMaterialItem>[]
-          : _materialIndex.buildFlatItems(fieldType, _catalog, _project.assets);
-      for (final item in materialItems) {
-        if (!matches('${item.key} ${item.label}')) continue;
-        final audioUri = _catalog?.audio(item.key);
-        final online =
-            audioUri != null ||
-            (fieldType == FieldType.background &&
-                (_catalog?.backgroundPpu.containsKey(item.key.toLowerCase()) ??
-                    false));
-        items.add(
-          AssetCandidate(
-            key: item.key,
-            name: item.label,
-            kind: fieldType == FieldType.music ? 'audio' : 'image',
-            source: 'official',
-            status: item.localAsset != null
-                ? 'local'
-                : online
-                ? 'online'
-                : 'unavailable',
-            sizeBytes: item.localAsset?.bytes.length,
-            mime: item.localAsset?.mime ?? '',
-            uri: audioUri?.toString(),
-            note: item.subtitle,
-          ),
-        );
+      for (final category in categories) {
+        final materialItems = category == 'character'
+            ? index.buildCharacterGroups(catalog, const {})
+            : index.buildFlatItems(
+                switch (category) {
+                  'background' => FieldType.background,
+                  'cg' => FieldType.cg,
+                  'music' => FieldType.music,
+                  _ => FieldType.sound,
+                },
+                catalog,
+                const {},
+              );
+        for (final item in materialItems) {
+          if (!matches(
+            '${item.key} ${item.label} ${item.subtitle} ${item.searchText}',
+          )) {
+            continue;
+          }
+          if (!seenKeys.add(item.key)) continue;
+          final kind = switch (category) {
+            'character' => 'character',
+            'music' || 'sound' => 'audio',
+            _ => 'image',
+          };
+          final audioUri = catalog.audio(item.key);
+          final online = switch (category) {
+            'character' => true,
+            'music' || 'sound' => audioUri != null,
+            'background' =>
+              catalog.backgroundPpu.containsKey(item.key.toLowerCase()) ||
+                  item.scriptCount > 0,
+            'cg' => item.scriptCount > 0,
+            _ => false,
+          };
+          final status = item.localAsset != null ||
+                  _project.assets.containsKey(item.key)
+              ? 'local'
+              : _stagedAssets.containsKey(item.key)
+              ? 'cached'
+              : online
+              ? 'online'
+              : 'unavailable';
+          items.add(
+            AssetCandidate(
+              key: item.key,
+              name: item.label,
+              kind: kind,
+              source: 'official',
+              status: status,
+              sizeBytes: item.localAsset?.bytes.length,
+              mime: item.localAsset?.mime ?? '',
+              uri: audioUri?.toString(),
+              note: item.subtitle,
+            ),
+          );
+        }
       }
     }
+    int priority(AssetCandidate item) => switch (item.source) {
+      'project' => 0,
+      'staged' => 1,
+      'attachment' => 2,
+      'importDir' => 3,
+      'official' => switch (item.status) {
+        'local' || 'cached' => 4,
+        'online' => 5,
+        _ => 6,
+      },
+      _ => 7,
+    };
+    final order = List<int>.generate(items.length, (index) => index)
+      ..sort((a, b) {
+        final byPriority = priority(items[a]).compareTo(priority(items[b]));
+        return byPriority != 0 ? byPriority : a.compareTo(b);
+      });
+    final all = [for (final index in order) items[index]];
+    final offset = (cursor ?? 0).clamp(0, 1 << 30);
+    final effectiveLimit = (limit ?? 20).clamp(1, 50);
+    final end = min(offset + effectiveLimit, all.length);
+    final page = offset >= all.length
+        ? const <AssetCandidate>[]
+        : all.sublist(offset, end);
     return AssetSearchResult(
-      items: items,
+      items: page,
+      totalCount: all.length,
+      nextCursor: end < all.length ? end : null,
       note: 'status=online 仅表示官方目录中存在，本地尚未缓存；unavailable 不能作为可用素材写入。',
     );
   }
@@ -1829,6 +1913,81 @@ class EditorWorkspaceService {
       revision: _revision,
       snapshotName: snapshotName,
     );
+  }
+
+  /// 将编辑器外部（手动编辑/撤销/重做）产生的最新作品同步进工作区，
+  /// 推进版本号并刷新引用表，避免内置助手把用户手改误判为外部篡改冲突。
+  int syncExternalProject(
+    EditorProject next, {
+    bool bumpRevision = true,
+    bool invalidateSnapshots = false,
+  }) {
+    _project = next;
+    _baseFingerprint = _fingerprint(next);
+    _baseUpdatedAt = next.updatedAt;
+    if (!_refs.matches(next)) {
+      _refs = EditorRefTable.fromProject(next);
+    }
+    if (bumpRevision) {
+      _revision += 1;
+      _snapshots[_revision] = (project: _project, refs: _refs.clone());
+    }
+    if (invalidateSnapshots) {
+      _snapshots
+        ..clear()
+        ..[_revision] = (project: _project, refs: _refs.clone());
+    }
+    return _revision;
+  }
+
+  static const _maxRollbackSnapshots = 5;
+
+  /// 把当前工作副本保存为可回退快照，仅保留最近 5 份。
+  Future<String> saveRollbackSnapshot({String label = 'auto'}) async {
+    final name = 'rollback_${DateTime.now().microsecondsSinceEpoch}.json';
+    final payload = <String, Object?>{
+      ..._project.toJson(inlineAssets: true),
+      'rollbackLabel': label,
+    };
+    await sessionStore.writeTemp(
+      projectId,
+      name,
+      Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+    );
+    final snapshots = await listRollbackSnapshots();
+    for (var i = _maxRollbackSnapshots; i < snapshots.length; i++) {
+      await sessionStore.removeTemp(projectId, snapshots[i]);
+    }
+    return name;
+  }
+
+  /// 列出按时间倒序排列的回滚快照文件名。
+  Future<List<String>> listRollbackSnapshots() async {
+    final names = [
+      for (final name in await sessionStore.listTemp(projectId))
+        if (name.startsWith('rollback_') && name.endsWith('.json')) name,
+    ];
+    names.sort((a, b) => b.compareTo(a));
+    return names;
+  }
+
+  /// 读取回滚快照；非法文件名（路径穿越）或损坏内容返回 null。
+  Future<EditorProject?> loadRollbackSnapshot(String name) async {
+    if (!name.startsWith('rollback_') ||
+        name.contains('/') ||
+        name.contains(r'\') ||
+        name.contains('..')) {
+      return null;
+    }
+    final bytes = await sessionStore.readTemp(projectId, name);
+    if (bytes == null) return null;
+    try {
+      return EditorProject.decode(bytes);
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
   }
 
   Future<void> recordMessage(Map<String, Object?> message) async {

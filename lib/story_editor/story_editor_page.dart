@@ -15,6 +15,7 @@ import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dar
 import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
+import 'package:arknights_story_player/story_editor/preview_runner/story_preview_service.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
@@ -48,6 +49,22 @@ part 'workspaces/story_editor_page_command_selection.dart';
 enum _EditorWorkspace { stage, board, script }
 
 typedef _Selection = (EditorProject, int, int, int);
+
+enum _UndoSource { manual, builtinAgent }
+
+class _UndoEntry {
+  const _UndoEntry(
+    this.selection, {
+    this.source = _UndoSource.manual,
+    this.summary,
+    this.turnId,
+  });
+
+  final _Selection selection;
+  final _UndoSource source;
+  final String? summary;
+  final String? turnId;
+}
 
 // —— 传输控制快捷键（P0-2）：disabled 时事件继续冒泡给文本框/舞台 ——
 
@@ -145,6 +162,7 @@ class StoryEditorPage extends StatefulWidget {
     this.imageGenService,
     this.agentSessionStore,
     this.mcpIpcHost,
+    this.previewService,
   });
   final EditorStorage storage;
   final AssetStore store;
@@ -165,6 +183,7 @@ class StoryEditorPage extends StatefulWidget {
   final ImageGenService? imageGenService;
   final AgentSessionStore? agentSessionStore;
   final McpIpcHost? mcpIpcHost;
+  final StoryPreviewService? previewService;
 
   @override
   State<StoryEditorPage> createState() => _StoryEditorPageState();
@@ -180,8 +199,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   int? _selectionAnchor;
   /// 显式多选态：与「当前指令」分开，轻点单行只切换当前指令，长按/勾选才进入多选。
   bool _multiSelect = false;
-  final _undo = <_Selection>[];
-  final _redo = <_Selection>[];
+  final _undo = <_UndoEntry>[];
+  final _redo = <_UndoEntry>[];
   final _navBack = <EditorPosition>[];
   final _navForward = <EditorPosition>[];
   final _positions = <String, EditorPosition>{};
@@ -192,6 +211,14 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   final _drafts = <String, EditorProject>{};
   EditorAgentBridge? _agentBridge;
   bool _agentPanelOpen = false;
+  bool _agentChecklistExpanded = false;
+  bool _rightDockAgent = true;
+  final bool _agentFollowEnabled = true;
+  bool? _structureCollapsedBeforeAgent;
+  double _lastLayoutWidth = 1200;
+  late double? _agentPanelWidth = widget.settings.editorAgentPanelWidth;
+  double _dragStartAgentW = 0;
+  final Set<String> _aiHighlightedBeatRefs = <String>{};
 
   /// 只存在内存、尚未落盘的作品（如「体验三镜示例」），返回列表时丢弃。
   final _transientIds = <String>{};
@@ -233,7 +260,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   bool _structureCollapsed = false;
   bool _structureDrawerOpen = false;
 
-  Future<void> _saveLayoutSettings({bool clearPanelWidth = false}) {
+  Future<void> _saveLayoutSettings({
+    bool clearPanelWidth = false,
+    bool clearAgentPanelWidth = false,
+  }) {
     final current = widget.store.playbackSettings;
     return widget.store.setPlaybackSettings(
       current.copyWith(
@@ -241,6 +271,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         editorTimelinePanelWidth: _timelinePanelWidth,
         clearEditorTimelinePanelWidth: clearPanelWidth,
         editorTimelinePanelCollapsed: _timelinePanelCollapsed,
+        editorAgentPanelWidth: _agentPanelWidth,
+        clearEditorAgentPanelWidth: clearAgentPanelWidth,
       ),
     );
   }
@@ -391,6 +423,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         widget.settings.editorTimelinePanelCollapsed) {
       _timelinePanelCollapsed = widget.settings.editorTimelinePanelCollapsed;
     }
+    if (oldWidget.settings.editorAgentPanelWidth !=
+        widget.settings.editorAgentPanelWidth) {
+      _agentPanelWidth = widget.settings.editorAgentPanelWidth;
+    }
     final incoming = widget.incoming;
     if (incoming != null && incoming != oldWidget.incoming) {
       _open(incoming, save: true);
@@ -464,6 +500,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       _drafts[next.id] = next;
       _undo.clear();
       _redo.clear();
+      _aiHighlightedBeatRefs.clear();
+      _structureCollapsedBeforeAgent = null;
+      _structureDrawerOpen = false;
       _navBack.clear();
       _navForward.clear();
       _workspace = _EditorWorkspace.stage;
@@ -514,9 +553,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       return;
     }
     if (typing == null || _typing != typing) {
-      _undo.add(_selection);
+      _undo.add(_UndoEntry(_selection));
       if (_undo.length > 60) _undo.removeAt(0);
     }
+    _aiHighlightedBeatRefs.clear();
     _redo.clear();
     final targetScene = sceneIndex ?? _scene;
     final targetBeat = beatIndex ?? _beat;
@@ -547,19 +587,36 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       if (typing == null || selectionChanged) _formVersion++;
       _typing = typing;
     });
+    _agentBridge?.clearHighlights();
+    _agentBridge?.syncManualProject(next);
     _queueSave(next);
     _scheduleValidation(next);
   }
 
   void _history({required bool redo}) {
     if (_isProjectMutating(_project?.id)) return;
+    if (!redo && (_agentBridge?.isRunning ?? false)) {
+      _agentBridge!.stop();
+      _message('已暂停助手并撤回上一步');
+    }
     _multiFormKey.currentState?.save();
     final from = redo ? _redo : _undo;
     final to = redo ? _undo : _redo;
     if (from.isEmpty) return;
-    to.add(_selection);
+    final entry = from.removeLast();
+    to.add(
+      _UndoEntry(
+        _selection,
+        source: entry.source,
+        summary: entry.summary,
+        turnId: entry.turnId,
+      ),
+    );
+    _aiHighlightedBeatRefs.clear();
+    _agentBridge?.clearHighlights();
     _scriptState.clearUndoHint();
-    setState(() => _restore(from.removeLast()));
+    setState(() => _restore(entry.selection));
+    _agentBridge?.syncManualProject(project);
     _queueSave(project);
     _scheduleValidation(project);
   }
@@ -2173,8 +2230,30 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   Widget _editorBody() => LayoutBuilder(
     builder: (context, size) {
-      final wide = size.maxWidth >= 960;
-      final landscape = !wide && size.maxWidth >= 580 && size.maxHeight < 530;
+      final W = size.maxWidth;
+      _lastLayoutWidth = W;
+      final c = AkControlTheme.colorsOf(context);
+      final wide = W >= 960;
+      final landscape = !wide && W >= 580 && size.maxHeight < 530;
+      final agentOpen = _agentPanelOpen && _project != null;
+      final ultra = W >= 1440;
+      final desktopFocus = W >= 1040 && W < 1440;
+      final mediumOverlay = W >= 700 && W < 1040;
+      final phoneFullScreen = W < 700;
+      final dockedAgent = agentOpen && (ultra || desktopFocus);
+      final focusDock = desktopFocus && agentOpen;
+      const minAgentW = 320.0;
+      final maxAgentW = ultra ? 480.0 : 440.0;
+      final defaultAgentW = ultra ? 380.0 : 360.0;
+      final agentWidth = dockedAgent
+          ? (_agentPanelWidth ?? defaultAgentW)
+                .clamp(minAgentW, maxAgentW)
+                .toDouble()
+          : 0.0;
+      final effectiveW = W - agentWidth;
+      final innerWide = effectiveW >= 960;
+      final innerLandscape =
+          !innerWide && effectiveW >= 580 && size.maxHeight < 530;
       final issues = _validationCache;
       final stage = EditorStage(
         key: _stageKey,
@@ -2237,7 +2316,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           allowExport: allowExport,
         ).then((outcome) => outcome.proceed),
       );
-      final transport = _transportBar(compact: !wide && !landscape);
+      final transport = _transportBar();
       // 桌面常驻与窄屏抽屉共用同一份结构树定义，点击分镜后由调用方决定是否关闭抽屉。
       Widget structureTreeOf({VoidCallback? onSelected}) => EditorStructureTree(
         project: project,
@@ -2284,14 +2363,14 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                   ).affectedBeats(source))
                     (scene: sceneIndex, beat: beatIndex),
               };
-        final compact = !wide && !landscape;
+        final compact = !innerWide && !innerLandscape;
         final useExternalPanel = !compact && size.maxHeight >= 350;
         final board = EditorBoardView(
           project: project,
           activeScene: _scene,
           activeBeat: _beat,
           issues: issues,
-          compact: !wide && !landscape,
+          compact: !innerWide && !innerLandscape,
           resources: _resources,
           affectedBeats: affected,
           onPreviewBeat: compact ? null : (si, bi) => _navigateTo(si, bi),
@@ -2594,7 +2673,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           project: project,
           activeScene: _scene,
           activeBeat: _beat,
-          compact: !wide && !landscape,
+          compact: !innerWide && !innerLandscape,
           formVersion: _formVersion,
           state: _scriptState,
           canUndo: _undo.isNotEmpty,
@@ -2625,7 +2704,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           onDuplicateRow: _duplicateScriptRow,
           onDeleteRows: _deleteScriptRows,
         );
-      } else if (wide) {
+      } else if (innerWide || focusDock) {
         centerContent = Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -2646,17 +2725,19 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                 ],
               ),
             ),
-            const AkDivider(vertical: true),
-            SizedBox(
-              width: 300,
-              child: ListView(
-                padding: const EdgeInsets.all(12),
-                children: [_buildInspectorWidget()],
+            if (!focusDock) ...[
+              const AkDivider(vertical: true),
+              SizedBox(
+                width: 300,
+                child: ListView(
+                  padding: const EdgeInsets.all(12),
+                  children: [_buildInspectorWidget()],
+                ),
               ),
-            ),
+            ],
           ],
         );
-      } else if (landscape) {
+      } else if (innerLandscape) {
         centerContent = Row(
           children: [
             Expanded(
@@ -2714,10 +2795,15 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
               ],
             )
           : centerContent;
-      final agentOpen = _agentPanelOpen && _project != null;
-      final displayedWorkspace = !wide && agentOpen
+      final displayedWorkspace = phoneFullScreen && agentOpen
           ? _agentPanelPane()
           : workspaceContent;
+      final rightDock = agentOpen && (ultra || desktopFocus)
+          ? SizedBox(
+              width: agentWidth,
+              child: focusDock ? _agentRightDock() : _agentPanelPane(),
+            )
+          : null;
 
       return Stack(
         fit: StackFit.expand,
@@ -2764,10 +2850,38 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                             ),
                           ],
                           const AkDivider(vertical: true),
-                          Expanded(child: displayedWorkspace),
-                          if (agentOpen) ...[
+                          Expanded(
+                            child: KeyedSubtree(
+                              key: const ValueKey('editor-workspace-pane'),
+                              child: displayedWorkspace,
+                            ),
+                          ),
+                          if (rightDock != null) ...[
+                            EditorSplitHandle(
+                              key: const ValueKey('agent-panel-splitter'),
+                              axis: Axis.horizontal,
+                              tooltip: '拖拽调整助手栏宽度（双击复位默认宽度）',
+                              onDragStart: () => _dragStartAgentW = agentWidth,
+                              onDragDelta: (totalDx) {
+                                final next = (_dragStartAgentW - totalDx)
+                                    .clamp(minAgentW, maxAgentW)
+                                    .toDouble();
+                                if (next != _agentPanelWidth) {
+                                  setState(() => _agentPanelWidth = next);
+                                }
+                              },
+                              onDragEnd: () => unawaited(_saveLayoutSettings()),
+                              onDoubleTap: () {
+                                setState(() => _agentPanelWidth = null);
+                                unawaited(
+                                  _saveLayoutSettings(
+                                    clearAgentPanelWidth: true,
+                                  ),
+                                );
+                              },
+                            ),
                             const AkDivider(vertical: true),
-                            SizedBox(width: 380, child: _agentPanelPane()),
+                            rightDock,
                           ],
                         ],
                       )
@@ -2779,7 +2893,22 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           if (_videoExportController != null &&
               _videoExportController!.minimized)
             _buildBackgroundExportBar(),
-          if (_structureDrawerOpen && !wide)
+          if (mediumOverlay && agentOpen)
+            Positioned(
+              top: 0,
+              bottom: 0,
+              right: 0,
+              width: math.min(360.0, W * 0.9),
+              child: Container(
+                key: const Key('editor-agent-overlay'),
+                decoration: BoxDecoration(
+                  color: c.bgSurface,
+                  border: Border(left: BorderSide(color: c.border)),
+                ),
+                child: _agentPanelPane(),
+              ),
+            ),
+          if (_structureDrawerOpen)
             _structureDrawerOverlay(
               structureTreeOf(
                 onSelected: () => setState(() => _structureDrawerOpen = false),

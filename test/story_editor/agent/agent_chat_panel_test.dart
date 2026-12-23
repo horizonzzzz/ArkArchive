@@ -1,10 +1,20 @@
+import 'dart:convert';
+
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/agent/agent_chat_panel.dart';
+import 'package:arknights_story_player/story_editor/agent/agent_markdown.dart';
+import 'package:arknights_story_player/story_editor/agent/attachment_usage_proposal_card.dart';
 import 'package:arknights_story_player/story_editor/shared/editor_refs.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-Widget _wrap(Widget child) {
+final Uint8List _pngBytes = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+);
+
+Widget _wrap(Widget child, {double width = 420, double height = 760}) {
   return MaterialApp(
     theme: buildAppTheme(light: false),
     builder: (context, inner) => AkControlTheme(
@@ -12,8 +22,23 @@ Widget _wrap(Widget child) {
       child: inner ?? const SizedBox.shrink(),
     ),
     home: Scaffold(
-      body: SizedBox(width: 1100, height: 820, child: child),
+      body: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(width: width, height: height, child: child),
+      ),
     ),
+  );
+}
+
+void _testWidgets(
+  String description,
+  WidgetTesterCallback callback, [
+  TargetPlatform platform = TargetPlatform.windows,
+]) {
+  testWidgets(
+    description,
+    callback,
+    variant: TargetPlatformVariant.only(platform),
   );
 }
 
@@ -24,303 +49,1078 @@ void _setSurface(WidgetTester tester) {
   addTearDown(tester.view.resetDevicePixelRatio);
 }
 
-Future<void> _enterInput(
-  WidgetTester tester,
-  Key key,
-  String text,
-) async {
-  await tester.enterText(
-    find.descendant(
-      of: find.byKey(key),
-      matching: find.byType(EditableText),
-    ),
-    text,
+AgentChatPanel _panel({
+  Key? key,
+  bool showHeader = false,
+  bool showContextChip = true,
+  bool allowImageUpload = true,
+  bool isRunning = false,
+  String? statusLabel,
+  EditorActiveContext? activeContext,
+  List<AgentChatMessageView> messages = const [],
+  List<AgentShotChecklistItem> checklist = const [],
+  bool checklistExpanded = false,
+  AgentTurnChangeSummary? turnSummary,
+  AgentDeliverySummary? deliverySummary,
+  List<AgentAttachmentDraft> draftAttachments = const [],
+  int maxAttachments = 6,
+  VoidCallback? onStop,
+  void Function(String, List<AgentAttachmentDraft>)? onSend,
+  VoidCallback? onAddAttachment,
+  ValueChanged<String>? onRemoveAttachment,
+  void Function(String, Set<AttachmentUsage>)? onUpdateAttachmentUsages,
+  AgentAttachmentUsageActions attachmentUsageActions =
+      const AgentAttachmentUsageActions(),
+  VoidCallback? onPlay,
+  VoidCallback? onCompareBeforeAfter,
+  VoidCallback? onLocateIssue,
+  VoidCallback? onLocateChanges,
+  VoidCallback? onUndoTurn,
+  VoidCallback? onRestoreSnapshot,
+  VoidCallback? onMergeToOriginal,
+  VoidCallback? onSaveAsNew,
+  VoidCallback? onDiscardCopy,
+  VoidCallback? onClearError,
+  String? errorBanner,
+  void Function(String, String)? onLinkTap,
+}) {
+  return AgentChatPanel(
+    key: key,
+    workingCopyName: '雨夜副本 v2',
+    writableScopeLabel: '场景 1 / 分镜 2-4',
+    onStop: onStop ?? () {},
+    showHeader: showHeader,
+    showContextChip: showContextChip,
+    allowImageUpload: allowImageUpload,
+    isRunning: isRunning,
+    statusLabel: statusLabel,
+    activeContext: activeContext,
+    messages: messages,
+    checklist: checklist,
+    checklistExpanded: checklistExpanded,
+    turnSummary: turnSummary,
+    deliverySummary: deliverySummary,
+    draftAttachments: draftAttachments,
+    maxAttachments: maxAttachments,
+    onSend: onSend,
+    onAddAttachment: onAddAttachment,
+    onRemoveAttachment: onRemoveAttachment,
+    onUpdateAttachmentUsages: onUpdateAttachmentUsages,
+    attachmentUsageActions: attachmentUsageActions,
+    onPlay: onPlay,
+    onCompareBeforeAfter: onCompareBeforeAfter,
+    onLocateIssue: onLocateIssue,
+    onLocateChanges: onLocateChanges,
+    onUndoTurn: onUndoTurn,
+    onRestoreSnapshot: onRestoreSnapshot,
+    onMergeToOriginal: onMergeToOriginal,
+    onSaveAsNew: onSaveAsNew,
+    onDiscardCopy: onDiscardCopy,
+    onClearError: onClearError,
+    errorBanner: errorBanner,
+    onLinkTap: onLinkTap,
   );
+}
+
+Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
   await tester.pump();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+String _renderedText(WidgetTester tester) {
+  final buffer = StringBuffer();
+  for (final widget in tester.widgetList<SelectableText>(
+    find.byType(SelectableText),
+  )) {
+    if (widget.data != null) buffer.writeln(widget.data);
+    if (widget.textSpan != null) buffer.writeln(widget.textSpan!.toPlainText());
+  }
+  for (final widget in tester.widgetList<RichText>(find.byType(RichText))) {
+    buffer.writeln(widget.text.toPlainText());
+  }
+  for (final widget in tester.widgetList<Text>(find.byType(Text))) {
+    if (widget.data != null) buffer.writeln(widget.data);
+    if (widget.textSpan != null) buffer.writeln(widget.textSpan!.toPlainText());
+  }
+  return buffer.toString();
 }
 
 void main() {
-  testWidgets('顶部状态栏展示副本、可写范围、活跃选区与停止按钮', (tester) async {
+  // 桌面与移动行为由 TargetPlatformVariant 控制，测试体结束前自动还原。
+  _testWidgets('默认不渲染重复顶部头部，空闲时不出现停止按钮', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(_wrap(_panel()));
+    expect(find.byKey(const Key('agent-chat-header')), findsNothing);
+    expect(find.byKey(const Key('agent-chat-working-copy')), findsNothing);
+    expect(find.byKey(const Key('agent-chat-stop')), findsNothing);
+    expect(find.byKey(const Key('agent-chat-send')), findsOneWidget);
+  });
+
+  _testWidgets('可选头部为 40px 单行且绝不包含停止按钮', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          key: const ValueKey('idle'),
+          showHeader: true,
+          activeContext: const EditorActiveContext(
+            sceneRef: 's1',
+            beatRef: 'b2',
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('agent-chat-header')), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const Key('agent-chat-header'))).height,
+      40,
+    );
+    expect(find.text('雨夜副本 v2'), findsOneWidget);
+    expect(find.byKey(const Key('agent-chat-stop')), findsNothing);
+
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          key: const ValueKey('running'),
+          showHeader: true,
+          isRunning: true,
+          statusLabel: '运行中',
+        ),
+      ),
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('agent-chat-header')),
+        matching: find.byKey(const Key('agent-chat-stop')),
+      ),
+      findsNothing,
+    );
+    expect(find.byKey(const Key('agent-chat-stop')), findsOneWidget);
+  });
+
+  _testWidgets('双态主按钮：空闲禁用空文本，有附件无文字可发送', (tester) async {
+    _setSurface(tester);
+    String? sentText;
+    List<AgentAttachmentDraft>? sentAttachments;
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          onSend: (text, attachments) {
+            sentText = text;
+            sentAttachments = attachments;
+          },
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('agent-chat-primary-action')), findsOneWidget);
+    expect(find.text('发送'), findsOneWidget);
+    expect(
+      tester
+          .widget<AkButton>(find.byKey(const Key('agent-chat-send')))
+          .onPressed,
+      isNull,
+    );
+    expect(find.byKey(const Key('agent-chat-stop')), findsNothing);
+
+    final draft = AgentAttachmentDraft(
+      id: 'a1',
+      fileName: '参考.txt',
+      sizeBytes: 12,
+      mimeType: 'text/plain',
+      bytes: Uint8List.fromList([1, 2, 3]),
+    );
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          key: const ValueKey('with-attachment'),
+          draftAttachments: [draft],
+          onSend: (text, attachments) {
+            sentText = text;
+            sentAttachments = attachments;
+          },
+        ),
+      ),
+    );
+    final sendButton = tester.widget<AkButton>(
+      find.byKey(const Key('agent-chat-send')),
+    );
+    expect(sendButton.onPressed, isNotNull);
+    await tester.tap(find.byKey(const Key('agent-chat-send')));
+    await tester.pump();
+    expect(sentText, '');
+    expect(sentAttachments, isNotNull);
+    expect(sentAttachments!.single.id, 'a1');
+  });
+
+  _testWidgets('双态主按钮：运行中切换为停止且点击触发 onStop', (tester) async {
     _setSurface(tester);
     var stopped = 0;
     await tester.pumpWidget(
       _wrap(
-        AgentChatPanel(
-          workingCopyName: '雨夜副本 v2',
-          writableScopeLabel: '场景 1 / 分镜 2-4',
-          activeContext: const EditorActiveContext(
-            sceneRef: 'scene:1',
-            beatRef: 'beat:2',
-            playheadTimeMs: 65000,
-            commandRefs: ['cmd:1'],
-          ),
-          isRunning: true,
-          onStop: () => stopped++,
-        ),
+        _panel(isRunning: true, statusLabel: '运行中', onStop: () => stopped++),
       ),
     );
-
-    expect(find.text('雨夜副本 v2'), findsOneWidget);
-    expect(find.textContaining('可写范围：场景 1 / 分镜 2-4'), findsOneWidget);
-    expect(find.textContaining('场景 scene:1'), findsOneWidget);
-    expect(find.textContaining('分镜 beat:2'), findsOneWidget);
-    expect(find.textContaining('时间码 1:05'), findsOneWidget);
-    expect(find.textContaining('选区 1 条'), findsOneWidget);
-    expect(find.text('运行中'), findsOneWidget);
-
+    expect(find.byKey(const Key('agent-chat-send')), findsNothing);
+    expect(find.text('发送'), findsNothing);
+    expect(find.byKey(const Key('agent-chat-stop')), findsOneWidget);
+    expect(find.text('停止'), findsOneWidget);
+    final stopButton = tester.widget<AkButton>(
+      find.byKey(const Key('agent-chat-stop')),
+    );
+    expect(stopButton.variant, AkButtonVariant.danger);
     await tester.tap(find.byKey(const Key('agent-chat-stop')));
     await tester.pump();
     expect(stopped, 1);
   });
 
-  testWidgets('附件超过 6 个时显示拦截提示并禁用发送', (tester) async {
+  _testWidgets('桌面端 Enter 发送、Shift+Enter 换行', (tester) async {
     _setSurface(tester);
-    var sent = 0;
-    final attachments = [
-      for (var i = 0; i < 7; i++)
+    final sent = <String>[];
+    await tester.pumpWidget(_wrap(_panel(onSend: (text, _) => sent.add(text))));
+    final input = find.byKey(const Key('agent-chat-input'));
+    await tester.tap(input);
+    await tester.pump();
+    await tester.enterText(input, '请修改第二镜');
+    await tester.pump();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(sent, ['请修改第二镜']);
+
+    await tester.enterText(input, '第一行');
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(sent.length, 1);
+    expect(tester.widget<TextField>(input).controller!.text, '第一行\n');
+  });
+
+  _testWidgets('IME 组合输入期间 Enter 不发送，上屏后 Enter 发送', (tester) async {
+    _setSurface(tester);
+    final sent = <String>[];
+    await tester.pumpWidget(_wrap(_panel(onSend: (text, _) => sent.add(text))));
+    final input = find.byKey(const Key('agent-chat-input'));
+    await tester.tap(input);
+    await tester.pump();
+    await tester.showKeyboard(input);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'ni',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange(start: 0, end: 2),
+      ),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(sent, isEmpty);
+
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '你好',
+        selection: TextSelection.collapsed(offset: 2),
+      ),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(sent, ['你好']);
+  });
+
+  _testWidgets('移动端 Enter 不发送（保持换行）', (tester) async {
+    _setSurface(tester);
+    final sent = <String>[];
+    await tester.pumpWidget(_wrap(_panel(onSend: (text, _) => sent.add(text))));
+    final input = find.byKey(const Key('agent-chat-input'));
+    await tester.tap(input);
+    await tester.pump();
+    await tester.enterText(input, '手机输入');
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(sent, isEmpty);
+    expect(find.byKey(const Key('agent-chat-send')), findsOneWidget);
+  }, TargetPlatform.android);
+
+  _testWidgets('运行中焦点在面板内按 Esc 触发 onStop', (tester) async {
+    _setSurface(tester);
+    var stopped = 0;
+    await tester.pumpWidget(
+      _wrap(_panel(isRunning: true, onStop: () => stopped++)),
+    );
+    await tester.tap(find.byKey(const Key('agent-chat-input')));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(stopped, 1);
+  });
+
+  _testWidgets('附件超过 6 个显示拦截提示并禁用发送，接近上限显示计数', (tester) async {
+    _setSurface(tester);
+    List<AgentAttachmentDraft> drafts(int count) => [
+      for (var i = 0; i < count; i++)
         AgentAttachmentDraft(
-          id: 'a$i',
-          fileName: 'image_$i.png',
-          sizeBytes: 1024 * (i + 1),
-          usages: const {
-            AttachmentUsage.understandingReference,
-            AttachmentUsage.imageReference,
-          },
-          assetCategory: AgentAssetCategory.character,
-          targetBeatHint: 'beat:$i',
+          id: 'f$i',
+          fileName: 'file$i.txt',
+          sizeBytes: 10,
+          mimeType: 'text/plain',
         ),
     ];
 
     await tester.pumpWidget(
       _wrap(
-        AgentChatPanel(
-          workingCopyName: '副本',
-          writableScopeLabel: '整部作品',
-          onStop: () {},
-          draftAttachments: attachments,
-          onSend: (_, _) => sent++,
+        _panel(
+          key: const ValueKey('six'),
+          draftAttachments: drafts(6),
+          onSend: (_, _) {},
         ),
       ),
     );
-    await tester.pump();
-
+    expect(find.byKey(const Key('agent-chat-attachment-limit')), findsNothing);
+    expect(find.text('6/6'), findsOneWidget);
     expect(
-      find.text('单条消息最多 6 个文件，请分批发送'),
-      findsOneWidget,
-    );
-    expect(find.textContaining('image_0.png'), findsOneWidget);
-    expect(find.textContaining('目标分镜 beat:0'), findsOneWidget);
-
-    await _enterInput(tester, const Key('agent-chat-input'), '请调整这里');
-    final send = tester.widget<AkButton>(
-      find.byKey(const Key('agent-chat-send')),
-    );
-    expect(send.onPressed, isNull);
-    await tester.tap(find.byKey(const Key('agent-chat-send')));
-    await tester.pump();
-    expect(sent, 0);
-  });
-
-  testWidgets('未超限时可发送并提交文本与附件；附件用途可切换、可移除', (tester) async {
-    _setSurface(tester);
-    String? sentText;
-    List<AgentAttachmentDraft>? sentAttachments;
-    Set<AttachmentUsage>? updatedUsages;
-    String? removedId;
-    var currentDraft = const AgentAttachmentDraft(
-      id: 'a1',
-      fileName: 'hero.png',
-      sizeBytes: 2048,
-      usages: {AttachmentUsage.understandingReference},
-      assetCategory: AgentAssetCategory.character,
+      tester
+          .widget<AkButton>(find.byKey(const Key('agent-chat-send')))
+          .onPressed,
+      isNotNull,
     );
 
     await tester.pumpWidget(
       _wrap(
-        StatefulBuilder(
-          builder: (context, setState) => AgentChatPanel(
-            workingCopyName: '副本',
-            writableScopeLabel: '整部作品',
-            onStop: () {},
-            draftAttachments: [currentDraft],
-            onSend: (text, attachments) {
-              sentText = text;
-              sentAttachments = attachments;
-            },
-            onRemoveAttachment: (id) => removedId = id,
-            onUpdateAttachmentUsages: (_, usages) {
-              updatedUsages = usages;
-              setState(() => currentDraft = currentDraft.copyWith(usages: usages));
-            },
+        _panel(
+          key: const ValueKey('seven'),
+          draftAttachments: drafts(7),
+          onSend: (_, _) {},
+        ),
+      ),
+    );
+    expect(
+      find.byKey(const Key('agent-chat-attachment-limit')),
+      findsOneWidget,
+    );
+    expect(find.text('单条消息最多 6 个文件，请分批发送'), findsOneWidget);
+    expect(find.text('7/6'), findsOneWidget);
+    expect(
+      tester
+          .widget<AkButton>(find.byKey(const Key('agent-chat-send')))
+          .onPressed,
+      isNull,
+    );
+
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          key: const ValueKey('five'),
+          draftAttachments: drafts(5),
+          onSend: (_, _) {},
+        ),
+      ),
+    );
+    expect(find.text('5/6'), findsOneWidget);
+  });
+
+  _testWidgets('缩略图附件芯片渲染、用途切换、移除与图片外发关闭提示', (tester) async {
+    _setSurface(tester);
+    final image = AgentAttachmentDraft(
+      id: 'img',
+      fileName: 'scene.png',
+      sizeBytes: 2048,
+      mimeType: 'image/png',
+      thumbnailBytes: _pngBytes,
+      bytes: _pngBytes,
+    );
+    final audio = const AgentAttachmentDraft(
+      id: 'aud',
+      fileName: 'voice.mp3',
+      sizeBytes: 4096,
+      mimeType: 'audio/mpeg',
+    );
+    final text = const AgentAttachmentDraft(
+      id: 'txt',
+      fileName: 'notes.txt',
+      sizeBytes: 128,
+      mimeType: 'text/plain',
+    );
+    String? removedId;
+    String? updatedId;
+    Set<AttachmentUsage>? updatedUsages;
+
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          draftAttachments: [image, audio, text],
+          allowImageUpload: false,
+          onRemoveAttachment: (id) => removedId = id,
+          onUpdateAttachmentUsages: (id, usages) {
+            updatedId = id;
+            updatedUsages = usages;
+          },
+        ),
+      ),
+    );
+
+    expect(find.byKey(const Key('agent-attachment-chip-img')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('agent-attachment-chip-img')),
+        matching: find.byType(Image),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('仅本地加入作品，未开启图片外发'), findsOneWidget);
+    expect(find.byKey(const Key('agent-attachment-chip-aud')), findsOneWidget);
+    expect(find.byKey(const Key('agent-attachment-chip-txt')), findsOneWidget);
+    expect(find.text('voice.mp3'), findsOneWidget);
+    expect(find.text('notes.txt'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('agent-attachment-remove-img')));
+    await tester.pump();
+    expect(removedId, 'img');
+
+    await tester.tap(find.byKey(const Key('agent-attachment-chip-img')));
+    await tester.pumpAndSettle();
+    expect(find.text('加入作品'), findsOneWidget);
+    await tester.tap(find.text('加入作品'));
+    await tester.pumpAndSettle();
+    expect(updatedId, 'img');
+    expect(updatedUsages, contains(AttachmentUsage.addToProject));
+    expect(updatedUsages, contains(AttachmentUsage.understandingReference));
+  });
+
+  _testWidgets('默认 allowImageUpload=true 时图片芯片不显示外发关闭提示', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          draftAttachments: [
+            AgentAttachmentDraft(
+              id: 'img',
+              fileName: 'scene.png',
+              sizeBytes: 2048,
+              mimeType: 'image/png',
+              thumbnailBytes: _pngBytes,
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(find.textContaining('仅本地加入作品'), findsNothing);
+  });
+
+  _testWidgets('上下文芯片展示并可关闭', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          activeContext: const EditorActiveContext(
+            sceneRef: 's1',
+            beatRef: 'b2',
+            playheadTimeMs: 65000,
+            commandRefs: ['cmd:1', 'cmd:2'],
           ),
         ),
       ),
     );
-
-    await tester.tap(
-      find.byKey(const Key('agent-attachment-a1-usage-imageReference')),
-    );
+    expect(find.byKey(const Key('agent-context-chip')), findsOneWidget);
+    final label = find.textContaining('◎ s1 / b2 · 1:05 · 已选 2 条');
+    expect(label, findsOneWidget);
+    await tester.tap(find.byKey(const Key('agent-context-chip-dismiss')));
     await tester.pump();
-    await tester.tap(
-      find.byKey(const Key('agent-attachment-a1-usage-understandingReference')),
-    );
-    await tester.pump();
-    expect(updatedUsages, {AttachmentUsage.imageReference});
-
-    await _enterInput(tester, const Key('agent-chat-input'), '  调整第 2 镜  ');
-    await tester.tap(find.byKey(const Key('agent-chat-send')));
-    await tester.pump();
-    expect(sentText, '调整第 2 镜');
-    expect(sentAttachments, hasLength(1));
-
-    await tester.tap(find.byKey(const Key('agent-attachment-remove-a1')));
-    await tester.pump();
-    expect(removedId, 'a1');
+    expect(find.byKey(const Key('agent-context-chip')), findsNothing);
   });
 
-  testWidgets('约束清单区分硬要求、偏好与推断', (tester) async {
+  _testWidgets('折叠式活动条：默认折叠，一级中文步骤与二级 JSON 可展开', (tester) async {
     _setSurface(tester);
+    final clipboardCalls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') clipboardCalls.add(call);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    final group = AgentActivityGroup(
+      id: 'g1',
+      summary: '读取分镜并检查约束',
+      durationMs: 2800,
+      steps: [
+        AgentActivityStep(
+          id: 's1',
+          label: '读取当前分镜',
+          durationMs: 800,
+          detailJson: '{"tool":"read_beat","beat":"b2"}',
+          frameBytes: _pngBytes,
+          frameTimecode: '0:02',
+        ),
+        const AgentActivityStep(
+          id: 's2',
+          label: '生成修改建议',
+          status: AgentActivityStepStatus.warning,
+          durationMs: 2000,
+        ),
+      ],
+      previewFrames: [(frameId: 'f1', timecode: '0:05', bytes: _pngBytes)],
+    );
     await tester.pumpWidget(
       _wrap(
-        AgentChatPanel(
-          workingCopyName: '副本',
-          writableScopeLabel: '整部作品',
-          onStop: () {},
-          checklist: const [
-            AgentShotChecklistItem(
-              id: 'c1',
-              label: '不得改变角色立绘',
-              kind: AgentShotChecklistKind.hardRequirement,
-            ),
-            AgentShotChecklistItem(
-              id: 'c2',
-              label: '偏向冷色调',
-              kind: AgentShotChecklistKind.preference,
-              completed: true,
-            ),
-            AgentShotChecklistItem(
-              id: 'c3',
-              label: '可能需要雨声',
-              kind: AgentShotChecklistKind.inference,
+        _panel(
+          messages: [
+            AgentChatMessageView(
+              id: 'm1',
+              role: AgentChatRole.assistant,
+              body: '',
+              activityGroup: group,
             ),
           ],
         ),
       ),
     );
 
-    expect(find.text('分镜与约束清单'), findsOneWidget);
-    expect(find.text('硬要求'), findsOneWidget);
-    expect(find.text('偏好'), findsOneWidget);
-    expect(find.text('推断'), findsOneWidget);
-    expect(find.text('不得改变角色立绘'), findsOneWidget);
-    expect(find.text('偏向冷色调'), findsOneWidget);
-    expect(find.text('可能需要雨声'), findsOneWidget);
+    expect(find.byKey(const Key('agent-activity-g1')), findsOneWidget);
+    expect(find.text('读取分镜并检查约束'), findsOneWidget);
+    expect(find.text('2.8s'), findsOneWidget);
+    expect(find.text('读取当前分镜'), findsNothing);
+    expect(find.text('生成修改建议'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('agent-activity-g1')));
+    await tester.pump();
+    expect(find.text('读取当前分镜'), findsOneWidget);
+    expect(find.text('生成修改建议'), findsOneWidget);
+    expect(find.text('800ms'), findsOneWidget);
+    expect(find.byKey(const Key('agent-activity-detail-s1')), findsNothing);
+    expect(find.textContaining('read_beat'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('agent-activity-step-detail-s1')));
+    await tester.pump();
+    expect(find.byKey(const Key('agent-activity-detail-s1')), findsOneWidget);
+    final detailText = tester.widget<SelectableText>(
+      find.descendant(
+        of: find.byKey(const Key('agent-activity-detail-s1')),
+        matching: find.byType(SelectableText),
+      ),
+    );
+    expect(detailText.data, contains('read_beat'));
+    expect(find.byKey(const Key('agent-activity-copy-s1')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('agent-activity-copy-s1')));
+    await tester.pump();
+    expect(clipboardCalls, isNotEmpty);
+    expect(
+      (clipboardCalls.first.arguments as Map)['text'],
+      contains('read_beat'),
+    );
+
+    await tester.tap(find.byKey(const Key('agent-activity-frame-s1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('agent-frame-preview-image')), findsOneWidget);
+    expect(find.textContaining('读取当前分镜 · 0:02'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('agent-frame-preview-image')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('agent-activity-preview-f1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('agent-frame-preview-image')), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
   });
 
-  testWidgets('对话流渲染消息、试播时间码与内嵌生图提议卡', (tester) async {
+  _testWidgets('运行中的活动条保持折叠并显示实时文本', (tester) async {
     _setSurface(tester);
-    var confirmed = 0;
     await tester.pumpWidget(
       _wrap(
-        AgentChatPanel(
-          workingCopyName: '副本',
-          writableScopeLabel: '整部作品',
-          onStop: () {},
+        _panel(
+          messages: [
+            const AgentChatMessageView(
+              id: 'm1',
+              role: AgentChatRole.assistant,
+              body: '',
+              activityGroup: AgentActivityGroup(
+                id: 'g-run',
+                summary: '正在生成修改',
+                isRunning: true,
+                steps: [
+                  AgentActivityStep(
+                    id: 's1',
+                    label: '分析分镜',
+                    status: AgentActivityStepStatus.running,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(find.text('运行中'), findsOneWidget);
+    expect(find.text('分析分镜'), findsNothing);
+    await tester.tap(find.byKey(const Key('agent-activity-g-run')));
+    await tester.pump();
+    expect(find.text('分析分镜'), findsOneWidget);
+  });
+
+  _testWidgets('助手消息使用 AgentMarkdown 渲染粗体与行内代码', (tester) async {
+    _setSurface(tester);
+    final links = <String>[];
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
           messages: const [
             AgentChatMessageView(
               id: 'm1',
               role: AgentChatRole.assistant,
-              body: '已生成试播预览。',
-              toolSummary: 'write_commands × 2',
-              previewTimecode: '00:12',
-              previewFrameNote: '帧 #36',
+              body: '**重点** 与 `code`',
             ),
           ],
-          proposalActions: AgentProposalActions(onConfirm: () => confirmed++),
+          onLinkTap: (label, url) => links.add('$label:$url'),
+        ),
+      ),
+    );
+    expect(find.byType(AgentMarkdown), findsOneWidget);
+    final rendered = _renderedText(tester);
+    expect(rendered, contains('重点'));
+    expect(rendered, contains('code'));
+    expect(links, isEmpty);
+  });
+
+  _testWidgets('纯系统消息以低调灰字展示且不渲染工具前缀', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          messages: const [
+            AgentChatMessageView(
+              id: 'sys1',
+              role: AgentChatRole.system,
+              body: '已恢复工作副本',
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(find.text('已恢复工作副本'), findsOneWidget);
+    expect(find.textContaining('工具：'), findsNothing);
+  });
+
+  _testWidgets('附件用途升级确认卡显示并可接受/拒绝', (tester) async {
+    _setSurface(tester);
+    var accepted = 0;
+    var rejected = 0;
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          attachmentUsageActions: AgentAttachmentUsageActions(
+            onAccept: () => accepted++,
+            onReject: () => rejected++,
+          ),
+          messages: [
+            AgentChatMessageView(
+              id: 'm1',
+              role: AgentChatRole.assistant,
+              body: '',
+              attachmentUsageProposal: AgentAttachmentUsageProposalView(
+                proposalId: 'p1',
+                fileName: 'scene.png',
+                mimeType: 'image/png',
+                thumbnailBytes: _pngBytes,
+                targetBeatRef: 'beat:2',
+                assetCategory: '场景',
+                reason: '需要加入素材库',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(find.byType(AttachmentUsageProposalCard), findsOneWidget);
+    expect(find.byKey(const Key('agent-usage-proposal-p1')), findsOneWidget);
+    expect(find.text('将附件加入作品？'), findsOneWidget);
+    expect(find.textContaining('beat:2'), findsOneWidget);
+
+    await _tapVisible(tester, find.byKey(const Key('attachment-usage-accept')));
+    expect(accepted, 1);
+    await _tapVisible(tester, find.byKey(const Key('attachment-usage-reject')));
+    expect(rejected, 1);
+  });
+
+  _testWidgets('本轮变更摘要条显示播放/定位/撤回本轮与更多菜单', (tester) async {
+    _setSurface(tester);
+    var played = 0;
+    var locatedChanges = 0;
+    var locatedIssue = 0;
+    var undoTurn = 0;
+    var compared = 0;
+    var savedAsNew = 0;
+    var restored = 0;
+
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          messages: const [
+            AgentChatMessageView(
+              id: 'm1',
+              role: AgentChatRole.assistant,
+              body: '已完成修改。',
+            ),
+          ],
+          turnSummary: const AgentTurnChangeSummary(
+            turnId: 't1',
+            patchCount: 2,
+            summary: '已修改 2 处：对白与背景',
+            statusLabel: '待确认',
+            warnings: ['未播放完整片段', '第二处对白缺少说话人'],
+            visuallyVerified: true,
+            manualReviewNote: '检查第二镜情绪',
+          ),
+          onPlay: () => played++,
+          onLocateChanges: () => locatedChanges++,
+          onLocateIssue: () => locatedIssue++,
+          onUndoTurn: () => undoTurn++,
+          onCompareBeforeAfter: () => compared++,
+          onSaveAsNew: () => savedAsNew++,
+          onRestoreSnapshot: () => restored++,
         ),
       ),
     );
 
-    expect(find.text('已生成试播预览。'), findsOneWidget);
-    expect(find.textContaining('工具：write_commands × 2'), findsOneWidget);
-    expect(find.textContaining('试播时间码 00:12'), findsOneWidget);
-    expect(find.textContaining('帧缩略图：帧 #36'), findsOneWidget);
+    expect(find.byKey(const Key('agent-turn-summary')), findsOneWidget);
+    expect(find.text('已修改 2 处：对白与背景'), findsOneWidget);
+    expect(find.text('待确认'), findsOneWidget);
+    expect(find.byKey(const Key('agent-summary-verified')), findsOneWidget);
+    expect(find.text('未播放完整片段'), findsOneWidget);
+    expect(find.text('第二处对白缺少说话人'), findsNothing);
+    await _tapVisible(
+      tester,
+      find.byKey(const Key('agent-summary-warnings-toggle')),
+    );
+    expect(find.text('第二处对白缺少说话人'), findsOneWidget);
+    expect(find.textContaining('待人工复核：检查第二镜情绪'), findsOneWidget);
+
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-play')));
+    expect(played, 1);
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-locate')));
+    expect(locatedChanges, 1);
+    expect(locatedIssue, 0);
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-undo-turn')));
+    expect(undoTurn, 1);
+
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-more')));
+    expect(find.text('查看前后对比'), findsOneWidget);
+    expect(find.text('另存为新作品…'), findsOneWidget);
+    expect(find.text('恢复到会话开始前'), findsOneWidget);
+    expect(find.text('合并回原作品'), findsNothing);
+    await tester.tap(find.text('查看前后对比'));
+    await tester.pumpAndSettle();
+    expect(compared, 1);
+
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-more')));
+    await tester.tap(find.text('另存为新作品…'));
+    await tester.pumpAndSettle();
+    expect(savedAsNew, 1);
+
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-more')));
+    await tester.tap(find.text('恢复到会话开始前'));
+    await tester.pumpAndSettle();
+    expect(restored, 1);
   });
 
-  testWidgets('交付卡展示验证结论并触发 6 个交付动作', (tester) async {
+  _testWidgets('旧交付摘要按轻量摘要条渲染，旧三选一操作收进更多菜单', (tester) async {
     _setSurface(tester);
-    final calls = <String>[];
+    var locatedIssue = 0;
+    var merged = 0;
+    var discarded = 0;
+    var savedAsNew = 0;
+
     await tester.pumpWidget(
       _wrap(
-        AgentChatPanel(
-          workingCopyName: '副本',
-          writableScopeLabel: '整部作品',
-          onStop: () {},
+        _panel(
+          messages: const [
+            AgentChatMessageView(
+              id: 'm1',
+              role: AgentChatRole.assistant,
+              body: '已交付。',
+            ),
+          ],
           deliverySummary: const AgentDeliverySummary(
             versionLabel: 'v3',
-            statusLabel: '待合并',
-            warnings: ['第 3 镜时长超出 0.4 秒'],
+            statusLabel: '已完成',
+            warnings: ['有一处待复核'],
             visuallyVerified: true,
-            manualReviewNote: '请人工确认角色表情。',
+            manualReviewNote: '人工复核一下',
           ),
-          onPlay: () => calls.add('play'),
-          onCompareBeforeAfter: () => calls.add('compare'),
-          onLocateIssue: () => calls.add('locate'),
-          onMergeToOriginal: () => calls.add('merge'),
-          onSaveAsNew: () => calls.add('saveAsNew'),
-          onDiscardCopy: () => calls.add('discard'),
+          onLocateIssue: () => locatedIssue++,
+          onMergeToOriginal: () => merged++,
+          onDiscardCopy: () => discarded++,
+          onSaveAsNew: () => savedAsNew++,
         ),
       ),
     );
-    await tester.pump();
 
-    expect(find.text('交付摘要'), findsOneWidget);
-    expect(find.text('v3'), findsOneWidget);
-    expect(find.text('待合并'), findsOneWidget);
-    expect(find.textContaining('已完成视觉验证'), findsOneWidget);
-    expect(find.textContaining('第 3 镜时长超出 0.4 秒'), findsOneWidget);
-    expect(find.textContaining('待人工复核：请人工确认角色表情。'), findsOneWidget);
+    expect(find.byKey(const Key('agent-turn-summary')), findsOneWidget);
+    expect(find.text('交付摘要 · v3'), findsOneWidget);
+    expect(find.text('合并回原作品'), findsNothing);
+    expect(find.text('放弃副本'), findsNothing);
+    expect(find.byKey(const Key('agent-summary-undo-turn')), findsNothing);
 
-    for (final key in [
-      'agent-delivery-play',
-      'agent-delivery-compare',
-      'agent-delivery-locate',
-      'agent-delivery-merge',
-      'agent-delivery-save-as-new',
-      'agent-delivery-discard-copy',
-    ]) {
-      await tester.ensureVisible(find.byKey(Key(key)));
-      await tester.tap(find.byKey(Key(key)));
-      await tester.pump();
-    }
-    expect(calls, ['play', 'compare', 'locate', 'merge', 'saveAsNew', 'discard']);
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-locate')));
+    expect(locatedIssue, 1);
+
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-more')));
+    expect(find.text('合并回原作品'), findsOneWidget);
+    expect(find.text('放弃副本'), findsOneWidget);
+    expect(find.text('另存为新作品…'), findsOneWidget);
+    await tester.tap(find.text('合并回原作品'));
+    await tester.pumpAndSettle();
+    expect(merged, 1);
+
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-more')));
+    await tester.tap(find.text('放弃副本'));
+    await tester.pumpAndSettle();
+    expect(discarded, 1);
   });
 
-  testWidgets('窄屏 compact 模式可正常渲染', (tester) async {
+  _testWidgets('turnSummary 优先于旧 deliverySummary 展示', (tester) async {
     _setSurface(tester);
     await tester.pumpWidget(
       _wrap(
-        AgentChatPanel(
-          workingCopyName: '窄屏副本',
-          writableScopeLabel: '场景 1',
-          onStop: () {},
-          isCompact: true,
+        _panel(
+          turnSummary: const AgentTurnChangeSummary(
+            turnId: 't1',
+            patchCount: 1,
+            summary: '新摘要',
+          ),
+          deliverySummary: const AgentDeliverySummary(
+            versionLabel: 'v9',
+            statusLabel: '旧状态',
+          ),
+        ),
+      ),
+    );
+    expect(find.text('新摘要'), findsOneWidget);
+    expect(find.textContaining('交付摘要 · v9'), findsNothing);
+  });
+
+  _testWidgets('错误横幅显示并可关闭', (tester) async {
+    _setSurface(tester);
+    var cleared = 0;
+    await tester.pumpWidget(
+      _wrap(_panel(errorBanner: '连接失败，请重试', onClearError: () => cleared++)),
+    );
+    expect(find.byKey(const Key('agent-chat-error')), findsOneWidget);
+    expect(find.textContaining('连接失败，请重试'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('agent-chat-error-clear')));
+    await tester.pump();
+    expect(cleared, 1);
+  });
+
+  _testWidgets('320px 窄面板下密集内容 0 溢出', (tester) async {
+    _setSurface(tester);
+    final image = AgentAttachmentDraft(
+      id: 'img',
+      fileName: '雨夜场景参考图.png',
+      sizeBytes: 204800,
+      mimeType: 'image/png',
+      thumbnailBytes: _pngBytes,
+      bytes: _pngBytes,
+    );
+    final audio = const AgentAttachmentDraft(
+      id: 'aud',
+      fileName: 'voice_over_long_name.mp3',
+      sizeBytes: 4096,
+      mimeType: 'audio/mpeg',
+    );
+    final text = const AgentAttachmentDraft(
+      id: 'txt',
+      fileName: '剧本备注很长很长的文件名.txt',
+      sizeBytes: 128,
+      mimeType: 'text/plain',
+    );
+
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          showHeader: true,
+          isRunning: false,
+          statusLabel: '待确认',
+          allowImageUpload: false,
+          errorBanner: '上一次发送失败：网络连接超时，请检查网络后重试。',
+          activeContext: const EditorActiveContext(
+            sceneRef: 'scene:very-long-scene-ref',
+            beatRef: 'beat:very-long-beat-ref',
+            playheadTimeMs: 125000,
+            commandRefs: ['cmd:1', 'cmd:2', 'cmd:3'],
+          ),
           checklist: const [
             AgentShotChecklistItem(
               id: 'c1',
-              label: '保留旁白',
+              label: '保持角色语气一致并延续上一幕的紧张氛围',
               kind: AgentShotChecklistKind.hardRequirement,
             ),
           ],
-          deliverySummary: const AgentDeliverySummary(
-            versionLabel: 'v1',
-            statusLabel: '草稿',
+          messages: [
+            const AgentChatMessageView(
+              id: 'u1',
+              role: AgentChatRole.user,
+              body: '请把第二镜的对白改得更克制一些，同时保留背景的雨声和远处的雷声。',
+              attachments: [
+                AgentAttachmentDraft(
+                  id: 'ua',
+                  fileName: '参考台词.txt',
+                  sizeBytes: 2048,
+                ),
+              ],
+            ),
+            AgentChatMessageView(
+              id: 'a1',
+              role: AgentChatRole.assistant,
+              body: '已修改 **第二镜对白**，并保留 `rain_loop` 背景音。',
+              activityGroup: AgentActivityGroup(
+                id: 'g1',
+                summary: '读取分镜并检查约束后完成修改',
+                durationMs: 2800,
+                hasWarning: true,
+                steps: [
+                  AgentActivityStep(
+                    id: 's1',
+                    label: '读取当前分镜与约束清单',
+                    durationMs: 800,
+                    detailJson: '{"tool":"read_beat","beat":"b2","ok":true}',
+                    frameBytes: _pngBytes,
+                    frameTimecode: '0:02',
+                  ),
+                  const AgentActivityStep(
+                    id: 's2',
+                    label: '生成修改建议并检查语气',
+                    status: AgentActivityStepStatus.warning,
+                    durationMs: 2000,
+                  ),
+                ],
+                previewFrames: [
+                  (frameId: 'f1', timecode: '0:05', bytes: _pngBytes),
+                ],
+              ),
+            ),
+          ],
+          draftAttachments: [
+            image,
+            audio,
+            text,
+            const AgentAttachmentDraft(
+              id: 't4',
+              fileName: 'a.txt',
+              sizeBytes: 1,
+              mimeType: 'text/plain',
+            ),
+            const AgentAttachmentDraft(
+              id: 't5',
+              fileName: 'b.txt',
+              sizeBytes: 1,
+              mimeType: 'text/plain',
+            ),
+            const AgentAttachmentDraft(
+              id: 't6',
+              fileName: 'c.txt',
+              sizeBytes: 1,
+              mimeType: 'text/plain',
+            ),
+          ],
+          turnSummary: const AgentTurnChangeSummary(
+            turnId: 't1',
+            patchCount: 3,
+            summary: '已修改 3 处：第二镜对白、背景雨声参数与角色语气提示。',
+            statusLabel: '待确认',
+            warnings: ['未播放完整片段，建议播放检查节奏。', '第二处对白缺少说话人标注。'],
+            visuallyVerified: true,
+            manualReviewNote: '检查第二镜情绪过渡是否自然',
           ),
+          onSend: (_, _) {},
+          onAddAttachment: () {},
+          onRemoveAttachment: (_) {},
+          onUpdateAttachmentUsages: (_, _) {},
+          onPlay: () {},
+          onLocateChanges: () {},
+          onUndoTurn: () {},
+          onRestoreSnapshot: () {},
+          onCompareBeforeAfter: () {},
+          onSaveAsNew: () {},
+          onMergeToOriginal: () {},
+          onDiscardCopy: () {},
+          onClearError: () {},
         ),
+        width: 320,
+        height: 760,
       ),
     );
-    expect(find.text('窄屏副本'), findsOneWidget);
-    expect(find.text('分镜与约束清单'), findsOneWidget);
-    expect(find.text('交付摘要'), findsOneWidget);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    await _tapVisible(tester, find.byKey(const Key('agent-activity-g1')));
+    expect(tester.takeException(), isNull);
+
+    await _tapVisible(
+      tester,
+      find.byKey(const Key('agent-activity-step-detail-s1')),
+    );
+    expect(tester.takeException(), isNull);
+
+    await _tapVisible(
+      tester,
+      find.byKey(const Key('agent-summary-warnings-toggle')),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  _testWidgets('900px 宽面板下布局同样 0 溢出', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          showHeader: true,
+          activeContext: const EditorActiveContext(
+            sceneRef: 's1',
+            beatRef: 'b2',
+          ),
+          messages: const [
+            AgentChatMessageView(
+              id: 'm1',
+              role: AgentChatRole.assistant,
+              body: '## 修改说明\n\n- 已调整对白语气\n- 保留背景音',
+            ),
+          ],
+          draftAttachments: [
+            AgentAttachmentDraft(
+              id: 't1',
+              fileName: 'notes.txt',
+              sizeBytes: 128,
+              mimeType: 'text/plain',
+            ),
+          ],
+          turnSummary: const AgentTurnChangeSummary(
+            turnId: 't1',
+            patchCount: 2,
+            summary: '已修改 2 处',
+            statusLabel: '待确认',
+          ),
+          onPlay: () {},
+          onLocateChanges: () {},
+          onUndoTurn: () {},
+        ),
+        width: 900,
+        height: 700,
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
   });
 }

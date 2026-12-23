@@ -16,6 +16,7 @@ enum BuiltinAgentRunState {
   idle,
   running,
   awaitingImageConfirmation,
+  awaitingAttachmentConfirmation,
   stopped,
   completed,
   failed,
@@ -42,6 +43,68 @@ class UserMessageAttachmentInput {
   final Set<UserAttachmentUsage> usages;
   final String? assetCategory;
   final String? targetBeatHint;
+}
+
+enum AttachmentUsageProposalStatus { pending, accepted, rejected }
+
+/// 将仅用于理解/参考的附件升级为作品素材前的用户确认提议。
+class AttachmentUsageProposal {
+  const AttachmentUsageProposal({
+    required this.proposalId,
+    required this.attachmentId,
+    required this.fileName,
+    required this.mimeType,
+    required this.proposedUsages,
+    this.targetBeatRef,
+    this.assetCategory,
+    this.reason = '',
+    this.thumbnailBytes,
+    this.status = AttachmentUsageProposalStatus.pending,
+  });
+
+  final String proposalId;
+  final String attachmentId;
+  final String fileName;
+  final String mimeType;
+  final Set<UserAttachmentUsage> proposedUsages;
+  final String? targetBeatRef;
+  final String? assetCategory;
+  final String reason;
+  final Uint8List? thumbnailBytes;
+  final AttachmentUsageProposalStatus status;
+
+  AttachmentUsageProposal copyWith({AttachmentUsageProposalStatus? status}) =>
+      AttachmentUsageProposal(
+        proposalId: proposalId,
+        attachmentId: attachmentId,
+        fileName: fileName,
+        mimeType: mimeType,
+        proposedUsages: proposedUsages,
+        targetBeatRef: targetBeatRef,
+        assetCategory: assetCategory,
+        reason: reason,
+        thumbnailBytes: thumbnailBytes,
+        status: status ?? this.status,
+      );
+}
+
+/// 一轮用户请求的写入结果汇总，只记录确实发生写入的轮次。
+class BuiltinAgentTurnSummary {
+  const BuiltinAgentTurnSummary({
+    required this.turnId,
+    required this.patchCount,
+    required this.affectedBeatRefs,
+    required this.summary,
+    required this.verdict,
+    this.visualVerified = false,
+  });
+
+  final String turnId;
+  final int patchCount;
+  final List<String> affectedBeatRefs;
+  final String summary;
+  final PreviewVerdict verdict;
+  final bool visualVerified;
 }
 
 /// 单次运行的预算与安全上限；所有数值都计入同一轮用户请求的预算。
@@ -116,6 +179,9 @@ class BuiltinAgentController extends ChangeNotifier {
     this.budget = const BuiltinAgentBudget(),
     this.retryDelay,
     this.previewChecksProvider,
+    this.onPatchCommitted,
+    this.onBeforeFirstWriteInSession,
+    this.onTurnCompleted,
   });
 
   final EditorWorkspaceService workspace;
@@ -133,6 +199,11 @@ class BuiltinAgentController extends ChangeNotifier {
   /// 自动试播的检查项提供者；生产默认空检查，测试可注入时间检查。
   final PreviewChecks Function(EditorWorkspaceService workspace)?
   previewChecksProvider;
+  final void Function(PatchOutcome outcome, String turnId, String summary)?
+  onPatchCommitted;
+  final Future<void> Function()? onBeforeFirstWriteInSession;
+  final void Function(String turnId, BuiltinAgentTurnSummary summary)?
+  onTurnCompleted;
 
   BuiltinAgentRunState _state = BuiltinAgentRunState.idle;
   EditorSession? _session;
@@ -171,7 +242,15 @@ class BuiltinAgentController extends ChangeNotifier {
   final Set<String> _sentFrameIds = {};
   final Set<String> _citedFrameIds = {};
   final Set<String> _rejectedProposalIds = {};
-
+  AttachmentUsageProposal? _pendingAttachmentUsageProposal;
+  String? _currentTurnId;
+  int _runSeq = 0;
+  int _turnPatchCount = 0;
+  final Set<String> _turnAffectedBeatRefs = <String>{};
+  final List<BuiltinAgentTurnSummary> _turnSummaries = [];
+  BuiltinAgentTurnSummary? _lastTurnSummary;
+  bool _turnSummaryRecorded = false;
+  bool _firstWriteSnapshotDone = false;
   ImageProposal? _pendingProposal;
   ImageGenResult? _lastImageGenResult;
   final Map<String, List<GeneratedImage>> _generatedImages = {};
@@ -196,6 +275,12 @@ class BuiltinAgentController extends ChangeNotifier {
   PreviewReport? get lastReport => _lastReport;
   StoryValidateResult? get lastValidate => _lastValidate;
   ImageProposal? get pendingImageProposal => _pendingProposal;
+  AttachmentUsageProposal? get pendingAttachmentUsageProposal =>
+      _pendingAttachmentUsageProposal;
+  String? get currentTurnId => _currentTurnId;
+  BuiltinAgentTurnSummary? get lastTurnSummary => _lastTurnSummary;
+  List<BuiltinAgentTurnSummary> get turnSummaries =>
+      List.unmodifiable(_turnSummaries);
   ImageGenResult? get lastImageGenResult => _lastImageGenResult;
   List<GeneratedImage> get lastGeneratedImages => _lastGeneratedImages;
   Set<String> get sentFrameIds => Set.unmodifiable(_sentFrameIds);
@@ -219,6 +304,7 @@ class BuiltinAgentController extends ChangeNotifier {
 
   /// 绑定当前工作区会话（只读或可写）；绑定可写会话时记录其租约用于后续门控。
   void attachSession(EditorSession session) {
+    if (_session?.id != session.id) _firstWriteSnapshotDone = false;
     _session = session;
     _boundLease = session.canWrite ? session.leaseToken : null;
     notifyListeners();
@@ -276,7 +362,8 @@ class BuiltinAgentController extends ChangeNotifier {
         const <UserMessageAttachmentInput>[],
   }) async {
     if (_state == BuiltinAgentRunState.running ||
-        _state == BuiltinAgentRunState.awaitingImageConfirmation) {
+        _state == BuiltinAgentRunState.awaitingImageConfirmation ||
+        _state == BuiltinAgentRunState.awaitingAttachmentConfirmation) {
       _rejectNotice('当前已有运行中的任务，请先等待完成或停止。');
       return;
     }
@@ -295,12 +382,6 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     final context = activeContextProvider?.call() ?? workspace.activeContext;
     _lastActiveContext = context;
-    final userMessage = _buildUserMessage(
-      text,
-      attachments,
-      context,
-      settings,
-    );
     final estimated = _estimatePayloadBytes(text, attachments);
     if (estimated > budget.maxEstimatedPayloadBytes) {
       _rejectNotice(
@@ -322,6 +403,17 @@ class BuiltinAgentController extends ChangeNotifier {
       return;
     }
 
+    final turnId = 'turn-${DateTime.now().millisecondsSinceEpoch}-${_runSeq++}';
+    _currentTurnId = turnId;
+    _turnPatchCount = 0;
+    _turnAffectedBeatRefs.clear();
+    _turnSummaryRecorded = false;
+    final userMessage = _buildUserMessage(
+      text,
+      attachments,
+      context,
+      settings,
+    );
     _resetRunBudget();
     _registerAttachments(attachments);
     _session ??= workspace.openSession(
@@ -373,6 +465,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _rejectedProposalIds.clear();
     _attachmentsById.clear();
     _pendingProposal = null;
+    _pendingAttachmentUsageProposal = null;
     _generatedImages.clear();
     _lastGeneratedImages = const [];
   }
@@ -407,6 +500,10 @@ class BuiltinAgentController extends ChangeNotifier {
           '${item.targetBeatHint != null ? ' targetBeat=${item.targetBeatHint}' : ''}',
         );
       }
+      buffer.writeln(
+        '附件用途说明：usages 包含 projectAsset 的附件可直接调用 asset_import(attachmentRef=...) 导入作品素材库；'
+        '仅含 understand 但用户要求放入作品时，必须先调用 attachment_usage_propose 请用户确认，不得直接导入。',
+      );
     }
     final canVisual = _canSendImages(settings);
     final images = <AgentImageAttachment>[];
@@ -433,7 +530,12 @@ class BuiltinAgentController extends ChangeNotifier {
         '图片外发已关闭或当前模型无视觉能力：未附带任何图片字节，画面待人工复核。',
       );
     }
-    return AgentChatMessage.user(buffer.toString().trim(), images: images);
+    return AgentChatMessage.user(
+      buffer.toString().trim(),
+      images: images,
+      displayKind: AgentMessageDisplayKind.userPrompt,
+      turnId: _currentTurnId,
+    );
   }
 
   int _estimatePayloadBytes(
@@ -580,6 +682,12 @@ class BuiltinAgentController extends ChangeNotifier {
       final assistant = AgentChatMessage.assistant(
         result.text,
         toolCalls: result.toolCalls,
+        displayKind: result.text.trim().isNotEmpty
+            ? AgentMessageDisplayKind.assistantText
+            : result.toolCalls.isNotEmpty
+            ? AgentMessageDisplayKind.toolInternal
+            : null,
+        turnId: _currentTurnId,
       );
       _messages.add(assistant);
       await _persistMessage(assistant);
@@ -614,6 +722,8 @@ class BuiltinAgentController extends ChangeNotifier {
           toolCallId: call.id,
           toolName: call.name,
           content: content,
+          displayKind: AgentMessageDisplayKind.toolInternal,
+          turnId: _currentTurnId,
         );
         _messages.add(toolMessage);
         await _persistMessage(toolMessage);
@@ -629,11 +739,32 @@ class BuiltinAgentController extends ChangeNotifier {
                 'PAUSED_FOR_IMAGE_CONFIRMATION',
                 '生图提议等待用户确认，本轮其余工具调用未执行。',
               ),
+              displayKind: AgentMessageDisplayKind.toolInternal,
+              turnId: _currentTurnId,
             );
             _messages.add(paused);
             await _persistMessage(paused);
           }
           _state = BuiltinAgentRunState.awaitingImageConfirmation;
+          notifyListeners();
+          return;
+        }
+        if (_pendingAttachmentUsageProposal != null) {
+          for (final rest in result.toolCalls.skip(index + 1)) {
+            final paused = AgentChatMessage.tool(
+              toolCallId: rest.id,
+              toolName: rest.name,
+              content: _toolError(
+                'PAUSED_FOR_ATTACHMENT_CONFIRMATION',
+                '附件用途升级提议等待用户确认，本轮其余工具调用未执行。',
+              ),
+              displayKind: AgentMessageDisplayKind.toolInternal,
+              turnId: _currentTurnId,
+            );
+            _messages.add(paused);
+            await _persistMessage(paused);
+          }
+          _state = BuiltinAgentRunState.awaitingAttachmentConfirmation;
           notifyListeners();
           return;
         }
@@ -643,6 +774,11 @@ class BuiltinAgentController extends ChangeNotifier {
 
       if (_pendingProposal != null) {
         _state = BuiltinAgentRunState.awaitingImageConfirmation;
+        notifyListeners();
+        return;
+      }
+      if (_pendingAttachmentUsageProposal != null) {
+        _state = BuiltinAgentRunState.awaitingAttachmentConfirmation;
         notifyListeners();
         return;
       }
@@ -730,6 +866,7 @@ class BuiltinAgentController extends ChangeNotifier {
         sentFrameIds: Set.unmodifiable(_sentFrameIds),
         citedFrameIds: Set.unmodifiable(_citedFrameIds),
       );
+      _recordTurnSummary(PreviewVerdict.partial, '运行中断：$message');
     }
     notifyListeners();
   }
@@ -780,19 +917,32 @@ class BuiltinAgentController extends ChangeNotifier {
       ),
       _spec(
         'asset_search',
-        '搜索作品素材、已授权附件或官方素材目录',
+        '搜索作品素材、已授权附件或官方素材目录（默认搜索官方素材目录）',
         properties: const {
           'keyword': {'type': 'string', 'description': '关键词'},
-          'type': {'type': 'string', 'description': '类型过滤'},
-          'includeMaterials': {'type': 'boolean', 'description': '是否搜索官方素材目录'},
+          'type': {
+            'type': 'string',
+            'description':
+                '类型过滤，支持 background / character / cg / music / sound / image / audio',
+          },
+          'includeMaterials': {
+            'type': 'boolean',
+            'description': '是否搜索官方素材目录，默认 true',
+          },
+          'limit': {'type': 'integer', 'description': '返回条数上限，默认 20，上限 50'},
+          'cursor': {'type': 'integer', 'description': '分页起始位置'},
         },
       ),
       _spec(
         'asset_preview',
-        '查看单个素材的元数据',
+        '查看单个素材的元数据（默认搜索官方素材目录）',
         properties: const {
           'assetKey': {'type': 'string', 'description': '素材键'},
           'keyword': {'type': 'string', 'description': '素材名称关键词'},
+          'includeMaterials': {
+            'type': 'boolean',
+            'description': '是否搜索官方素材目录，默认 true',
+          },
         },
       ),
       _spec('story_validate', '运行作品静态结构与资源引用校验'),
@@ -817,6 +967,19 @@ class BuiltinAgentController extends ChangeNotifier {
           required: const ['attachmentRef'],
           properties: const {
             'attachmentRef': {'type': 'string', 'description': '已登记的附件 ID'},
+          },
+        ),
+      );
+      specs.add(
+        _spec(
+          'attachment_usage_propose',
+          '当附件仅用于理解/参考但用户希望放入作品时，创建用途升级提议并暂停等待用户确认；确认前不得导入素材库',
+          required: const ['attachmentRef'],
+          properties: const {
+            'attachmentRef': {'type': 'string', 'description': '已登记的附件 ID'},
+            'targetBeatRef': {'type': 'string', 'description': '可选目标分镜引用'},
+            'assetCategory': {'type': 'string', 'description': '可选素材分类'},
+            'reason': {'type': 'string', 'description': '请求升级用途的原因'},
           },
         ),
       );
@@ -957,7 +1120,13 @@ class BuiltinAgentController extends ChangeNotifier {
             sessionId: _session?.id,
             keyword: _str(call.arguments['keyword']),
             type: _str(call.arguments['type']),
-            includeMaterials: call.arguments['includeMaterials'] == true,
+            includeMaterials: call.arguments['includeMaterials'] != false,
+            limit: call.arguments['limit'] is int
+                ? call.arguments['limit'] as int
+                : null,
+            cursor: call.arguments['cursor'] is int
+                ? call.arguments['cursor'] as int
+                : null,
           );
           return jsonEncode([
             for (final item in result.items) item.toJson(),
@@ -977,6 +1146,11 @@ class BuiltinAgentController extends ChangeNotifier {
           return _toolEvidenceRead(call.arguments);
         case 'asset_import':
           return await _toolAssetImport(call.arguments, generation);
+        case 'attachment_usage_propose':
+          return await _toolAttachmentUsagePropose(
+            call.arguments,
+            generation,
+          );
         case 'story_patch':
           return await _toolStoryPatch(call.arguments, generation);
         case 'image_propose':
@@ -1061,7 +1235,7 @@ class BuiltinAgentController extends ChangeNotifier {
     final search = await workspace.assetSearch(
       sessionId: _session?.id,
       keyword: keyword,
-      includeMaterials: args['includeMaterials'] == true,
+      includeMaterials: args['includeMaterials'] != false,
     );
     if (key != null) {
       for (final item in search.items) {
@@ -1152,6 +1326,53 @@ class BuiltinAgentController extends ChangeNotifier {
     });
   }
 
+  Future<String> _toolAttachmentUsagePropose(
+    Map<String, Object?> args,
+    int generation,
+  ) async {
+    if (!_isActive(generation) || !_isWriteLeaseValid()) {
+      return _toolError('NOT_AUTHORIZED', '当前会话无写入许可或写租约已失效。');
+    }
+    final ref = _str(args['attachmentRef']) ?? _str(args['ref']);
+    if (ref == null) {
+      return _toolError(
+        'INVALID_OPERATION',
+        'attachment_usage_propose 需要 attachmentRef。',
+      );
+    }
+    final attachment = _attachmentsById[ref];
+    if (attachment == null) {
+      return _toolError('NOT_AUTHORIZED', '附件未在本轮登记，无法请求升级用途。');
+    }
+    if (attachment.usages.contains(UserAttachmentUsage.projectAsset)) {
+      return _toolError(
+        'INVALID_OPERATION',
+        '附件 ${attachment.id} 已具备作品素材用途，可直接调用 asset_import。',
+      );
+    }
+    final proposal = AttachmentUsageProposal(
+      proposalId:
+          'attach-${attachment.id}-${DateTime.now().microsecondsSinceEpoch}',
+      attachmentId: attachment.id,
+      fileName: attachment.name,
+      mimeType: attachment.mimeType,
+      proposedUsages: {...attachment.usages, UserAttachmentUsage.projectAsset},
+      targetBeatRef: _str(args['targetBeatRef']) ?? attachment.targetBeatHint,
+      assetCategory: _str(args['assetCategory']) ?? attachment.assetCategory,
+      reason: _str(args['reason']) ?? '',
+      thumbnailBytes: attachment.mimeType.startsWith('image/')
+          ? Uint8List.fromList(attachment.bytes)
+          : null,
+    );
+    _pendingAttachmentUsageProposal = proposal;
+    return jsonEncode({
+      'ok': true,
+      'proposalId': proposal.proposalId,
+      'status': 'awaiting_user_confirmation',
+      'note': '已创建附件用途升级提议，等待用户确认；确认前不会导入作品素材库。',
+    });
+  }
+
   Future<String> _toolStoryPatch(
     Map<String, Object?> args,
     int generation,
@@ -1195,6 +1416,16 @@ class BuiltinAgentController extends ChangeNotifier {
       );
     }
 
+    if (!dryRun && !_firstWriteSnapshotDone) {
+      await onBeforeFirstWriteInSession?.call();
+      if (!_isActive(generation) || !_isWriteLeaseValid()) {
+        return _toolError(
+          'NOT_AUTHORIZED',
+          '当前会话无写入许可、已停止或写租约已被接管，拒绝写入。',
+        );
+      }
+      _firstWriteSnapshotDone = true;
+    }
     final session = _session!;
     final outcome = await workspace.applyPatch(
       sessionId: session.id,
@@ -1212,6 +1443,24 @@ class BuiltinAgentController extends ChangeNotifier {
     Map<String, Object?>? previewJson;
     if (outcome.applied && !outcome.dryRun) {
       _wroteThisRun = true;
+      _turnPatchCount++;
+      _turnAffectedBeatRefs.addAll(outcome.affectedRefs);
+      _turnAffectedBeatRefs.addAll(outcome.affectedScenes);
+      final patchedRefs = <String>{
+        ...outcome.affectedRefs,
+        ...outcome.affectedScenes,
+      };
+      final changedCount = outcome.changes.isNotEmpty
+          ? outcome.changes.length
+          : operations.length;
+      final refSuffix = patchedRefs.isEmpty
+          ? ''
+          : '（${patchedRefs.take(4).join('、')}）';
+      onPatchCommitted?.call(
+        outcome,
+        _currentTurnId ?? '',
+        '修改 $changedCount 处指令$refSuffix',
+      );
       for (final ref in outcome.affectedRefs) {
         if (!session.scope.allows(workspace.refs, ref)) {
           _scopeViolations.add(ref);
@@ -1647,6 +1896,8 @@ class BuiltinAgentController extends ChangeNotifier {
     final message = AgentChatMessage.user(
       buffer.toString().trim(),
       images: images,
+      displayKind: AgentMessageDisplayKind.previewFeedback,
+      turnId: _currentTurnId,
     );
     _messages.add(message);
     await _persistMessage(message);
@@ -1795,6 +2046,8 @@ class BuiltinAgentController extends ChangeNotifier {
           '交付前终检未通过，严禁宣称已完成。未决问题：\n'
           '${unresolved.map((item) => '- $item').join('\n')}\n'
           '请继续修订；若无法继续，请明确说明剩余问题与当前可恢复版本。',
+          displayKind: AgentMessageDisplayKind.systemNotice,
+          turnId: _currentTurnId,
         );
         _messages.add(feedback);
         await _persistMessage(feedback);
@@ -1875,8 +2128,29 @@ class BuiltinAgentController extends ChangeNotifier {
 
   Future<void> _completeWith(BuiltinAgentDelivery delivery) async {
     _lastDelivery = delivery;
+    _recordTurnSummary(delivery.verdict, delivery.summary);
     _state = BuiltinAgentRunState.completed;
     notifyListeners();
+  }
+
+  /// 只汇总确实发生写入的轮次，保证 UI 能按轮展示改动与判定。
+  void _recordTurnSummary(PreviewVerdict verdict, String summary) {
+    if (_turnSummaryRecorded || _turnPatchCount <= 0) return;
+    final turnId = _currentTurnId;
+    if (turnId == null || turnId.isEmpty) return;
+    _turnSummaryRecorded = true;
+    final text = summary.trim();
+    final entry = BuiltinAgentTurnSummary(
+      turnId: turnId,
+      patchCount: _turnPatchCount,
+      affectedBeatRefs: List.unmodifiable(_turnAffectedBeatRefs),
+      summary: text.isEmpty ? '已完成写入' : text,
+      verdict: verdict,
+      visualVerified: _visualVerified(),
+    );
+    _lastTurnSummary = entry;
+    _turnSummaries.add(entry);
+    onTurnCompleted?.call(turnId, entry);
   }
 
   // ---------------------------------------------------------------------------
@@ -1930,6 +2204,8 @@ class BuiltinAgentController extends ChangeNotifier {
       final message = AgentChatMessage.user(
         '用户已确认生图提议 ${proposal.proposalId}，已生成 ${result.images.length} 张图片'
         '（索引 0..${result.images.length - 1}）。是否采用由用户决定，请勿自动写入作品。',
+        displayKind: AgentMessageDisplayKind.systemNotice,
+        turnId: _currentTurnId,
       );
       _messages.add(message);
       await _persistMessage(message);
@@ -1978,6 +2254,8 @@ class BuiltinAgentController extends ChangeNotifier {
       '用户已跳过/拒绝生图提议 ${proposal.proposalId}'
       '${trimmed.isEmpty ? '' : '（原因：$trimmed）'}。'
       '请勿重复催问同一提议，请继续完成其他编排。',
+      displayKind: AgentMessageDisplayKind.systemNotice,
+      turnId: _currentTurnId,
     );
     _messages.add(message);
     await _persistMessage(message);
@@ -2034,12 +2312,81 @@ class BuiltinAgentController extends ChangeNotifier {
       final message = AgentChatMessage.user(
         '用户已采用生成图（proposalId=$proposalId, index=$imageIndex）'
         '并导入素材 ${result.assetKey}（${result.name}）。请基于该素材继续编排。',
+        displayKind: AgentMessageDisplayKind.systemNotice,
+        turnId: _currentTurnId,
       );
       _messages.add(message);
       await _persistMessage(message);
       await _continueLoop();
     }
     return result;
+  }
+
+  Future<void> acceptAttachmentUsageProposal({bool continueRun = true}) async {
+    final proposal = _pendingAttachmentUsageProposal;
+    if (proposal == null ||
+        _state != BuiltinAgentRunState.awaitingAttachmentConfirmation) {
+      _lastNotice = '没有等待确认的附件用途提议。';
+      notifyListeners();
+      return;
+    }
+    final attachment = _attachmentsById[proposal.attachmentId];
+    if (attachment != null) {
+      _attachmentsById[attachment.id] = UserMessageAttachmentInput(
+        id: attachment.id,
+        name: attachment.name,
+        bytes: attachment.bytes,
+        mimeType: attachment.mimeType,
+        usages: {...attachment.usages, UserAttachmentUsage.projectAsset},
+        assetCategory: proposal.assetCategory ?? attachment.assetCategory,
+        targetBeatHint: proposal.targetBeatRef ?? attachment.targetBeatHint,
+      );
+    }
+    final accepted = proposal.copyWith(
+      status: AttachmentUsageProposalStatus.accepted,
+    );
+    _pendingAttachmentUsageProposal = null;
+    final message = AgentChatMessage.user(
+      '用户已确认将附件 ${accepted.fileName}（${accepted.attachmentId}）作为作品素材使用，'
+      '可直接调用 asset_import(attachmentRef=${accepted.attachmentId}) 导入。',
+      displayKind: AgentMessageDisplayKind.systemNotice,
+      turnId: _currentTurnId,
+    );
+    _messages.add(message);
+    await _persistMessage(message);
+    _state = BuiltinAgentRunState.idle;
+    notifyListeners();
+    if (continueRun) await _continueLoop();
+  }
+
+  Future<void> rejectAttachmentUsageProposal({
+    bool continueRun = false,
+    String reason = '用户拒绝将附件加入作品',
+  }) async {
+    final proposal = _pendingAttachmentUsageProposal;
+    if (proposal == null ||
+        _state != BuiltinAgentRunState.awaitingAttachmentConfirmation) {
+      _lastNotice = '没有等待确认的附件用途提议。';
+      notifyListeners();
+      return;
+    }
+    final rejected = proposal.copyWith(
+      status: AttachmentUsageProposalStatus.rejected,
+    );
+    _pendingAttachmentUsageProposal = null;
+    final trimmed = reason.trim();
+    final message = AgentChatMessage.user(
+      '用户拒绝将附件 ${rejected.fileName}（${rejected.attachmentId}）加入作品'
+      '${trimmed.isEmpty ? '' : '（原因：$trimmed）'}。'
+      '请保持该附件仅用于理解/参考，不要导入作品素材库。',
+      displayKind: AgentMessageDisplayKind.systemNotice,
+      turnId: _currentTurnId,
+    );
+    _messages.add(message);
+    await _persistMessage(message);
+    _state = BuiltinAgentRunState.idle;
+    notifyListeners();
+    if (continueRun) await _continueLoop();
   }
 
   ImageGenResult _imageFailure(
@@ -2078,10 +2425,56 @@ class BuiltinAgentController extends ChangeNotifier {
     _boundLease = null;
     _pendingProposal = null;
     _state = BuiltinAgentRunState.stopped;
-    _lastNotice ??= '已停止当前运行。';
+    _pendingAttachmentUsageProposal = null;
+    final stopSummary = _lastNotice ?? '已停止当前运行。';
+    _lastNotice = stopSummary;
+    _recordTurnSummary(PreviewVerdict.partial, stopSummary);
     notifyListeners();
   }
 
+
+  /// 清空对话记录与轮次摘要，不撤销作品已保存的修改。
+  Future<void> clearConversation() async {
+    final active =
+        _state == BuiltinAgentRunState.running ||
+        _state == BuiltinAgentRunState.awaitingImageConfirmation ||
+        _state == BuiltinAgentRunState.awaitingAttachmentConfirmation;
+    if (active) {
+      stop();
+      _session = null;
+      _boundLease = null;
+    } else {
+      _runGeneration++;
+      _stopRequested = true;
+      _cancelToken?.cancel();
+      _activePreviewToken?.cancel();
+    }
+    _messages = [];
+    _lastDelivery = null;
+    _lastError = null;
+    _lastNotice = null;
+    _lastPreviewError = null;
+    _pendingProposal = null;
+    _pendingAttachmentUsageProposal = null;
+    _pendingPreviewFeedback = null;
+    _turnSummaries.clear();
+    _lastTurnSummary = null;
+    _currentTurnId = null;
+    _turnPatchCount = 0;
+    _turnAffectedBeatRefs.clear();
+    _turnSummaryRecorded = false;
+    _firstWriteSnapshotDone = false;
+    _state = BuiltinAgentRunState.idle;
+    try {
+      workspace.originalSentencesMessages.clear();
+      final data = await sessionStore.read(workspace.projectId);
+      data.messages.clear();
+      await sessionStore.write(workspace.projectId, data);
+    } catch (_) {
+      // 持久化失败不应阻断清空当前内存状态。
+    }
+    notifyListeners();
+  }
   List<AgentChatMessage> _buildRequestMessages(AiSettings settings) {
     final canVisual = _canSendImages(settings);
     final sanitized = <AgentChatMessage>[];
@@ -2099,19 +2492,31 @@ class BuiltinAgentController extends ChangeNotifier {
   AgentChatMessage _stripImages(AgentChatMessage message) {
     switch (message.role) {
       case AgentMessageRole.system:
-        return AgentChatMessage.system(message.text);
+        return AgentChatMessage.system(
+          message.text,
+          displayKind: message.displayKind,
+          turnId: message.turnId,
+        );
       case AgentMessageRole.user:
-        return AgentChatMessage.user(message.text);
+        return AgentChatMessage.user(
+          message.text,
+          displayKind: message.displayKind,
+          turnId: message.turnId,
+        );
       case AgentMessageRole.assistant:
         return AgentChatMessage.assistant(
           message.text,
           toolCalls: message.toolCalls,
+          displayKind: message.displayKind,
+          turnId: message.turnId,
         );
       case AgentMessageRole.tool:
         return AgentChatMessage.tool(
           toolCallId: message.toolCallId ?? '',
           toolName: message.toolName ?? '',
           content: message.text,
+          displayKind: message.displayKind,
+          turnId: message.turnId,
         );
     }
   }
