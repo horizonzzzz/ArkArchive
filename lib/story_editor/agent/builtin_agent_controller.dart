@@ -1,0 +1,2080 @@
+import 'dart:async';
+import 'dart:convert';
+
+
+import 'package:flutter/foundation.dart';
+
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
+import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
+import 'package:arknights_story_player/story_editor/project/editor_project.dart';
+import 'package:arknights_story_player/story_editor/shared/shared.dart';
+
+/// 内置对话 Agent 外层循环的运行状态。
+enum BuiltinAgentRunState {
+  idle,
+  running,
+  awaitingImageConfirmation,
+  stopped,
+  completed,
+  failed,
+}
+
+/// 用户附件在本轮对话中的用途；用途隔离决定它能否被写入作品素材库。
+enum UserAttachmentUsage { understand, imageReference, projectAsset }
+
+/// 用户发往内置 Agent 的一条附件输入。
+class UserMessageAttachmentInput {
+  const UserMessageAttachmentInput({
+    required this.id,
+    required this.name,
+    required this.bytes,
+    required this.mimeType,
+    this.usages = const {UserAttachmentUsage.understand},
+    this.assetCategory,
+    this.targetBeatHint,
+  });
+
+  final String id, name;
+  final Uint8List bytes;
+  final String mimeType;
+  final Set<UserAttachmentUsage> usages;
+  final String? assetCategory;
+  final String? targetBeatHint;
+}
+
+/// 单次运行的预算与安全上限；所有数值都计入同一轮用户请求的预算。
+class BuiltinAgentBudget {
+  const BuiltinAgentBudget({
+    this.maxTurns = 12,
+    this.maxRevisionsPerIssue = 3,
+    this.maxUnchangedVerdicts = 2,
+    this.maxAttachmentsPerMessage = 6,
+    this.maxEstimatedPayloadBytes = 8 * 1024 * 1024,
+    this.maxRetriesOnTransientError = 2,
+  });
+
+  final int maxTurns;
+  final int maxRevisionsPerIssue;
+  final int maxUnchangedVerdicts;
+  final int maxAttachmentsPerMessage;
+  final int maxEstimatedPayloadBytes;
+  final int maxRetriesOnTransientError;
+}
+
+/// 交付结论：只有通过终检的写入才允许标记为 [PreviewVerdict.passed]。
+class BuiltinAgentDelivery {
+  const BuiltinAgentDelivery({
+    required this.verdict,
+    required this.summary,
+    this.unresolvedIssues = const [],
+    this.visualVerified = false,
+    this.visualPendingReview = true,
+    this.reportId,
+    this.revision = 0,
+    this.sentFrameIds = const {},
+    this.citedFrameIds = const {},
+    this.earlyStopped = false,
+    this.budgetExhausted = false,
+  });
+
+  final PreviewVerdict verdict;
+  final String summary;
+  final List<String> unresolvedIssues;
+  final bool visualVerified;
+  final bool visualPendingReview;
+  final String? reportId;
+  final int revision;
+  final Set<String> sentFrameIds;
+  final Set<String> citedFrameIds;
+  final bool earlyStopped;
+  final bool budgetExhausted;
+
+  bool get passed => verdict == PreviewVerdict.passed;
+}
+
+class _StopLoop implements Exception {
+  const _StopLoop();
+}
+
+/// 内置对话 Agent 的外层循环控制器。
+///
+/// 控制器只负责编排：调用模型、执行受控工具、在写入后自动试播并回传证据，
+/// 所有写权限与素材安全边界仍由 [EditorWorkspaceService] 与显式确认流程兜底。
+class BuiltinAgentController extends ChangeNotifier {
+  BuiltinAgentController({
+    required this.workspace,
+    required this.previewService,
+    required this.imageGenService,
+    required this.sessionStore,
+    required this.modelAdapter,
+    required this.settingsProvider,
+    required this.chatApiKeyProvider,
+    this.imageApiKeyProvider,
+    this.activeContextProvider,
+    this.budget = const BuiltinAgentBudget(),
+    this.retryDelay,
+    this.previewChecksProvider,
+  });
+
+  final EditorWorkspaceService workspace;
+  final StoryPreviewService previewService;
+  final ImageGenService imageGenService;
+  final AgentSessionStore sessionStore;
+  final ChatModelAdapter modelAdapter;
+  final AiSettings Function() settingsProvider;
+  final Future<String?> Function() chatApiKeyProvider;
+  final Future<String?> Function()? imageApiKeyProvider;
+  final EditorActiveContext? Function()? activeContextProvider;
+  final BuiltinAgentBudget budget;
+  final Duration Function(int attempt)? retryDelay;
+
+  /// 自动试播的检查项提供者；生产默认空检查，测试可注入时间检查。
+  final PreviewChecks Function(EditorWorkspaceService workspace)?
+  previewChecksProvider;
+
+  BuiltinAgentRunState _state = BuiltinAgentRunState.idle;
+  EditorSession? _session;
+  String? _boundLease;
+  String? _lastError;
+  String? _lastNotice;
+  String? _lastPreviewError;
+  EditorActiveContext? _lastActiveContext;
+
+  List<AgentChatMessage> _messages = [];
+  int _runGeneration = 0;
+  bool _stopRequested = false;
+  AiCancelToken? _cancelToken;
+  PreviewCancellationToken? _activePreviewToken;
+
+  int _turnBudgetUsed = 0;
+  int _modelRequestCount = 0;
+  int _outerTurnCount = 0;
+  int _finalFeedbackCount = 0;
+  bool _wroteThisRun = false;
+  bool _earlyStopped = false;
+
+  PreviewReport? _lastReport;
+  StoryValidateResult? _lastValidate;
+  int? _lastValidateRevision;
+  final Set<String> _scopeViolations = {};
+  PreviewReport? _pendingPreviewFeedback;
+
+  int _previewRunCount = 0;
+  String? _lastPreviewSignature;
+  int _unchangedVerdicts = 0;
+  Set<String> _activeIssueCodes = {};
+  final Map<String, int> _issueRevisionCounts = {};
+
+  final Map<String, UserMessageAttachmentInput> _attachmentsById = {};
+  final Set<String> _sentFrameIds = {};
+  final Set<String> _citedFrameIds = {};
+  final Set<String> _rejectedProposalIds = {};
+
+  ImageProposal? _pendingProposal;
+  ImageGenResult? _lastImageGenResult;
+  final Map<String, List<GeneratedImage>> _generatedImages = {};
+  List<GeneratedImage> _lastGeneratedImages = const [];
+
+  BuiltinAgentDelivery? _lastDelivery;
+
+  // ---------------------------------------------------------------------------
+  // 只读状态
+  // ---------------------------------------------------------------------------
+
+  BuiltinAgentRunState get state => _state;
+  EditorSession? get session => _session;
+  List<AgentChatMessage> get messages => List.unmodifiable(_messages);
+  String? get lastError => _lastError;
+  String? get lastNotice => _lastNotice;
+  String? get lastPreviewError => _lastPreviewError;
+  int get turnCount => _turnBudgetUsed;
+  int get modelRequestCount => _modelRequestCount;
+  int get outerTurnCount => _outerTurnCount;
+  BuiltinAgentDelivery? get lastDelivery => _lastDelivery;
+  PreviewReport? get lastReport => _lastReport;
+  StoryValidateResult? get lastValidate => _lastValidate;
+  ImageProposal? get pendingImageProposal => _pendingProposal;
+  ImageGenResult? get lastImageGenResult => _lastImageGenResult;
+  List<GeneratedImage> get lastGeneratedImages => _lastGeneratedImages;
+  Set<String> get sentFrameIds => Set.unmodifiable(_sentFrameIds);
+  Set<String> get citedFrameIds => Set.unmodifiable(_citedFrameIds);
+  Set<String> get rejectedProposalIds => Set.unmodifiable(_rejectedProposalIds);
+  List<OriginalSentenceEntry> get originalSentences =>
+      List.unmodifiable(workspace.originalSentences);
+  List<ConfirmedConstraint> get constraints =>
+      List.unmodifiable(workspace.constraints);
+  Map<String, RequestRecord> get requestRecords =>
+      Map.unmodifiable(workspace.requestRecords);
+  List<UnknownBillingRecord> get unknownBilling =>
+      List.unmodifiable(workspace.unknownBilling);
+  List<PendingCandidate> get pendingCandidates =>
+      List.unmodifiable(workspace.pendingCandidates);
+  EditorActiveContext? get lastActiveContext => _lastActiveContext;
+
+  // ---------------------------------------------------------------------------
+  // 会话绑定与恢复
+  // ---------------------------------------------------------------------------
+
+  /// 绑定当前工作区会话（只读或可写）；绑定可写会话时记录其租约用于后续门控。
+  void attachSession(EditorSession session) {
+    _session = session;
+    _boundLease = session.canWrite ? session.leaseToken : null;
+    notifyListeners();
+  }
+
+  /// 从持久化存储恢复本作品的历史消息、原句索引与约束等。
+  ///
+  /// 恢复只用于展示与续聊，绝不自动重放任何未确认的写操作或生图请求。
+  Future<void> restoreFromStore() async {
+    final data = await sessionStore.read(workspace.projectId);
+    _messages = [
+      for (final raw in data.messages) AgentChatMessage.fromJson(raw),
+    ];
+    for (final item in data.originalSentences) {
+      if (!workspace.originalSentences.any((entry) => entry.id == item.id)) {
+        workspace.originalSentences.add(item);
+      }
+    }
+    for (final item in data.constraints) {
+      if (!workspace.constraints.any((entry) => entry.id == item.id)) {
+        workspace.constraints.add(item);
+      }
+    }
+    for (final item in data.pendingCandidates) {
+      if (!workspace.pendingCandidates.any((entry) => entry.id == item.id)) {
+        workspace.pendingCandidates.add(item);
+      }
+    }
+    for (final item in data.unknownBilling) {
+      if (!workspace.unknownBilling.any(
+        (entry) => entry.requestId == item.requestId && entry.tool == item.tool,
+      )) {
+        workspace.unknownBilling.add(item);
+      }
+    }
+    for (final entry in data.requestRecords.entries) {
+      workspace.requestRecords.putIfAbsent(entry.key, () => entry.value);
+    }
+    // 恢复后不自动请求模型、不自动生成图片，也不进入 awaiting 状态。
+    _pendingProposal = null;
+    _state = BuiltinAgentRunState.idle;
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 用户消息与附件
+  // ---------------------------------------------------------------------------
+
+  /// 发送用户消息并驱动外层循环。
+  ///
+  /// 前置拦截（附件数、请求体估算、模型不支持工具、未配置）均零模型调用。
+  Future<void> sendUserMessage(
+    String text, {
+    List<UserMessageAttachmentInput> attachments =
+        const <UserMessageAttachmentInput>[],
+  }) async {
+    if (_state == BuiltinAgentRunState.running ||
+        _state == BuiltinAgentRunState.awaitingImageConfirmation) {
+      _rejectNotice('当前已有运行中的任务，请先等待完成或停止。');
+      return;
+    }
+    _lastError = null;
+    _lastNotice = null;
+    _lastDelivery = null;
+    _lastImageGenResult = null;
+    _lastPreviewError = null;
+
+    final settings = settingsProvider();
+    if (attachments.length > budget.maxAttachmentsPerMessage) {
+      _rejectNotice(
+        '单条消息最多 ${budget.maxAttachmentsPerMessage} 个文件，请分批发送。',
+      );
+      return;
+    }
+    final context = activeContextProvider?.call() ?? workspace.activeContext;
+    _lastActiveContext = context;
+    final userMessage = _buildUserMessage(
+      text,
+      attachments,
+      context,
+      settings,
+    );
+    final estimated = _estimatePayloadBytes(text, attachments);
+    if (estimated > budget.maxEstimatedPayloadBytes) {
+      _rejectNotice(
+        '请求体估算大小约 $estimated 字节，超过上限 ${budget.maxEstimatedPayloadBytes} 字节，请减少或压缩附件后重试。',
+      );
+      return;
+    }
+    final capability = settings.chat.capabilityCache;
+    if (capability != null && !capability.toolsOk) {
+      _rejectNotice(
+        '当前模型未通过工具调用能力检测（toolsOk=false），已拒绝进入自动编排循环，请切换支持工具调用的模型或重新检测。',
+      );
+      return;
+    }
+    if (!settings.chat.enabled ||
+        settings.chat.baseUrl.trim().isEmpty ||
+        settings.chat.modelId.trim().isEmpty) {
+      _rejectNotice('对话模型未配置或未启用，请先在 AI 设置中完成配置。');
+      return;
+    }
+
+    _resetRunBudget();
+    _registerAttachments(attachments);
+    _session ??= workspace.openSession(
+      ownerKind: EditorSessionOwnerKind.builtinAgent,
+    );
+    _boundLease = _session!.canWrite ? _session!.leaseToken : null;
+
+    _messages.add(userMessage);
+    await _persistMessage(userMessage);
+    _runGeneration++;
+    _stopRequested = false;
+    final gen = _runGeneration;
+    _cancelToken = AiCancelToken();
+    _state = BuiltinAgentRunState.running;
+    notifyListeners();
+    await _driveLoop(gen);
+  }
+
+  /// 恢复当前暂停/空闲对话的模型循环（不重置预算）。
+  Future<void> _continueLoop() async {
+    _runGeneration++;
+    _stopRequested = false;
+    final gen = _runGeneration;
+    _cancelToken = AiCancelToken();
+    _state = BuiltinAgentRunState.running;
+    notifyListeners();
+    await _driveLoop(gen);
+  }
+
+  void _resetRunBudget() {
+    _turnBudgetUsed = 0;
+    _modelRequestCount = 0;
+    _outerTurnCount = 0;
+    _finalFeedbackCount = 0;
+    _wroteThisRun = false;
+    _earlyStopped = false;
+    _lastReport = null;
+    _lastValidate = null;
+    _lastValidateRevision = null;
+    _scopeViolations.clear();
+    _pendingPreviewFeedback = null;
+    _previewRunCount = 0;
+    _lastPreviewSignature = null;
+    _unchangedVerdicts = 0;
+    _activeIssueCodes = {};
+    _issueRevisionCounts.clear();
+    _sentFrameIds.clear();
+    _citedFrameIds.clear();
+    _rejectedProposalIds.clear();
+    _attachmentsById.clear();
+    _pendingProposal = null;
+    _generatedImages.clear();
+    _lastGeneratedImages = const [];
+  }
+
+  AgentChatMessage _buildUserMessage(
+    String text,
+    List<UserMessageAttachmentInput> attachments,
+    EditorActiveContext? context,
+    AiSettings settings,
+  ) {
+    final buffer = StringBuffer();
+    if (context != null) {
+      buffer.writeln('[当前编辑器上下文]');
+      if (context.sceneRef != null) buffer.writeln('sceneRef: ${context.sceneRef}');
+      if (context.beatRef != null) buffer.writeln('beatRef: ${context.beatRef}');
+      if (context.commandRefs.isNotEmpty) {
+        buffer.writeln('commandRefs: ${context.commandRefs.join(', ')}');
+      }
+      if (context.playheadTimeMs != null) {
+        buffer.writeln('playheadTimeMs: ${context.playheadTimeMs}');
+      }
+    }
+    buffer.writeln(text.trim());
+    if (attachments.isNotEmpty) {
+      buffer.writeln('[用户附件]');
+      for (final item in attachments) {
+        final usages = item.usages.map((usage) => usage.name).join(',');
+        buffer.writeln(
+          '- id=${item.id} name=${item.name} type=${item.mimeType} '
+          'size=${item.bytes.length} usages=$usages'
+          '${item.assetCategory != null ? ' category=${item.assetCategory}' : ''}'
+          '${item.targetBeatHint != null ? ' targetBeat=${item.targetBeatHint}' : ''}',
+        );
+      }
+    }
+    final canVisual = _canSendImages(settings);
+    final images = <AgentImageAttachment>[];
+    if (canVisual) {
+      for (final item in attachments) {
+        final mime = item.mimeType.startsWith('image/')
+            ? item.mimeType
+            : detectImageMimeType(item.bytes);
+        if (mime == null) continue;
+        if (!item.usages.contains(UserAttachmentUsage.understand) &&
+            !item.usages.contains(UserAttachmentUsage.imageReference)) {
+          continue;
+        }
+        images.add(
+          AgentImageAttachment(
+            bytes: Uint8List.fromList(item.bytes),
+            mimeType: mime,
+            label: item.name,
+          ),
+        );
+      }
+    } else if (attachments.any((item) => item.mimeType.startsWith('image/'))) {
+      buffer.writeln(
+        '图片外发已关闭或当前模型无视觉能力：未附带任何图片字节，画面待人工复核。',
+      );
+    }
+    return AgentChatMessage.user(buffer.toString().trim(), images: images);
+  }
+
+  int _estimatePayloadBytes(
+    String text,
+    List<UserMessageAttachmentInput> attachments,
+  ) {
+    var total = utf8.encode(text).length + 1024;
+    for (final item in attachments) {
+      total += utf8.encode(item.name).length + 128;
+      total += (item.bytes.length * 4 + 2) ~/ 3;
+    }
+    return total;
+  }
+
+  void _registerAttachments(List<UserMessageAttachmentInput> attachments) {
+    for (final item in attachments) {
+      _attachmentsById[item.id] = item;
+      // 仅作品素材附件登记到工作区；理解/参考附件绝不进入可导入清单。
+      if (!item.usages.contains(UserAttachmentUsage.projectAsset)) continue;
+      final purpose = item.usages.contains(UserAttachmentUsage.imageReference)
+          ? 'imageGen'
+          : 'adopt';
+      try {
+        workspace.attachments.add(
+          EditorAttachment(
+            ref: item.id,
+            name: item.name,
+            bytes: item.bytes,
+            purpose: purpose,
+            mediaType: item.mimeType,
+            targetBeatRef: item.targetBeatHint,
+          ),
+        );
+      } catch (_) {
+        // 工作区附件列表可能是不可变默认值；控制器自身仍按用途隔离处理。
+      }
+    }
+  }
+
+  /// 按附件 id 或文件名查找本轮登记的附件。
+  UserMessageAttachmentInput? _resolveAttachment(String ref) {
+    final direct = _attachmentsById[ref];
+    if (direct != null) return direct;
+    for (final item in _attachmentsById.values) {
+      if (item.name == ref) return item;
+    }
+    return null;
+  }
+
+  void _rejectNotice(String message) {
+    _lastNotice = message;
+    _lastError = message;
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 主循环
+  // ---------------------------------------------------------------------------
+
+  bool _isActive(int generation) =>
+      generation == _runGeneration &&
+      !_stopRequested &&
+      _state != BuiltinAgentRunState.stopped;
+
+  bool _isWriteLeaseValid() {
+    final session = _session;
+    if (session == null) return false;
+    if (_stopRequested || _state == BuiltinAgentRunState.stopped) return false;
+    if (!session.canWrite) return false;
+    final lease = session.leaseToken;
+    if (lease == null) return false;
+    if (_boundLease != null && lease != _boundLease) return false;
+    return true;
+  }
+
+  Future<void> _driveLoop(int generation) async {
+    while (_isActive(generation)) {
+      if (_earlyStopped) {
+        await _deliverTerminal(
+          generation,
+          verdict: PreviewVerdict.partial,
+          earlyStopped: true,
+          summary: '连续试播判定未变化，已提前停止并交付可恢复草稿。',
+        );
+        return;
+      }
+      if (_turnBudgetUsed >= budget.maxTurns) {
+        await _deliverTerminal(
+          generation,
+          verdict: PreviewVerdict.partial,
+          budgetExhausted: true,
+          summary: '已达到最大轮次预算，已交付当前可恢复工作副本与未决问题。',
+        );
+        return;
+      }
+      await _maybeCompressHistory();
+      if (!_isActive(generation)) return;
+
+      final settings = settingsProvider();
+      if (!settings.chat.enabled ||
+          settings.chat.baseUrl.trim().isEmpty ||
+          settings.chat.modelId.trim().isEmpty) {
+        await _fail(generation, '对话模型未配置或未启用。');
+        return;
+      }
+      final apiKey = await chatApiKeyProvider();
+      if (!_isActive(generation)) return;
+      if (apiKey == null || apiKey.trim().isEmpty) {
+        await _fail(generation, '缺少对话模型 API Key，已停止（不会切换服务商）。');
+        return;
+      }
+
+      final exposed = _exposedToolSpecs(_session, settings);
+      final allowedNames = {for (final spec in exposed) spec.name};
+      final request = ChatTurnRequest(
+        config: settings.chat,
+        apiKey: apiKey,
+        modelIdOverride: settings.chat.modelId,
+        messages: _buildRequestMessages(settings),
+        tools: exposed,
+        cancelToken: _cancelToken,
+      );
+
+      ChatTurnResult result;
+      try {
+        result = await _sendTurnWithRetry(request, generation);
+      } on _StopLoop {
+        return;
+      } on ChatModelException catch (error) {
+        if (!_isActive(generation)) return;
+        final hint = error.category == ChatModelErrorCategory.authFailed
+            ? '鉴权失败，请检查 API Key 或服务地址；控制器不会重试或切换服务商。'
+            : '模型调用失败（${error.category.name}）：${error.message}';
+        await _fail(generation, hint);
+        return;
+      } catch (error) {
+        if (!_isActive(generation)) return;
+        await _fail(generation, '模型调用异常：$error');
+        return;
+      }
+      if (!_isActive(generation)) return;
+      _outerTurnCount++;
+
+      final assistant = AgentChatMessage.assistant(
+        result.text,
+        toolCalls: result.toolCalls,
+      );
+      _messages.add(assistant);
+      await _persistMessage(assistant);
+      if (!_isActive(generation)) return;
+      _recordCitations(result.text);
+
+      if (result.toolCalls.isEmpty) {
+        final delivery = await _finalCheckAndDeliver(
+          generation,
+          result.text,
+          settings,
+        );
+        if (delivery == null) continue;
+        return;
+      }
+
+      // 同一轮多个工具调用按序串行执行。
+      for (var index = 0; index < result.toolCalls.length; index++) {
+        if (!_isActive(generation)) return;
+        final call = result.toolCalls[index];
+        String content;
+        if (!allowedNames.contains(call.name)) {
+          content = _toolError(
+            'NOT_AUTHORIZED',
+            '工具 ${call.name} 未在本轮暴露清单中，已拒绝执行。',
+          );
+        } else {
+          content = await _executeTool(call, generation, settings);
+        }
+        if (!_isActive(generation)) return;
+        final toolMessage = AgentChatMessage.tool(
+          toolCallId: call.id,
+          toolName: call.name,
+          content: content,
+        );
+        _messages.add(toolMessage);
+        await _persistMessage(toolMessage);
+        if (!_isActive(generation)) return;
+
+        if (_pendingProposal != null) {
+          // 强暂停：为剩余工具调用补齐协议响应，不再执行任何后续工具。
+          for (final rest in result.toolCalls.skip(index + 1)) {
+            final paused = AgentChatMessage.tool(
+              toolCallId: rest.id,
+              toolName: rest.name,
+              content: _toolError(
+                'PAUSED_FOR_IMAGE_CONFIRMATION',
+                '生图提议等待用户确认，本轮其余工具调用未执行。',
+              ),
+            );
+            _messages.add(paused);
+            await _persistMessage(paused);
+          }
+          _state = BuiltinAgentRunState.awaitingImageConfirmation;
+          notifyListeners();
+          return;
+        }
+        if (_earlyStopped) break;
+      }
+      if (!_isActive(generation)) return;
+
+      if (_pendingProposal != null) {
+        _state = BuiltinAgentRunState.awaitingImageConfirmation;
+        notifyListeners();
+        return;
+      }
+      if (_pendingPreviewFeedback != null) {
+        final report = _pendingPreviewFeedback!;
+        _pendingPreviewFeedback = null;
+        await _deliverPreviewFeedback(report, settings);
+        if (!_isActive(generation)) return;
+      }
+      if (_earlyStopped) continue;
+      // 继续下一轮模型调用，直到交付、暂停或预算耗尽。
+    }
+  }
+
+  Future<ChatTurnResult> _sendTurnWithRetry(
+    ChatTurnRequest request,
+    int generation,
+  ) async {
+    var retries = 0;
+    while (true) {
+      if (!_isActive(generation)) throw const _StopLoop();
+      if (_turnBudgetUsed >= budget.maxTurns) {
+        throw const ChatModelException(
+          category: ChatModelErrorCategory.unknown,
+          message: '轮次预算已耗尽',
+        );
+      }
+      _turnBudgetUsed++;
+      _modelRequestCount++;
+      try {
+        final result = await modelAdapter.sendTurn(request);
+        if (!_isActive(generation)) throw const _StopLoop();
+        return result;
+      } on ChatModelException catch (error) {
+        if (!_isActive(generation)) throw const _StopLoop();
+        if (error.category == ChatModelErrorCategory.cancelled ||
+            _cancelToken?.isCancelled == true) {
+          throw const _StopLoop();
+        }
+        final authFailure =
+            error.category == ChatModelErrorCategory.authFailed ||
+            error.statusCode == 401 ||
+            error.statusCode == 403;
+        if (authFailure) rethrow;
+        final nonRetryable =
+            error.category == ChatModelErrorCategory.invalidUrl ||
+            error.category == ChatModelErrorCategory.modelIncompatible;
+        final transient =
+            error.retryable ||
+            error.category == ChatModelErrorCategory.rateLimited ||
+            error.category == ChatModelErrorCategory.networkUnreachable ||
+            (error.statusCode != null && error.statusCode! >= 500);
+        if (nonRetryable ||
+            !transient ||
+            retries >= budget.maxRetriesOnTransientError ||
+            _turnBudgetUsed >= budget.maxTurns) {
+          rethrow;
+        }
+        retries++;
+        final delay =
+            retryDelay?.call(retries) ?? Duration(milliseconds: 300 * retries);
+        if (delay > Duration.zero) {
+          await Future<void>.delayed(delay);
+        }
+        if (!_isActive(generation)) throw const _StopLoop();
+      }
+    }
+  }
+
+  Future<void> _fail(int generation, String message) async {
+    if (!_isActive(generation)) return;
+    _lastError = message;
+    _lastNotice = message;
+    _state = BuiltinAgentRunState.failed;
+    if (_wroteThisRun) {
+      final report = _lastReport;
+      _lastDelivery = BuiltinAgentDelivery(
+        verdict: PreviewVerdict.partial,
+        summary: '运行中断：$message',
+        unresolvedIssues: _collectUnresolved(report),
+        visualVerified: _visualVerified(),
+        visualPendingReview: !_visualVerified(),
+        reportId: report?.reportId,
+        revision: workspace.revision,
+        sentFrameIds: Set.unmodifiable(_sentFrameIds),
+        citedFrameIds: Set.unmodifiable(_citedFrameIds),
+      );
+    }
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 动态工具裁剪与执行
+  // ---------------------------------------------------------------------------
+
+  List<AgentToolSpec> _exposedToolSpecs(
+    EditorSession? session,
+    AiSettings settings,
+  ) {
+    final specs = <AgentToolSpec>[
+      _spec('source_read', '读取用户授权附件或原稿文本'),
+      _spec('story_read', '按视图读取当前作品结构、详情、源码或差异'),
+      _spec('command_catalog', '查询受支持指令目录与参数'),
+      _spec('asset_search', '搜索作品素材、附件或官方素材目录'),
+      _spec('asset_preview', '查看单个素材的元数据'),
+      _spec('story_validate', '运行作品结构校验'),
+      _spec('story_preview', '对当前作品运行受控试播'),
+      _spec('evidence_read', '读取试播报告的时间、帧或音频证据'),
+    ];
+    if (session?.canWrite == true) {
+      specs.add(_spec('asset_import', '把已授权且标注为作品素材的附件导入素材库'));
+      specs.add(_spec('story_patch', '提交结构化编辑批次并自动验证试播'));
+      if (settings.image.enabled && settings.image.baseUrl.trim().isNotEmpty) {
+        specs.add(_spec('image_propose', '创建本地生图提议，需用户二次确认后才发起请求'));
+      }
+    }
+    return specs;
+  }
+
+  AgentToolSpec _spec(String name, String description) => AgentToolSpec(
+    name: name,
+    description: description,
+    inputSchema: const {'type': 'object', 'additionalProperties': true},
+  );
+
+  Future<String> _executeTool(
+    AgentToolCall call,
+    int generation,
+    AiSettings settings,
+  ) async {
+    try {
+      switch (call.name) {
+        case 'source_read':
+          return await _toolSourceRead(call.arguments);
+        case 'story_read':
+          return await _toolStoryRead(call.arguments);
+        case 'command_catalog':
+          final query = CommandCatalog.instance.query(
+            keyword: _str(call.arguments['keyword']),
+            category: _str(call.arguments['category']),
+            commandName:
+                _str(call.arguments['command']) ??
+                _str(call.arguments['commandName']),
+          );
+          return jsonEncode(query.toJson());
+        case 'asset_search':
+          final result = await workspace.assetSearch(
+            sessionId: _session?.id,
+            keyword: _str(call.arguments['keyword']),
+            type: _str(call.arguments['type']),
+            includeMaterials: call.arguments['includeMaterials'] == true,
+          );
+          return jsonEncode([
+            for (final item in result.items) item.toJson(),
+          ]);
+        case 'asset_preview':
+          return await _toolAssetPreview(call.arguments);
+        case 'story_validate':
+          final result = await workspace.storyValidate(
+            sessionId: _session?.id,
+          );
+          _lastValidate = result;
+          _lastValidateRevision = workspace.revision;
+          return jsonEncode(result.toJson());
+        case 'story_preview':
+          return await _toolStoryPreview(call.arguments, generation);
+        case 'evidence_read':
+          return _toolEvidenceRead(call.arguments);
+        case 'asset_import':
+          return await _toolAssetImport(call.arguments, generation);
+        case 'story_patch':
+          return await _toolStoryPatch(call.arguments, generation);
+        case 'image_propose':
+          return await _toolImagePropose(call.arguments, generation, settings);
+        default:
+          return _toolError('NOT_AUTHORIZED', '工具 ${call.name} 未授权。');
+      }
+    } on EditorToolError catch (error) {
+      return _toolError(error.code, error.message);
+    } on ImageGenException catch (error) {
+      return _toolError(error.code, error.message);
+    } catch (error) {
+      return _toolError('TOOL_FAILED', '$error');
+    }
+  }
+
+  Future<String> _toolSourceRead(Map<String, Object?> args) async {
+    final ref = _str(args['attachmentRef']) ?? _str(args['ref']);
+    if (ref == null || ref.trim().isEmpty) {
+      return _toolError('INVALID_OPERATION', 'source_read 需要 attachmentRef 或 ref。');
+    }
+    final attachment = _resolveAttachment(ref);
+    if (attachment != null) {
+      String? text;
+      if (attachment.mimeType.startsWith('text/')) {
+        text = utf8.decode(attachment.bytes, allowMalformed: true);
+      } else {
+        try {
+          text = utf8.decode(attachment.bytes, allowMalformed: false);
+        } catch (_) {
+          text = null;
+        }
+      }
+      return jsonEncode({
+        'ref': attachment.id,
+        'name': attachment.name,
+        'mediaType': attachment.mimeType,
+        'sizeBytes': attachment.bytes.length,
+        'text': text,
+        'note': text == null ? '二进制附件仅返回元数据' : '',
+      });
+    }
+    final result = await workspace.sourceRead(
+      sessionId: _session?.id,
+      attachmentRef: ref,
+    );
+    return jsonEncode({
+      'ref': result.ref,
+      'name': result.name,
+      'mediaType': result.mediaType,
+      'purpose': result.purpose,
+      'sizeBytes': result.sizeBytes,
+      'text': result.text,
+      'note': result.note,
+    });
+  }
+
+  Future<String> _toolStoryRead(Map<String, Object?> args) async {
+    final result = await workspace.storyRead(
+      sessionId: _session?.id,
+      view: _str(args['view']) ?? 'outline',
+      ref: _str(args['ref']),
+      scope: _session?.scope,
+      cursor: args['cursor'] is int ? args['cursor'] as int : null,
+      limit: args['limit'] is int ? args['limit'] as int : null,
+      compareRevision: args['compareRevision'] is int
+          ? args['compareRevision'] as int
+          : null,
+    );
+    return jsonEncode({
+      'view': result.view,
+      'revision': result.revision,
+      'items': result.items,
+      'nextCursor': result.nextCursor,
+      'note': result.note,
+    });
+  }
+
+  Future<String> _toolAssetPreview(Map<String, Object?> args) async {
+    final key = _str(args['assetKey']) ?? _str(args['ref']);
+    final keyword = _str(args['keyword']) ?? key;
+    final search = await workspace.assetSearch(
+      sessionId: _session?.id,
+      keyword: keyword,
+      includeMaterials: args['includeMaterials'] == true,
+    );
+    if (key != null) {
+      for (final item in search.items) {
+        if (item.key == key || item.name == key) return jsonEncode(item.toJson());
+      }
+    }
+    return jsonEncode({
+      'items': [for (final item in search.items.take(5)) item.toJson()],
+      'note': search.note,
+    });
+  }
+
+  Future<String> _toolStoryPreview(
+    Map<String, Object?> args,
+    int generation,
+  ) async {
+    final report = await _runPreview(wholeStory: true, generation: generation);
+    if (report == null) {
+      return _toolError('PREVIEW_FAILED', _lastPreviewError ?? '试播失败');
+    }
+    _pendingPreviewFeedback = report;
+    return jsonEncode({'ok': true, 'preview': _previewSummary(report)});
+  }
+
+  String _toolEvidenceRead(Map<String, Object?> args) {
+    final reportId = _str(args['reportId']) ?? _lastReport?.reportId;
+    if (reportId == null || reportId.isEmpty) {
+      return _toolError('INVALID_OPERATION', '缺少 reportId。');
+    }
+    final slice = previewService.evidenceRead(
+      reportId,
+      fromMs: _num(args['fromMs']),
+      toMs: _num(args['toMs']),
+      frameId: _str(args['frameId']),
+      commandIndex: args['commandIndex'] is int
+          ? args['commandIndex'] as int
+          : null,
+      commandRef: _str(args['commandRef']),
+      includePng: false,
+    );
+    return jsonEncode(slice.toJson());
+  }
+
+  Future<String> _toolAssetImport(
+    Map<String, Object?> args,
+    int generation,
+  ) async {
+    if (!_isWriteLeaseValid()) {
+      return _toolError(
+        'NOT_AUTHORIZED',
+        '当前会话无写入许可、已停止或写租约已被接管。',
+      );
+    }
+    if (_str(args['directoryPath']) != null) {
+      return _toolError('NOT_AUTHORIZED', '内置 Agent 不允许导入任意磁盘路径。');
+    }
+    final ref = _str(args['attachmentRef']) ?? _str(args['ref']);
+    if (ref == null || ref.trim().isEmpty) {
+      return _toolError('INVALID_OPERATION', 'asset_import 需要 attachmentRef。');
+    }
+    final attachment = _resolveAttachment(ref);
+    if (attachment == null) {
+      return _toolError('NOT_AUTHORIZED', '附件未在本轮登记，禁止导入素材库。');
+    }
+    if (!attachment.usages.contains(UserAttachmentUsage.projectAsset)) {
+      // 用途隔离：仅理解或仅参考的附件绝不能经 asset_import 写入作品素材库。
+      return _toolError(
+        'NOT_AUTHORIZED',
+        '附件 ${attachment.id} 仅用于理解/参考，未标注为作品素材，禁止写入素材库。',
+      );
+    }
+    final session = _session!;
+    final result = await workspace.assetImport(
+      sessionId: session.id,
+      leaseToken: session.leaseToken!,
+      bytes: attachment.bytes,
+      name: attachment.name,
+    );
+    if (!_isActive(generation)) {
+      return _toolError('SESSION_REVOKED', '运行已终止，导入结果未生效。');
+    }
+    return jsonEncode({
+      'ok': true,
+      'assetKey': result.assetKey,
+      'name': result.name,
+      'sizeBytes': result.sizeBytes,
+      'reused': result.reused,
+    });
+  }
+
+  Future<String> _toolStoryPatch(
+    Map<String, Object?> args,
+    int generation,
+  ) async {
+    // 写前再次核对代际、写入许可与有效租约；即使版本号未变，被接管也拒绝。
+    if (!_isActive(generation) || !_isWriteLeaseValid()) {
+      return _toolError(
+        'NOT_AUTHORIZED',
+        '当前会话无写入许可、已停止或写租约已被接管，拒绝写入。',
+      );
+    }
+    final rawOps = args['operations'];
+    if (rawOps is! List) {
+      return _toolError('INVALID_OPERATION', 'story_patch 需要 operations 数组。');
+    }
+    final operations = <Map<String, Object?>>[];
+    for (final item in rawOps) {
+      if (item is! Map) {
+        return _toolError('INVALID_OPERATION', 'operations 中的每个操作必须是对象。');
+      }
+      operations.add(
+        item.map((key, value) => MapEntry(key.toString(), value)),
+      );
+    }
+    final dryRun = args['dryRun'] == true;
+    final baseRevision = args['baseRevision'] is int
+        ? args['baseRevision'] as int
+        : workspace.revision;
+    final requestId = _str(args['requestId']);
+
+    if (!dryRun &&
+        _activeIssueCodes.isNotEmpty &&
+        _activeIssueCodes.any(
+          (code) =>
+              (_issueRevisionCounts[code] ?? 0) >= budget.maxRevisionsPerIssue,
+        )) {
+      _earlyStopped = true;
+      return _toolError(
+        'REVISION_LIMIT',
+        '同一问题码的修订次数已达到上限 ${budget.maxRevisionsPerIssue}，停止重复修复并交付当前版本。',
+      );
+    }
+
+    final session = _session!;
+    final outcome = await workspace.applyPatch(
+      sessionId: session.id,
+      leaseToken: session.leaseToken!,
+      baseRevision: baseRevision,
+      operations: operations,
+      requestId: requestId,
+      dryRun: dryRun,
+    );
+    if (!_isActive(generation)) {
+      return _toolError('SESSION_REVOKED', '运行已终止，迟到写入结果被丢弃。');
+    }
+
+    Map<String, Object?>? validationJson;
+    Map<String, Object?>? previewJson;
+    if (outcome.applied && !outcome.dryRun) {
+      _wroteThisRun = true;
+      for (final ref in outcome.affectedRefs) {
+        if (!session.scope.allows(workspace.refs, ref)) {
+          _scopeViolations.add(ref);
+        }
+      }
+      for (final code in _activeIssueCodes) {
+        _issueRevisionCounts[code] = (_issueRevisionCounts[code] ?? 0) + 1;
+      }
+      final staleId = _lastReport?.reportId;
+      if (staleId != null) previewService.markReportStale(staleId);
+
+      // 写后自动校验与试播：先把旧报告标记过期，再跑新一轮证据。
+      final validation = await workspace.storyValidate(sessionId: session.id);
+      if (!_isActive(generation)) {
+        return _toolError('SESSION_REVOKED', '运行已终止，迟到验证结果被丢弃。');
+      }
+      _lastValidate = validation;
+      _lastValidateRevision = workspace.revision;
+      validationJson = {
+        'ok': validation.ok,
+        'revision': validation.revision,
+        'issues': validation.issues,
+        'missingAssets': validation.missingAssets,
+      };
+      final report = await _runPreview(
+        wholeStory: true,
+        generation: generation,
+      );
+      if (report != null) {
+        _pendingPreviewFeedback = report;
+        previewJson = _previewSummary(report);
+      } else {
+        previewJson = {
+          'error': _lastPreviewError ?? '试播未完成',
+          'stale': true,
+        };
+      }
+    }
+
+    return jsonEncode({
+      'ok': outcome.applied,
+      'applied': outcome.applied,
+      'dryRun': outcome.dryRun,
+      'replayed': outcome.replayed,
+      'revision': outcome.revision,
+      'warnings': outcome.warnings,
+      'changes': outcome.changes,
+      'affectedRefs': outcome.affectedRefs,
+      'affectedScenes': outcome.affectedScenes,
+      'removedRefs': outcome.removedRefs,
+      'validation': ?validationJson,
+      'preview': ?previewJson,
+    });
+  }
+
+  Future<String> _toolImagePropose(
+    Map<String, Object?> args,
+    int generation,
+    AiSettings settings,
+  ) async {
+    if (!_isActive(generation) || !_isWriteLeaseValid()) {
+      return _toolError('NOT_AUTHORIZED', '当前会话无写入许可或写租约已失效。');
+    }
+    if (!settings.image.enabled || settings.image.baseUrl.trim().isEmpty) {
+      return _toolError('NOT_AUTHORIZED', '生图服务未配置或未启用。');
+    }
+    final targetBeatRef = _str(args['targetBeatRef']);
+    if (targetBeatRef == null || targetBeatRef.trim().isEmpty) {
+      return _toolError('INVALID_OPERATION', 'image_propose 需要 targetBeatRef。');
+    }
+    final prompt = _str(args['prompt']) ?? '';
+    if (prompt.trim().isEmpty) {
+      return _toolError('INVALID_OPERATION', 'image_propose 需要 prompt。');
+    }
+    final usageRaw = (_str(args['usage']) ?? 'background').toLowerCase();
+    final usage = switch (usageRaw) {
+      'cg' => ImageUsageKind.cg,
+      'character' => ImageUsageKind.character,
+      'prop' => ImageUsageKind.prop,
+      _ => ImageUsageKind.background,
+    };
+    final references = <ImageReferenceInput>[];
+    final rawRefs = args['references'];
+    if (rawRefs is List) {
+      for (final raw in rawRefs) {
+        final ref = raw is Map
+            ? _str(raw['ref']) ?? _str(raw['refId'])
+            : raw?.toString();
+        if (ref == null || ref.trim().isEmpty) {
+          return _toolError('INVALID_OPERATION', '参考图缺少受控引用。');
+        }
+        final resolved = _resolveImageReference(ref.trim(), raw);
+        if (resolved == null) {
+          return _toolError(
+            'NOT_AUTHORIZED',
+            '参考图 $ref 不是已登记附件、已导入素材或受控官方素材键，拒绝任意路径或 URL。',
+          );
+        }
+        references.add(resolved);
+      }
+    }
+
+    try {
+      final proposal = await imageGenService.createProposal(
+        sessionId: _session!.id,
+        projectRevision: workspace.revision,
+        configVersion: settings.configVersion,
+        targetBeatRef: targetBeatRef,
+        usage: usage,
+        prompt: prompt,
+        size: _str(args['size']) ?? '1024x1024',
+        count: args['count'] is int ? args['count'] as int : 1,
+        quality: _str(args['quality']),
+        references: references,
+        imageConfig: settings.image,
+        privacy: settings.privacy,
+      );
+      _pendingProposal = proposal;
+      try {
+        await workspace.addPendingCandidate(
+          PendingCandidate(
+            id: proposal.proposalId,
+            kind: 'image_proposal',
+            summary: '待用户确认的生图提议：$prompt',
+            payload: {
+              'proposalId': proposal.proposalId,
+              'confirmationFingerprint': proposal.confirmationFingerprint,
+              'targetBeatRef': targetBeatRef,
+              'usage': usage.name,
+            },
+            createdAt: DateTime.now(),
+          ),
+        );
+      } catch (_) {
+        // 候选记录持久化失败不阻断提议展示；提议本身仍未发送任何网络请求。
+      }
+      return jsonEncode({
+        'ok': true,
+        'proposalId': proposal.proposalId,
+        'confirmationFingerprint': proposal.confirmationFingerprint,
+        'status': 'awaiting_user_confirmation',
+        'note': '已创建本地提议，未发起任何生图请求；等待用户二次确认。',
+      });
+    } on ImageGenException catch (error) {
+      return _toolError(error.code, error.message);
+    }
+  }
+
+  ImageReferenceInput? _resolveImageReference(
+    String ref,
+    Object? raw,
+  ) {
+    // 任意路径、URL 或协议前缀一律拒绝，只接受受控标识。
+    if (ref.contains('://') ||
+        ref.startsWith('/') ||
+        ref.startsWith(r'\') ||
+        ref.startsWith('file:') ||
+        ref.contains('..') ||
+        ref.contains('\\')) {
+      return null;
+    }
+    final role = raw is Map ? (_str(raw['role']) ?? 'reference') : 'reference';
+    final attachment = _resolveAttachment(ref);
+    if (attachment != null) {
+      if (!attachment.usages.contains(UserAttachmentUsage.imageReference)) {
+        return null;
+      }
+      final mime = detectImageMimeType(attachment.bytes);
+      if (mime == null) return null;
+      return ImageReferenceInput(
+        sourceType: ImageReferenceSource.userAttachment,
+        refId: attachment.id,
+        label: attachment.name,
+        role: role,
+        mimeType: mime,
+        bytes: attachment.bytes,
+      );
+    }
+    final asset = workspace.project.assets[ref];
+    if (asset != null) {
+      final mime = detectImageMimeType(asset.bytes);
+      if (mime == null) return null;
+      return ImageReferenceInput(
+        sourceType: ImageReferenceSource.importedAsset,
+        refId: ref,
+        label: asset.name,
+        role: role,
+        width: asset.width,
+        height: asset.height,
+        mimeType: mime,
+        bytes: asset.bytes,
+      );
+    }
+    // 仅允许不含路径/协议特征的官方素材键，由生图服务解析器校验存在性。
+    if (RegExp(r'^[A-Za-z0-9_.:-]+$').hasMatch(ref)) {
+      return ImageReferenceInput(
+        sourceType: ImageReferenceSource.officialAsset,
+        refId: ref,
+        label: ref,
+        role: role,
+      );
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 试播、视觉反馈与终检
+  // ---------------------------------------------------------------------------
+
+  bool _canSendImages(AiSettings settings) =>
+      settings.privacy.allowImageEgress &&
+      (settings.chat.capabilityCache?.visionOk ?? false);
+
+  Future<PreviewReport?> _runPreview({
+    required bool wholeStory,
+    required int generation,
+  }) async {
+    if (!_isActive(generation)) return null;
+    _activePreviewToken?.cancel();
+    final token = PreviewCancellationToken();
+    _activePreviewToken = token;
+    try {
+      final request = _buildPreviewRequest();
+      final report = await previewService.run(request, cancelToken: token);
+      if (!_isActive(generation)) return null;
+      _lastReport = report;
+      _recordPreviewOutcome(report);
+      return report;
+    } catch (error) {
+      if (!_isActive(generation)) return null;
+      _lastPreviewError = '试播失败：$error';
+      return null;
+    } finally {
+      if (identical(_activePreviewToken, token)) {
+        _activePreviewToken = null;
+      }
+    }
+  }
+
+  PreviewRequest _buildPreviewRequest() {
+    final project = workspace.project;
+    final samples = _defaultSamples(project);
+    final checks =
+        previewChecksProvider?.call(workspace) ?? const PreviewChecks();
+    return PreviewRequest(
+      project: project,
+      revision: workspace.revision,
+      range: const PreviewRange(),
+      profile: PreviewProfile.export,
+      playback: const PreviewPlaybackSettings(
+        typingIntervalMs: 1,
+        autoWaitSeconds: 0.02,
+      ),
+      samples: samples,
+      evidence: const {
+        PreviewEvidenceKind.trace,
+        PreviewEvidenceKind.frames,
+      },
+      checks: checks,
+      maxFrames: 6,
+    );
+  }
+
+  List<PreviewSample> _defaultSamples(EditorProject project) {
+    final indices = <int>[];
+    var index = 0;
+    for (final scene in project.scenes) {
+      for (final beat in scene.beats) {
+        for (final command in beat.commands) {
+          if (const {
+            'dialogue',
+            'dialog',
+            'background',
+            'image',
+            'show',
+            'scene',
+            'title',
+            'cg',
+            'decision',
+            'choice',
+          }.contains(command.tag)) {
+            indices.add(index);
+          }
+          index++;
+        }
+      }
+    }
+    if (indices.isEmpty) return const [];
+    final picked = <int>[];
+    if (indices.length <= 4) {
+      picked.addAll(indices);
+    } else {
+      for (var i = 0; i < 4; i++) {
+        picked.add(indices[(i * (indices.length - 1) / 3).round()]);
+      }
+    }
+    return [
+      for (final i in picked.toSet())
+        PreviewSample.atCommand(i, offset: 120, label: 'c$i'),
+    ];
+  }
+
+  void _recordPreviewOutcome(PreviewReport report) {
+    final failedConditions = report.conditions
+        .where((condition) => !condition.passed)
+        .map((condition) => '${condition.kind}:${condition.commandRef ?? ''}')
+        .join(',');
+    final signature =
+        '${report.status.name}|${report.verdict.name}|'
+        '${report.issues.map((issue) => '${issue.severity.name}:${issue.code}:${issue.commandRef ?? ''}:${issue.beatRef ?? ''}').join(',')}'
+        '|$failedConditions';
+    if (_previewRunCount > 0 && signature == _lastPreviewSignature) {
+      _unchangedVerdicts++;
+    } else {
+      _unchangedVerdicts = 1;
+    }
+    _lastPreviewSignature = signature;
+    _previewRunCount++;
+    _activeIssueCodes = {
+      for (final issue in report.blockingIssues) issue.code,
+    };
+    if (report.verdict != PreviewVerdict.passed &&
+        _unchangedVerdicts >= budget.maxUnchangedVerdicts) {
+      _earlyStopped = true;
+    }
+  }
+
+  Map<String, Object?> _previewSummary(PreviewReport report) => {
+    'reportId': report.reportId,
+    'revision': report.revision,
+    'status': report.status.name,
+    'verdict': report.verdict.name,
+    'stale': report.stale,
+    'totalDurationMs': report.totalDurationMs,
+    'issues': [for (final issue in report.issues) issue.toJson()],
+    'conditions': [
+      for (final condition in report.conditions) condition.toJson(),
+    ],
+    'frames': [
+      for (final frame in report.frames)
+        {
+          'frameId': frame.frameId,
+          'timecode': frame.timecode,
+          'actualMs': frame.actualMs,
+          'beatRef': frame.beatRef,
+          'beatLabel': frame.beatLabel,
+          'commandRef': frame.commandRef,
+          'label': frame.label,
+          'hasPng': frame.pngBytes != null && !frame.imageOmitted,
+        },
+    ],
+    'trace': [
+      for (final entry in report.trace.take(20))
+        {
+          'commandRef': entry.commandRef,
+          'tag': entry.tag,
+          'startMs': entry.startMs,
+          'endMs': entry.endMs,
+        },
+    ],
+  };
+
+  Future<void> _deliverPreviewFeedback(
+    PreviewReport report,
+    AiSettings settings,
+  ) async {
+    final canVisual = _canSendImages(settings);
+    final frames = report.frames
+        .where((frame) => frame.pngBytes != null && !frame.imageOmitted)
+        .toList(growable: false);
+    final images = <AgentImageAttachment>[];
+    final sentThisRound = <String>{};
+    final buffer = StringBuffer(
+      '自动试播结果（reportId=${report.reportId}，revision=${report.revision}，'
+      '判定=${report.verdict.name}，状态=${report.status.name}）：',
+    );
+    if (report.issues.isEmpty) {
+      buffer.writeln('未发现阻断问题。');
+    } else {
+      for (final issue in report.issues) {
+        buffer.writeln(
+          '- [${issue.severity.name}] ${issue.code} ${issue.message}'
+          '${issue.commandRef != null ? ' @${issue.commandRef}' : ''}',
+        );
+      }
+    }
+    final failed = report.conditions.where((condition) => !condition.passed);
+    for (final condition in failed) {
+      buffer.writeln('- 检查未通过 ${condition.kind}: ${condition.detail}');
+    }
+    final trace = report.trace;
+    if (trace.isNotEmpty) {
+      final preview = trace.take(12).map((entry) {
+        final end = entry.endMs == null ? '' : '-${entry.endMs!.round()}ms';
+        return '${entry.commandRef}(${entry.tag}@${entry.startMs.round()}$end)';
+      }).join(', ');
+      buffer.writeln('时间线摘要：$preview');
+    }
+    buffer.writeln('总时长 ${report.totalDurationMs.round()}ms。');
+    final selected = frames.take(3).toList(growable: false);
+    for (final frame in selected) {
+      buffer.writeln(
+        '帧 ${frame.frameId} 时间码 ${frame.timecode} '
+        '分镜 ${frame.beatRef} 指令 ${frame.commandRef ?? '-'} '
+        '标签 ${frame.label.isEmpty ? '-' : frame.label}',
+      );
+      if (canVisual) {
+        images.add(
+          AgentImageAttachment(
+            bytes: Uint8List.fromList(frame.pngBytes!),
+            mimeType: 'image/png',
+            label: '${frame.frameId}@${frame.timecode}',
+            frameId: frame.frameId,
+          ),
+        );
+        sentThisRound.add(frame.frameId);
+      }
+    }
+    if (canVisual) {
+      if (sentThisRound.isNotEmpty) {
+        _sentFrameIds.addAll(sentThisRound);
+        buffer.writeln(
+          '已回传上述受控 PNG 试播帧，请在回复中引用帧号（如 ${sentThisRound.first}）。',
+        );
+      } else {
+        buffer.writeln('本次试播未产出可外发帧，画面待人工复核。');
+      }
+    } else {
+      buffer.writeln(
+        '图片外发已关闭或当前模型无视觉能力：未发送任何图片字节，画面待人工复核。',
+      );
+    }
+    final message = AgentChatMessage.user(
+      buffer.toString().trim(),
+      images: images,
+    );
+    _messages.add(message);
+    await _persistMessage(message);
+    notifyListeners();
+  }
+
+  void _recordCitations(String text) {
+    if (text.isEmpty || _sentFrameIds.isEmpty) return;
+    final matches = RegExp(
+      r'(?:frame[_-]?|f)(\d+)',
+      caseSensitive: false,
+    ).allMatches(text);
+    final newlyCited = <String>{};
+    for (final match in matches) {
+      final digits = match.group(1)!;
+      final normalized = int.tryParse(digits)?.toString() ?? digits;
+      for (final frameId in _sentFrameIds) {
+        final frameDigits = RegExp(r'(\d+)$').firstMatch(frameId)?.group(1);
+        final frameNormalized = frameDigits == null
+            ? frameId.toLowerCase()
+            : (int.tryParse(frameDigits)?.toString() ?? frameDigits);
+        if (frameNormalized == normalized) {
+          if (_citedFrameIds.add(frameId)) newlyCited.add(frameId);
+        }
+      }
+    }
+    if (newlyCited.isNotEmpty) {
+      _lastReport?.markFramesReviewed(newlyCited);
+    }
+  }
+
+  bool _visualVerified() =>
+      _sentFrameIds.isNotEmpty && _citedFrameIds.isNotEmpty && _lastReport != null;
+
+  List<String> _collectUnresolved(PreviewReport? report) {
+    final unresolved = <String>[];
+    final validation = _lastValidate;
+    if (validation != null &&
+        _lastValidateRevision == workspace.revision &&
+        !validation.ok) {
+      for (final issue in validation.issues) {
+        unresolved.add('校验错误：${issue['message']}');
+      }
+      for (final issue in validation.missingAssets) {
+        unresolved.add('缺失素材：${issue['message']}');
+      }
+    }
+    if (_scopeViolations.isNotEmpty) {
+      unresolved.add('改动超出授权范围：${_scopeViolations.join(', ')}');
+    }
+    if (report == null) {
+      unresolved.add('尚无可用试播报告');
+    } else {
+      if (report.stale || report.revision != workspace.revision) {
+        unresolved.add('试播报告已过期或与当前版本不一致');
+      }
+      if (report.status == PreviewStatus.truncated) {
+        unresolved.add('试播因截断限制未完成全片复核');
+      }
+      if (report.status == PreviewStatus.failed ||
+          report.status == PreviewStatus.cancelled) {
+        unresolved.add('试播状态异常：${report.status.name}');
+      }
+      for (final issue in report.blockingIssues) {
+        unresolved.add('试播阻断问题 ${issue.code}：${issue.message}');
+      }
+      for (final condition in report.conditions) {
+        if (!condition.passed) {
+          unresolved.add('试播检查未通过 ${condition.kind}：${condition.detail}');
+        }
+      }
+      if (report.verdict == PreviewVerdict.failed) {
+        unresolved.add('试播判定失败');
+      } else if (report.verdict == PreviewVerdict.partial) {
+        unresolved.add('试播仅部分通过');
+      }
+      if (report.request.range.isWholeStory == false) {
+        unresolved.add('尚未完成全片路线复核');
+      }
+    }
+    return unresolved;
+  }
+
+  Future<BuiltinAgentDelivery?> _finalCheckAndDeliver(
+    int generation,
+    String finalText,
+    AiSettings settings,
+  ) async {
+    if (!_wroteThisRun) {
+      final delivery = BuiltinAgentDelivery(
+        verdict: PreviewVerdict.passed,
+        summary: finalText.trim().isEmpty ? '已完成' : finalText.trim(),
+        visualVerified: _visualVerified(),
+        visualPendingReview: !_visualVerified(),
+        reportId: _lastReport?.reportId,
+        revision: workspace.revision,
+        sentFrameIds: Set.unmodifiable(_sentFrameIds),
+        citedFrameIds: Set.unmodifiable(_citedFrameIds),
+      );
+      await _completeWith(delivery);
+      return delivery;
+    }
+
+    var report = _lastReport;
+    if (report != null &&
+        (report.stale || report.revision != workspace.revision)) {
+      previewService.markReportStale(report.reportId);
+    }
+    final needsFullPreview =
+        report == null ||
+        report.stale ||
+        report.revision != workspace.revision ||
+        !report.request.range.isWholeStory;
+    if (needsFullPreview && _isActive(generation)) {
+      // 未完成全片复核：自动补跑一次全片路线试播。
+      report = await _runPreview(wholeStory: true, generation: generation);
+      if (!_isActive(generation)) return null;
+    }
+    if (_lastValidate == null || _lastValidateRevision != workspace.revision) {
+      _lastValidate = await workspace.storyValidate(sessionId: _session?.id);
+      _lastValidateRevision = workspace.revision;
+      if (!_isActive(generation)) return null;
+    }
+    if (_earlyStopped ||
+        (_lastReport != null && _lastReport!.stale) ||
+        _unchangedVerdicts >= budget.maxUnchangedVerdicts) {
+      // 判定已稳定为未通过，不再提示模型重复宣称完成。
+    }
+
+    final unresolved = _collectUnresolved(report);
+    final passed =
+        unresolved.isEmpty &&
+        report != null &&
+        report.verdict == PreviewVerdict.passed &&
+        !report.stale &&
+        report.revision == workspace.revision &&
+        report.request.range.isWholeStory;
+
+    if (!passed) {
+      if (!_earlyStopped &&
+          _finalFeedbackCount == 0 &&
+          _isActive(generation) &&
+          _turnBudgetUsed < budget.maxTurns) {
+        _finalFeedbackCount++;
+        final feedback = AgentChatMessage.user(
+          '交付前终检未通过，严禁宣称已完成。未决问题：\n'
+          '${unresolved.map((item) => '- $item').join('\n')}\n'
+          '请继续修订；若无法继续，请明确说明剩余问题与当前可恢复版本。',
+        );
+        _messages.add(feedback);
+        await _persistMessage(feedback);
+        notifyListeners();
+        return null;
+      }
+      final failedHard =
+          report?.verdict == PreviewVerdict.failed ||
+          (_lastValidate != null &&
+              _lastValidateRevision == workspace.revision &&
+              !_lastValidate!.ok) ||
+          _scopeViolations.isNotEmpty;
+      final verdict = failedHard
+          ? PreviewVerdict.failed
+          : PreviewVerdict.partial;
+      final delivery = BuiltinAgentDelivery(
+        verdict: verdict,
+        summary:
+            '终检未通过（${verdict.name}）：${unresolved.join('；')}。'
+            '${finalText.trim().isNotEmpty ? '模型结论：${finalText.trim()}' : ''}',
+        unresolvedIssues: unresolved,
+        visualVerified: _visualVerified(),
+        visualPendingReview: !_visualVerified(),
+        reportId: report?.reportId,
+        revision: workspace.revision,
+        sentFrameIds: Set.unmodifiable(_sentFrameIds),
+        citedFrameIds: Set.unmodifiable(_citedFrameIds),
+        earlyStopped: _earlyStopped,
+      );
+      await _completeWith(delivery);
+      return delivery;
+    }
+
+    final visualNote = _visualVerified()
+        ? ''
+        : '（画面待人工复核）';
+    final delivery = BuiltinAgentDelivery(
+      verdict: PreviewVerdict.passed,
+      summary:
+          '${finalText.trim().isEmpty ? '已完成' : finalText.trim()} $visualNote'
+              .trim(),
+      visualVerified: _visualVerified(),
+      visualPendingReview: !_visualVerified(),
+      reportId: report.reportId,
+      revision: workspace.revision,
+      sentFrameIds: Set.unmodifiable(_sentFrameIds),
+      citedFrameIds: Set.unmodifiable(_citedFrameIds),
+    );
+    await _completeWith(delivery);
+    return delivery;
+  }
+
+  Future<void> _deliverTerminal(
+    int generation, {
+    required PreviewVerdict verdict,
+    required String summary,
+    bool earlyStopped = false,
+    bool budgetExhausted = false,
+  }) async {
+    if (!_isActive(generation)) return;
+    final unresolved = _collectUnresolved(_lastReport);
+    final delivery = BuiltinAgentDelivery(
+      verdict: verdict,
+      summary:
+          '$summary${unresolved.isEmpty ? '' : ' 未决问题：${unresolved.join('；')}'}',
+      unresolvedIssues: unresolved,
+      visualVerified: _visualVerified(),
+      visualPendingReview: !_visualVerified(),
+      reportId: _lastReport?.reportId,
+      revision: workspace.revision,
+      sentFrameIds: Set.unmodifiable(_sentFrameIds),
+      citedFrameIds: Set.unmodifiable(_citedFrameIds),
+      earlyStopped: earlyStopped,
+      budgetExhausted: budgetExhausted,
+    );
+    await _completeWith(delivery);
+  }
+
+  Future<void> _completeWith(BuiltinAgentDelivery delivery) async {
+    _lastDelivery = delivery;
+    _state = BuiltinAgentRunState.completed;
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 生图强暂停与用户确认流
+  // ---------------------------------------------------------------------------
+
+  /// 用户显式确认待处理提议后才真正发起生图请求。
+  Future<ImageGenResult> confirmPendingProposal({
+    required String confirmationFingerprint,
+    String? requestId,
+    bool continueRun = false,
+  }) async {
+    final proposal = _pendingProposal;
+    if (proposal == null ||
+        _state != BuiltinAgentRunState.awaitingImageConfirmation) {
+      return _imageFailure(
+        'NO_PENDING_PROPOSAL',
+        '没有正在等待确认的生图提议。',
+      );
+    }
+    final settings = settingsProvider();
+    final session = _session;
+    if (session == null) {
+      return _imageFailure('NO_SESSION', '缺少有效编辑会话。');
+    }
+    final key = await imageApiKeyProvider?.call();
+    if (key == null || key.trim().isEmpty) {
+      _lastError = '缺少生图 API Key，无法确认生图。';
+      notifyListeners();
+      return _imageFailure('MISSING_API_KEY', '缺少生图 API Key。', proposal);
+    }
+    final rid =
+        requestId ??
+        'req_${proposal.proposalId}_${DateTime.now().microsecondsSinceEpoch}';
+    final result = await imageGenService.confirmAndGenerate(
+      proposalId: proposal.proposalId,
+      confirmationFingerprint: confirmationFingerprint,
+      requestId: rid,
+      currentSessionId: session.id,
+      currentProjectRevision: workspace.revision,
+      currentConfigVersion: settings.configVersion,
+      imageConfig: settings.image,
+      privacy: settings.privacy,
+      imageApiKey: key,
+    );
+    _lastImageGenResult = result;
+    if (result.success) {
+      _pendingProposal = null;
+      _generatedImages[proposal.proposalId] = result.images;
+      _lastGeneratedImages = result.images;
+      final message = AgentChatMessage.user(
+        '用户已确认生图提议 ${proposal.proposalId}，已生成 ${result.images.length} 张图片'
+        '（索引 0..${result.images.length - 1}）。是否采用由用户决定，请勿自动写入作品。',
+      );
+      _messages.add(message);
+      await _persistMessage(message);
+      _state = BuiltinAgentRunState.idle;
+      notifyListeners();
+      if (continueRun) await _continueLoop();
+      return result;
+    }
+    final failure = result.failure;
+    if (failure?.errorCode == 'UNKNOWN_BILLING' ||
+        result.proposal?.status == ImageProposalStatus.unknownBilling) {
+      // 超时/连接中断可能已计费：必须记录未知计费并阻止静默重复提交。
+      await workspace.recordUnknownBilling(
+        UnknownBillingRecord(
+          requestId: rid,
+          tool: 'image_generate',
+          startedAt: DateTime.now(),
+          note: failure?.sanitizedMessage ?? '生图请求结果未知，可能已计费，请勿重复提交。',
+          resolved: false,
+        ),
+      );
+      _lastNotice = '生图请求结果未知，可能已计费，已登记未知计费记录。';
+    } else {
+      _lastError = failure?.sanitizedMessage ?? '生图请求被拒绝。';
+    }
+    _pendingProposal = null;
+    _state = BuiltinAgentRunState.idle;
+    notifyListeners();
+    return result;
+  }
+
+  /// 用户跳过/拒绝提议：零生图请求，并把拒绝上下文写入对话后继续编排。
+  Future<void> rejectPendingProposal({String? reason}) async {
+    final proposal = _pendingProposal;
+    if (proposal == null ||
+        _state != BuiltinAgentRunState.awaitingImageConfirmation) {
+      _lastNotice = '没有待确认的生图提议。';
+      notifyListeners();
+      return;
+    }
+    imageGenService.rejectProposal(proposal.proposalId);
+    _rejectedProposalIds.add(proposal.proposalId);
+    _pendingProposal = null;
+    final trimmed = reason?.trim() ?? '';
+    final message = AgentChatMessage.user(
+      '用户已跳过/拒绝生图提议 ${proposal.proposalId}'
+      '${trimmed.isEmpty ? '' : '（原因：$trimmed）'}。'
+      '请勿重复催问同一提议，请继续完成其他编排。',
+    );
+    _messages.add(message);
+    await _persistMessage(message);
+    _state = BuiltinAgentRunState.idle;
+    notifyListeners();
+    final settings = settingsProvider();
+    if (settings.chat.enabled &&
+        settings.chat.baseUrl.trim().isNotEmpty &&
+        settings.chat.modelId.trim().isNotEmpty) {
+      await _continueLoop();
+    }
+  }
+
+  /// 将用户选用的生成图经 [EditorWorkspaceService.assetImport] 导入暂存素材。
+  Future<AssetImportResult?> adoptGeneratedImage({
+    required String proposalId,
+    required int imageIndex,
+    String? assetName,
+    bool continueRun = false,
+  }) async {
+    if (!_isWriteLeaseValid()) {
+      _lastError = '当前会话无写入许可或写租约已失效，无法采用生成图。';
+      notifyListeners();
+      return null;
+    }
+    final images = _generatedImages[proposalId];
+    if (images == null || imageIndex < 0 || imageIndex >= images.length) {
+      _lastError = '未找到可采用的生成图（proposalId=$proposalId, index=$imageIndex）。';
+      notifyListeners();
+      return null;
+    }
+    final image = images[imageIndex];
+    final extension = switch (image.mimeType) {
+      'image/jpeg' => 'jpg',
+      'image/webp' => 'webp',
+      _ => 'png',
+    };
+    var name = assetName?.trim();
+    if (name == null || name.isEmpty) {
+      name = 'generated_${proposalId}_$imageIndex.$extension';
+    } else if (!name.toLowerCase().endsWith('.$extension')) {
+      name = '$name.$extension';
+    }
+    final session = _session!;
+    final result = await workspace.assetImport(
+      sessionId: session.id,
+      leaseToken: session.leaseToken!,
+      bytes: image.bytes,
+      name: name,
+    );
+    _lastNotice = '已导入生成图素材 ${result.assetKey}。';
+    notifyListeners();
+    if (continueRun) {
+      final message = AgentChatMessage.user(
+        '用户已采用生成图（proposalId=$proposalId, index=$imageIndex）'
+        '并导入素材 ${result.assetKey}（${result.name}）。请基于该素材继续编排。',
+      );
+      _messages.add(message);
+      await _persistMessage(message);
+      await _continueLoop();
+    }
+    return result;
+  }
+
+  ImageGenResult _imageFailure(
+    String code,
+    String message, [
+    ImageProposal? proposal,
+  ]) => ImageGenResult(
+    success: false,
+    proposal: proposal,
+    failure: ImageGenFailure(
+      errorCode: code,
+      sanitizedMessage: message,
+      category: ImageGenFailureCategory.validation,
+    ),
+  );
+
+  // ---------------------------------------------------------------------------
+  // 停止、消息上下文与历史压缩
+  // ---------------------------------------------------------------------------
+
+  /// 立即停止当前运行：递增代际号并取消令牌，迟到响应与旧租约写入全部作废。
+  void stop() {
+    _runGeneration++;
+    _stopRequested = true;
+    _cancelToken?.cancel();
+    _activePreviewToken?.cancel();
+    previewService.cancelActive();
+    final current = _session;
+    if (current != null && current.canWrite) {
+      try {
+        workspace.revokeSession(current.id);
+      } catch (_) {
+        // 会话已被外部撤销时忽略。
+      }
+    }
+    _boundLease = null;
+    _pendingProposal = null;
+    _state = BuiltinAgentRunState.stopped;
+    _lastNotice ??= '已停止当前运行。';
+    notifyListeners();
+  }
+
+  List<AgentChatMessage> _buildRequestMessages(AiSettings settings) {
+    final canVisual = _canSendImages(settings);
+    final sanitized = <AgentChatMessage>[];
+    for (final message in _messages) {
+      if (message.images.isEmpty || canVisual) {
+        sanitized.add(message);
+        continue;
+      }
+      // 关闭图片外发或视觉不可用时，历史里任何图片字节都不得再次发出。
+      sanitized.add(_stripImages(message));
+    }
+    return [_systemMessage(settings), ...sanitized];
+  }
+
+  AgentChatMessage _stripImages(AgentChatMessage message) {
+    switch (message.role) {
+      case AgentMessageRole.system:
+        return AgentChatMessage.system(message.text);
+      case AgentMessageRole.user:
+        return AgentChatMessage.user(message.text);
+      case AgentMessageRole.assistant:
+        return AgentChatMessage.assistant(
+          message.text,
+          toolCalls: message.toolCalls,
+        );
+      case AgentMessageRole.tool:
+        return AgentChatMessage.tool(
+          toolCallId: message.toolCallId ?? '',
+          toolName: message.toolName ?? '',
+          content: message.text,
+        );
+    }
+  }
+
+  AgentChatMessage _systemMessage(AiSettings settings) {
+    final session = _session;
+    final activeConstraints = [
+      for (final constraint in workspace.constraints)
+        if (constraint.active)
+          '${constraint.kind.name}: ${constraint.text}',
+    ];
+    final sentences = [
+      for (final entry in workspace.originalSentences)
+        '${entry.id}: ${entry.text}',
+    ];
+    final buffer = StringBuffer()
+      ..writeln('你是「方舟档案室」内置剧情编辑助手。')
+      ..writeln('只可调用本轮提供的工具；未暴露工具一律拒绝。')
+      ..writeln('不得编造校验或试播结果；写入后必须依据自动试播证据修订。')
+      ..writeln('当前作品版本：${workspace.revision}')
+      ..writeln(
+        '当前会话：${session?.id ?? '未绑定'}，可写：${session?.canWrite == true}',
+      )
+      ..writeln(
+        '图片外发：${settings.privacy.allowImageEgress ? '开启' : '关闭'}；'
+        '视觉能力：${settings.chat.capabilityCache?.visionOk == true ? '可用' : '不可用'}',
+      );
+    if (sentences.isNotEmpty) {
+      buffer.writeln('[原句索引（压缩历史时必须保留）]');
+      for (final item in sentences) {
+        buffer.writeln('- $item');
+      }
+    }
+    if (activeConstraints.isNotEmpty) {
+      buffer.writeln('[活跃约束（压缩历史时必须保留）]');
+      for (final item in activeConstraints) {
+        buffer.writeln('- $item');
+      }
+    }
+    return AgentChatMessage.system(buffer.toString().trim());
+  }
+
+  Future<void> _persistMessage(AgentChatMessage message) async {
+    try {
+      await workspace.recordMessage(message.toJson());
+    } catch (_) {
+      // 持久化失败不应中断当前对话，但不会伪造成功状态。
+    }
+  }
+
+  Future<void> _maybeCompressHistory() async {
+    if (_messages.length > 24) {
+      await compressHistory(keepRecent: 10);
+    }
+  }
+
+  /// 压缩早期轮次摘要；始终保留原句索引与活跃约束，不丢失关键上下文。
+  Future<void> compressHistory({int keepRecent = 8}) async {
+    if (_messages.length <= keepRecent) return;
+    final cut = _messages.length - keepRecent;
+    final older = _messages.sublist(0, cut);
+    final recent = _messages.sublist(cut);
+    final userTexts = <String>[];
+    final assistantTexts = <String>[];
+    final toolNames = <String>{};
+    for (final message in older) {
+      if (message.role == AgentMessageRole.user && message.text.isNotEmpty) {
+        userTexts.add(message.text.length > 120
+            ? '${message.text.substring(0, 120)}…'
+            : message.text);
+      } else if (message.role == AgentMessageRole.assistant &&
+          message.text.isNotEmpty) {
+        assistantTexts.add(message.text.length > 160
+            ? '${message.text.substring(0, 160)}…'
+            : message.text);
+      } else if (message.role == AgentMessageRole.tool) {
+        if (message.toolName != null) toolNames.add(message.toolName!);
+      }
+    }
+    final sentences = [
+      for (final entry in workspace.originalSentences)
+        '${entry.id}: ${entry.text}',
+    ];
+    final activeConstraints = [
+      for (final constraint in workspace.constraints)
+        if (constraint.active)
+          '${constraint.kind.name}: ${constraint.text}',
+    ];
+    final buffer = StringBuffer()
+      ..writeln('【历史压缩摘要】已压缩 ${older.length} 条早期消息。')
+      ..writeln('用户发言：${userTexts.join(' | ')}')
+      ..writeln('助手结论：${assistantTexts.join(' | ')}')
+      ..writeln('涉及工具：${toolNames.join(', ')}');
+    if (sentences.isNotEmpty) {
+      buffer.writeln('[保留原句索引] ${sentences.join(' ; ')}');
+    }
+    if (activeConstraints.isNotEmpty) {
+      buffer.writeln('[保留活跃约束] ${activeConstraints.join(' ; ')}');
+    }
+    final summary = AgentChatMessage.system(buffer.toString().trim());
+    _messages = [summary, ...recent];
+    final persisted = [for (final message in _messages) message.toJson()];
+    try {
+      workspace.originalSentencesMessages
+        ..clear()
+        ..addAll(persisted);
+      final data = await sessionStore.read(workspace.projectId);
+      data.messages
+        ..clear()
+        ..addAll(persisted);
+      await sessionStore.write(workspace.projectId, data);
+    } catch (_) {
+      // 压缩摘要持久化失败不影响原句索引与约束仍在工作区持久化数据中。
+    }
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // 小工具
+  // ---------------------------------------------------------------------------
+
+  String? _str(Object? value) =>
+      value is String && value.trim().isNotEmpty ? value.trim() : null;
+
+  double? _num(Object? value) =>
+      value is num ? value.toDouble() : double.tryParse('${value ?? ''}');
+
+  String _toolError(String code, String message) =>
+      jsonEncode({'ok': false, 'code': code, 'message': message});
+}
