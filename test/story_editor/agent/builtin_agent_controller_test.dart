@@ -160,6 +160,7 @@ class _Env {
     void Function(PatchOutcome, String, String)? onPatchCommitted,
     Future<void> Function()? onBeforeFirstWriteInSession,
     void Function(String, BuiltinAgentTurnSummary)? onTurnCompleted,
+    PreviewChecks? previewChecks,
   }) => BuiltinAgentController(
     workspace: workspace,
     previewService: previewService,
@@ -175,7 +176,7 @@ class _Env {
     onPatchCommitted: onPatchCommitted,
     onBeforeFirstWriteInSession: onBeforeFirstWriteInSession,
     onTurnCompleted: onTurnCompleted,
-    previewChecksProvider: (_) => _timingChecks(),
+    previewChecksProvider: (_) => previewChecks ?? _timingChecks(),
   );
 }
 
@@ -283,10 +284,11 @@ EditorSession _readSession(_Env env) => env.workspace.openSession(
 ChatTurnResult _turn({
   String text = '',
   List<AgentToolCall> toolCalls = const [],
+  ChatTokenUsage usage = const ChatTokenUsage(),
 }) => ChatTurnResult(
   text: text,
   toolCalls: toolCalls,
-  usage: const ChatTokenUsage(),
+  usage: usage,
   requestCount: 1,
   modelId: _modelId,
 );
@@ -792,13 +794,21 @@ void main() {
     restoreController.attachSession(_writeSession(envRestore));
     await restoreController.sendUserMessage('修正并交付');
     expect(restoreController.lastDelivery?.passed, isTrue);
+    final originalCount = restoreController.messages.length;
     await restoreController.compressHistory(keepRecent: 2);
-    final compressed = restoreController.messages.first;
-    expect(compressed.text, contains('[保留原句索引]'));
-    expect(compressed.text, contains('凯尔希：先确认状态'));
-    expect(compressed.text, contains('[保留活跃约束]'));
-    expect(compressed.text, contains('开场等待不得超过 0.5 秒'));
-
+    final compressedSummary = envRestore.workspace.contextSummary!;
+    expect(compressedSummary, contains('[保留原句索引]'));
+    expect(compressedSummary, contains('凯尔希：先确认状态'));
+    expect(compressedSummary, contains('[保留活跃约束]'));
+    expect(compressedSummary, contains('开场等待不得超过 0.5 秒'));
+    final compressedCount = envRestore.workspace.compressedMessageCount;
+    expect(compressedCount, greaterThan(0));
+    expect(restoreController.messages.length, originalCount);
+    expect(restoreController.messages.first.role, AgentMessageRole.user);
+    final persisted = await envRestore.store.read(envRestore.workspace.projectId);
+    expect(persisted.messages.length, originalCount);
+    expect(persisted.contextSummary, compressedSummary);
+    expect(persisted.compressedMessageCount, compressedCount);
     final revisionBefore = envRestore.workspace.revision;
     final store = envRestore.store;
     final workspace2 = await EditorWorkspaceService.open(
@@ -833,7 +843,7 @@ void main() {
     expect(noReplayAdapter.callCount, 0);
     expect(restoreHttp, 0);
     expect(restored.messages, isNotEmpty);
-    expect(restored.messages.first.text, contains('凯尔希：先确认状态'));
+    expect(restored.messages.first.text, '修正并交付');
     expect(
       restored.originalSentences.any((entry) => entry.id == 'orig-1'),
       isTrue,
@@ -846,6 +856,9 @@ void main() {
     expect(workspace2.revision, revisionBefore);
     expect(revisionBefore, greaterThan(0));
     expect(restored.state, BuiltinAgentRunState.idle);
+    expect(workspace2.contextSummary, compressedSummary);
+    expect(workspace2.compressedMessageCount, compressedCount);
+    expect(restored.messages.length, originalCount);
   });
 
   test('9. 401 鉴权失败立即停止不重试；429 瞬断有界重试且不切换服务商', () async {
@@ -1158,6 +1171,9 @@ void main() {
     expect(revisionBefore, greaterThan(0));
     expect(controller.messages, isNotEmpty);
     expect(controller.turnSummaries, isNotEmpty);
+    await controller.compressHistory(keepRecent: 1);
+    expect(env.workspace.contextSummary, isNotNull);
+    expect(env.workspace.compressedMessageCount, greaterThan(0));
 
     await controller.clearConversation();
     expect(controller.messages, isEmpty);
@@ -1168,6 +1184,10 @@ void main() {
     expect(env.workspace.revision, revisionBefore);
     final stored = await env.store.read(env.workspace.projectId);
     expect(stored.messages, isEmpty);
+    expect(stored.contextSummary, isNull);
+    expect(stored.compressedMessageCount, 0);
+    expect(env.workspace.contextSummary, isNull);
+    expect(env.workspace.compressedMessageCount, 0);
   });
 
   test('15. story_read schema 与工作区视图一致，四种视图均可读取', () async {
@@ -1287,9 +1307,9 @@ void main() {
 
     await controller.compressHistory(keepRecent: 1);
 
-    final summary = controller.messages.first;
-    expect(summary.role, AgentMessageRole.system);
-    final lines = summary.text.split('\n');
+    final summaryText = env.workspace.contextSummary!;
+    final lines = summaryText.split('\n');
+    expect(lines.first, startsWith('【历史压缩摘要】已压缩 '));
     expect(
       lines.firstWhere((line) => line.startsWith('用户发言：')),
       '用户发言：真实历史需求 | 旧版真实用户消息',
@@ -1302,10 +1322,12 @@ void main() {
       lines.firstWhere((line) => line.startsWith('涉及工具：')),
       '涉及工具：story_read',
     );
-    expect(summary.text, isNot(contains('终检未通过')));
-    expect(summary.text, isNot(contains('reportId=')));
-    expect(summary.text, isNot(contains('当前活跃轮次需求')));
-    expect(controller.messages[1].text, '当前活跃轮次需求');
+    expect(summaryText, isNot(contains('终检未通过')));
+    expect(summaryText, isNot(contains('reportId=')));
+    expect(summaryText, isNot(contains('当前活跃轮次需求')));
+    expect(controller.messages.length, 11);
+    expect(controller.messages.first.text, '真实历史需求');
+    expect(controller.messages[9].text, '当前活跃轮次需求');
     expect(controller.messages.last.text, '当前轮次完成');
   });
   test('18. image_propose 门控、Schema、参数校验、别名与 story_patch Schema 对齐', () async {
@@ -1977,7 +1999,7 @@ void main() {
     await failController.sendUserMessage('修复缺失素材');
     final failedDelivery = failController.lastDelivery!;
     expect(failedDelivery.verdict, PreviewVerdict.failed);
-    expect(failedDelivery.summary, startsWith('终检未通过（failed）：'));
+    expect(failedDelivery.summary, startsWith('终检未通过：'));
     expect(failedDelivery.summary, isNot(contains('\n')));
     expect(failedDelivery.summary, isNot(contains('**')));
     expect(failedDelivery.summary, isNot(contains('|')));
@@ -2134,12 +2156,13 @@ void main() {
     await controller.restoreFromStore();
     await controller.compressHistory(keepRecent: 1);
 
-    final summary = controller.messages.first;
-    expect(summary.role, AgentMessageRole.system);
-    expect(summary.text, isNot(contains('用户发言：')));
-    expect(summary.text, isNot(contains('助手结论：')));
-    expect(summary.text, contains('涉及工具：story_read, story_patch'));
-    expect(controller.messages[1].text, '当前保留消息');
+    final summaryText = env.workspace.contextSummary!;
+    expect(summaryText, startsWith('【历史压缩摘要】已压缩 2 条早期消息。'));
+    expect(summaryText, isNot(contains('用户发言：')));
+    expect(summaryText, isNot(contains('助手结论：')));
+    expect(summaryText, contains('涉及工具：story_read, story_patch'));
+    expect(controller.messages.length, 3);
+    expect(controller.messages.last.text, '当前保留消息');
   });
 
   test('28. 无纹理 FRAMES_PENDING_REVIEW 不计入早停，模型可继续后续任务', () async {
@@ -2169,6 +2192,9 @@ void main() {
     expect(controller.lastDelivery, isNotNull);
     expect(controller.lastDelivery!.earlyStopped, isFalse);
     expect(controller.lastDelivery!.verdict, isNot(PreviewVerdict.passed));
+    expect(controller.lastDelivery!.verdict, PreviewVerdict.partial);
+    expect(controller.lastDelivery!.summary, contains('试播部分通过'));
+    expect(controller.lastDelivery!.summary, isNot(contains('终检未通过')));
     expect(controller.lastReport?.verdict, PreviewVerdict.partial);
     expect(controller.lastReport?.framesRenderedWithAssets, isFalse);
     expect(
@@ -2360,7 +2386,11 @@ void main() {
     await controller.restoreFromStore();
     await controller.compressHistory(keepRecent: 2);
 
-    expect(controller.messages.first.role, AgentMessageRole.system);
+    expect(controller.messages.first.role, AgentMessageRole.user);
+    final summaryText = env.workspace.contextSummary!;
+    expect(summaryText, contains('已压缩 1 条早期消息'));
+    expect(summaryText, contains('旧需求'));
+    expect(env.workspace.compressedMessageCount, 1);
     expect(controller.messages[1].role, AgentMessageRole.assistant);
     expect(controller.messages[1].toolCalls.length, 2);
     expect(controller.messages[2].toolCallId, 'hist-call-1');
@@ -2390,6 +2420,8 @@ void main() {
 
     expect(groupController.messages.first.role, AgentMessageRole.assistant);
     expect(groupController.messages[1].role, AgentMessageRole.tool);
+    expect(groupEnv.workspace.contextSummary, isNull);
+    expect(groupEnv.workspace.compressedMessageCount, 0);
   });
 
   test('33. 早停终止时落盘可见说明消息，重开会话仍可看到原因与可恢复版本', () async {
@@ -2465,5 +2497,341 @@ void main() {
     expect(decoded['appearances'], isA<List>());
     expect(decoded['variants'], isA<List>());
     expect(decoded['usageHint'], contains('charslot.name'));
+  });
+
+  test('35. 超过 40 条短消息但未达 256K×85% 阈值时不触发压缩', () async {
+    final env = await _openEnv();
+    final data = await env.store.read(env.workspace.projectId);
+    data.messages.addAll([
+      for (var i = 0; i < 50; i++)
+        (i.isEven
+                ? AgentChatMessage.user(
+                    '短消息$i',
+                    displayKind: AgentMessageDisplayKind.userPrompt,
+                  )
+                : AgentChatMessage.assistant(
+                    '短回复$i',
+                    displayKind: AgentMessageDisplayKind.assistantText,
+                  ))
+            .toJson(),
+    ]);
+    await env.store.write(env.workspace.projectId, data);
+    final adapter = _FakeAdapter([(_) async => _turn(text: '已完成')]);
+    final controller = env.controller(adapter);
+    await controller.restoreFromStore();
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('继续');
+
+    expect(env.workspace.contextSummary, isNull);
+    expect(env.workspace.compressedMessageCount, 0);
+    expect(controller.messages.length, 52);
+    expect(
+      adapter.requests.single.messages
+          .where((message) => message.role == AgentMessageRole.system)
+          .length,
+      1,
+    );
+  });
+
+  test('36. 小上下文模型按本地估算达到阈值时触发压缩', () async {
+    final env = await _openEnv();
+    final data = await env.store.read(env.workspace.projectId);
+    data.messages.addAll([
+      for (var i = 0; i < 20; i++)
+        (i.isEven
+                ? AgentChatMessage.user(
+                    '历史消息内容用于触发本地上下文估算压缩$i',
+                    displayKind: AgentMessageDisplayKind.userPrompt,
+                  )
+                : AgentChatMessage.assistant(
+                    '历史回复内容用于触发本地上下文估算压缩$i',
+                    displayKind: AgentMessageDisplayKind.assistantText,
+                  ))
+            .toJson(),
+    ]);
+    await env.store.write(env.workspace.projectId, data);
+    final adapter = _FakeAdapter([(_) async => _turn(text: '已完成')]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(
+        modelProfiles: const {
+          _modelId: AiModelProfile(
+            modelId: _modelId,
+            contextWindowTokens: 600,
+          ),
+        },
+      ),
+    );
+    await controller.restoreFromStore();
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('触发压缩');
+
+    expect(env.workspace.contextSummary, isNotNull);
+    expect(env.workspace.compressedMessageCount, greaterThan(0));
+    expect(controller.messages.length, 22);
+    expect(
+      adapter.requests.single.messages.any(
+        (message) =>
+            message.role == AgentMessageRole.system &&
+            message.text.contains('【历史压缩摘要】'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('37. 小上下文模型按服务端 promptTokens 触发压缩', () async {
+    final env = await _openEnv();
+    final data = await env.store.read(env.workspace.projectId);
+    data.messages.addAll([
+      for (var i = 0; i < 11; i++)
+        (i.isEven
+                ? AgentChatMessage.user(
+                    'a',
+                    displayKind: AgentMessageDisplayKind.userPrompt,
+                  )
+                : AgentChatMessage.assistant(
+                    'b',
+                    displayKind: AgentMessageDisplayKind.assistantText,
+                  ))
+            .toJson(),
+    ]);
+    await env.store.write(env.workspace.projectId, data);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        text: '收到',
+        usage: const ChatTokenUsage(promptTokens: 2000),
+      ),
+      (_) async => _turn(text: '完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(
+        modelProfiles: const {
+          _modelId: AiModelProfile(
+            modelId: _modelId,
+            contextWindowTokens: 1000,
+          ),
+        },
+      ),
+    );
+    await controller.restoreFromStore();
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('第一条');
+    expect(env.workspace.contextSummary, isNull);
+    expect(env.workspace.compressedMessageCount, 0);
+
+    await controller.sendUserMessage('第二条');
+    expect(env.workspace.contextSummary, isNotNull);
+    expect(env.workspace.compressedMessageCount, greaterThan(0));
+    expect(
+      adapter.requests[1].messages.any(
+        (message) =>
+            message.role == AgentMessageRole.system &&
+            message.text.contains('【历史压缩摘要】'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('38. 压缩保留完整原文日志并独立持久化摘要，可恢复', () async {
+    final env = await _openEnv();
+    final data = await env.store.read(env.workspace.projectId);
+    data.messages.addAll([
+      for (var i = 0; i < 15; i++)
+        (i.isEven
+                ? AgentChatMessage.user(
+                    '历史标记$i',
+                    displayKind: AgentMessageDisplayKind.userPrompt,
+                  )
+                : AgentChatMessage.assistant(
+                    '历史回复标记$i',
+                    displayKind: AgentMessageDisplayKind.assistantText,
+                  ))
+            .toJson(),
+    ]);
+    await env.store.write(env.workspace.projectId, data);
+    final controller = env.controller(_FakeAdapter([]));
+    await controller.restoreFromStore();
+    final before = controller.messages
+        .map((message) => jsonEncode(message.toJson()))
+        .toList(growable: false);
+
+    await controller.compressHistory(keepRecent: 2);
+    final summary = env.workspace.contextSummary!;
+    final compressedCount = env.workspace.compressedMessageCount;
+    expect(summary, contains('【历史压缩摘要】已压缩 13 条早期消息。'));
+    expect(summary, contains('历史标记0'));
+    expect(compressedCount, 13);
+    expect(controller.messages.length, 15);
+    expect(
+      controller.messages
+          .map((message) => jsonEncode(message.toJson()))
+          .toList(growable: false),
+      before,
+    );
+
+    final persisted = await env.store.read(env.workspace.projectId);
+    expect(persisted.messages.length, 15);
+    expect(
+      persisted.messages
+          .map((message) => jsonEncode(message))
+          .toList(growable: false),
+      before,
+    );
+    expect(persisted.contextSummary, summary);
+    expect(persisted.compressedMessageCount, compressedCount);
+
+    final workspace2 = await EditorWorkspaceService.open(
+      project: _timingProject(delay: '0.1'),
+      sessionStore: env.store,
+    );
+    final restored = BuiltinAgentController(
+      workspace: workspace2,
+      previewService: env.previewService,
+      imageGenService: env.imageGenService,
+      sessionStore: env.store,
+      modelAdapter: _FakeAdapter([]),
+      settingsProvider: () => _settings(),
+      chatApiKeyProvider: () async => 'chat-key',
+      imageApiKeyProvider: () async => 'image-key',
+      previewChecksProvider: (_) => _timingChecks(),
+    );
+    await restored.restoreFromStore();
+    expect(restored.messages.length, 15);
+    expect(
+      restored.messages
+          .map((message) => jsonEncode(message.toJson()))
+          .toList(growable: false),
+      before,
+    );
+    expect(workspace2.contextSummary, summary);
+    expect(workspace2.compressedMessageCount, compressedCount);
+  });
+
+  test('39. 请求消息插入摘要、保留活跃用户发言且不以孤立 tool 开头', () async {
+    final env = await _openEnv();
+    final data = await env.store.read(env.workspace.projectId);
+    data.messages.addAll([
+      for (var i = 0; i < 12; i++)
+        (i.isEven
+                ? AgentChatMessage.user(
+                    '置顶历史用户$i',
+                    displayKind: AgentMessageDisplayKind.userPrompt,
+                  )
+                : AgentChatMessage.assistant(
+                    '置顶历史助手$i',
+                    displayKind: AgentMessageDisplayKind.assistantText,
+                  ))
+            .toJson(),
+    ]);
+    await env.store.write(env.workspace.projectId, data);
+    late final BuiltinAgentController controller;
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [_call('req-t1', 'story_read', {'view': 'outline'})],
+      ),
+      (_) async {
+        await controller.compressHistory(keepRecent: 1);
+        return _turn(
+          toolCalls: [_call('req-t2', 'story_read', {'view': 'outline'})],
+        );
+      },
+      (_) async => _turn(text: '完成'),
+    ]);
+    controller = env.controller(adapter);
+    await controller.restoreFromStore();
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('活跃用户原文');
+
+    final request = adapter.requests[2];
+    expect(request.messages[0].role, AgentMessageRole.system);
+    expect(request.messages[1].role, AgentMessageRole.system);
+    expect(request.messages[1].text, contains('【历史压缩摘要】'));
+    expect(request.messages[2].role, AgentMessageRole.user);
+    expect(request.messages[2].text, contains('活跃用户原文'));
+    expect(request.messages[3].role, isNot(AgentMessageRole.tool));
+    expect(env.workspace.contextSummary, isNot(contains('活跃用户原文')));
+    expect(controller.messages.length, 18);
+    expect(controller.messages[12].text, '活跃用户原文');
+  });
+
+  test('40. story_preview 支持 route 并将稳定 commandRef 解析为扁平下标', () async {
+    final branchProject = EditorProject(
+      id: '0123456789abcdef0123456789abcdef',
+      title: '分支检查',
+      scenes: [
+        EditorScene('第一幕', [
+          StoryBeat('分支', [
+            EditCommand('decision', {'options': '向左;向右', 'values': '1;2'}),
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '走左边。'}),
+            EditCommand('warp', {'name': '跳过'}),
+            EditCommand('decision', {'options': '秘密;离开', 'values': '3;4'}),
+            EditCommand('label', {'name': '跳过'}),
+            EditCommand('dialogue', {'name': '阿米娅', 'text': '到达。'}),
+          ]),
+        ]),
+      ],
+      updatedAt: DateTime.utc(2026, 1, 1),
+    );
+    final env = await _openEnv(project: branchProject);
+    final decisionRef = env.workspace.refs.commandRefAt(0, 0, 0)!;
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('pv-1', 'story_preview', {
+            'route': {decisionRef: '2'},
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已完成分支试播'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      previewChecks: const PreviewChecks(),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('试播分支');
+
+    final report = controller.lastReport!;
+    expect(report.request.route.byCommandIndex[0], '2');
+    expect(report.request.route.byCommandRef, isEmpty);
+    expect(report.uncoveredDecisions, isNotEmpty);
+
+    final toolMessage = _toolMessages(
+      controller,
+    ).firstWhere((message) => message.toolCallId == 'pv-1');
+    final decoded = jsonDecode(toolMessage.text) as Map<String, Object?>;
+    final preview = decoded['preview'] as Map<String, Object?>;
+    final uncovered = preview['uncoveredDecisions'] as List<Object?>;
+    expect(uncovered, isNotEmpty);
+    expect(
+      (uncovered.first as Map<String, Object?>)['commandRef'],
+      isA<String>(),
+    );
+    final feedback = controller.messages.firstWhere(
+      (message) =>
+          message.displayKind == AgentMessageDisplayKind.previewFeedback &&
+          message.text.contains('未覆盖分支'),
+    );
+    expect(feedback.text, contains('story_preview(route='));
+  });
+
+  test('41. 默认采样帧 label 使用稳定 commandRef 而非扁平下标', () async {
+    final env = await _openEnv(delay: '0.1');
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('smp-1', '0.1'),
+      (_) async => _turn(text: '完成'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('修改延迟');
+
+    final samples = controller.lastReport!.request.samples;
+    expect(samples.map((sample) => sample.label).toList(), [
+      'c1',
+      'c2',
+      'c3',
+      'c7',
+    ]);
   });
 }

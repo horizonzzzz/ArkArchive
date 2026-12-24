@@ -234,6 +234,12 @@ class BuiltinAgentController extends ChangeNotifier {
   EditorActiveContext? _lastActiveContext;
 
   List<AgentChatMessage> _messages = [];
+  String? _contextSummary;
+  int _compressedMessageCount = 0;
+  int? _lastPromptTokens;
+  int _messagesCountAtLastUsage = 0;
+  String? _lastContextModelId;
+  int _lastCompressedCountAtUsage = -1;
   int _runGeneration = 0;
   bool _stopRequested = false;
   AiCancelToken? _cancelToken;
@@ -349,6 +355,21 @@ class BuiltinAgentController extends ChangeNotifier {
     _messages = [
       for (final raw in data.messages) AgentChatMessage.fromJson(raw),
     ];
+    _contextSummary = data.contextSummary;
+    _compressedMessageCount = data.compressedMessageCount.clamp(
+      0,
+      _messages.length,
+    );
+    _lastPromptTokens = null;
+    _messagesCountAtLastUsage = 0;
+    _lastContextModelId = null;
+    _lastCompressedCountAtUsage = -1;
+    // 同步工作区镜像，避免压缩快照落盘时用过期的消息列表覆盖完整原文。
+    workspace.originalSentencesMessages
+      ..clear()
+      ..addAll([
+        for (final raw in data.messages) Map<String, Object?>.from(raw),
+      ]);
     for (final item in data.originalSentences) {
       if (!workspace.originalSentences.any((entry) => entry.id == item.id)) {
         workspace.originalSentences.add(item);
@@ -701,10 +722,9 @@ class BuiltinAgentController extends ChangeNotifier {
         );
         return;
       }
-      await _maybeCompressHistory();
-      if (!_isActive(generation)) return;
-
       final settings = settingsProvider();
+      await _maybeCompressHistory(settings);
+      if (!_isActive(generation)) return;
       if (!settings.chat.enabled ||
           settings.chat.baseUrl.trim().isEmpty ||
           settings.chat.modelId.trim().isEmpty) {
@@ -761,6 +781,13 @@ class BuiltinAgentController extends ChangeNotifier {
       );
       _messages.add(assistant);
       await _persistMessage(assistant);
+      if (result.usage.promptTokens != null &&
+          result.usage.promptTokens! > 0) {
+        _lastPromptTokens = result.usage.promptTokens;
+        _messagesCountAtLastUsage = _messages.length - 1;
+        _lastContextModelId = settings.chat.modelId;
+        _lastCompressedCountAtUsage = _compressedMessageCount;
+      }
       if (!_isActive(generation)) return;
       _recordCitations(result.text);
 
@@ -1020,7 +1047,17 @@ class BuiltinAgentController extends ChangeNotifier {
         },
       ),
       _spec('story_validate', '运行作品静态结构与资源引用校验'),
-      _spec('story_preview', '对当前作品运行离屏试播并返回轨迹、检查项与画面摘要'),
+      _spec(
+        'story_preview',
+        '对当前作品运行离屏试播并返回轨迹、检查项与画面摘要；可用 route 指定分支选项补跑未覆盖分支',
+        properties: const {
+          'route': {
+            'type': 'object',
+            'additionalProperties': {'type': 'string'},
+            'description': '可选分支路线，键为 decision 指令引用（如 c15），值为要选择的选项 value（如 "2"）',
+          },
+        },
+      ),
       _spec(
         'evidence_read',
         '读取试播报告的时间区间、帧或指令证据',
@@ -1068,7 +1105,9 @@ class BuiltinAgentController extends ChangeNotifier {
               'move、duplicate、remove、set_marker、rename 统一用 ref 指定目标；移动或复制可用 parent（幕或分镜父级）与 before/after/index 定位。'
               'rename 使用 ref（幕 s* 或分镜 b* 引用）与 title 重命名幕或分镜；update_args 仅用于指令引用 c*。'
               '同批次中 insert_beat 定义的 tempRef 可立即被后续 insert_commands 的 beatRef 引用。'
-              'attach_asset 通过 assetRef 引用已导入/暂存素材键（或改用 base64 提供字节），name 缺少扩展名时会自动按真实格式补齐；不要使用 asset_import 导入 local_* 键。',
+              'attach_asset 通过 assetRef 引用已导入/暂存素材键（或改用 base64 提供字节），name 缺少扩展名时会自动按真实格式补齐；不要使用 asset_import 导入 local_* 键。'
+              'insert_commands 的 commands 推荐传 {tag, args} 结构化对象；字符串条目仅当能解析为已知可执行指令且无未知参数/空值时允许，否则直接报错拒绝；确需原样保存文本时必须显式传 {raw: "..."}。'
+              'insert_commands 提供 after/before 指令锚点时可省略 beatRef。',
           required: const ['operations'],
           properties: const {
             'baseRevision': {
@@ -1145,6 +1184,8 @@ class BuiltinAgentController extends ChangeNotifier {
                   'tag': {'type': 'string'},
                   'commands': {
                     'type': 'array',
+                    'description':
+                        'insert_commands 指令列表；推荐传 {tag, args} 结构化对象；字符串条目仅当能解析为已知可执行指令且无未知参数/空值时允许，否则报错拒绝；确需原样保存文本时必须显式传 {raw: "..."}。',
                     'items': {
                       'anyOf': [
                         {'type': 'string'},
@@ -1467,7 +1508,25 @@ class BuiltinAgentController extends ChangeNotifier {
     Map<String, Object?> args,
     int generation,
   ) async {
-    final report = await _runPreview(wholeStory: true, generation: generation);
+    final rawRoute = args['route'];
+    final route = <String, String>{};
+    if (rawRoute is Map) {
+      for (final entry in rawRoute.entries) {
+        final key = entry.key;
+        final value = entry.value;
+        if (key is String &&
+            value is String &&
+            key.trim().isNotEmpty &&
+            value.trim().isNotEmpty) {
+          route[key.trim()] = value.trim();
+        }
+      }
+    }
+    final report = await _runPreview(
+      wholeStory: true,
+      generation: generation,
+      route: route.isEmpty ? null : route,
+    );
     if (report == null) {
       return _toolError('PREVIEW_FAILED', _lastPreviewError ?? '试播失败');
     }
@@ -1925,13 +1984,14 @@ class BuiltinAgentController extends ChangeNotifier {
   Future<PreviewReport?> _runPreview({
     required bool wholeStory,
     required int generation,
+    Map<String, String>? route,
   }) async {
     if (!_isActive(generation)) return null;
     _activePreviewToken?.cancel();
     final token = PreviewCancellationToken();
     _activePreviewToken = token;
     try {
-      final request = _buildPreviewRequest();
+      final request = _buildPreviewRequest(route: route);
       final report = await previewService.run(request, cancelToken: token);
       if (!_isActive(generation)) return null;
       _lastReport = report;
@@ -1948,7 +2008,7 @@ class BuiltinAgentController extends ChangeNotifier {
     }
   }
 
-  PreviewRequest _buildPreviewRequest() {
+  PreviewRequest _buildPreviewRequest({Map<String, String>? route}) {
     final project = workspace.project;
     final samples = _defaultSamples(project);
     final commandRefByIndex = <int, String>{};
@@ -1967,6 +2027,25 @@ class BuiltinAgentController extends ChangeNotifier {
         }
       }
     }
+    final routeByIndex = <int, String>{};
+    final routeByRef = <String, String>{};
+    if (route != null && route.isNotEmpty) {
+      final indexByRef = <String, int>{
+        for (final entry in commandRefByIndex.entries) entry.value: entry.key,
+      };
+      for (final entry in route.entries) {
+        final index = indexByRef[entry.key];
+        if (index != null) {
+          routeByIndex[index] = entry.value;
+        } else {
+          routeByRef[entry.key] = entry.value;
+        }
+      }
+    }
+    final previewRoute = PreviewRoute(
+      byCommandIndex: routeByIndex,
+      byCommandRef: routeByRef,
+    );
     final checks =
         previewChecksProvider?.call(workspace) ?? const PreviewChecks();
     return PreviewRequest(
@@ -1974,6 +2053,7 @@ class BuiltinAgentController extends ChangeNotifier {
       revision: workspace.revision,
       range: const PreviewRange(),
       profile: PreviewProfile.export,
+      route: previewRoute,
       playback: const PreviewPlaybackSettings(
         typingIntervalMs: 1,
         autoWaitSeconds: 0.02,
@@ -1991,24 +2071,31 @@ class BuiltinAgentController extends ChangeNotifier {
   }
 
   List<PreviewSample> _defaultSamples(EditorProject project) {
+    const sampleTags = {
+      'dialogue',
+      'dialog',
+      'background',
+      'image',
+      'show',
+      'scene',
+      'title',
+      'cg',
+      'decision',
+      'choice',
+    };
     final indices = <int>[];
+    final refByIndex = <int, String>{};
     var index = 0;
-    for (final scene in project.scenes) {
-      for (final beat in scene.beats) {
-        for (final command in beat.commands) {
-          if (const {
-            'dialogue',
-            'dialog',
-            'background',
-            'image',
-            'show',
-            'scene',
-            'title',
-            'cg',
-            'decision',
-            'choice',
-          }.contains(command.tag)) {
+    for (var s = 0; s < project.scenes.length; s++) {
+      final scene = project.scenes[s];
+      for (var b = 0; b < scene.beats.length; b++) {
+        final beat = scene.beats[b];
+        for (var c = 0; c < beat.commands.length; c++) {
+          final command = beat.commands[c];
+          if (sampleTags.contains(command.tag)) {
             indices.add(index);
+            final ref = workspace.refs.commandRefAt(s, b, c);
+            if (ref != null && ref.isNotEmpty) refByIndex[index] = ref;
           }
           index++;
         }
@@ -2023,9 +2110,14 @@ class BuiltinAgentController extends ChangeNotifier {
         picked.add(indices[(i * (indices.length - 1) / 3).round()]);
       }
     }
+    final unique = picked.toSet().toList(growable: false);
     return [
-      for (final i in picked.toSet())
-        PreviewSample.atCommand(i, offset: 120, label: 'c$i'),
+      for (var i = 0; i < unique.length; i++)
+        PreviewSample.atCommand(
+          unique[i],
+          offset: 120,
+          label: refByIndex[unique[i]] ?? '第 ${i + 1} 条',
+        ),
     ];
   }
 
@@ -2103,6 +2195,9 @@ class BuiltinAgentController extends ChangeNotifier {
     'totalDurationMs': report.totalDurationMs,
     'framesRenderedWithAssets': report.framesRenderedWithAssets,
     'issues': [for (final issue in report.issues) issue.toJson()],
+    'uncoveredDecisions': [
+      for (final decision in report.uncoveredDecisions) decision.toJson(),
+    ],
     'conditions': [
       for (final condition in report.conditions) condition.toJson(),
     ],
@@ -2160,6 +2255,23 @@ class BuiltinAgentController extends ChangeNotifier {
           '${issue.commandRef != null ? ' @${issue.commandRef}' : ''}',
         );
       }
+    }
+    if (report.uncoveredDecisions.isNotEmpty) {
+      final list = report.uncoveredDecisions
+          .take(6)
+          .map(
+            (decision) =>
+                '${decision.commandRef}@${decision.beatRef}'
+                '[${decision.uncoveredValues.join('/')}]'
+                '${decision.reached ? '' : '(未到达)'}',
+          )
+          .join('；');
+      final suffix = report.uncoveredDecisions.length > 6
+          ? ' 等 ${report.uncoveredDecisions.length} 项'
+          : '';
+      buffer.writeln(
+        '未覆盖分支：$list$suffix。可用 story_preview(route={"<commandRef>":"<value>"}) 补跑指定分支。',
+      );
     }
     final failed = report.conditions.where((condition) => !condition.passed);
     for (final condition in failed) {
@@ -2317,9 +2429,10 @@ class BuiltinAgentController extends ChangeNotifier {
     List<String> unresolved,
   ) {
     final detail = _compactUnresolved(unresolved);
-    return detail.isEmpty
-        ? '终检未通过（${verdict.name}）'
-        : '终检未通过（${verdict.name}）：$detail';
+    if (verdict == PreviewVerdict.partial) {
+      return detail.isEmpty ? '试播部分通过' : '试播部分通过：$detail';
+    }
+    return detail.isEmpty ? '终检未通过' : '终检未通过：$detail';
   }
 
   String _terminalSummary(String summary, List<String> unresolved) {
@@ -3169,6 +3282,12 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     _messages = [];
     _lastDelivery = null;
+    _contextSummary = null;
+    _compressedMessageCount = 0;
+    _lastPromptTokens = null;
+    _messagesCountAtLastUsage = 0;
+    _lastContextModelId = null;
+    _lastCompressedCountAtUsage = -1;
     _lastError = null;
     _lastNotice = null;
     _lastPreviewError = null;
@@ -3199,15 +3318,38 @@ class BuiltinAgentController extends ChangeNotifier {
       final data = await sessionStore.read(workspace.projectId);
       data.messages.clear();
       await sessionStore.write(workspace.projectId, data);
+      await workspace.saveCompressionSnapshot(
+        summary: null,
+        compressedMessageCount: 0,
+      );
     } catch (_) {
       // 持久化失败不应阻断清空当前内存状态。
     }
     notifyListeners();
   }
+
   List<AgentChatMessage> _buildRequestMessages(AiSettings settings) {
     final canVisual = _canSendImages(settings);
+    final safeCompressedCount = _compressedMessageCount.clamp(
+      0,
+      _messages.length,
+    );
+    final source = <AgentChatMessage>[];
+    if (safeCompressedCount > 0 &&
+        _contextSummary != null &&
+        _contextSummary!.isNotEmpty) {
+      source.add(AgentChatMessage.system(_contextSummary!));
+      final activeUserIndex = _activeTurnUserIndex(_messages);
+      if (activeUserIndex >= 0 && activeUserIndex < safeCompressedCount) {
+        // 活跃轮次的真实用户发言被划入压缩区时，仍原样放在摘要之后发送。
+        source.add(_messages[activeUserIndex]);
+      }
+    }
+    if (safeCompressedCount < _messages.length) {
+      source.addAll(_messages.sublist(safeCompressedCount));
+    }
     final sanitized = <AgentChatMessage>[];
-    for (final message in _messages) {
+    for (final message in source) {
       var outgoing = message;
       final turnId = message.turnId;
       if (message.role == AgentMessageRole.user &&
@@ -3345,41 +3487,83 @@ class BuiltinAgentController extends ChangeNotifier {
     return !message.text.trim().startsWith('自动试播结果（reportId=');
   }
 
-  Future<void> _maybeCompressHistory() async {
-    if (_messages.length > 40) {
+  int _estimateTextTokens(String text) {
+    if (text.isEmpty) return 0;
+    var ascii = 0;
+    var nonAscii = 0;
+    for (final rune in text.runes) {
+      if (rune < 0x80) {
+        ascii++;
+      } else {
+        nonAscii++;
+      }
+    }
+    return (ascii * 0.3 + nonAscii).ceil();
+  }
+
+  int _estimateMessagesTokens(List<AgentChatMessage> messages) {
+    var total = 0;
+    for (final message in messages) {
+      var tokens = 8 + message.images.length * 1000;
+      tokens += _estimateTextTokens(message.text);
+      for (final call in message.toolCalls) {
+        tokens += _estimateTextTokens(jsonEncode(call.arguments));
+      }
+      total += tokens;
+    }
+    return total;
+  }
+
+  int _estimateContextTokens(
+    AiSettings settings,
+    List<AgentChatMessage> requestMessages,
+  ) {
+    final lastPrompt = _lastPromptTokens;
+    if (lastPrompt != null &&
+        _lastContextModelId == settings.chat.modelId &&
+        _lastCompressedCountAtUsage == _compressedMessageCount &&
+        _messagesCountAtLastUsage <= _messages.length) {
+      return lastPrompt +
+          _estimateMessagesTokens(
+            _messages.sublist(_messagesCountAtLastUsage),
+          );
+    }
+    return _estimateMessagesTokens(requestMessages);
+  }
+
+  Future<void> _maybeCompressHistory(AiSettings settings) async {
+    final requestMessages = _buildRequestMessages(settings);
+    if (_estimateContextTokens(settings, requestMessages) >=
+        settings.chat.compressTriggerTokens) {
       await compressHistory(keepRecent: 10);
     }
   }
 
-  /// 压缩早期轮次摘要；始终保留原句索引、活跃约束与当前活跃轮次的真实用户发言。
+  /// 生成仅用于模型请求的增量摘要；`_messages` 与持久化原文日志始终保持完整。
   Future<void> compressHistory({int keepRecent = 8}) async {
-    if (_messages.length <= keepRecent) return;
     var cut = _messages.length - keepRecent;
-    // 切点必须前移到完整工具调用组的 assistant 之前，避免压缩后 recent 以孤立 tool 开头。
-    while (cut > 0 && _messages[cut].role == AgentMessageRole.tool) {
+    // 切点必须前移到完整工具调用组的 assistant 之前，避免模型请求以孤立 tool 开头。
+    while (cut > 0 &&
+        cut < _messages.length &&
+        _messages[cut].role == AgentMessageRole.tool) {
       cut--;
     }
-    if (cut <= 0) return;
-    var older = _messages.sublist(0, cut);
-    var recent = _messages.sublist(cut);
-    final activeUserIndex = _activeTurnUserIndex(older);
-    if (activeUserIndex >= 0) {
-      // 当前轮次的真实用户发言必须原样保留，避免被截断摘要后丢失原始约束。
-      final preserved = older[activeUserIndex];
-      older = [
-        ...older.sublist(0, activeUserIndex),
-        ...older.sublist(activeUserIndex + 1),
-      ];
-      recent = [preserved, ...recent];
-    }
+    if (cut <= _compressedMessageCount || cut <= 0) return;
+    final activeUserIndex = _activeTurnUserIndex(_messages);
+    final older = <AgentChatMessage>[
+      for (var i = _compressedMessageCount; i < cut; i++)
+        if (i != activeUserIndex) _messages[i],
+    ];
     final userTexts = <String>[];
     final assistantTexts = <String>[];
     final toolNames = <String>{};
     for (final message in older) {
       if (_isRealUserPrompt(message)) {
-        userTexts.add(message.text.length > 120
-            ? '${message.text.substring(0, 120)}…'
-            : message.text);
+        userTexts.add(
+          message.text.length > 120
+              ? '${message.text.substring(0, 120)}…'
+              : message.text,
+        );
       } else if (message.role == AgentMessageRole.assistant &&
           message.text.trim().isNotEmpty) {
         final text = message.text.trim();
@@ -3400,7 +3584,18 @@ class BuiltinAgentController extends ChangeNotifier {
           '${constraint.kind.name}: ${constraint.text}',
     ];
     final buffer = StringBuffer()
-      ..writeln('【历史压缩摘要】已压缩 ${older.length} 条早期消息。');
+      ..writeln('【历史压缩摘要】已压缩 $cut 条早期消息。');
+    final previous = _contextSummary?.trim();
+    if (previous != null && previous.isNotEmpty) {
+      final body = previous
+          .replaceFirst(RegExp(r'^【历史压缩摘要】[^\n]*\n?'), '')
+          .trim();
+      if (body.isNotEmpty) {
+        buffer.writeln(
+          '此前摘要：${body.length > 600 ? '${body.substring(0, 600)}…' : body}',
+        );
+      }
+    }
     if (userTexts.isNotEmpty) {
       buffer.writeln('用户发言：${userTexts.join(' | ')}');
     }
@@ -3416,20 +3611,16 @@ class BuiltinAgentController extends ChangeNotifier {
     if (activeConstraints.isNotEmpty) {
       buffer.writeln('[保留活跃约束] ${activeConstraints.join(' ; ')}');
     }
-    final summary = AgentChatMessage.system(buffer.toString().trim());
-    _messages = [summary, ...recent];
-    final persisted = [for (final message in _messages) message.toJson()];
+    _contextSummary = buffer.toString().trim();
+    _compressedMessageCount = cut;
+    _lastPromptTokens = null;
     try {
-      workspace.originalSentencesMessages
-        ..clear()
-        ..addAll(persisted);
-      final data = await sessionStore.read(workspace.projectId);
-      data.messages
-        ..clear()
-        ..addAll(persisted);
-      await sessionStore.write(workspace.projectId, data);
+      await workspace.saveCompressionSnapshot(
+        summary: _contextSummary,
+        compressedMessageCount: _compressedMessageCount,
+      );
     } catch (_) {
-      // 压缩摘要持久化失败不影响原句索引与约束仍在工作区持久化数据中。
+      // 压缩快照落盘失败不阻断对话，下一轮仍可用内存摘要继续请求。
     }
     notifyListeners();
   }
