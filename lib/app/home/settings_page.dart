@@ -165,7 +165,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _imageKeyConfigured = false;
   List<String> _chatModelCandidates = const [];
   List<DiscoveredModelInfo> _chatDiscoveredModels = const [];
-  final List<String> _imageModelCandidates = const [];
+  List<String> _imageModelCandidates = const [];
+  List<DiscoveredModelInfo> _imageDiscoveredModels = const [];
   Future<void> _aiSaveQueue = Future<void>.value();
   String? _aiNotice;
   AkNoticeTone _aiNoticeTone = AkNoticeTone.info;
@@ -418,8 +419,32 @@ class _SettingsPageState extends State<SettingsPage> {
     return text.length > 160 ? '${text.substring(0, 160)}…' : text;
   }
 
+  String _comparableImageBaseUrl(AiImageConfig config) {
+    final trimmed = config.baseUrl.trim();
+    if (trimmed.isEmpty) return '';
+    final normalized = AiEndpointValidator.normalizeImageBaseUrl(
+      trimmed,
+      allowLanHttp: config.allowLanHttp,
+    );
+    if (normalized.isValid) return normalized.baseUrl;
+    var value = trimmed;
+    while (value.endsWith('/')) {
+      value = value.substring(0, value.length - 1);
+    }
+    return value;
+  }
+
   void _handleAiSettingsChanged(AiSettings next) {
-    setState(() => _aiSettings = next);
+    final imageUrlChanged =
+        _comparableImageBaseUrl(_aiSettings.image) !=
+        _comparableImageBaseUrl(next.image);
+    setState(() {
+      _aiSettings = next;
+      if (imageUrlChanged) {
+        _imageModelCandidates = const [];
+        _imageDiscoveredModels = const [];
+      }
+    });
     _aiSaveQueue = _aiSaveQueue.then((_) async {
       final repo = widget.aiSettingsRepository;
       if (repo == null) return;
@@ -542,6 +567,94 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (error) {
       _showAiNotice(
         '获取模型列表失败：${_redactSensitive(error.toString(), apiKey: suppliedChatKey)}',
+        AkNoticeTone.danger,
+      );
+      return null;
+    }
+  }
+
+  Future<List<DiscoveredModelInfo>?> _handleFetchImageModels(
+    AiSettings settings, {
+    String? imageApiKey,
+  }) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return null;
+    final suppliedImageKey = imageApiKey?.trim() ?? '';
+    final imageValidation = AiEndpointValidator.normalizeImageBaseUrl(
+      settings.image.baseUrl.trim(),
+      allowLanHttp: settings.image.allowLanHttp,
+    );
+    if (!imageValidation.isValid) {
+      _showAiNotice(
+        '无法获取图片模型：${imageValidation.error ?? '请先填写有效的图片服务地址'}。',
+        AkNoticeTone.warning,
+      );
+      return null;
+    }
+    final normalizedImage = settings.image.copyWith(
+      baseUrl: imageValidation.baseUrl,
+    );
+    var resolvedImageKey = suppliedImageKey;
+    try {
+      // 先等待面板输入触发的异步保存结束，避免旧地址的密钥清理与本次写入竞态。
+      await _aiSaveQueue;
+      if (repo.current.image != normalizedImage ||
+          suppliedImageKey.isNotEmpty) {
+        await repo.saveImageConfig(
+          normalizedImage,
+          newApiKey: suppliedImageKey.isEmpty ? null : suppliedImageKey,
+        );
+      }
+      resolvedImageKey = suppliedImageKey.isNotEmpty
+          ? suppliedImageKey
+          : (await repo.readImageApiKey()).trim();
+      if (!mounted) return null;
+      setState(() {
+        _imageKeyConfigured = resolvedImageKey.isNotEmpty;
+        _aiSettings = _aiSettings.copyWith(image: normalizedImage);
+      });
+      if (resolvedImageKey.isEmpty) {
+        _showAiNotice('请先填写生图 API Key，再获取模型列表。', AkNoticeTone.warning);
+        return null;
+      }
+      final service = widget.imageGenService ?? ImageGenService();
+      final discovery = await service.discoverModels(
+        config: normalizedImage,
+        apiKey: resolvedImageKey,
+      );
+      if (!mounted) return null;
+      if (discovery.listUnavailable) {
+        _showAiNotice(
+          discovery.diagnosticMessage ?? '服务未提供模型列表接口，请手动填写模型 ID。',
+          AkNoticeTone.warning,
+        );
+        return null;
+      }
+      if (discovery.candidates.isEmpty) {
+        _showAiNotice(
+          discovery.diagnosticMessage ?? '服务返回的模型列表为空，请手动填写模型 ID。',
+          AkNoticeTone.warning,
+        );
+        return null;
+      }
+      final infos = discovery.modelInfos.isNotEmpty
+          ? discovery.modelInfos
+          : [
+              for (final id in discovery.candidates)
+                DiscoveredModelInfo(id: id),
+            ];
+      setState(() {
+        _imageModelCandidates = discovery.candidates;
+        _imageDiscoveredModels = infos;
+      });
+      _showAiNotice(
+        '已获取 ${infos.length} 个模型，请选择要使用的图片模型。',
+        AkNoticeTone.success,
+      );
+      return infos;
+    } catch (error) {
+      _showAiNotice(
+        '获取图片模型列表失败：${_redactSensitive(error.toString(), apiKey: resolvedImageKey)}',
         AkNoticeTone.danger,
       );
       return null;
@@ -1239,10 +1352,12 @@ class _SettingsPageState extends State<SettingsPage> {
           chatModelCandidates: _chatModelCandidates,
           chatDiscoveredModels: _chatDiscoveredModels,
           imageModelCandidates: _imageModelCandidates,
+          imageDiscoveredModels: _imageDiscoveredModels,
           onChanged: _handleAiSettingsChanged,
           onClearChatApiKey: () => unawaited(_clearChatApiKey()),
           onClearImageApiKey: () => unawaited(_clearImageApiKey()),
           onFetchChatModels: _handleFetchChatModels,
+          onFetchImageModels: _handleFetchImageModels,
           onTestAndSave: _handleAiTestAndSave,
           onGenerateTestImage: _handleAiGenerateTestImage,
           isDesktop: widget.isDesktop,

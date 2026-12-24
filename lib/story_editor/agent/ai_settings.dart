@@ -116,6 +116,7 @@ class AiEndpointValidator {
     return EndpointValidationResult.valid(
       baseUrl: base,
       plaintextWarning: normalized.warning,
+      modelsUrl: '$base/models',
       generationsUrl: '$base/images/generations',
       editsUrl: '$base/images/edits',
     );

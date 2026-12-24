@@ -749,6 +749,485 @@ const List<String> _preferredModelPatterns = <String>[
   'llama',
 ];
 
+/// 脱敏：移除明文 API Key 与 Bearer 凭证，并压缩长度。
+String _sanitizeAiText(String text, String apiKey) {
+  var result = text;
+  final trimmedKey = apiKey.trim();
+  if (trimmedKey.isNotEmpty) {
+    result = result.replaceAll(trimmedKey, '[REDACTED]');
+  }
+  result = result.replaceAll(
+    RegExp(r'Bearer\s+[A-Za-z0-9._\-~+/=]+', caseSensitive: false),
+    'Bearer [REDACTED]',
+  );
+  result = result.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (result.length > 320) {
+    result = '${result.substring(0, 320)}…';
+  }
+  return result;
+}
+
+ChatModelException _sanitizeAiException(
+  ChatModelException error,
+  String apiKey,
+) => ChatModelException(
+  category: error.category,
+  message: _sanitizeAiText(error.message, apiKey),
+  statusCode: error.statusCode,
+  retryable: error.retryable,
+  rawCode: error.rawCode,
+);
+
+int? _readErrorStatusCode(Object error) {
+  try {
+    final value = (error as dynamic).statusCode;
+    if (value is int) return value;
+  } catch (_) {
+    // 非 HTTP 异常没有 statusCode 字段。
+  }
+  return null;
+}
+
+String? _readErrorStringField(Object error, String field) {
+  try {
+    final dynamic value = field == 'code'
+        ? (error as dynamic).code
+        : (error as dynamic).type;
+    if (value == null) return null;
+    final text = value.toString().trim();
+    return text.isEmpty ? null : text;
+  } catch (_) {
+    return null;
+  }
+}
+
+String _readRawErrorMessage(Object error) {
+  try {
+    final dynamic message = (error as dynamic).message;
+    if (message is String && message.trim().isNotEmpty) {
+      return message.trim();
+    }
+  } catch (_) {
+    // 回退到 toString。
+  }
+  return error.toString();
+}
+
+ChatModelException _mapAiException(
+  Object error, {
+  required String apiKey,
+  AiCancelToken? cancelToken,
+}) {
+  if (error is ChatModelException) {
+    return _sanitizeAiException(error, apiKey);
+  }
+  final typeName = error.runtimeType.toString();
+  if ((cancelToken?.isCancelled ?? false) ||
+      typeName.contains('AbortedException')) {
+    return const ChatModelException(
+      category: ChatModelErrorCategory.cancelled,
+      message: '请求已取消',
+    );
+  }
+
+  final statusCode = _readErrorStatusCode(error);
+  final rawCode = _readErrorStringField(error, 'code') ?? typeName;
+  final detail = _sanitizeAiText(_readRawErrorMessage(error), apiKey);
+
+  if (statusCode == 401 || statusCode == 403) {
+    return ChatModelException(
+      category: ChatModelErrorCategory.authFailed,
+      message: statusCode == 401
+          ? '鉴权失败，请检查 API Key 是否有效'
+          : '当前 API Key 无权访问该服务',
+      statusCode: statusCode,
+      rawCode: rawCode,
+    );
+  }
+  if (statusCode == 429) {
+    return ChatModelException(
+      category: ChatModelErrorCategory.rateLimited,
+      message: '请求过于频繁，服务已限流，请稍后重试',
+      statusCode: statusCode,
+      retryable: true,
+      rawCode: rawCode,
+    );
+  }
+  if (statusCode == 400 || statusCode == 404 || statusCode == 422) {
+    return ChatModelException(
+      category: ChatModelErrorCategory.modelIncompatible,
+      message: detail.isEmpty
+          ? '模型或请求参数与服务不兼容（HTTP $statusCode）'
+          : '模型或请求参数与服务不兼容：$detail',
+      statusCode: statusCode,
+      rawCode: rawCode,
+    );
+  }
+  if (statusCode == 408) {
+    return ChatModelException(
+      category: ChatModelErrorCategory.networkUnreachable,
+      message: detail.isEmpty ? '请求超时' : '请求超时：$detail',
+      statusCode: statusCode,
+      retryable: true,
+      rawCode: rawCode,
+    );
+  }
+  if (statusCode != null && statusCode >= 500) {
+    return ChatModelException(
+      category: ChatModelErrorCategory.unknown,
+      message: detail.isEmpty
+          ? '服务端错误（HTTP $statusCode）'
+          : '服务端错误（HTTP $statusCode）：$detail',
+      statusCode: statusCode,
+      retryable: true,
+      rawCode: rawCode,
+    );
+  }
+  if (error is SocketException ||
+      error is HandshakeException ||
+      error is HttpException ||
+      error is http.ClientException ||
+      error is TimeoutException ||
+      typeName.contains('ConnectionException') ||
+      typeName.contains('RequestTimeoutException') ||
+      typeName.contains('ClientException')) {
+    return ChatModelException(
+      category: ChatModelErrorCategory.networkUnreachable,
+      message: detail.isEmpty ? '无法连接服务' : '无法连接服务：$detail',
+      statusCode: statusCode,
+      retryable: true,
+      rawCode: rawCode,
+    );
+  }
+  if (error is FormatException ||
+      typeName.contains('ParseException') ||
+      typeName.contains('StreamException')) {
+    return ChatModelException(
+      category: ChatModelErrorCategory.modelIncompatible,
+      message: detail.isEmpty ? '服务返回内容无法解析' : '服务返回内容无法解析：$detail',
+      statusCode: statusCode,
+      rawCode: rawCode,
+    );
+  }
+  if (error is ArgumentError || error is TypeError) {
+    return ChatModelException(
+      category: ChatModelErrorCategory.modelIncompatible,
+      message: detail.isEmpty ? '模型请求构造不兼容' : '模型请求构造不兼容：$detail',
+      statusCode: statusCode,
+      rawCode: rawCode,
+    );
+  }
+  return ChatModelException(
+    category: ChatModelErrorCategory.unknown,
+    message: detail.isEmpty ? '模型调用失败' : '模型调用失败：$detail',
+    statusCode: statusCode,
+    rawCode: rawCode,
+  );
+}
+
+ModelDiscoveryResult _unavailableModelDiscovery(
+  String currentModelId,
+  int requestCount,
+  String diagnostic,
+) {
+  final userModel = currentModelId.trim();
+  return ModelDiscoveryResult(
+    candidates: const <String>[],
+    selectedModel: userModel.isEmpty ? null : userModel,
+    needsSelection: userModel.isEmpty,
+    listUnavailable: true,
+    diagnosticMessage: diagnostic,
+    requestCount: requestCount,
+  );
+}
+
+/// 仅解析响应中明确声明的视觉能力字段，避免仅凭模型名称猜测。
+bool? _parseSupportsVision(Map<dynamic, dynamic> item) {
+  for (final key in const ['supports_vision', 'supportsVision', 'vision']) {
+    if (item[key] is bool) return item[key] as bool;
+  }
+  final capabilities = item['capabilities'];
+  if (capabilities is Map) {
+    for (final key in const ['vision', 'image_input', 'image', 'multimodal']) {
+      if (capabilities[key] is bool) return capabilities[key] as bool;
+    }
+  }
+  final architecture = item['architecture'];
+  final modalities = architecture is Map
+      ? (architecture['input_modalities'] ?? item['input_modalities'])
+      : item['input_modalities'];
+  if (modalities is List) {
+    final normalized = modalities
+        .whereType<String>()
+        .map((value) => value.trim().toLowerCase())
+        .toSet();
+    if (normalized.isNotEmpty) return normalized.contains('image');
+  }
+  if (architecture is Map && architecture['modality'] is String) {
+    final modality = (architecture['modality'] as String).toLowerCase();
+    final inputPart = modality.split('->').first;
+    if (inputPart.isNotEmpty) return inputPart.contains('image');
+  }
+  return null;
+}
+
+/// 仅解析响应中明确声明的思考/推理能力字段。
+bool? _parseSupportsThinking(Map<dynamic, dynamic> item) {
+  for (final key in const [
+    'supports_thinking',
+    'supportsThinking',
+    'supports_reasoning',
+    'supportsReasoning',
+    'reasoning',
+  ]) {
+    if (item[key] is bool) return item[key] as bool;
+  }
+  final capabilities = item['capabilities'];
+  if (capabilities is Map) {
+    for (final key in const ['thinking', 'reasoning']) {
+      if (capabilities[key] is bool) return capabilities[key] as bool;
+    }
+  }
+  final supportedParams =
+      item['supported_parameters'] ?? item['supportedParameters'];
+  if (supportedParams is List) {
+    final normalized = supportedParams
+        .whereType<String>()
+        .map((value) => value.trim().toLowerCase())
+        .toSet();
+    if (normalized.isNotEmpty) {
+      return normalized.contains('reasoning') ||
+          normalized.contains('reasoning_effort') ||
+          normalized.contains('thinking') ||
+          normalized.contains('enable_thinking');
+    }
+  }
+  return null;
+}
+
+_ParsedModelList? _parseModelListPayload(Object? decoded) {
+  String? gatewayDefault;
+  Object? rawList;
+  if (decoded is Map) {
+    final rawDefault = decoded['default_model'] ?? decoded['defaultModel'];
+    if (rawDefault is String && rawDefault.trim().isNotEmpty) {
+      gatewayDefault = rawDefault.trim();
+    }
+    if (decoded.containsKey('data')) {
+      rawList = decoded['data'];
+      if (rawList is! List) return null;
+    } else if (decoded['models'] is List) {
+      rawList = decoded['models'];
+    } else if (gatewayDefault != null) {
+      // 仅声明了默认模型而未提供候选列表。
+      return _ParsedModelList(
+        candidates: <String>[gatewayDefault],
+        infos: <DiscoveredModelInfo>[DiscoveredModelInfo(id: gatewayDefault)],
+        gatewayDefault: gatewayDefault,
+      );
+    } else {
+      return null;
+    }
+  } else if (decoded is List) {
+    rawList = decoded;
+  } else {
+    return null;
+  }
+
+  final candidates = <String>[];
+  final infos = <DiscoveredModelInfo>[];
+  final seen = <String>{};
+  for (final item in rawList as List) {
+    String? id;
+    String? displayName;
+    bool? supportsVision;
+    bool? supportsThinking;
+    if (item is String) {
+      id = item.trim();
+    } else if (item is Map) {
+      final rawId = item['id'] ?? item['model'];
+      if (rawId is String) id = rawId.trim();
+      final rawName = item['display_name'] ?? item['name'];
+      if (rawName is String) {
+        final trimmed = rawName.trim();
+        if (trimmed.isNotEmpty && trimmed != id) displayName = trimmed;
+      }
+      supportsVision = _parseSupportsVision(item);
+      supportsThinking = _parseSupportsThinking(item);
+    }
+    if (id != null && id.isNotEmpty && seen.add(id)) {
+      candidates.add(id);
+      infos.add(
+        DiscoveredModelInfo(
+          id: id,
+          displayName: displayName,
+          supportsVision: supportsVision,
+          supportsThinking: supportsThinking,
+        ),
+      );
+    }
+  }
+  return _ParsedModelList(
+    candidates: candidates,
+    infos: infos,
+    gatewayDefault: gatewayDefault,
+  );
+}
+
+String? _selectPreferredChatModel(List<String> candidates) {
+  for (final pattern in _preferredModelPatterns) {
+    final matches = candidates
+        .where((candidate) => candidate.toLowerCase().contains(pattern))
+        .toList();
+    if (matches.isEmpty) continue;
+    matches.sort((a, b) {
+      final byLength = a.length.compareTo(b.length);
+      return byLength != 0 ? byLength : a.compareTo(b);
+    });
+    return matches.first;
+  }
+  // 无法判断优先级时交由用户选择，避免擅自试用未知高价模型。
+  return null;
+}
+
+/// 通过 OpenAI 兼容的 `GET <modelsUrl>` 拉取可用模型列表。
+///
+/// 复用 [GuardedAiHttpClient] 强制同源校验并阻断重定向，错误消息会脱敏以防泄露 [apiKey]。
+Future<ModelDiscoveryResult> fetchOpenAiCompatibleModels({
+  required EndpointValidationResult validation,
+  required String currentModelId,
+  required String apiKey,
+  http.Client? innerClient,
+  AiCancelToken? cancelToken,
+  Duration? timeout,
+  bool selectPreferredChatModel = true,
+}) async {
+  if (!validation.isValid) {
+    throw ChatModelException(
+      category: ChatModelErrorCategory.invalidUrl,
+      message: _sanitizeAiText(validation.error ?? '服务地址无效', apiKey),
+    );
+  }
+  final modelsUrl = validation.modelsUrl;
+  if (modelsUrl == null || modelsUrl.isEmpty) {
+    throw const ChatModelException(
+      category: ChatModelErrorCategory.invalidUrl,
+      message: '服务地址缺少模型列表接口',
+    );
+  }
+
+  final guard = GuardedAiHttpClient(
+    allowedBaseUri: Uri.parse(validation.baseUrl),
+    inner: innerClient ?? http.Client(),
+    cancelToken: cancelToken,
+  );
+  try {
+    final requestFuture = guard.get(
+      Uri.parse(modelsUrl),
+      headers: <String, String>{
+        'Authorization': 'Bearer $apiKey',
+        'Accept': 'application/json',
+      },
+    );
+    final response = timeout == null
+        ? await requestFuture
+        : await requestFuture.timeout(timeout);
+    final requestCount = guard.requestCount;
+    final status = response.statusCode;
+
+    if (status == 401 || status == 403) {
+      throw ChatModelException(
+        category: ChatModelErrorCategory.authFailed,
+        message: status == 401
+            ? '鉴权失败，请检查 API Key 是否有效'
+            : '当前 API Key 无权访问该服务',
+        statusCode: status,
+        rawCode: 'http_$status',
+      );
+    }
+    if (status == 429) {
+      throw const ChatModelException(
+        category: ChatModelErrorCategory.rateLimited,
+        message: '请求过于频繁，服务已限流，请稍后重试',
+        statusCode: 429,
+        retryable: true,
+        rawCode: 'http_429',
+      );
+    }
+    if (status == 404 || status == 405 || status == 501) {
+      return _unavailableModelDiscovery(
+        currentModelId,
+        requestCount,
+        '服务未提供模型列表接口（HTTP $status），请手动填写模型 ID',
+      );
+    }
+    if (status < 200 || status >= 300) {
+      throw ChatModelException(
+        category: ChatModelErrorCategory.unknown,
+        message: '获取模型列表失败（HTTP $status）',
+        statusCode: status,
+        retryable: status >= 500,
+        rawCode: 'http_$status',
+      );
+    }
+
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    } on FormatException {
+      return _unavailableModelDiscovery(
+        currentModelId,
+        requestCount,
+        '模型列表响应不是有效的 JSON，请手动填写模型 ID',
+      );
+    }
+    final parsed = _parseModelListPayload(decoded);
+    if (parsed == null) {
+      return _unavailableModelDiscovery(
+        currentModelId,
+        requestCount,
+        '模型列表响应格式无法识别，请手动填写模型 ID',
+      );
+    }
+
+    final candidates = parsed.candidates;
+    final userModel = currentModelId.trim();
+    final gatewayDefault = parsed.gatewayDefault;
+    String? selected;
+    if (userModel.isNotEmpty && candidates.contains(userModel)) {
+      // 尊重用户已选模型。
+      selected = userModel;
+    } else if (gatewayDefault != null &&
+        (candidates.isEmpty || candidates.contains(gatewayDefault))) {
+      selected = gatewayDefault;
+    } else if (candidates.length == 1) {
+      selected = candidates.first;
+    } else if (selectPreferredChatModel && candidates.isNotEmpty) {
+      selected = _selectPreferredChatModel(candidates);
+    }
+    final needsSelection = selected == null;
+    return ModelDiscoveryResult(
+      candidates: List<String>.unmodifiable(candidates),
+      modelInfos: List<DiscoveredModelInfo>.unmodifiable(parsed.infos),
+      selectedModel: selected,
+      needsSelection: needsSelection,
+      listUnavailable: false,
+      diagnosticMessage: candidates.isEmpty
+          ? '服务返回的模型列表为空，请手动填写模型 ID'
+          : needsSelection
+          ? '检测到多个可用模型，请选择要使用的模型 ID'
+          : null,
+      requestCount: requestCount,
+    );
+  } on ChatModelException catch (error) {
+    throw _sanitizeAiException(error, apiKey);
+  } catch (error) {
+    throw _mapAiException(error, apiKey: apiKey, cancelToken: cancelToken);
+  } finally {
+    guard.close();
+  }
+}
+
 class DartanticChatModelAdapter implements ChatModelAdapter {
   const DartanticChatModelAdapter({this.innerClientFactory});
 
@@ -763,297 +1242,22 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
     required AiChatConfig config,
     required String apiKey,
     AiCancelToken? cancelToken,
-  }) async {
+  }) {
     final validation = AiEndpointValidator.normalizeChatBaseUrl(
       config.baseUrl,
       allowLanHttp: config.allowLanHttp,
     );
-    if (!validation.isValid) {
-      throw ChatModelException(
-        category: ChatModelErrorCategory.invalidUrl,
-        message: _sanitizeText(validation.error ?? '服务地址无效', apiKey),
-      );
-    }
-    final modelsUrl = validation.modelsUrl;
-    if (modelsUrl == null || modelsUrl.isEmpty) {
-      throw const ChatModelException(
-        category: ChatModelErrorCategory.invalidUrl,
-        message: '服务地址缺少模型列表接口',
-      );
-    }
-
-    final guard = GuardedAiHttpClient(
-      allowedBaseUri: Uri.parse(validation.baseUrl),
-      inner: _createInnerClient(),
+    return fetchOpenAiCompatibleModels(
+      validation: validation,
+      currentModelId: config.modelId,
+      apiKey: apiKey,
+      innerClient:
+          validation.isValid && (validation.modelsUrl?.isNotEmpty ?? false)
+          ? _createInnerClient()
+          : null,
       cancelToken: cancelToken,
+      selectPreferredChatModel: true,
     );
-    try {
-      final response = await guard.get(
-        Uri.parse(modelsUrl),
-        headers: <String, String>{
-          'Authorization': 'Bearer $apiKey',
-          'Accept': 'application/json',
-        },
-      );
-      final requestCount = guard.requestCount;
-      final status = response.statusCode;
-
-      if (status == 401 || status == 403) {
-        throw ChatModelException(
-          category: ChatModelErrorCategory.authFailed,
-          message: status == 401
-              ? '鉴权失败，请检查 API Key 是否有效'
-              : '当前 API Key 无权访问该服务',
-          statusCode: status,
-          rawCode: 'http_$status',
-        );
-      }
-      if (status == 429) {
-        throw const ChatModelException(
-          category: ChatModelErrorCategory.rateLimited,
-          message: '请求过于频繁，服务已限流，请稍后重试',
-          statusCode: 429,
-          retryable: true,
-          rawCode: 'http_429',
-        );
-      }
-      if (status == 404 || status == 405 || status == 501) {
-        return _unavailableDiscovery(
-          config,
-          requestCount,
-          '服务未提供模型列表接口（HTTP $status），请手动填写模型 ID',
-        );
-      }
-      if (status < 200 || status >= 300) {
-        throw ChatModelException(
-          category: ChatModelErrorCategory.unknown,
-          message: '获取模型列表失败（HTTP $status）',
-          statusCode: status,
-          retryable: status >= 500,
-          rawCode: 'http_$status',
-        );
-      }
-
-      final Object? decoded;
-      try {
-        decoded = jsonDecode(utf8.decode(response.bodyBytes));
-      } on FormatException {
-        return _unavailableDiscovery(
-          config,
-          requestCount,
-          '模型列表响应不是有效的 JSON，请手动填写模型 ID',
-        );
-      }
-      final parsed = _parseModelList(decoded);
-      if (parsed == null) {
-        return _unavailableDiscovery(
-          config,
-          requestCount,
-          '模型列表响应格式无法识别，请手动填写模型 ID',
-        );
-      }
-
-      final candidates = parsed.candidates;
-      final userModel = config.modelId.trim();
-      final gatewayDefault = parsed.gatewayDefault;
-      String? selected;
-      if (userModel.isNotEmpty && candidates.contains(userModel)) {
-        // 尊重用户已选模型。
-        selected = userModel;
-      } else if (gatewayDefault != null &&
-          (candidates.isEmpty || candidates.contains(gatewayDefault))) {
-        selected = gatewayDefault;
-      } else if (candidates.length == 1) {
-        selected = candidates.first;
-      } else if (candidates.isNotEmpty) {
-        selected = _selectPreferredModel(candidates);
-      }
-      final needsSelection = selected == null;
-      return ModelDiscoveryResult(
-        candidates: List<String>.unmodifiable(candidates),
-        modelInfos: List<DiscoveredModelInfo>.unmodifiable(parsed.infos),
-        selectedModel: selected,
-        needsSelection: needsSelection,
-        listUnavailable: false,
-        diagnosticMessage: candidates.isEmpty
-            ? '服务返回的模型列表为空，请手动填写模型 ID'
-            : needsSelection
-            ? '检测到多个可用模型，请选择要使用的模型 ID'
-            : null,
-        requestCount: requestCount,
-      );
-    } on ChatModelException catch (error) {
-      throw _sanitizeException(error, apiKey);
-    } catch (error) {
-      throw _mapException(error, apiKey: apiKey, cancelToken: cancelToken);
-    } finally {
-      guard.close();
-    }
-  }
-
-  ModelDiscoveryResult _unavailableDiscovery(
-    AiChatConfig config,
-    int requestCount,
-    String diagnostic,
-  ) {
-    final userModel = config.modelId.trim();
-    return ModelDiscoveryResult(
-      candidates: const <String>[],
-      selectedModel: userModel.isEmpty ? null : userModel,
-      needsSelection: userModel.isEmpty,
-      listUnavailable: true,
-      diagnosticMessage: diagnostic,
-      requestCount: requestCount,
-    );
-  }
-
-  _ParsedModelList? _parseModelList(Object? decoded) {
-    String? gatewayDefault;
-    Object? rawList;
-    if (decoded is Map) {
-      final rawDefault = decoded['default_model'] ?? decoded['defaultModel'];
-      if (rawDefault is String && rawDefault.trim().isNotEmpty) {
-        gatewayDefault = rawDefault.trim();
-      }
-      if (decoded.containsKey('data')) {
-        rawList = decoded['data'];
-        if (rawList is! List) return null;
-      } else if (decoded['models'] is List) {
-        rawList = decoded['models'];
-      } else if (gatewayDefault != null) {
-        // 仅声明了默认模型而未提供候选列表。
-        return _ParsedModelList(
-          candidates: <String>[gatewayDefault],
-          infos: <DiscoveredModelInfo>[DiscoveredModelInfo(id: gatewayDefault)],
-          gatewayDefault: gatewayDefault,
-        );
-      } else {
-        return null;
-      }
-    } else if (decoded is List) {
-      rawList = decoded;
-    } else {
-      return null;
-    }
-
-    final candidates = <String>[];
-    final infos = <DiscoveredModelInfo>[];
-    final seen = <String>{};
-    for (final item in rawList as List) {
-      String? id;
-      String? displayName;
-      bool? supportsVision;
-      bool? supportsThinking;
-      if (item is String) {
-        id = item.trim();
-      } else if (item is Map) {
-        final rawId = item['id'] ?? item['model'];
-        if (rawId is String) id = rawId.trim();
-        final rawName = item['display_name'] ?? item['name'];
-        if (rawName is String) {
-          final trimmed = rawName.trim();
-          if (trimmed.isNotEmpty && trimmed != id) displayName = trimmed;
-        }
-        supportsVision = _parseSupportsVision(item);
-        supportsThinking = _parseSupportsThinking(item);
-      }
-      if (id != null && id.isNotEmpty && seen.add(id)) {
-        candidates.add(id);
-        infos.add(
-          DiscoveredModelInfo(
-            id: id,
-            displayName: displayName,
-            supportsVision: supportsVision,
-            supportsThinking: supportsThinking,
-          ),
-        );
-      }
-    }
-    return _ParsedModelList(
-      candidates: candidates,
-      infos: infos,
-      gatewayDefault: gatewayDefault,
-    );
-  }
-
-  /// 仅解析响应中明确声明的视觉能力字段，避免仅凭模型名称猜测。
-  static bool? _parseSupportsVision(Map<dynamic, dynamic> item) {
-    for (final key in const ['supports_vision', 'supportsVision', 'vision']) {
-      if (item[key] is bool) return item[key] as bool;
-    }
-    final capabilities = item['capabilities'];
-    if (capabilities is Map) {
-      for (final key in const ['vision', 'image_input', 'image', 'multimodal']) {
-        if (capabilities[key] is bool) return capabilities[key] as bool;
-      }
-    }
-    final architecture = item['architecture'];
-    final modalities = architecture is Map
-        ? (architecture['input_modalities'] ?? item['input_modalities'])
-        : item['input_modalities'];
-    if (modalities is List) {
-      final normalized = modalities
-          .whereType<String>()
-          .map((value) => value.trim().toLowerCase())
-          .toSet();
-      if (normalized.isNotEmpty) return normalized.contains('image');
-    }
-    if (architecture is Map && architecture['modality'] is String) {
-      final modality = (architecture['modality'] as String).toLowerCase();
-      final inputPart = modality.split('->').first;
-      if (inputPart.isNotEmpty) return inputPart.contains('image');
-    }
-    return null;
-  }
-
-  /// 仅解析响应中明确声明的思考/推理能力字段。
-  static bool? _parseSupportsThinking(Map<dynamic, dynamic> item) {
-    for (final key in const [
-      'supports_thinking',
-      'supportsThinking',
-      'supports_reasoning',
-      'supportsReasoning',
-      'reasoning',
-    ]) {
-      if (item[key] is bool) return item[key] as bool;
-    }
-    final capabilities = item['capabilities'];
-    if (capabilities is Map) {
-      for (final key in const ['thinking', 'reasoning']) {
-        if (capabilities[key] is bool) return capabilities[key] as bool;
-      }
-    }
-    final supportedParams =
-        item['supported_parameters'] ?? item['supportedParameters'];
-    if (supportedParams is List) {
-      final normalized = supportedParams
-          .whereType<String>()
-          .map((value) => value.trim().toLowerCase())
-          .toSet();
-      if (normalized.isNotEmpty) {
-        return normalized.contains('reasoning') ||
-            normalized.contains('reasoning_effort') ||
-            normalized.contains('thinking') ||
-            normalized.contains('enable_thinking');
-      }
-    }
-    return null;
-  }
-
-  String? _selectPreferredModel(List<String> candidates) {
-    for (final pattern in _preferredModelPatterns) {
-      final matches = candidates
-          .where((candidate) => candidate.toLowerCase().contains(pattern))
-          .toList();
-      if (matches.isEmpty) continue;
-      matches.sort((a, b) {
-        final byLength = a.length.compareTo(b.length);
-        return byLength != 0 ? byLength : a.compareTo(b);
-      });
-      return matches.first;
-    }
-    // 无法判断优先级时交由用户选择，避免擅自试用未知高价模型。
-    return null;
   }
 
   @override
@@ -1483,181 +1687,14 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
     });
   }
 
-  ChatModelException _sanitizeException(
-    ChatModelException error,
-    String apiKey,
-  ) => ChatModelException(
-    category: error.category,
-    message: _sanitizeText(error.message, apiKey),
-    statusCode: error.statusCode,
-    retryable: error.retryable,
-    rawCode: error.rawCode,
-  );
-
   ChatModelException _mapException(
     Object error, {
     required String apiKey,
     AiCancelToken? cancelToken,
-  }) {
-    if (error is ChatModelException) {
-      return _sanitizeException(error, apiKey);
-    }
-    final typeName = error.runtimeType.toString();
-    if ((cancelToken?.isCancelled ?? false) ||
-        typeName.contains('AbortedException')) {
-      return const ChatModelException(
-        category: ChatModelErrorCategory.cancelled,
-        message: '请求已取消',
-      );
-    }
+  }) => _mapAiException(error, apiKey: apiKey, cancelToken: cancelToken);
 
-    final statusCode = _readStatusCode(error);
-    final rawCode = _readStringField(error, 'code') ?? typeName;
-    final detail = _sanitizeText(_rawErrorMessage(error), apiKey);
-
-    if (statusCode == 401 || statusCode == 403) {
-      return ChatModelException(
-        category: ChatModelErrorCategory.authFailed,
-        message: statusCode == 401
-            ? '鉴权失败，请检查 API Key 是否有效'
-            : '当前 API Key 无权访问该服务',
-        statusCode: statusCode,
-        rawCode: rawCode,
-      );
-    }
-    if (statusCode == 429) {
-      return ChatModelException(
-        category: ChatModelErrorCategory.rateLimited,
-        message: '请求过于频繁，服务已限流，请稍后重试',
-        statusCode: statusCode,
-        retryable: true,
-        rawCode: rawCode,
-      );
-    }
-    if (statusCode == 400 || statusCode == 404 || statusCode == 422) {
-      return ChatModelException(
-        category: ChatModelErrorCategory.modelIncompatible,
-        message: detail.isEmpty
-            ? '模型或请求参数与服务不兼容（HTTP $statusCode）'
-            : '模型或请求参数与服务不兼容：$detail',
-        statusCode: statusCode,
-        rawCode: rawCode,
-      );
-    }
-    if (statusCode == 408) {
-      return ChatModelException(
-        category: ChatModelErrorCategory.networkUnreachable,
-        message: detail.isEmpty ? '请求超时' : '请求超时：$detail',
-        statusCode: statusCode,
-        retryable: true,
-        rawCode: rawCode,
-      );
-    }
-    if (statusCode != null && statusCode >= 500) {
-      return ChatModelException(
-        category: ChatModelErrorCategory.unknown,
-        message: detail.isEmpty
-            ? '服务端错误（HTTP $statusCode）'
-            : '服务端错误（HTTP $statusCode）：$detail',
-        statusCode: statusCode,
-        retryable: true,
-        rawCode: rawCode,
-      );
-    }
-    if (error is SocketException ||
-        error is HandshakeException ||
-        error is HttpException ||
-        error is http.ClientException ||
-        error is TimeoutException ||
-        typeName.contains('ConnectionException') ||
-        typeName.contains('RequestTimeoutException') ||
-        typeName.contains('ClientException')) {
-      return ChatModelException(
-        category: ChatModelErrorCategory.networkUnreachable,
-        message: detail.isEmpty ? '无法连接服务' : '无法连接服务：$detail',
-        statusCode: statusCode,
-        retryable: true,
-        rawCode: rawCode,
-      );
-    }
-    if (error is FormatException ||
-        typeName.contains('ParseException') ||
-        typeName.contains('StreamException')) {
-      return ChatModelException(
-        category: ChatModelErrorCategory.modelIncompatible,
-        message: detail.isEmpty ? '服务返回内容无法解析' : '服务返回内容无法解析：$detail',
-        statusCode: statusCode,
-        rawCode: rawCode,
-      );
-    }
-    if (error is ArgumentError || error is TypeError) {
-      return ChatModelException(
-        category: ChatModelErrorCategory.modelIncompatible,
-        message: detail.isEmpty ? '模型请求构造不兼容' : '模型请求构造不兼容：$detail',
-        statusCode: statusCode,
-        rawCode: rawCode,
-      );
-    }
-    return ChatModelException(
-      category: ChatModelErrorCategory.unknown,
-      message: detail.isEmpty ? '模型调用失败' : '模型调用失败：$detail',
-      statusCode: statusCode,
-      rawCode: rawCode,
-    );
-  }
-
-  int? _readStatusCode(Object error) {
-    try {
-      final value = (error as dynamic).statusCode;
-      if (value is int) return value;
-    } catch (_) {
-      // 非 HTTP 异常没有 statusCode 字段。
-    }
-    return null;
-  }
-
-  String? _readStringField(Object error, String field) {
-    try {
-      final dynamic value = field == 'code'
-          ? (error as dynamic).code
-          : (error as dynamic).type;
-      if (value == null) return null;
-      final text = value.toString().trim();
-      return text.isEmpty ? null : text;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  String _rawErrorMessage(Object error) {
-    try {
-      final dynamic message = (error as dynamic).message;
-      if (message is String && message.trim().isNotEmpty) {
-        return message.trim();
-      }
-    } catch (_) {
-      // 回退到 toString。
-    }
-    return error.toString();
-  }
-
-  /// 脱敏：移除明文 API Key 与 Bearer 凭证，并压缩长度。
-  String _sanitizeText(String text, String apiKey) {
-    var result = text;
-    final trimmedKey = apiKey.trim();
-    if (trimmedKey.isNotEmpty) {
-      result = result.replaceAll(trimmedKey, '[REDACTED]');
-    }
-    result = result.replaceAll(
-      RegExp(r'Bearer\s+[A-Za-z0-9._\-~+/=]+', caseSensitive: false),
-      'Bearer [REDACTED]',
-    );
-    result = result.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (result.length > 320) {
-      result = '${result.substring(0, 320)}…';
-    }
-    return result;
-  }
+  String _sanitizeText(String text, String apiKey) =>
+      _sanitizeAiText(text, apiKey);
 }
 
 class _ParsedModelList {

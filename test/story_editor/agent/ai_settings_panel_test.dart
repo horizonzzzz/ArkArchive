@@ -665,4 +665,104 @@ void main() {
     );
     expect(find.text('上下文 默认 256K'), findsOneWidget);
   });
+
+  testWidgets('生图区块获取模型打开可搜索单选弹窗并回填模型 ID，切换地址时清空缓存', (tester) async {
+    _setSurface(tester);
+    var settings = const AiSettings(
+      image: AiImageConfig(
+        enabled: true,
+        baseUrl: 'https://img.example.com/v1',
+        modelId: 'old-img-model',
+      ),
+    );
+    var fetchCalls = 0;
+    String? passedKey;
+
+    await tester.pumpWidget(
+      _wrap(
+        StatefulBuilder(
+          builder: (context, setState) => AiSettingsPanel(
+            settings: settings,
+            onChanged: (next) => setState(() => settings = next),
+            onFetchImageModels: (_, {imageApiKey}) async {
+              fetchCalls++;
+              passedKey = imageApiKey;
+              return const [
+                DiscoveredModelInfo(
+                  id: 'gpt-4o',
+                  displayName: 'GPT-4o',
+                  supportsVision: true,
+                ),
+                DiscoveredModelInfo(
+                  id: 'flux-pro-1.1',
+                  displayName: 'Flux Pro',
+                ),
+                DiscoveredModelInfo(id: 'old-img-model'),
+              ];
+            },
+          ),
+        ),
+      ),
+    );
+
+    // 不再渲染无搜索下拉框。
+    expect(find.byKey(const Key('ai-settings-image-model-select')), findsNothing);
+    expect(
+      find.byKey(const Key('ai-settings-open-image-model-picker')),
+      findsNothing,
+    );
+
+    await _enterInput(tester, 'ai-settings-image-api-key', 'sk-img-key');
+    await _tapKey(tester, 'ai-settings-fetch-image-models');
+    await tester.pumpAndSettle();
+
+    expect(fetchCalls, 1);
+    expect(passedKey, 'sk-img-key');
+    final dialog = find.byType(AkDialog);
+    expect(dialog, findsOneWidget);
+    // 展示服务返回的全部模型（含非典型命名）。
+    expect(find.descendant(of: dialog, matching: find.text('gpt-4o')), findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.text('flux-pro-1.1')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text('old-img-model')),
+      findsOneWidget,
+    );
+    expect(find.descendant(of: dialog, matching: find.text('当前')), findsOneWidget);
+
+    await _enterInput(tester, 'ai-image-model-picker-search', 'flux');
+    expect(
+      find.descendant(of: dialog, matching: find.text('flux-pro-1.1')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text('gpt-4o')),
+      findsNothing,
+    );
+
+    await _tapKey(tester, 'ai-image-model-picker-item-flux-pro-1.1');
+    await _tapKey(tester, 'ai-image-model-picker-confirm');
+    await tester.pumpAndSettle();
+
+    expect(settings.image.modelId, 'flux-pro-1.1');
+    expect(
+      find.byKey(const Key('ai-settings-open-image-model-picker')),
+      findsOneWidget,
+    );
+    expect(find.text('从列表选择（3）'), findsOneWidget);
+
+    // 切换生图服务地址后，清空旧服务的候选列表。
+    await _enterInput(
+      tester,
+      'ai-settings-image-url',
+      'https://other-img.example.com/v1',
+    );
+    await tester.pump();
+    expect(
+      find.byKey(const Key('ai-settings-open-image-model-picker')),
+      findsNothing,
+    );
+  });
 }

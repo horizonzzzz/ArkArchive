@@ -64,11 +64,13 @@ void main() {
         generations.editsUrl,
         'https://img.example.com/v1/images/edits',
       );
+      expect(generations.modelsUrl, 'https://img.example.com/v1/models');
 
       final edits = AiEndpointValidator.normalizeImageBaseUrl(
         'https://img.example.com/v1/images/edits',
       );
       expect(edits.baseUrl, 'https://img.example.com/v1');
+      expect(edits.modelsUrl, 'https://img.example.com/v1/models');
     });
 
     test('拒绝空地址、非 HTTP 协议、内嵌凭据与查询参数', () {

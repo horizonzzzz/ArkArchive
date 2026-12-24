@@ -16,6 +16,13 @@ typedef AiFetchChatModelsCallback =
       String? chatApiKey,
     });
 
+/// 拉取生图服务 `/models` 列表时的回调；返回 null 表示请求未成功且调用方已提示原因。
+typedef AiFetchImageModelsCallback =
+    FutureOr<List<DiscoveredModelInfo>?> Function(
+      AiSettings settings, {
+      String? imageApiKey,
+    });
+
 /// 测试并保存对话配置时的回调。
 typedef AiTestAndSaveCallback =
     FutureOr<void> Function(
@@ -99,9 +106,11 @@ class AiSettingsPanel extends StatefulWidget {
     this.chatModelCandidates = const [],
     this.chatDiscoveredModels = const [],
     this.imageModelCandidates = const [],
+    this.imageDiscoveredModels = const [],
     this.onClearChatApiKey,
     this.onClearImageApiKey,
     this.onFetchChatModels,
+    this.onFetchImageModels,
     this.onTestAndSave,
     this.generateTestImagePrompt,
     this.onGenerateTestImage,
@@ -125,9 +134,11 @@ class AiSettingsPanel extends StatefulWidget {
   final List<String> chatModelCandidates;
   final List<DiscoveredModelInfo> chatDiscoveredModels;
   final List<String> imageModelCandidates;
+  final List<DiscoveredModelInfo> imageDiscoveredModels;
   final VoidCallback? onClearChatApiKey;
   final VoidCallback? onClearImageApiKey;
   final AiFetchChatModelsCallback? onFetchChatModels;
+  final AiFetchImageModelsCallback? onFetchImageModels;
   final AiTestAndSaveCallback? onTestAndSave;
   final String? generateTestImagePrompt;
   final AiGenerateTestImageCallback? onGenerateTestImage;
@@ -168,6 +179,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   late final TextEditingController _imageKeyCtrl;
   bool _testing = false;
   bool _fetchingModels = false;
+  bool _fetchingImageModels = false;
   bool _generatingTestImage = false;
   final Set<String> _expandedModelIds = <String>{};
   final Map<String, TextEditingController> _effortControllers =
@@ -176,6 +188,8 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
       <String, TextEditingController>{};
   final Map<String, String?> _contextWindowErrors = <String, String?>{};
   List<DiscoveredModelInfo> _discoveredModels = const <DiscoveredModelInfo>[];
+  List<DiscoveredModelInfo> _imageDiscoveredModels =
+      const <DiscoveredModelInfo>[];
 
   @override
   void initState() {
@@ -188,6 +202,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     _imageModelCtrl = TextEditingController(text: _settings.image.modelId);
     _imageKeyCtrl = TextEditingController();
     _discoveredModels = widget.chatDiscoveredModels;
+    _imageDiscoveredModels = widget.imageDiscoveredModels;
     final activeId = _settings.chat.modelId.trim();
     if (activeId.isNotEmpty) _expandedModelIds.add(activeId);
   }
@@ -196,15 +211,24 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   void didUpdateWidget(covariant AiSettingsPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.settings != widget.settings) {
+      final imageUrlChanged =
+          _comparableImageBaseUrl(oldWidget.settings.image) !=
+          _comparableImageBaseUrl(widget.settings.image);
       _settings = widget.settings;
       _syncController(_chatUrlCtrl, _settings.chat.baseUrl);
       _syncController(_chatModelCtrl, _settings.chat.modelId);
       _syncController(_imageUrlCtrl, _settings.image.baseUrl);
       _syncController(_imageModelCtrl, _settings.image.modelId);
+      if (imageUrlChanged) {
+        _imageDiscoveredModels = widget.imageDiscoveredModels;
+      }
     }
     if (oldWidget.chatDiscoveredModels != widget.chatDiscoveredModels &&
         widget.chatDiscoveredModels.isNotEmpty) {
       _discoveredModels = widget.chatDiscoveredModels;
+    }
+    if (oldWidget.imageDiscoveredModels != widget.imageDiscoveredModels) {
+      _imageDiscoveredModels = widget.imageDiscoveredModels;
     }
   }
 
@@ -238,8 +262,28 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     _emit(_settings.copyWith(chat: update(_settings.chat)));
   }
 
+  String _comparableImageBaseUrl(AiImageConfig config) {
+    final trimmed = config.baseUrl.trim();
+    if (trimmed.isEmpty) return '';
+    final normalized = AiEndpointValidator.normalizeImageBaseUrl(
+      trimmed,
+      allowLanHttp: config.allowLanHttp,
+    );
+    if (normalized.isValid) return normalized.baseUrl;
+    var value = trimmed;
+    while (value.endsWith('/')) {
+      value = value.substring(0, value.length - 1);
+    }
+    return value;
+  }
+
   void _updateImage(AiImageConfig Function(AiImageConfig) update) {
-    _emit(_settings.copyWith(image: update(_settings.image)));
+    final nextImage = update(_settings.image);
+    if (_comparableImageBaseUrl(_settings.image) !=
+        _comparableImageBaseUrl(nextImage)) {
+      _imageDiscoveredModels = const <DiscoveredModelInfo>[];
+    }
+    _emit(_settings.copyWith(image: nextImage));
   }
 
   void _updateMcp(McpServerConfig Function(McpServerConfig) update) {
@@ -255,6 +299,25 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
       if (info.id.trim().isNotEmpty) map[info.id.trim()] = info;
     }
     for (final id in widget.chatModelCandidates) {
+      final trimmed = id.trim();
+      if (trimmed.isNotEmpty) {
+        map.putIfAbsent(trimmed, () => DiscoveredModelInfo(id: trimmed));
+      }
+    }
+    return map.values.toList(growable: false);
+  }
+
+  List<DiscoveredModelInfo> get _mergedImageDiscoveredModels {
+    final map = <String, DiscoveredModelInfo>{};
+    for (final info in _imageDiscoveredModels) {
+      final trimmed = info.id.trim();
+      if (trimmed.isNotEmpty) map[trimmed] = info;
+    }
+    for (final info in widget.imageDiscoveredModels) {
+      final trimmed = info.id.trim();
+      if (trimmed.isNotEmpty) map[trimmed] = info;
+    }
+    for (final id in widget.imageModelCandidates) {
       final trimmed = id.trim();
       if (trimmed.isNotEmpty) {
         map.putIfAbsent(trimmed, () => DiscoveredModelInfo(id: trimmed));
@@ -470,6 +533,42 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
         modelProfiles: Map<String, AiModelProfile>.unmodifiable(nextProfiles),
       ),
     );
+  }
+
+  Future<void> _handleFetchImageModels() async {
+    if (_fetchingImageModels || widget.onFetchImageModels == null) return;
+    setState(() => _fetchingImageModels = true);
+    List<DiscoveredModelInfo>? result;
+    try {
+      result = await widget.onFetchImageModels!(
+        _settings,
+        imageApiKey: _imageKeyCtrl.text.trim().isEmpty
+            ? null
+            : _imageKeyCtrl.text.trim(),
+      );
+    } finally {
+      if (mounted) setState(() => _fetchingImageModels = false);
+    }
+    if (!mounted || result == null) return;
+    setState(() => _imageDiscoveredModels = result!);
+    if (result.isNotEmpty) {
+      await _openImageModelPicker(result);
+    }
+  }
+
+  Future<void> _openImageModelPicker(List<DiscoveredModelInfo> models) async {
+    if (models.isEmpty || !mounted) return;
+    final selectedId = await showAkDialog<String>(
+      context: context,
+      builder: (context) => _ImageModelPickerDialog(
+        models: models,
+        activeModelId: _settings.image.modelId.trim(),
+      ),
+    );
+    if (selectedId == null || selectedId.trim().isEmpty || !mounted) return;
+    final nextId = selectedId.trim();
+    _imageModelCtrl.text = nextId;
+    _updateImage((s) => s.copyWith(modelId: nextId));
   }
 
   Future<void> _handleTestAndSave() async {
@@ -921,34 +1020,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           ),
         ],
         const SizedBox(height: AkSpacing.s3),
-        if (widget.imageModelCandidates.length > 1) ...[
-          AkSelect<String>(
-            key: const Key('ai-settings-image-model-select'),
-            value: widget.imageModelCandidates.contains(image.modelId)
-                ? image.modelId
-                : null,
-            items: [
-              for (final model in widget.imageModelCandidates)
-                AkMenuEntry(value: model, label: model),
-            ],
-            placeholder: '从候选模型中选择',
-            expand: true,
-            onChanged: (value) {
-              if (value == null) return;
-              _imageModelCtrl.text = value;
-              _updateImage((s) => s.copyWith(modelId: value));
-            },
-          ),
-          const SizedBox(height: AkSpacing.s2),
-        ],
-        AkInput(
-          key: const Key('ai-settings-image-model'),
-          controller: _imageModelCtrl,
-          labelText: '图片模型 ID',
-          hintText: '例如 gpt-image-1',
-          onChanged: (value) =>
-              _updateImage((s) => s.copyWith(modelId: value.trim())),
-        ),
+        _buildImageModelInputBlock(context),
         const SizedBox(height: AkSpacing.s2),
         Align(
           alignment: Alignment.centerLeft,
@@ -1059,6 +1131,66 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           ),
         ],
       ],
+    );
+  }
+
+  Widget _buildImageModelInputBlock(BuildContext context) {
+    final discovered = _mergedImageDiscoveredModels;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final input = AkInput(
+          key: const Key('ai-settings-image-model'),
+          controller: _imageModelCtrl,
+          labelText: '图片模型 ID（可手填）',
+          hintText: '例如 gpt-image-1',
+          onChanged: (value) =>
+              _updateImage((s) => s.copyWith(modelId: value.trim())),
+        );
+        final actionButtons = Wrap(
+          spacing: AkSpacing.s2,
+          runSpacing: AkSpacing.s1,
+          children: [
+            AkButton(
+              key: const Key('ai-settings-fetch-image-models'),
+              label: '获取模型',
+              icon: Icons.cloud_download_outlined,
+              variant: AkButtonVariant.outline,
+              size: AkControlSize.sm,
+              loading: _fetchingImageModels,
+              onPressed: widget.onFetchImageModels == null
+                  ? null
+                  : _handleFetchImageModels,
+            ),
+            if (discovered.isNotEmpty)
+              AkButton(
+                key: const Key('ai-settings-open-image-model-picker'),
+                label: '从列表选择（${discovered.length}）',
+                icon: Icons.view_list_outlined,
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.sm,
+                onPressed: () => unawaited(_openImageModelPicker(discovered)),
+              ),
+          ],
+        );
+        if (constraints.maxWidth >= 560) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(child: input),
+              const SizedBox(width: AkSpacing.s2),
+              actionButtons,
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            input,
+            const SizedBox(height: AkSpacing.s2),
+            actionButtons,
+          ],
+        );
+      },
     );
   }
 
@@ -1799,6 +1931,183 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ImageModelPickerDialog extends StatefulWidget {
+  const _ImageModelPickerDialog({
+    required this.models,
+    required this.activeModelId,
+  });
+
+  final List<DiscoveredModelInfo> models;
+  final String activeModelId;
+
+  @override
+  State<_ImageModelPickerDialog> createState() =>
+      _ImageModelPickerDialogState();
+}
+
+class _ImageModelPickerDialogState extends State<_ImageModelPickerDialog> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _query = '';
+  String? _selectedId;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.activeModelId.isNotEmpty &&
+        widget.models.any((m) => m.id == widget.activeModelId)) {
+      _selectedId = widget.activeModelId;
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  List<DiscoveredModelInfo> get _filteredModels {
+    final needle = _query.trim().toLowerCase();
+    if (needle.isEmpty) return widget.models;
+    return widget.models
+        .where(
+          (info) =>
+              info.id.toLowerCase().contains(needle) ||
+              (info.displayName?.toLowerCase().contains(needle) ?? false),
+        )
+        .toList(growable: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final filtered = _filteredModels;
+    return AkDialog(
+      title: '选择图片模型',
+      subtitle: '展示服务返回的全部模型，可输入关键词搜索后单选填入。',
+      size: AkDialogSize.md,
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AkInput(
+            key: const Key('ai-image-model-picker-search'),
+            controller: _searchCtrl,
+            hintText: '搜索模型 ID 或名称',
+            onChanged: (value) => setState(() => _query = value),
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          Text(
+            '共 ${filtered.length} 个候选',
+            style: TextStyle(color: c.fgSecondary, fontSize: 12),
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 320),
+            child: filtered.isEmpty
+                ? Container(
+                    padding: const EdgeInsets.all(AkSpacing.s4),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: c.bgSurface2,
+                      border: Border.all(color: c.borderSubtle),
+                    ),
+                    child: Text(
+                      '没有匹配的模型。',
+                      style: TextStyle(color: c.fgSecondary, fontSize: 12),
+                    ),
+                  )
+                : DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: c.bgSurface2,
+                      border: Border.all(color: c.borderSubtle),
+                    ),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, _) => const AkDivider(),
+                      itemBuilder: (context, index) {
+                        final info = filtered[index];
+                        final isCurrent = info.id == widget.activeModelId;
+                        return InkWell(
+                          key: Key('ai-image-model-picker-item-${info.id}'),
+                          onTap: () => setState(() => _selectedId = info.id),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: AkSpacing.s2,
+                              vertical: AkSpacing.s2,
+                            ),
+                            child: Row(
+                              children: [
+                                AkRadio<String>(
+                                  value: info.id,
+                                  groupValue: _selectedId ?? '',
+                                  onChanged: (value) =>
+                                      setState(() => _selectedId = value),
+                                ),
+                                const SizedBox(width: AkSpacing.s2),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        info.id,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: c.fg,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                      if (info.displayName != null)
+                                        Text(
+                                          info.displayName!,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: c.fgSecondary,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                if (isCurrent) ...[
+                                  const SizedBox(width: AkSpacing.s1),
+                                  const AkTag(
+                                    '当前',
+                                    tone: AkTagTone.accentSoft,
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+          ),
+        ],
+      ),
+      actions: [
+        AkButton(
+          label: '取消',
+          variant: AkButtonVariant.ghost,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        AkButton(
+          key: const Key('ai-image-model-picker-confirm'),
+          label: '使用所选模型',
+          variant: AkButtonVariant.primary,
+          onPressed: _selectedId == null
+              ? null
+              : () => Navigator.of(context).pop(_selectedId),
+        ),
+      ],
     );
   }
 }

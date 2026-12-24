@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'ai_settings.dart';
+import 'chat_model_adapter.dart';
 
 /// 生成图片允许的最大体积。
 const int maxGeneratedImageBytes = 32 * 1024 * 1024;
@@ -487,6 +488,37 @@ class ImageGenService {
 
   /// 获取当前提议状态快照。
   ImageProposal? proposalById(String proposalId) => _proposals[proposalId];
+
+  /// 拉取生图服务提供的 `/models` 模型列表；不创建提议，也不修改服务状态。
+  Future<ModelDiscoveryResult> discoverModels({
+    required AiImageConfig config,
+    required String apiKey,
+    ImageCancellationToken? cancelToken,
+  }) async {
+    final validation = AiEndpointValidator.normalizeImageBaseUrl(
+      config.baseUrl,
+      allowLanHttp: config.allowLanHttp,
+    );
+    final aiCancel = cancelToken == null ? null : AiCancelToken();
+    void onCancel() => aiCancel?.cancel();
+    cancelToken?.addListener(onCancel);
+    try {
+      return await fetchOpenAiCompatibleModels(
+        validation: validation,
+        currentModelId: config.modelId,
+        apiKey: apiKey,
+        innerClient:
+            validation.isValid && (validation.modelsUrl?.isNotEmpty ?? false)
+            ? _clientFactory()
+            : null,
+        cancelToken: aiCancel,
+        timeout: downloadTimeout,
+        selectPreferredChatModel: false,
+      );
+    } finally {
+      cancelToken?.removeListener(onCancel);
+    }
+  }
 
   /// 创建本地提议；此方法绝不发起任何网络请求（官方素材解析除外）。
   Future<ImageProposal> createProposal({

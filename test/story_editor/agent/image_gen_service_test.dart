@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -982,6 +983,178 @@ void main() {
       expect(res.proposal?.status, ImageProposalStatus.unknownBilling);
       expect(res.failure?.errorCode, 'UNKNOWN_BILLING');
       expect(calls, 1);
+    });
+  });
+
+  group('生图模型列表拉取', () {
+    test('请求规范化后的 /models 并返回全部模型，不按对话优先级擅自选中', () async {
+      final seenRequests = <http.Request>[];
+      final service = ImageGenService(
+        clientFactory: () => MockClient((req) async {
+          seenRequests.add(req);
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {'id': 'gpt-4o', 'name': 'GPT-4o'},
+                {'id': 'gpt-image-1', 'display_name': 'GPT Image 1'},
+                {'id': 'flux-dev'},
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+      final cfg = _lanConfig(
+        'http://127.0.0.1:9999/proxy/v1/images/generations/',
+        modelId: '',
+      );
+
+      final result = await service.discoverModels(
+        config: cfg,
+        apiKey: 'img-secret-key',
+      );
+
+      expect(seenRequests, hasLength(1));
+      expect(seenRequests.single.method, 'GET');
+      expect(
+        seenRequests.single.url.toString(),
+        'http://127.0.0.1:9999/proxy/v1/models',
+      );
+      expect(
+        seenRequests.single.headers['Authorization'],
+        'Bearer img-secret-key',
+      );
+      expect(result.candidates, ['gpt-4o', 'gpt-image-1', 'flux-dev']);
+      expect(result.modelInfos[1].displayName, 'GPT Image 1');
+      // 混合列表绝不能按对话模式自动选中 gpt-4o。
+      expect(result.selectedModel, isNull);
+      expect(result.needsSelection, isTrue);
+      expect(result.listUnavailable, isFalse);
+      expect(result.requestCount, 1);
+    });
+
+    test('支持 models 字段与顶层数组响应', () async {
+      final modelsPayloadService = ImageGenService(
+        clientFactory: () => MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'models': [
+                {'model': 'sdxl-turbo', 'name': 'SDXL Turbo'},
+              ],
+            }),
+            200,
+          ),
+        ),
+      );
+      final r1 = await modelsPayloadService.discoverModels(
+        config: _lanConfig('http://127.0.0.1:9999/v1', modelId: ''),
+        apiKey: 'sk-img',
+      );
+      expect(r1.candidates, ['sdxl-turbo']);
+      expect(r1.selectedModel, 'sdxl-turbo');
+      expect(r1.needsSelection, isFalse);
+
+      final arrayPayloadService = ImageGenService(
+        clientFactory: () => MockClient(
+          (_) async => http.Response(
+            jsonEncode(['ideogram-v2', 'recraft-v3']),
+            200,
+          ),
+        ),
+      );
+      final r2 = await arrayPayloadService.discoverModels(
+        config: _lanConfig('http://127.0.0.1:9999/v1', modelId: 'recraft-v3'),
+        apiKey: 'sk-img',
+      );
+      expect(r2.candidates, ['ideogram-v2', 'recraft-v3']);
+      expect(r2.selectedModel, 'recraft-v3');
+    });
+
+    test('404/405/501 降级为 listUnavailable 并保留当前手动模型', () async {
+      for (final status in [404, 405, 501]) {
+        final service = ImageGenService(
+          clientFactory: () =>
+              MockClient((_) async => http.Response('not supported', status)),
+        );
+        final result = await service.discoverModels(
+          config: _lanConfig('http://127.0.0.1:9999/v1', modelId: 'manual-id'),
+          apiKey: 'sk-img',
+        );
+        expect(result.listUnavailable, isTrue);
+        expect(result.candidates, isEmpty);
+        expect(result.selectedModel, 'manual-id');
+        expect(result.diagnosticMessage, contains('HTTP $status'));
+      }
+    });
+
+    test('鉴权失败抛出脱敏异常且拒绝跨源重定向', () async {
+      final authService = ImageGenService(
+        clientFactory: () => MockClient(
+          (_) async => http.Response('invalid key sk-img-secret-999', 401),
+        ),
+      );
+      await expectLater(
+        () => authService.discoverModels(
+          config: _lanConfig('http://127.0.0.1:9999/v1'),
+          apiKey: 'sk-img-secret-999',
+        ),
+        throwsA(
+          isA<ChatModelException>()
+              .having((e) => e.category, 'category', ChatModelErrorCategory.authFailed)
+              .having(
+                (e) => e.message.contains('sk-img-secret-999'),
+                'leaksKey',
+                isFalse,
+              ),
+        ),
+      );
+
+      final redirectService = ImageGenService(
+        clientFactory: () => MockClient(
+          (_) async => http.Response(
+            '',
+            302,
+            headers: {'location': 'https://evil.example.com/models'},
+          ),
+        ),
+      );
+      await expectLater(
+        () => redirectService.discoverModels(
+          config: _lanConfig('http://127.0.0.1:9999/v1'),
+          apiKey: 'sk-img-secret-999',
+        ),
+        throwsA(
+          isA<ChatModelException>()
+              .having((e) => e.rawCode, 'rawCode', 'redirect_blocked'),
+        ),
+      );
+    });
+
+    test('取消令牌在发包前生效时发出 0 次 HTTP 请求', () async {
+      var calls = 0;
+      final token = ImageCancellationToken()..cancel();
+      final service = ImageGenService(
+        clientFactory: () => MockClient((_) async {
+          calls++;
+          return http.Response('{}', 200);
+        }),
+      );
+      await expectLater(
+        () => service.discoverModels(
+          config: _lanConfig('http://127.0.0.1:9999/v1'),
+          apiKey: 'sk-img',
+          cancelToken: token,
+        ),
+        throwsA(
+          isA<ChatModelException>().having(
+            (e) => e.category,
+            'category',
+            ChatModelErrorCategory.cancelled,
+          ),
+        ),
+      );
+      expect(calls, 0);
     });
   });
 }

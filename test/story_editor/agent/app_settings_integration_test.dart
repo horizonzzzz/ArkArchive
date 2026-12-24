@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -5,12 +6,15 @@ import 'package:arknights_story_player/app/home/settings_page.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
+import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
 import 'package:arknights_story_player/story_editor/shared/agent_session_store.dart';
 import 'package:arknights_story_player/story_editor/shared/editor_workspace_service.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../helpers/memory_cache.dart';
@@ -35,6 +39,7 @@ Widget _settingsApp({
   required bool isDesktop,
   AiSettingsRepository? aiSettingsRepository,
   ChatModelAdapter? chatModelAdapter,
+  ImageGenService? imageGenService,
   McpIpcHost? mcpIpcHost,
   String? mcpExecutablePath,
 }) {
@@ -53,6 +58,7 @@ Widget _settingsApp({
         directoryBusy: false,
         aiSettingsRepository: aiSettingsRepository,
         chatModelAdapter: chatModelAdapter,
+        imageGenService: imageGenService,
         mcpIpcHost: mcpIpcHost,
         mcpExecutablePath: mcpExecutablePath,
       ),
@@ -267,6 +273,112 @@ void main() {
     expect(await repo.readChatApiKey(), 'sk-test-secret-123456');
     expect(find.textContaining('sk-test-secret-123456'), findsNothing);
     expect(find.textContaining('对话配置已保存并测试通过'), findsOneWidget);
+  });
+
+  testWidgets('生图获取模型严格隔离密钥、不无故递增 configVersion 且支持单选回填', (tester) async {
+    _setLargeSurface(tester);
+    final store = _newStore();
+    final repo = await _newRepository(store);
+    await repo.saveChatConfig(
+      const AiChatConfig(
+        enabled: true,
+        baseUrl: 'https://chat.example.com/v1',
+        modelId: 'gpt-chat',
+      ),
+      newApiKey: 'sk-chat-only-key',
+    );
+    await repo.saveImageConfig(
+      const AiImageConfig(
+        enabled: true,
+        baseUrl: 'https://img.example.com/v1',
+      ),
+    );
+    final seenAuth = <String?>[];
+    final imageService = ImageGenService(
+      clientFactory: () => MockClient((req) async {
+        seenAuth.add(req.headers['Authorization']);
+        expect(req.url.toString(), 'https://img.example.com/v1/models');
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {'id': 'gpt-image-1', 'display_name': 'GPT Image 1'},
+              {'id': 'flux-schnell'},
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+    );
+
+    await tester.pumpWidget(
+      _settingsApp(
+        isDesktop: false,
+        aiSettingsRepository: repo,
+        imageGenService: imageService,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+
+    // 未配置生图密钥时，绝不复用对话密钥。
+    await _tapKey(tester, 'ai-settings-fetch-image-models');
+    expect(seenAuth, isEmpty);
+    expect(find.text('请先填写生图 API Key，再获取模型列表。'), findsOneWidget);
+
+    // 填写独立生图密钥后拉取并单选回填。
+    await _enterKey(
+      tester,
+      'ai-settings-image-api-key',
+      'sk-image-only-key-999',
+    );
+    await _tapKey(tester, 'ai-settings-fetch-image-models');
+    expect(seenAuth, ['Bearer sk-image-only-key-999']);
+    expect(find.byType(AkDialog), findsOneWidget);
+
+    final versionAfterFirstFetch = repo.current.configVersion;
+    await _tapKey(tester, 'ai-image-model-picker-item-gpt-image-1');
+    await _tapKey(tester, 'ai-image-model-picker-confirm');
+    await tester.pumpAndSettle();
+    expect(repo.current.image.modelId, 'gpt-image-1');
+    expect(await repo.readImageApiKey(), 'sk-image-only-key-999');
+    expect(
+      find.descendant(
+        of: find.byType(AkNotice),
+        matching: find.textContaining('sk-image-only-key-999'),
+      ),
+      findsNothing,
+    );
+
+    // 清空输入框，使用已保存密钥重复拉取且配置未变更时，不无故递增 configVersion。
+    final versionBeforeRefetch = repo.current.configVersion;
+    await _enterKey(tester, 'ai-settings-image-api-key', '');
+    await _tapKey(tester, 'ai-settings-fetch-image-models');
+    expect(seenAuth, [
+      'Bearer sk-image-only-key-999',
+      'Bearer sk-image-only-key-999',
+    ]);
+    expect(repo.current.configVersion, versionBeforeRefetch);
+    expect(versionAfterFirstFetch, greaterThanOrEqualTo(1));
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    // 切换地址后，清空候选按钮。
+    expect(
+      find.byKey(const Key('ai-settings-open-image-model-picker')),
+      findsOneWidget,
+    );
+    await _enterKey(
+      tester,
+      'ai-settings-image-url',
+      'https://img-other.example.com/v1',
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('ai-settings-open-image-model-picker')),
+      findsNothing,
+    );
   });
 
   testWidgets('桌面端 MCP 开关、令牌刷新、会话撤销与停止接管联动宿主', (tester) async {
