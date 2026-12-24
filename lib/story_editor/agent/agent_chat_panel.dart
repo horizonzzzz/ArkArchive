@@ -349,9 +349,12 @@ class AgentChatPanel extends StatefulWidget {
     this.errorBanner,
     this.onLinkTap,
     this.showHeader = false,
-    this.showContextChip = true,
+    this.showContextChip = false,
     this.attachmentUsageActions = const AgentAttachmentUsageActions(),
     this.isCompact,
+    this.reasoningEfforts = const [],
+    this.reasoningEffort,
+    this.onReasoningEffortChanged,
   });
 
   final String workingCopyName;
@@ -390,9 +393,17 @@ class AgentChatPanel extends StatefulWidget {
   final String? errorBanner;
   final void Function(String label, String url)? onLinkTap;
   final bool showHeader;
+  /// 默认不展示，避免把 `◎ s1 / b2 · 0:00` 这类内部引用直接暴露给用户。
   final bool showContextChip;
   final AgentAttachmentUsageActions attachmentUsageActions;
   final bool? isCompact;
+
+  /// 可选的思考强度候选值；为空时不渲染快捷切换器。
+  final List<String> reasoningEfforts;
+
+  /// 当前思考强度；`null` 或空串表示自动（不传该参数）。
+  final String? reasoningEffort;
+  final ValueChanged<String>? onReasoningEffortChanged;
 
   @override
   State<AgentChatPanel> createState() => _AgentChatPanelState();
@@ -737,6 +748,81 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     ];
   }
 
+  Widget _attachmentIcon(AkSemantic c, IconData icon) => SizedBox(
+    width: 28,
+    height: 28,
+    child: Icon(icon, size: 16, color: c.fgMuted),
+  );
+
+  Widget _buildUserAttachment(
+    BuildContext context,
+    AgentAttachmentDraft a,
+  ) {
+    final c = AkControlTheme.colorsOf(context);
+    final thumb = a.thumbnailBytes;
+    return Container(
+      key: Key('agent-message-attachment-${a.id}'),
+      constraints: const BoxConstraints(maxWidth: 200),
+      padding: const EdgeInsets.fromLTRB(4, 4, 8, 4),
+      decoration: BoxDecoration(
+        color: c.bgSurface2,
+        border: Border.all(color: c.borderSubtle),
+        borderRadius: AkRadius.none,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (thumb != null)
+            SizedBox(
+              width: 28,
+              height: 28,
+              child: Image.memory(
+                thumb,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) =>
+                    _attachmentIcon(c, Icons.image_outlined),
+              ),
+            )
+          else
+            _attachmentIcon(
+              c,
+              _isAudioAttachment(a) ? Icons.audiotrack : Icons.attach_file,
+            ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  a.fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.xs,
+                    color: c.fg,
+                    height: 1.25,
+                  ),
+                ),
+                Text(
+                  _formatBytes(a.sizeBytes),
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.xs,
+                    color: c.fgMuted,
+                    height: 1.25,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMessage(BuildContext context, AgentChatMessageView msg) {
     final c = AkControlTheme.colorsOf(context);
     if (msg.role == AgentChatRole.user) {
@@ -771,11 +857,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                 runSpacing: AkSpacing.s1,
                 children: [
                   for (final a in msg.attachments)
-                    AkChip(
-                      label:
-                          '${a.fileName}（${_formatBytes(a.sizeBytes)}）',
-                      icon: Icons.attach_file,
-                    ),
+                    _buildUserAttachment(context, a),
                 ],
               ),
             ],
@@ -1451,7 +1533,18 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                         ),
                       ),
                     ),
-                  const Spacer(),
+                  if (widget.reasoningEfforts.isNotEmpty &&
+                      widget.onReasoningEffortChanged != null) ...[
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: _buildReasoningEffortMenu(context),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ] else
+                    const Spacer(),
                   KeyedSubtree(
                     key: const Key('agent-chat-primary-action'),
                     child: _buildPrimaryAction(context),
@@ -1461,6 +1554,74 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildReasoningEffortMenu(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final current = widget.reasoningEffort?.trim() ?? '';
+    final options = <String>[];
+    for (final raw in widget.reasoningEfforts) {
+      final value = raw.trim();
+      if (value.isEmpty || options.contains(value)) continue;
+      options.add(value);
+    }
+    final disabled = widget.isRunning;
+    final fg = disabled ? c.fgSubtle : c.fgSecondary;
+    final menu = AkMenuButton<String>(
+      key: const Key('agent-chat-reasoning-effort'),
+      tooltip: '思考强度',
+      mobileSheetTitle: '思考强度',
+      size: AkControlSize.xs,
+      itemBuilder: (_) => [
+        AkMenuEntry<String>(
+          value: '',
+          label: '自动（不传）',
+          selected: current.isEmpty,
+        ),
+        for (final option in options)
+          AkMenuEntry<String>(
+            value: option,
+            label: option,
+            selected: current == option,
+          ),
+      ],
+      onSelected: (value) {
+        if (disabled) return;
+        widget.onReasoningEffortChanged?.call(value);
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.psychology_outlined, size: 14, color: fg),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                current.isEmpty ? '默认' : current,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.xs,
+                  color: fg,
+                  height: 1.2,
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.expand_more, size: 14, color: fg),
+          ],
+        ),
+      ),
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 132),
+      child: Opacity(
+        opacity: disabled ? 0.5 : 1,
+        child: IgnorePointer(ignoring: disabled, child: menu),
       ),
     );
   }

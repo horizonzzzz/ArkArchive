@@ -578,7 +578,9 @@ class GuardedAiHttpClient extends http.BaseClient {
     return response;
   }
 
-  /// 按模型级思考参数配置向 `/chat/completions` 请求体注入协议字段。
+  /// 按模型级思考配置向 `/chat/completions` 请求体注入标准 `reasoning_effort` 字段。
+  ///
+  /// 当前统一只使用 OpenAI 兼容标准字段；后续接入 Anthropic 等其他接口格式时再扩展思考参数协议。
   static http.BaseRequest _applyThinkingParams(
     http.BaseRequest request,
     AiModelProfile profile,
@@ -586,6 +588,8 @@ class GuardedAiHttpClient extends http.BaseClient {
     if (request is! http.Request) return request;
     if (request.method.toUpperCase() != 'POST') return request;
     if (!request.url.path.endsWith('/chat/completions')) return request;
+    final effort = profile.reasoningEffort.trim();
+    if (!profile.supportsThinking || effort.isEmpty) return request;
     Object? decoded;
     try {
       decoded = jsonDecode(utf8.decode(request.bodyBytes));
@@ -593,29 +597,7 @@ class GuardedAiHttpClient extends http.BaseClient {
       return request;
     }
     if (decoded is! Map<String, dynamic>) return request;
-    final effort = profile.reasoningEffort;
-    var mutated = false;
-    switch (profile.thinkingMode) {
-      case ModelThinkingMode.reasoningEffort:
-        if (effort != ModelReasoningEffort.auto) {
-          decoded['reasoning_effort'] = effort.apiValue;
-          mutated = true;
-        }
-      case ModelThinkingMode.thinkingToggle:
-        decoded['thinking'] = <String, Object?>{
-          'type': effort == ModelReasoningEffort.none ? 'disabled' : 'enabled',
-        };
-        mutated = true;
-      case ModelThinkingMode.enableThinking:
-        decoded['enable_thinking'] = effort != ModelReasoningEffort.none;
-        mutated = true;
-      case ModelThinkingMode.reasoningSplit:
-        decoded['reasoning_split'] = effort != ModelReasoningEffort.none;
-        mutated = true;
-      case ModelThinkingMode.none:
-        return request;
-    }
-    if (!mutated) return request;
+    decoded['reasoning_effort'] = effort;
     final rewritten = http.Request(request.method, request.url)
       ..followRedirects = false
       ..persistentConnection = request.persistentConnection;

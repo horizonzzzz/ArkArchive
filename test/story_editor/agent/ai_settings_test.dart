@@ -407,8 +407,8 @@ void main() {
       const profileDefaults = AiModelProfile(modelId: 'gpt-4.1');
       expect(profileDefaults.supportsVision, isTrue);
       expect(profileDefaults.supportsThinking, isFalse);
-      expect(profileDefaults.thinkingMode, ModelThinkingMode.reasoningEffort);
-      expect(profileDefaults.reasoningEffort, ModelReasoningEffort.auto);
+      expect(profileDefaults.reasoningEfforts, isEmpty);
+      expect(profileDefaults.reasoningEffort, '');
       expect(profileDefaults.shouldSendThinkingParam, isFalse);
 
       final thinkingProfile = const AiModelProfile(
@@ -416,12 +416,16 @@ void main() {
         displayName: 'O3 Mini',
         supportsVision: false,
         supportsThinking: true,
-        thinkingMode: ModelThinkingMode.reasoningEffort,
-        reasoningEffort: ModelReasoningEffort.high,
+        reasoningEfforts: ['low', 'high'],
+        reasoningEffort: 'high',
       );
       expect(thinkingProfile.shouldSendThinkingParam, isTrue);
       expect(AiModelProfile.fromJson(thinkingProfile.toJson()), thinkingProfile);
-
+      expect(
+        const AiModelProfile(modelId: 'm', supportsThinking: true)
+            .shouldSendThinkingParam,
+        isFalse,
+      );
       final settings = AiSettings(
         chat: AiChatConfig(
           enabled: true,
@@ -460,6 +464,40 @@ void main() {
 
       final fallback = AiSettings.fromJson({'configVersion': 'bad'});
       expect(fallback, const AiSettings());
+    });
+
+    test('AiModelProfile 规范化思考强度并迁移旧 JSON', () {
+      expect(
+        AiModelProfile.normalizeReasoningEfforts([' high ', '', 'low', 'high']),
+        ['high', 'low'],
+      );
+
+      final fromLegacyHigh = AiModelProfile.fromJson({
+        'modelId': 'legacy-high',
+        'supportsThinking': true,
+        'thinkingMode': 'reasoningEffort',
+        'reasoningEffort': 'high',
+      });
+      expect(fromLegacyHigh.reasoningEffort, 'high');
+      expect(fromLegacyHigh.reasoningEfforts, ['high']);
+
+      final fromLegacyAuto = AiModelProfile.fromJson({
+        'modelId': 'legacy-auto',
+        'supportsThinking': true,
+        'thinkingMode': 'reasoningEffort',
+        'reasoningEffort': 'auto',
+      });
+      expect(fromLegacyAuto.reasoningEffort, '');
+      expect(fromLegacyAuto.reasoningEfforts, isEmpty);
+
+      final fromLegacyNone = AiModelProfile.fromJson({
+        'modelId': 'legacy-none',
+        'supportsThinking': true,
+        'thinkingMode': 'none',
+        'reasoningEffort': 'high',
+      });
+      expect(fromLegacyNone.reasoningEffort, '');
+      expect(fromLegacyNone.shouldSendThinkingParam, isFalse);
     });
 
     test('effectiveSupportsVision 优先级：模型配置 > 匹配探测缓存 > 默认允许', () {

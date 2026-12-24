@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
@@ -182,6 +183,7 @@ Future<_Env> _openEnv({
   String delay = '0.1',
   EditorMaterialIndex? materialIndex,
   MediaCatalog? catalog,
+  ImageGenService? imageGenService,
 }) async {
   final store = MemoryAgentSessionStore();
   final workspace = await EditorWorkspaceService.open(
@@ -196,18 +198,20 @@ Future<_Env> _openEnv({
     catalog: _catalog(),
   );
   var httpCalls = 0;
-  final imageGenService = ImageGenService(
-    clientFactory: () => MockClient((request) async {
-      httpCalls++;
-      return http.Response('{}', 500);
-    }),
-  );
+  final service =
+      imageGenService ??
+      ImageGenService(
+        clientFactory: () => MockClient((request) async {
+          httpCalls++;
+          return http.Response('{}', 500);
+        }),
+      );
   final env = _Env(
     store: store,
     workspace: workspace,
     renderer: renderer,
     previewService: previewService,
-    imageGenService: imageGenService,
+    imageGenService: service,
   );
   env.httpCalls = () => httpCalls;
   return env;
@@ -217,6 +221,9 @@ AiSettings _settings({
   bool toolsOk = true,
   bool visionOk = true,
   bool imageEnabled = false,
+  String imageModelId = 'img-model',
+  String? imageBaseUrl,
+  bool imageAllowLanHttp = false,
   Map<String, AiModelProfile> modelProfiles = const <String, AiModelProfile>{},
 }) => AiSettings(
   chat: AiChatConfig(
@@ -234,8 +241,9 @@ AiSettings _settings({
   ),
   image: AiImageConfig(
     enabled: imageEnabled,
-    baseUrl: imageEnabled ? _imageBaseUrl : '',
-    modelId: imageEnabled ? 'img-model' : '',
+    baseUrl: imageEnabled ? (imageBaseUrl ?? _imageBaseUrl) : '',
+    modelId: imageEnabled ? imageModelId : '',
+    allowLanHttp: imageAllowLanHttp,
     status: imageEnabled
         ? ImageServiceStatus.configured
         : ImageServiceStatus.unconfigured,
@@ -334,8 +342,30 @@ void main() {
     expect(adapter.callCount, 0);
     expect(smallBudgetController.lastNotice, contains('超过上限'));
 
-    await controller.sendUserMessage('正常消息');
+    await controller.sendUserMessage(
+      '正常消息',
+      attachments: [
+        UserMessageAttachmentInput(
+          id: 'att-note',
+          name: 'note.txt',
+          bytes: Uint8List.fromList([1, 2, 3]),
+          mimeType: 'text/plain',
+          usages: {UserAttachmentUsage.understand},
+        ),
+      ],
+    );
     expect(adapter.callCount, 1);
+    final savedUser = controller.messages.firstWhere(
+      (m) =>
+          m.role == AgentMessageRole.user &&
+          m.displayKind == AgentMessageDisplayKind.userPrompt,
+    );
+    expect(savedUser.text, '正常消息');
+    expect(savedUser.text, isNot(contains('[当前编辑器上下文]')));
+    expect(savedUser.text, isNot(contains('sceneRef')));
+    expect(savedUser.text, isNot(contains('[用户附件]')));
+    expect(savedUser.text, isNot(contains('附件用途说明')));
+    expect(savedUser.text, isNot(contains('id=')));
     final firstRequest = adapter.requests.first;
     final userMessage = firstRequest.messages.firstWhere(
       (m) => m.role == AgentMessageRole.user,
@@ -343,6 +373,16 @@ void main() {
     expect(userMessage.text, contains('[当前编辑器上下文]'));
     expect(userMessage.text, contains('sceneRef: s1'));
     expect(userMessage.text, contains('playheadTimeMs: 1234'));
+    expect(userMessage.text, contains('[用户附件]'));
+    expect(userMessage.text, contains('附件用途说明'));
+    expect(userMessage.text, contains('note.txt'));
+    final summaries = controller.attachmentsForTurn(savedUser.turnId);
+    expect(summaries, hasLength(1));
+    expect(summaries.single.id, 'att-note');
+    expect(summaries.single.name, 'note.txt');
+    expect(summaries.single.mimeType, 'text/plain');
+    expect(summaries.single.sizeBytes, 3);
+    expect(summaries.single.usages, contains(UserAttachmentUsage.understand));
     expect(controller.lastActiveContext?.sceneRef, 's1');
     expect(controller.lastActiveContext?.playheadTimeMs, 1234);
   });
@@ -380,6 +420,25 @@ void main() {
           usages: {UserAttachmentUsage.projectAsset},
         ),
       ],
+    );
+
+    final savedUser = controller.messages.firstWhere(
+      (m) =>
+          m.role == AgentMessageRole.user &&
+          m.displayKind == AgentMessageDisplayKind.userPrompt,
+    );
+    expect(savedUser.text, '请把图片入库');
+    expect(savedUser.text, isNot(contains('[用户附件]')));
+    final summaries = controller.attachmentsForTurn(savedUser.turnId);
+    expect(summaries, hasLength(2));
+    expect(summaries.map((item) => item.id), containsAll(['att-under', 'att-asset']));
+    expect(
+      summaries.firstWhere((item) => item.id == 'att-under').usages,
+      contains(UserAttachmentUsage.understand),
+    );
+    expect(
+      summaries.firstWhere((item) => item.id == 'att-asset').usages,
+      contains(UserAttachmentUsage.projectAsset),
     );
 
     final tools = _toolMessages(controller);
@@ -1225,5 +1284,626 @@ void main() {
     expect(summary.text, isNot(contains('当前活跃轮次需求')));
     expect(controller.messages[1].text, '当前活跃轮次需求');
     expect(controller.messages.last.text, '当前轮次完成');
+  });
+  test('18. image_propose 门控、Schema、参数校验、别名与 story_patch Schema 对齐', () async {
+    final noModelEnv = await _openEnv();
+    final noModelAdapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-no-model', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '测试',
+            'usage': 'background',
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '无权限工具已结束'),
+    ]);
+    final noModelController = noModelEnv.controller(
+      noModelAdapter,
+      settings: _settings(imageEnabled: true, imageModelId: ''),
+    );
+    noModelController.attachSession(_writeSession(noModelEnv));
+    await noModelController.sendUserMessage('尝试生图');
+    expect(
+      noModelAdapter.requests.first.tools.map((tool) => tool.name),
+      isNot(contains('image_propose')),
+    );
+    expect(_toolMessages(noModelController).single.text, contains('NOT_AUTHORIZED'));
+
+    final env = await _openEnv();
+    final pngBytes = base64Decode(_tinyPngBase64);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-bad-beat', 'image_propose', {
+            'targetBeatRef': 'b999',
+            'prompt': '不存在分镜',
+            'usage': 'background',
+          }),
+          _call('img-bad-count', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '张数越界',
+            'usage': 'background',
+            'count': 5,
+          }),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-portrait', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '角色立绘',
+            'usage': 'portrait',
+            'count': 2,
+            'referenceAttachmentIds': ['att-ref'],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已跳过生图，继续完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(imageEnabled: true),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage(
+      '生成一张立绘',
+      attachments: [
+        UserMessageAttachmentInput(
+          id: 'att-ref',
+          name: 'ref.png',
+          bytes: pngBytes,
+          mimeType: 'image/png',
+          usages: {UserAttachmentUsage.imageReference},
+        ),
+      ],
+    );
+
+    final imageSpec = adapter.requests.first.tools.firstWhere(
+      (tool) => tool.name == 'image_propose',
+    );
+    expect(
+      imageSpec.inputSchema['required'],
+      containsAll(['targetBeatRef', 'prompt', 'usage']),
+    );
+    final imageProps = imageSpec.inputSchema['properties'] as Map;
+    expect(
+      (imageProps['usage'] as Map)['enum'],
+      containsAll(['background', 'character', 'cg', 'prop']),
+    );
+    expect(
+      imageProps.keys,
+      containsAll(['targetBeatRef', 'size', 'count', 'quality', 'references']),
+    );
+
+    final storySpec = adapter.requests.first.tools.firstWhere(
+      (tool) => tool.name == 'story_patch',
+    );
+    final storyProps = storySpec.inputSchema['properties'] as Map;
+    final operationItems = (storyProps['operations'] as Map)['items'] as Map;
+    final operationProps = operationItems['properties'] as Map;
+    expect(
+      operationProps.keys,
+      containsAll([
+        'ref',
+        'parent',
+        'before',
+        'after',
+        'index',
+        'raw',
+        'name',
+        'marker',
+        'color',
+        'note',
+      ]),
+    );
+
+    final tools = _toolMessages(controller);
+    expect(tools, hasLength(3));
+    final badBeat = tools.firstWhere((m) => m.toolCallId == 'img-bad-beat');
+    expect(badBeat.text, contains('INVALID_OPERATION'));
+    expect(badBeat.text, contains('b1'));
+    final badCount = tools.firstWhere((m) => m.toolCallId == 'img-bad-count');
+    expect(badCount.text, contains('INVALID_OPERATION'));
+    expect(controller.state, BuiltinAgentRunState.awaitingImageConfirmation);
+    final pending = controller.pendingImageProposal!;
+    expect(pending.usage, ImageUsageKind.character);
+    expect(pending.count, 2);
+    expect(pending.references.single.refId, 'att-ref');
+    expect(controller.activeImageProposal?.proposalId, pending.proposalId);
+
+    await controller.rejectPendingProposal(reason: '测试结束');
+    expect(controller.state, BuiltinAgentRunState.completed);
+  });
+
+  test('19. 生图成功保留预览，采用后导入素材并清理 activeImageProposal', () async {
+    var generationCalls = 0;
+    final service = ImageGenService(
+      clientFactory: () => MockClient((request) async {
+        generationCalls++;
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {'b64_json': _tinyPngBase64},
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+    );
+    final env = await _openEnv(imageGenService: service);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-ok', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '雨夜街道',
+            'usage': 'background',
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '素材已导入，继续完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(imageEnabled: true),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成背景');
+    final proposal = controller.pendingImageProposal!;
+    final result = await controller.confirmPendingProposal(
+      confirmationFingerprint: proposal.confirmationFingerprint,
+      requestId: 'req-ok',
+    );
+
+    expect(result.success, isTrue);
+    expect(generationCalls, 1);
+    expect(controller.state, BuiltinAgentRunState.idle);
+    expect(controller.pendingImageProposal, isNull);
+    expect(controller.activeImageProposal?.proposalId, proposal.proposalId);
+    expect(controller.activeImageProposal?.status, ImageProposalStatus.completed);
+    expect(controller.lastGeneratedImages, hasLength(1));
+    expect(controller.lastImageGenResult, same(result));
+    expect(
+      controller.messages.any(
+        (m) =>
+            m.displayKind == AgentMessageDisplayKind.systemNotice &&
+            m.text.contains('已生成 1 张图片'),
+      ),
+      isTrue,
+    );
+
+    final adopted = await controller.adoptGeneratedImage(
+      proposalId: proposal.proposalId,
+      imageIndex: 0,
+      continueRun: true,
+    );
+    expect(adopted, isNotNull);
+    final assetKey = adopted!.assetKey;
+    expect(controller.activeImageProposal, isNull);
+    expect(controller.lastGeneratedImages, isEmpty);
+    expect(adapter.callCount, 2);
+    final adoptMessage = adapter.requests[1].messages.lastWhere(
+      (m) => m.role == AgentMessageRole.user,
+    );
+    expect(adoptMessage.text, contains(assetKey));
+    expect(adoptMessage.text, contains('story_patch'));
+    expect(controller.state, BuiltinAgentRunState.completed);
+    expect(controller.messages.last.text, '素材已导入，继续完成');
+  });
+
+  test('20. 生图 HTTP 400 失败保留 activeImageProposal，continueRun 回传脱敏错误且不重发', () async {
+    var generationCalls = 0;
+    final service = ImageGenService(
+      clientFactory: () => MockClient((request) async {
+        generationCalls++;
+        return http.Response(
+          jsonEncode({
+            'error': {
+              'code': 'content_policy_violation',
+              'message': 'secret-body image-key blocked',
+            },
+          }),
+          400,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+    );
+    final env = await _openEnv(imageGenService: service);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-400', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '敏感提示词',
+            'usage': 'background',
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '模型已解释失败'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(imageEnabled: true),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成一张背景');
+    final proposal = controller.pendingImageProposal!;
+    final result = await controller.confirmPendingProposal(
+      confirmationFingerprint: proposal.confirmationFingerprint,
+      requestId: 'req-400',
+      continueRun: true,
+    );
+
+    expect(result.success, isFalse);
+    expect(result.failure?.category, ImageGenFailureCategory.contentPolicy);
+    expect(generationCalls, 1);
+    expect(adapter.callCount, 2);
+    expect(controller.pendingImageProposal, isNull);
+    expect(controller.activeImageProposal?.proposalId, proposal.proposalId);
+    expect(controller.activeImageProposal?.status, ImageProposalStatus.failed);
+    expect(controller.lastImageGenResult, same(result));
+    final notice = controller.messages.firstWhere(
+      (m) =>
+          m.displayKind == AgentMessageDisplayKind.systemNotice &&
+          m.text.contains('[生图失败]'),
+    );
+    expect(notice.text, contains('HTTP 400'));
+    expect(notice.text, contains('content_policy_violation'));
+    expect(notice.text, contains('contentPolicy'));
+    expect(notice.text, contains('建议'));
+    expect(notice.text, isNot(contains('image-key')));
+    expect(notice.text, contains('[REDACTED]'));
+    final requestUser = adapter.requests[1].messages.lastWhere(
+      (m) => m.role == AgentMessageRole.user,
+    );
+    expect(requestUser.text, contains('[生图失败]'));
+    expect(requestUser.text, contains('content_policy_violation'));
+    expect(controller.messages.last.text, '模型已解释失败');
+    expect(controller.state, BuiltinAgentRunState.completed);
+  });
+
+  test('21. 下载失败重试仅重下不重发，放弃后清空结果', () async {
+    var generationCalls = 0;
+    var downloadCalls = 0;
+    final pngBytes = base64Decode(_tinyPngBase64);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async {
+      await server.close(force: true);
+    });
+    server.listen((request) async {
+      if (request.method == 'POST' &&
+          request.uri.path.endsWith('/images/generations')) {
+        generationCalls++;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'data': [
+              {
+                'b64_json': '',
+                'url':
+                    'http://127.0.0.1:${server.port}/files/out.png',
+              },
+            ],
+          }),
+        );
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'GET' && request.uri.path == '/files/out.png') {
+        downloadCalls++;
+        if (downloadCalls == 1) {
+          request.response.statusCode = 502;
+          request.response.write('bad gateway');
+        } else {
+          request.response.headers.contentType = ContentType('image', 'png');
+          request.response.add(pngBytes);
+        }
+        await request.response.close();
+        return;
+      }
+      request.response.statusCode = 404;
+      await request.response.close();
+    });
+    final env = await _openEnv(imageGenService: ImageGenService());
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-dl', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '雨夜街道',
+            'usage': 'background',
+          }),
+        ],
+      ),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(
+        imageEnabled: true,
+        imageBaseUrl: 'http://127.0.0.1:${server.port}/v1',
+        imageAllowLanHttp: true,
+      ),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成可下载的背景');
+    final proposal = controller.pendingImageProposal!;
+    final failed = await controller.confirmPendingProposal(
+      confirmationFingerprint: proposal.confirmationFingerprint,
+      requestId: 'req-dl',
+    );
+
+    expect(failed.success, isFalse);
+    expect(generationCalls, 1);
+    expect(downloadCalls, 1);
+    expect(
+      controller.activeImageProposal?.status,
+      ImageProposalStatus.downloadFailed,
+    );
+    expect(controller.lastGeneratedImages, isEmpty);
+
+    final retried = await controller.retryActiveImageDownload();
+    expect(retried.success, isTrue);
+    expect(generationCalls, 1);
+    expect(downloadCalls, 2);
+    expect(
+      controller.activeImageProposal?.status,
+      ImageProposalStatus.completed,
+    );
+    expect(controller.lastGeneratedImages, hasLength(1));
+    expect(controller.lastImageGenResult, same(retried));
+
+    await controller.discardActiveImageProposal(continueRun: false);
+    expect(controller.activeImageProposal, isNull);
+    expect(controller.lastGeneratedImages, isEmpty);
+    expect(controller.lastImageGenResult, isNull);
+    expect(
+      controller.messages.any(
+        (m) =>
+            m.displayKind == AgentMessageDisplayKind.systemNotice &&
+            m.text.contains('放弃'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('22. unknownBilling、auth 与取消不续跑；取消不撤销写租约；discard 后迟到不复活', () async {
+    var billedCalls = 0;
+    final billingEnv = await _openEnv(
+      imageGenService: ImageGenService(
+        clientFactory: () => MockClient((request) async {
+          billedCalls++;
+          throw const SocketException('connection reset');
+        }),
+      ),
+    );
+    final billingAdapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-bill', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '未知计费',
+            'usage': 'background',
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '不应续跑'),
+    ]);
+    final billingController = billingEnv.controller(
+      billingAdapter,
+      settings: _settings(imageEnabled: true),
+    );
+    billingController.attachSession(_writeSession(billingEnv));
+    await billingController.sendUserMessage('生成未知计费图');
+    final billingProposal = billingController.pendingImageProposal!;
+    final billingResult = await billingController.confirmPendingProposal(
+      confirmationFingerprint: billingProposal.confirmationFingerprint,
+      requestId: 'req-billing',
+      continueRun: true,
+    );
+    expect(billingResult.success, isFalse);
+    expect(billedCalls, 1);
+    expect(billingAdapter.callCount, 1);
+    expect(
+      billingController.activeImageProposal?.status,
+      ImageProposalStatus.unknownBilling,
+    );
+    final billingStore = await billingEnv.store.read(
+      billingEnv.workspace.projectId,
+    );
+    expect(billingStore.unknownBilling, hasLength(1));
+
+    final authEnv = await _openEnv(
+      imageGenService: ImageGenService(
+        clientFactory: () => MockClient(
+          (request) async => http.Response(
+            jsonEncode({
+              'error': {'code': 'invalid_api_key', 'message': 'unauthorized'},
+            }),
+            401,
+            headers: {'content-type': 'application/json'},
+          ),
+        ),
+      ),
+    );
+    final authAdapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-auth', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '认证失败',
+            'usage': 'background',
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '不应续跑'),
+    ]);
+    final authController = authEnv.controller(
+      authAdapter,
+      settings: _settings(imageEnabled: true),
+    );
+    authController.attachSession(_writeSession(authEnv));
+    await authController.sendUserMessage('生成认证图');
+    final authProposal = authController.pendingImageProposal!;
+    final authResult = await authController.confirmPendingProposal(
+      confirmationFingerprint: authProposal.confirmationFingerprint,
+      requestId: 'req-auth',
+      continueRun: true,
+    );
+    expect(authResult.failure?.category, ImageGenFailureCategory.auth);
+    expect(authAdapter.callCount, 1);
+    expect(
+      authController.activeImageProposal?.status,
+      ImageProposalStatus.failed,
+    );
+    expect(authController.lastError, isNotNull);
+
+    final started = Completer<void>();
+    final gate = Completer<http.Response>();
+    final cancelEnv = await _openEnv(
+      imageGenService: ImageGenService(
+        clientFactory: () => MockClient((request) async {
+          started.complete();
+          return gate.future;
+        }),
+      ),
+    );
+    final cancelAdapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-cancel', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '取消请求',
+            'usage': 'background',
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '不应续跑'),
+    ]);
+    final cancelController = cancelEnv.controller(
+      cancelAdapter,
+      settings: _settings(imageEnabled: true),
+    );
+    final session = _writeSession(cancelEnv);
+    cancelController.attachSession(session);
+    await cancelController.sendUserMessage('生成可取消图');
+    final cancelProposal = cancelController.pendingImageProposal!;
+    final pendingConfirm = cancelController.confirmPendingProposal(
+      confirmationFingerprint: cancelProposal.confirmationFingerprint,
+      requestId: 'req-cancel',
+      continueRun: true,
+    );
+    await started.future;
+    expect(
+      cancelController.activeImageProposal?.status,
+      ImageProposalStatus.inFlight,
+    );
+    cancelController.cancelActiveImageRequest();
+    final cancelResult = await pendingConfirm;
+    expect(cancelResult.failure?.category, ImageGenFailureCategory.cancelled);
+    expect(cancelAdapter.callCount, 1);
+    expect(session.canWrite, isTrue);
+    expect(
+      cancelController.activeImageProposal?.status,
+      ImageProposalStatus.cancelled,
+    );
+
+    final discardStarted = Completer<void>();
+    final discardGate = Completer<http.Response>();
+    final discardEnv = await _openEnv(
+      imageGenService: ImageGenService(
+        clientFactory: () => MockClient((request) async {
+          discardStarted.complete();
+          return discardGate.future;
+        }),
+      ),
+    );
+    final discardAdapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-discard', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '进行中放弃',
+            'usage': 'background',
+          }),
+        ],
+      ),
+    ]);
+    final discardController = discardEnv.controller(
+      discardAdapter,
+      settings: _settings(imageEnabled: true),
+    );
+    discardController.attachSession(_writeSession(discardEnv));
+    await discardController.sendUserMessage('生成进行中放弃图');
+    final discardProposal = discardController.pendingImageProposal!;
+    final discardConfirm = discardController.confirmPendingProposal(
+      confirmationFingerprint: discardProposal.confirmationFingerprint,
+      requestId: 'req-discard-inflight',
+      continueRun: true,
+    );
+    await discardStarted.future;
+    expect(
+      discardController.discardActiveImageProposal(continueRun: false),
+      completes,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(discardController.activeImageProposal, isNull);
+    final discardedResult = await discardConfirm;
+    expect(discardController.activeImageProposal, isNull);
+    expect(discardAdapter.callCount, 1);
+    expect(
+      discardedResult.proposal?.proposalId,
+      discardProposal.proposalId,
+    );
+  });
+
+  test('23. stop 与 clearConversation 清空 activeImageProposal', () async {
+    final stopEnv = await _openEnv();
+    final stopAdapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-stop', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '待确认',
+            'usage': 'background',
+          }),
+        ],
+      ),
+    ]);
+    final stopController = stopEnv.controller(
+      stopAdapter,
+      settings: _settings(imageEnabled: true),
+    );
+    stopController.attachSession(_writeSession(stopEnv));
+    await stopController.sendUserMessage('生成待确认图');
+    expect(stopController.activeImageProposal, isNotNull);
+    stopController.stop();
+    expect(stopController.pendingImageProposal, isNull);
+    expect(stopController.activeImageProposal, isNull);
+    expect(stopController.state, BuiltinAgentRunState.stopped);
+
+    final clearController = stopEnv.controller(
+      _FakeAdapter([
+        (_) async => _turn(
+          toolCalls: [
+            _call('img-clear', 'image_propose', {
+              'targetBeatRef': 'b1',
+              'prompt': '待确认清空',
+              'usage': 'background',
+            }),
+          ],
+        ),
+      ]),
+      settings: _settings(imageEnabled: true),
+    );
+    clearController.attachSession(_writeSession(stopEnv));
+    await clearController.sendUserMessage('生成待确认清空图');
+    expect(clearController.activeImageProposal, isNotNull);
+    await clearController.clearConversation();
+    expect(clearController.activeImageProposal, isNull);
+    expect(clearController.messages, isEmpty);
+    expect(clearController.state, BuiltinAgentRunState.idle);
   });
 }

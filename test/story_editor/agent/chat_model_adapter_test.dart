@@ -1183,7 +1183,7 @@ void main() {
       expect(result.modelInfos[2].supportsThinking, isNull);
     });
 
-    test('sendTurn 按模型思考协议注入参数，关闭或设为不发送时不注入', () async {
+    test('sendTurn 统一注入 reasoning_effort，空值与不支持思考时不注入', () async {
       final capturedBodies = <Map<String, Object?>>[];
       final server = await _startServer((request) async {
         capturedBodies.add(await _readJsonBody(request));
@@ -1209,68 +1209,27 @@ void main() {
         const AiModelProfile(
           modelId: 'm-effort',
           supportsThinking: true,
-          thinkingMode: ModelThinkingMode.reasoningEffort,
-          reasoningEffort: ModelReasoningEffort.high,
+          reasoningEfforts: ['low', 'high'],
+          reasoningEffort: 'high',
         ),
       );
       await runWithProfile(
         const AiModelProfile(
-          modelId: 'm-toggle-on',
+          modelId: 'm-auto',
           supportsThinking: true,
-          thinkingMode: ModelThinkingMode.thinkingToggle,
-          reasoningEffort: ModelReasoningEffort.medium,
-        ),
-      );
-      await runWithProfile(
-        const AiModelProfile(
-          modelId: 'm-toggle-off',
-          supportsThinking: true,
-          thinkingMode: ModelThinkingMode.thinkingToggle,
-          reasoningEffort: ModelReasoningEffort.none,
-        ),
-      );
-      await runWithProfile(
-        const AiModelProfile(
-          modelId: 'm-enable',
-          supportsThinking: true,
-          thinkingMode: ModelThinkingMode.enableThinking,
-          reasoningEffort: ModelReasoningEffort.low,
-        ),
-      );
-      await runWithProfile(
-        const AiModelProfile(
-          modelId: 'm-split',
-          supportsThinking: true,
-          thinkingMode: ModelThinkingMode.reasoningSplit,
-          reasoningEffort: ModelReasoningEffort.none,
-        ),
-      );
-      await runWithProfile(
-        const AiModelProfile(
-          modelId: 'm-none',
-          supportsThinking: true,
-          thinkingMode: ModelThinkingMode.none,
-          reasoningEffort: ModelReasoningEffort.high,
         ),
       );
       await runWithProfile(
         const AiModelProfile(
           modelId: 'm-disabled',
           supportsThinking: false,
-          thinkingMode: ModelThinkingMode.reasoningEffort,
-          reasoningEffort: ModelReasoningEffort.high,
+          reasoningEffort: 'high',
         ),
       );
 
       expect(capturedBodies[0]['reasoning_effort'], 'high');
-      expect(capturedBodies[1]['thinking'], {'type': 'enabled'});
       expect(capturedBodies[1].containsKey('reasoning_effort'), isFalse);
-      expect(capturedBodies[2]['thinking'], {'type': 'disabled'});
-      expect(capturedBodies[3]['enable_thinking'], isTrue);
-      expect(capturedBodies[4]['reasoning_split'], isFalse);
-      expect(capturedBodies[5].containsKey('reasoning_effort'), isFalse);
-      expect(capturedBodies[5].containsKey('thinking'), isFalse);
-      expect(capturedBodies[6].containsKey('reasoning_effort'), isFalse);
+      expect(capturedBodies[2].containsKey('reasoning_effort'), isFalse);
     });
   });
 }

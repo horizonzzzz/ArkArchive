@@ -162,6 +162,8 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   bool _fetchingModels = false;
   bool _generatingTestImage = false;
   final Set<String> _expandedModelIds = <String>{};
+  final Map<String, TextEditingController> _effortControllers =
+      <String, TextEditingController>{};
   List<DiscoveredModelInfo> _discoveredModels = const <DiscoveredModelInfo>[];
 
   @override
@@ -207,6 +209,9 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     _imageUrlCtrl.dispose();
     _imageModelCtrl.dispose();
     _imageKeyCtrl.dispose();
+    for (final controller in _effortControllers.values) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
@@ -292,6 +297,40 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
             ? const <String, AiModelProfile>{}
             : Map<String, AiModelProfile>.unmodifiable(nextProfiles),
       ),
+    );
+  }
+
+  TextEditingController _effortController(String modelId) =>
+      _effortControllers.putIfAbsent(modelId, TextEditingController.new);
+
+  /// 批量解析输入框内容（支持逗号、中文逗号与空白分隔）并合并去重。
+  void _addReasoningEfforts(AiModelProfile profile, String raw) {
+    final parts = raw.split(RegExp(r'[,，\s]+'));
+    final merged = AiModelProfile.normalizeReasoningEfforts([
+      ...profile.reasoningEfforts,
+      ...parts,
+    ]);
+    _effortController(profile.modelId).clear();
+    if (merged.length == profile.reasoningEfforts.length) return;
+    _upsertModelProfile(
+      profile.copyWith(reasoningEfforts: List<String>.unmodifiable(merged)),
+      expand: true,
+    );
+  }
+
+  void _removeReasoningEffort(AiModelProfile profile, String effort) {
+    final next = profile.reasoningEfforts
+        .where((value) => value != effort)
+        .toList(growable: false);
+    final nextEffort = profile.reasoningEffort.trim() == effort
+        ? ''
+        : profile.reasoningEffort;
+    _upsertModelProfile(
+      profile.copyWith(
+        reasoningEfforts: List<String>.unmodifiable(next),
+        reasoningEffort: nextEffort,
+      ),
+      expand: true,
     );
   }
 
@@ -689,9 +728,18 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
       _imageUrlCtrl.text.trim(),
       allowLanHttp: image.allowLanHttp,
     );
-    final actualUrl = validation.isValid
-        ? (validation.actualRequestUrl ?? validation.normalizedBaseUrl)
-        : null;
+    final statusLabel = switch (image.status) {
+      ImageServiceStatus.unconfigured => '未配置',
+      ImageServiceStatus.configured => '已配置',
+      ImageServiceStatus.verified => '已验证生成',
+      ImageServiceStatus.unavailable => '不可用',
+    };
+    final statusTone = switch (image.status) {
+      ImageServiceStatus.unconfigured => AkTagTone.subtle,
+      ImageServiceStatus.configured => AkTagTone.accentSoft,
+      ImageServiceStatus.verified => AkTagTone.successSoft,
+      ImageServiceStatus.unavailable => AkTagTone.dangerSoft,
+    };
     return _sectionShell(
       title: '图片生成（可选）',
       subtitle: '独立于对话服务，仅在确认提议卡后才会调用并可能产生费用。',
@@ -713,6 +761,15 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
             ),
           ],
         ),
+        const SizedBox(height: AkSpacing.s2),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: AkTag(
+            statusLabel,
+            key: const Key('ai-settings-image-status'),
+            tone: statusTone,
+          ),
+        ),
         const SizedBox(height: AkSpacing.s3),
         AkInput(
           key: const Key('ai-settings-image-url'),
@@ -723,11 +780,22 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
               _updateImage((s) => s.copyWith(baseUrl: value.trim())),
         ),
         const SizedBox(height: AkSpacing.s1),
-        if (validation.isValid && actualUrl != null)
-          Text(
-            '实际请求地址：$actualUrl',
+        if (validation.isValid &&
+            validation.generationsUrl != null &&
+            validation.editsUrl != null)
+          Column(
             key: const Key('ai-settings-image-actual-url'),
-            style: TextStyle(color: c.fgSecondary, fontSize: 12),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '文生图：${validation.generationsUrl}',
+                style: TextStyle(color: c.fgSecondary, fontSize: 12),
+              ),
+              Text(
+                '参考图编辑：${validation.editsUrl}',
+                style: TextStyle(color: c.fgSecondary, fontSize: 12),
+              ),
+            ],
           )
         else if (validation.error != null)
           Text(
@@ -774,7 +842,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                 labelText: '图片服务 API Key（独立）',
                 hintText: widget.imageApiKeyConfigured
                     ? '已保存密钥，输入新密钥可替换'
-                    : '输入图片服务 API Key，留空则使用对话密钥',
+                    : '输入图片服务 API Key（独立于对话密钥，需单独填写）',
                 obscureText: true,
               ),
             ),
@@ -836,6 +904,82 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                 ? AkTagTone.successSoft
                 : AkTagTone.warningSoft,
           ),
+        ),
+        const SizedBox(height: AkSpacing.s2),
+        AkAccordion(
+          key: const Key('ai-settings-image-advanced'),
+          title: '高级参数',
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '支持参考图编辑（/images/edits）',
+                    style: TextStyle(color: c.fg, fontSize: 12),
+                  ),
+                ),
+                AkSwitch(
+                  key: const Key('ai-settings-image-supports-edits'),
+                  value: image.supportsEdits,
+                  compact: true,
+                  semanticLabel: '支持参考图编辑',
+                  onChanged: (value) => _updateImage(
+                    (s) => s.copyWith(supportsEdits: value),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AkSpacing.s2),
+            Text(
+              '返回格式',
+              style: TextStyle(color: c.fgSecondary, fontSize: 11),
+            ),
+            const SizedBox(height: 4),
+            AkSelect<String>(
+              key: const Key('ai-settings-image-response-format'),
+              value: image.sendResponseFormat == null
+                  ? ''
+                  : (image.sendResponseFormat! ? 'true' : 'false'),
+              size: AkControlSize.sm,
+              expand: true,
+              items: const [
+                AkMenuEntry(value: '', label: '自动（gpt-image-* 默认不发送）'),
+                AkMenuEntry(
+                  value: 'true',
+                  label: '发送 response_format: b64_json',
+                ),
+                AkMenuEntry(value: 'false', label: '不发送'),
+              ],
+              onChanged: (value) {
+                if (value == null) return;
+                _updateImage(
+                  (s) => s.copyWith(
+                    sendResponseFormat: value.isEmpty ? null : value == 'true',
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: AkSpacing.s2),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '请求透明背景',
+                    style: TextStyle(color: c.fg, fontSize: 12),
+                  ),
+                ),
+                AkSwitch(
+                  key: const Key('ai-settings-image-transparent-background'),
+                  value: image.supportsTransparentBackground,
+                  compact: true,
+                  semanticLabel: '请求透明背景',
+                  onChanged: (value) => _updateImage(
+                    (s) => s.copyWith(supportsTransparentBackground: value),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
         const SizedBox(height: AkSpacing.s3),
         Align(
@@ -1077,12 +1221,9 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                   ),
                   if (profile.supportsThinking)
                     AkTag(
-                      profile.thinkingMode == ModelThinkingMode.none
-                          ? '思考·不发送'
-                          : (profile.reasoningEffort ==
-                                    ModelReasoningEffort.auto
-                                ? '思考'
-                                : '思考·${profile.reasoningEffort.apiValue}'),
+                      profile.reasoningEffort.trim().isNotEmpty
+                          ? '思考·${profile.reasoningEffort.trim()}'
+                          : '思考',
                       tone: AkTagTone.accentSoft,
                     ),
                 ],
@@ -1179,115 +1320,84 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                   ),
                   if (profile.supportsThinking) ...[
                     const SizedBox(height: AkSpacing.s2),
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final modeField = Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '思考参数协议',
-                              style: TextStyle(
-                                color: c.fgSecondary,
-                                fontSize: 11,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            AkSelect<ModelThinkingMode>(
+                    Text(
+                      '可用思考强度',
+                      style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: AkInput(
+                            key: Key('ai-model-profile-efforts-input-$modelId'),
+                            controller: _effortController(modelId),
+                            hintText: '例如 low, medium, high',
+                            compact: true,
+                            onSubmitted: (value) =>
+                                _addReasoningEfforts(profile, value),
+                          ),
+                        ),
+                        const SizedBox(width: AkSpacing.s2),
+                        AkButton(
+                          key: Key('ai-model-profile-efforts-add-$modelId'),
+                          label: '添加',
+                          size: AkControlSize.sm,
+                          variant: AkButtonVariant.standard,
+                          onPressed: () => _addReasoningEfforts(
+                            profile,
+                            _effortController(modelId).text,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (profile.reasoningEfforts.isNotEmpty) ...[
+                      const SizedBox(height: AkSpacing.s1),
+                      Wrap(
+                        spacing: AkSpacing.s1,
+                        runSpacing: AkSpacing.s1,
+                        children: [
+                          for (final effort in profile.reasoningEfforts)
+                            AkChip(
                               key: Key(
-                                'ai-model-profile-thinking-mode-$modelId',
+                                'ai-model-profile-effort-chip-$modelId-$effort',
                               ),
-                              value: profile.thinkingMode,
-                              size: AkControlSize.sm,
-                              expand: true,
-                              items: [
-                                for (final mode in ModelThinkingMode.values)
-                                  AkMenuEntry(
-                                    value: mode,
-                                    label: mode.label,
-                                  ),
-                              ],
-                              onChanged: (value) {
-                                if (value == null) return;
-                                _upsertModelProfile(
-                                  profile.copyWith(thinkingMode: value),
-                                  expand: true,
-                                );
-                              },
+                              label: effort,
+                              selected: profile.reasoningEffort == effort,
+                              onDeleted: () =>
+                                  _removeReasoningEffort(profile, effort),
                             ),
-                          ],
-                        );
-                        final effortField = Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '思考强度',
-                              style: TextStyle(
-                                color: c.fgSecondary,
-                                fontSize: 11,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            AkSelect<ModelReasoningEffort>(
-                              key: Key('ai-model-profile-effort-$modelId'),
-                              value: profile.reasoningEffort,
-                              size: AkControlSize.sm,
-                              expand: true,
-                              items: [
-                                for (final effort
-                                    in ModelReasoningEffort.values)
-                                  AkMenuEntry(
-                                    value: effort,
-                                    label: effort.label,
-                                  ),
-                              ],
-                              onChanged:
-                                  profile.thinkingMode == ModelThinkingMode.none
-                                  ? null
-                                  : (value) {
-                                      if (value == null) return;
-                                      _upsertModelProfile(
-                                        profile.copyWith(
-                                          reasoningEffort: value,
-                                        ),
-                                        expand: true,
-                                      );
-                                    },
-                            ),
-                          ],
-                        );
-                        if (constraints.maxWidth >= 420) {
-                          return Row(
-                            children: [
-                              Expanded(child: modeField),
-                              const SizedBox(width: AkSpacing.s2),
-                              Expanded(child: effortField),
-                            ],
-                          );
-                        }
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            modeField,
-                            const SizedBox(height: AkSpacing.s2),
-                            effortField,
-                          ],
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: AkSpacing.s1),
+                    Text(
+                      '填写服务商支持的思考强度取值（如 low、medium、high），可用逗号批量录入；不选则使用服务端默认。',
+                      style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                    ),
+                    const SizedBox(height: AkSpacing.s2),
+                    Text(
+                      '默认思考强度',
+                      style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                    ),
+                    const SizedBox(height: 4),
+                    AkSelect<String>(
+                      key: Key('ai-model-profile-effort-$modelId'),
+                      value: profile.reasoningEffort,
+                      size: AkControlSize.sm,
+                      expand: true,
+                      items: [
+                        const AkMenuEntry(value: '', label: '自动（不传）'),
+                        for (final effort in profile.reasoningEfforts)
+                          AkMenuEntry(value: effort, label: effort),
+                      ],
+                      onChanged: (value) {
+                        if (value == null) return;
+                        _upsertModelProfile(
+                          profile.copyWith(reasoningEffort: value),
+                          expand: true,
                         );
                       },
                     ),
-                    if (profile.thinkingMode.isBinaryToggle) ...[
-                      const SizedBox(height: AkSpacing.s1),
-                      Text(
-                        '该协议仅区分开/关：选「关闭（none）」会下发关闭参数，其余档位均下发开启。',
-                        style: TextStyle(color: c.fgSecondary, fontSize: 11),
-                      ),
-                    ] else if (profile.thinkingMode ==
-                        ModelThinkingMode.none) ...[
-                      const SizedBox(height: AkSpacing.s1),
-                      Text(
-                        '已设为「不发送」：仅记录模型能力，不会向请求体注入思考参数。',
-                        style: TextStyle(color: c.fgSecondary, fontSize: 11),
-                      ),
-                    ],
                   ],
                 ],
               ),

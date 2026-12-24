@@ -2417,7 +2417,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       sceneRef: refs.sceneRefAt(sceneIndex),
       beatRef: beats.isEmpty ? null : refs.beatRefAt(sceneIndex, beatIndex),
       commandRefs: commandRefs,
-      playheadTimeMs: 0,
+      playheadTimeMs: null,
     );
   }
 
@@ -2801,6 +2801,11 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                   onRestoreSnapshot: () =>
                       unawaited(bridge.restoreSessionStartSnapshot()),
                   showHeader: false,
+                  showContextChip: false,
+                  reasoningEfforts: bridge.activeModelReasoningEfforts,
+                  reasoningEffort: bridge.activeModelReasoningEffort,
+                  onReasoningEffortChanged: (value) =>
+                      unawaited(bridge.setActiveModelReasoningEffort(value)),
                   onStop: bridge.stop,
                   onSend: (text, attachments) =>
                       unawaited(bridge.sendMessage(text, attachments)),

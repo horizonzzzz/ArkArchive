@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
@@ -280,6 +282,11 @@ void main() {
     expect(firstUser.text, contains('[当前编辑器上下文]'));
     expect(firstUser.text, contains('sceneRef: s1'));
     expect(firstUser.text, contains('playheadTimeMs: 250'));
+    final firstUserView = bridge.messageViews.firstWhere(
+      (view) => view.role == AgentChatRole.user,
+    );
+    expect(firstUserView.body, '把等待时间改成 3 秒');
+    expect(firstUserView.body, isNot(contains('[当前编辑器上下文]')));
     expect(bridge.workspace!.project.scenes.first.beats.first.commands[1].args['time'], '3');
     expect(bridge.messageViews.length, greaterThanOrEqualTo(3));
     expect(bridge.deliverySummary, isNotNull);
@@ -610,6 +617,14 @@ void main() {
     expect(userText, contains('usages=projectAsset'));
     expect(userText, contains('id=att-2'));
     expect(userText, contains('usages=understand'));
+    final attachmentUserView = bridge.messageViews.firstWhere(
+      (view) => view.role == AgentChatRole.user,
+    );
+    expect(attachmentUserView.body, '参考附件把等待时间改为 3 秒');
+    expect(attachmentUserView.body, isNot(contains('[用户附件]')));
+    expect(attachmentUserView.body, isNot(contains('id=att-1')));
+    expect(attachmentUserView.attachments, hasLength(2));
+    expect(attachmentUserView.attachments.first.fileName, 'note.txt');
     expect(
       bridge.workspace!.attachments.any((item) => item.ref == 'att-1'),
       isTrue,
@@ -721,5 +736,217 @@ void main() {
       find.text('修改已实时写入当前作品，可通过左上角撤回或「恢复到会话开始前」回退。'),
       findsOneWidget,
     );
+  });
+
+  test('桥接层：旧会话剥离、快捷思考强度持久化与生图卡片生命周期', () async {
+    final previousHttpOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previousHttpOverrides);
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '桥接增强作品');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final repo = AiSettingsRepository(
+      store: store,
+      secretStore: MemoryAiSecretStore(),
+    );
+    await repo.loadSettings();
+    await repo.saveChatConfig(
+      const AiChatConfig(
+        enabled: true,
+        baseUrl: 'https://chat.example.com/v1',
+        modelId: 'fake-model',
+        modelProfiles: {
+          'fake-model': AiModelProfile(
+            modelId: 'fake-model',
+            supportsThinking: true,
+            reasoningEfforts: ['low', 'high'],
+            reasoningEffort: 'low',
+          ),
+        },
+      ),
+      newApiKey: 'chat-key',
+    );
+    final sessions = MemoryAgentSessionStore();
+    await sessions.write(
+      project.id,
+      AgentProjectSessionData(
+        projectId: project.id,
+        messages: [
+          AgentChatMessage.user(
+            '[当前编辑器上下文]\nsceneRef: s1\nbeatRef: b1\nplayheadTimeMs: 0\n旧版消息正文\n[用户附件]\n- id=att-old name=a.png mime=image/png size=12 usages=understand\n附件用途说明：仅供理解',
+            displayKind: AgentMessageDisplayKind.userPrompt,
+          ).toJson(),
+        ],
+      ),
+    );
+    final pngBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    );
+    var generationCalls = 0;
+    var downloadAttempts = 0;
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final imageBaseUrl = 'http://127.0.0.1:${server.port}/v1';
+    server.listen((request) async {
+      await request.drain<void>();
+      if (request.uri.path.endsWith('/images/generations')) {
+        generationCalls++;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'data': [
+              {'url': 'http://127.0.0.1:${server.port}/out.png'},
+            ],
+          }),
+        );
+        await request.response.close();
+        return;
+      }
+      if (request.uri.path == '/out.png') {
+        downloadAttempts++;
+        if (downloadAttempts == 1) {
+          request.response.statusCode = 502;
+          request.response.write('temporary error');
+        } else {
+          request.response.headers.contentType = ContentType('image', 'png');
+          request.response.add(pngBytes);
+        }
+        await request.response.close();
+        return;
+      }
+      request.response.statusCode = 404;
+      await request.response.close();
+    });
+    await repo.saveImageConfig(
+      AiImageConfig(
+        enabled: true,
+        baseUrl: imageBaseUrl,
+        modelId: 'gpt-image-1',
+        allowLanHttp: true,
+      ),
+      newApiKey: 'img-key',
+    );
+    final imageGen = ImageGenService(
+      requestTimeout: const Duration(seconds: 5),
+      downloadTimeout: const Duration(seconds: 5),
+    );
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('call-img', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '雨夜站台背景',
+            'usage': 'background',
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已收到失败详情，建议稍后重试下载。'),
+      (_) async => _turn(text: '已采用背景素材。'),
+    ]);
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: repo,
+      chatModelAdapter: adapter,
+      imageGenService: imageGen,
+      agentSessionStore: sessions,
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+    );
+    addTearDown(bridge.dispose);
+
+    await bridge.bindProject(project);
+    // 旧会话展示层剥离内部上下文与附件尾注，但不改写持久化消息。
+    final legacyView = bridge.messageViews.firstWhere(
+      (view) => view.role == AgentChatRole.user,
+    );
+    expect(legacyView.body, '旧版消息正文');
+    expect(bridge.controller!.messages.first.text, contains('[当前编辑器上下文]'));
+
+    // 对话输入区思考强度快捷切换会持久化并保留密钥。
+    expect(bridge.activeModelReasoningEfforts, ['low', 'high']);
+    expect(bridge.activeModelReasoningEffort, 'low');
+    await bridge.setActiveModelReasoningEffort('high');
+    expect(bridge.activeModelReasoningEffort, 'high');
+    expect(repo.current.chat.activeModelProfile!.reasoningEffort, 'high');
+    expect(await repo.readChatApiKey(), 'chat-key');
+
+    // 生图流程：下载失败保留卡片 -> 重试下载仅拉取图片 -> 采用到分镜清卡片。
+    await bridge.sendMessage('帮我画一张雨夜站台背景', const []);
+    expect(bridge.controller!.activeImageProposal, isNotNull);
+    expect(
+      bridge.controller!.activeImageProposal!.status,
+      ImageProposalStatus.pending,
+    );
+    final proposalViewPending = bridge.messageViews.firstWhere(
+      (view) => view.proposal != null,
+    );
+    expect(proposalViewPending.proposal!.status, ImageProposalStatus.pending);
+
+    final proposal = bridge.controller!.pendingImageProposal!;
+    await bridge.controller!.confirmPendingProposal(
+      confirmationFingerprint: proposal.confirmationFingerprint,
+      requestId: proposal.proposalId,
+      continueRun: true,
+    );
+    expect(
+      generationCalls,
+      1,
+      reason: bridge.controller!.lastImageGenResult?.failure?.sanitizedMessage,
+    );
+    expect(
+      downloadAttempts,
+      1,
+      reason: bridge.controller!.lastImageGenResult?.failure?.sanitizedMessage,
+    );
+    expect(
+      bridge.controller!.activeImageProposal?.status,
+      ImageProposalStatus.downloadFailed,
+    );
+    final failedView = bridge.messageViews.firstWhere(
+      (view) => view.proposal != null,
+    );
+    expect(failedView.proposal!.status, ImageProposalStatus.downloadFailed);
+    expect(failedView.proposalFailure, isNotNull);
+
+    // 取消入口不撤销写租约。
+    bridge.proposalActions.onCancel?.call();
+    expect(bridge.controller!.session!.canWrite, isTrue);
+
+    // 重试下载只触发图片 GET，不重复调用 /images/generations。
+    bridge.proposalActions.onRetryDownload?.call();
+    for (var i = 0;
+        i < 40 &&
+            bridge.controller!.activeImageProposal?.status !=
+                ImageProposalStatus.completed;
+        i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(generationCalls, 1);
+    expect(downloadAttempts, 2);
+    final completedView = bridge.messageViews.firstWhere(
+      (view) => view.proposal != null,
+    );
+    expect(completedView.proposalImages, hasLength(1));
+
+    // 采用后清空 activeImageProposal 并把素材导入工作区。
+    bridge.proposalActions.onApplyToBeat?.call(
+      completedView.proposalImages.first,
+    );
+    for (var i = 0;
+        i < 40 && bridge.controller!.activeImageProposal != null;
+        i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(bridge.controller!.activeImageProposal, isNull);
+    expect(bridge.controller!.session!.canWrite, isTrue);
   });
 }

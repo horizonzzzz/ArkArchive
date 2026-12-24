@@ -45,6 +45,30 @@ class UserMessageAttachmentInput {
   final String? targetBeatHint;
 }
 
+
+/// 展示层可用的用户附件元数据，不包含内部提示拼接文本。
+class AgentUserAttachmentSummary {
+  const AgentUserAttachmentSummary({
+    required this.id,
+    required this.name,
+    required this.mimeType,
+    required this.sizeBytes,
+    required this.usages,
+    this.assetCategory,
+    this.targetBeatHint,
+    this.thumbnailBytes,
+  });
+
+  final String id;
+  final String name;
+  final String mimeType;
+  final int sizeBytes;
+  final Set<UserAttachmentUsage> usages;
+  final String? assetCategory;
+  final String? targetBeatHint;
+  final Uint8List? thumbnailBytes;
+}
+
 enum AttachmentUsageProposalStatus { pending, accepted, rejected }
 
 /// 将仅用于理解/参考的附件升级为作品素材前的用户确认提议。
@@ -247,9 +271,16 @@ class BuiltinAgentController extends ChangeNotifier {
   bool _turnSummaryRecorded = false;
   bool _firstWriteSnapshotDone = false;
   ImageProposal? _pendingProposal;
+  ImageProposal? _activeImageProposal;
+  ImageCancellationToken? _activeImageCancelToken;
   ImageGenResult? _lastImageGenResult;
   final Map<String, List<GeneratedImage>> _generatedImages = {};
   List<GeneratedImage> _lastGeneratedImages = const [];
+  final Map<String, EditorActiveContext?> _turnModelContexts = {};
+  final Map<String, List<AgentUserAttachmentSummary>>
+      _turnAttachmentSummaries = {};
+  final Map<String, List<UserMessageAttachmentInput>> _turnAttachmentInputs =
+      {};
 
   BuiltinAgentDelivery? _lastDelivery;
 
@@ -269,6 +300,11 @@ class BuiltinAgentController extends ChangeNotifier {
   PreviewReport? get lastReport => _lastReport;
   StoryValidateResult? get lastValidate => _lastValidate;
   ImageProposal? get pendingImageProposal => _pendingProposal;
+  ImageProposal? get activeImageProposal => _activeImageProposal;
+  List<AgentUserAttachmentSummary> attachmentsForTurn(String? turnId) {
+    if (turnId == null) return const [];
+    return List.unmodifiable(_turnAttachmentSummaries[turnId] ?? const []);
+  }
   AttachmentUsageProposal? get pendingAttachmentUsageProposal =>
       _pendingAttachmentUsageProposal;
   String? get currentTurnId => _currentTurnId;
@@ -339,6 +375,16 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     // 恢复后不自动请求模型、不自动生成图片，也不进入 awaiting 状态。
     _pendingProposal = null;
+    _activeImageProposal = null;
+    _activeImageCancelToken?.cancel();
+    _activeImageCancelToken = null;
+    _lastImageGenResult = null;
+    _lastGeneratedImages = const [];
+    _generatedImages.clear();
+    _attachmentsById.clear();
+    _turnModelContexts.clear();
+    _turnAttachmentSummaries.clear();
+    _turnAttachmentInputs.clear();
     _state = BuiltinAgentRunState.idle;
     notifyListeners();
   }
@@ -365,6 +411,11 @@ class BuiltinAgentController extends ChangeNotifier {
     _lastNotice = null;
     _lastDelivery = null;
     _lastImageGenResult = null;
+    _activeImageCancelToken?.cancel();
+    _activeImageCancelToken = null;
+    _activeImageProposal = null;
+    _generatedImages.clear();
+    _lastGeneratedImages = const [];
     _lastPreviewError = null;
 
     final settings = settingsProvider();
@@ -458,9 +509,9 @@ class BuiltinAgentController extends ChangeNotifier {
     _rejectedProposalIds.clear();
     _attachmentsById.clear();
     _pendingProposal = null;
+    _activeImageCancelToken?.cancel();
+    _activeImageCancelToken = null;
     _pendingAttachmentUsageProposal = null;
-    _generatedImages.clear();
-    _lastGeneratedImages = const [];
   }
 
   AgentChatMessage _buildUserMessage(
@@ -469,34 +520,25 @@ class BuiltinAgentController extends ChangeNotifier {
     EditorActiveContext? context,
     AiSettings settings,
   ) {
-    final buffer = StringBuffer();
-    if (context != null) {
-      buffer.writeln('[当前编辑器上下文]');
-      if (context.sceneRef != null) buffer.writeln('sceneRef: ${context.sceneRef}');
-      if (context.beatRef != null) buffer.writeln('beatRef: ${context.beatRef}');
-      if (context.commandRefs.isNotEmpty) {
-        buffer.writeln('commandRefs: ${context.commandRefs.join(', ')}');
-      }
-      if (context.playheadTimeMs != null) {
-        buffer.writeln('playheadTimeMs: ${context.playheadTimeMs}');
-      }
-    }
-    buffer.writeln(text.trim());
-    if (attachments.isNotEmpty) {
-      buffer.writeln('[用户附件]');
-      for (final item in attachments) {
-        final usages = item.usages.map((usage) => usage.name).join(',');
-        buffer.writeln(
-          '- id=${item.id} name=${item.name} type=${item.mimeType} '
-          'size=${item.bytes.length} usages=$usages'
-          '${item.assetCategory != null ? ' category=${item.assetCategory}' : ''}'
-          '${item.targetBeatHint != null ? ' targetBeat=${item.targetBeatHint}' : ''}',
-        );
-      }
-      buffer.writeln(
-        '附件用途说明：usages 包含 projectAsset 的附件可直接调用 asset_import(attachmentRef=...) 导入作品素材库；'
-        '仅含 understand 但用户要求放入作品时，必须先调用 attachment_usage_propose 请用户确认，不得直接导入。',
-      );
+    final turnId = _currentTurnId;
+    if (turnId != null) {
+      _turnModelContexts[turnId] = context;
+      _turnAttachmentSummaries[turnId] = [
+        for (final item in attachments)
+          AgentUserAttachmentSummary(
+            id: item.id,
+            name: item.name,
+            mimeType: item.mimeType,
+            sizeBytes: item.bytes.length,
+            usages: Set.unmodifiable(item.usages),
+            assetCategory: item.assetCategory,
+            targetBeatHint: item.targetBeatHint,
+            thumbnailBytes: item.mimeType.startsWith('image/')
+                ? Uint8List.fromList(item.bytes)
+                : null,
+          ),
+      ];
+      _turnAttachmentInputs[turnId] = List.of(attachments);
     }
     final canVisual = _canSendImages(settings);
     final images = <AgentImageAttachment>[];
@@ -518,17 +560,57 @@ class BuiltinAgentController extends ChangeNotifier {
           ),
         );
       }
-    } else if (attachments.any((item) => item.mimeType.startsWith('image/'))) {
+    }
+    return AgentChatMessage.user(
+      text.trim(),
+      images: images,
+      displayKind: AgentMessageDisplayKind.userPrompt,
+      turnId: turnId,
+    );
+  }
+
+  String _composeUserPromptText(
+    String pureText,
+    List<UserMessageAttachmentInput> attachments,
+    EditorActiveContext? context,
+    AiSettings settings,
+  ) {
+    final buffer = StringBuffer();
+    if (context != null) {
+      buffer.writeln('[当前编辑器上下文]');
+      if (context.sceneRef != null) buffer.writeln('sceneRef: ${context.sceneRef}');
+      if (context.beatRef != null) buffer.writeln('beatRef: ${context.beatRef}');
+      if (context.commandRefs.isNotEmpty) {
+        buffer.writeln('commandRefs: ${context.commandRefs.join(', ')}');
+      }
+      if (context.playheadTimeMs != null) {
+        buffer.writeln('playheadTimeMs: ${context.playheadTimeMs}');
+      }
+    }
+    buffer.writeln(pureText.trim());
+    if (attachments.isNotEmpty) {
+      buffer.writeln('[用户附件]');
+      for (final item in attachments) {
+        final usages = item.usages.map((usage) => usage.name).join(',');
+        buffer.writeln(
+          '- id=${item.id} name=${item.name} type=${item.mimeType} '
+          'size=${item.bytes.length} usages=$usages'
+          '${item.assetCategory != null ? ' category=${item.assetCategory}' : ''}'
+          '${item.targetBeatHint != null ? ' targetBeat=${item.targetBeatHint}' : ''}',
+        );
+      }
+      buffer.writeln(
+        '附件用途说明：usages 包含 projectAsset 的附件可直接调用 asset_import(attachmentRef=...) 导入作品素材库；'
+        '仅含 understand 但用户要求放入作品时，必须先调用 attachment_usage_propose 请用户确认，不得直接导入。',
+      );
+    }
+    if (!_canSendImages(settings) &&
+        attachments.any((item) => item.mimeType.startsWith('image/'))) {
       buffer.writeln(
         '当前模型不支持图片输入：未附带任何图片字节，画面待人工复核。',
       );
     }
-    return AgentChatMessage.user(
-      buffer.toString().trim(),
-      images: images,
-      displayKind: AgentMessageDisplayKind.userPrompt,
-      turnId: _currentTurnId,
-    );
+    return buffer.toString().trim();
   }
 
   int _estimatePayloadBytes(
@@ -963,12 +1045,12 @@ class BuiltinAgentController extends ChangeNotifier {
         _spec(
           'story_patch',
           '提交结构化编辑批次，自动落盘、静态校验并触发离屏试播。'
-          'operations 数组每项必须带 op 字段：'
-          'insert_beat({op:"insert_beat", sceneRef:"s1", title:"分镜名", tempRef:"new_b"})、'
-          'insert_commands({op:"insert_commands", beatRef:"b1或new_b", commands:[{tag:"dialogue", args:{name:"角色", text:"台词"}}, {tag:"delay", args:{time:"0.5"}}]})、'
-          'update_args({op:"update_args", commandRef:"c1", args:{...}, unset:[...]})、'
-          'insert_scene / replace_command / remove / move / set_metadata。'
-          '同批次中 insert_beat 定义的 tempRef 可立即被后续 insert_commands 的 beatRef 引用。',
+              'operations 数组每项必须带 op 字段：'
+              'set_metadata / insert_scene / insert_beat / insert_commands / update_args / '
+              'replace_command / replace_raw / move / duplicate / remove / set_marker / '
+              'import_script / insert_dialogues / attach_asset / replace_asset / rename_asset。'
+              'move、duplicate、remove、set_marker 统一用 ref 指定目标；移动或复制可用 parent（幕或分镜父级）与 before/after/index 定位。'
+              '同批次中 insert_beat 定义的 tempRef 可立即被后续 insert_commands 的 beatRef 引用。',
           required: const ['operations'],
           properties: const {
             'baseRevision': {
@@ -997,22 +1079,60 @@ class BuiltinAgentController extends ChangeNotifier {
                       'duplicate',
                       'remove',
                       'set_marker',
+                      'import_script',
+                      'insert_dialogues',
+                      'attach_asset',
+                      'replace_asset',
+                      'rename_asset',
                     ],
+                  },
+                  'ref': {
+                    'type': 'string',
+                    'description': '目标引用；move/duplicate/remove/set_marker 必填，update_args/replace_command/replace_raw 可替代 commandRef',
                   },
                   'sceneRef': {'type': 'string'},
                   'beatRef': {'type': 'string'},
                   'commandRef': {'type': 'string'},
+                  'parent': {
+                    'type': 'string',
+                    'description': 'move/duplicate 的父级引用（幕或分镜）',
+                  },
+                  'before': {'type': 'string', 'description': '插入/移动/复制到该引用之前'},
+                  'after': {'type': 'string', 'description': '插入/移动/复制到该引用之后'},
+                  'index': {
+                    'type': 'integer',
+                    'description': '插入/移动/复制的数字位置（从 0 开始）',
+                  },
                   'tempRef': {'type': 'string'},
+                  'tempRefs': {
+                    'type': 'array',
+                    'items': {'type': 'string'},
+                  },
+                  'refKey': {'type': 'string'},
+                  'beatTempRef': {'type': 'string'},
                   'title': {'type': 'string'},
+                  'beatTitle': {'type': 'string'},
+                  'name': {
+                    'type': 'string',
+                    'description': '指令名、素材名或 rename_asset 的新名称',
+                  },
+                  'tag': {'type': 'string'},
                   'commands': {
                     'type': 'array',
                     'items': {
-                      'type': 'object',
-                      'properties': {
-                        'tag': {'type': 'string'},
-                        'args': {'type': 'object'},
-                      },
-                      'required': ['tag'],
+                      'anyOf': [
+                        {'type': 'string'},
+                        {
+                          'type': 'object',
+                          'properties': {
+                            'tag': {'type': 'string'},
+                            'name': {'type': 'string'},
+                            'args': {'type': 'object'},
+                            'raw': {'type': 'string'},
+                          },
+                          'additionalProperties': true,
+                        },
+                      ],
                     },
                   },
                   'args': {'type': 'object'},
@@ -1020,6 +1140,64 @@ class BuiltinAgentController extends ChangeNotifier {
                     'type': 'array',
                     'items': {'type': 'string'},
                   },
+                  'raw': {'type': 'string'},
+                  'marker': {
+                    'type': 'object',
+                    'properties': {
+                      'color': {'type': 'string'},
+                      'note': {'type': 'string'},
+                    },
+                    'additionalProperties': true,
+                  },
+                  'color': {'type': 'string'},
+                  'note': {'type': 'string'},
+                  'script': {'type': 'string'},
+                  'splitMode': {
+                    'type': 'string',
+                    'enum': ['sentence', 'paragraph'],
+                  },
+                  'split': {
+                    'type': 'string',
+                    'enum': ['sentence', 'paragraph'],
+                  },
+                  'lines': {
+                    'anyOf': [
+                      {'type': 'string'},
+                      {
+                        'type': 'array',
+                        'items': {
+                          'anyOf': [
+                            {'type': 'string'},
+                            {
+                              'type': 'object',
+                              'properties': {
+                                'speaker': {'type': 'string'},
+                                'text': {'type': 'string'},
+                              },
+                              'required': ['text'],
+                              'additionalProperties': true,
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                  'text': {'type': 'string'},
+                  'speaker': {'type': 'string'},
+                  'mode': {
+                    'type': 'string',
+                    'enum': ['commands', 'beats'],
+                  },
+                  'key': {'type': 'string'},
+                  'oldKey': {'type': 'string'},
+                  'assetRef': {'type': 'string'},
+                  'newKey': {'type': 'string'},
+                  'newAssetRef': {'type': 'string'},
+                  'base64': {'type': 'string'},
+                  'data': {'type': 'string'},
+                  'type': {'type': 'string'},
+                  'modifySource': {'type': 'boolean'},
+                  'scopeRef': {'type': 'string'},
                 },
                 'required': ['op'],
                 'additionalProperties': true,
@@ -1028,24 +1206,52 @@ class BuiltinAgentController extends ChangeNotifier {
           },
         ),
       );
-      if (settings.image.enabled && settings.image.baseUrl.trim().isNotEmpty) {
+      if (settings.image.enabled &&
+          settings.image.baseUrl.trim().isNotEmpty &&
+          settings.image.modelId.trim().isNotEmpty) {
         specs.add(
           _spec(
             'image_propose',
             '创建本地生图提议并暂停等待用户二次确认，绝不自动发起生图请求',
-            required: const ['prompt', 'usage'],
+            required: const ['targetBeatRef', 'prompt', 'usage'],
             properties: const {
+              'targetBeatRef': {
+                'type': 'string',
+                'description': '目标分镜引用（如 b1），可从 story_read 获取；不可省略',
+              },
               'prompt': {'type': 'string', 'description': '生图提示词'},
               'usage': {
                 'type': 'string',
-                'enum': ['background', 'portrait', 'cg', 'prop'],
-                'description': '素材用途',
+                'enum': ['background', 'character', 'cg', 'prop'],
+                'description':
+                    '素材用途：背景/立绘/CG/道具（兼容别名 portrait 会按 character 处理）',
               },
               'size': {'type': 'string', 'description': '尺寸，如 1024x1024'},
-              'referenceAttachmentIds': {
+              'count': {
+                'type': 'integer',
+                'minimum': 1,
+                'maximum': 4,
+                'description': '生成张数，范围 1-4，默认 1',
+              },
+              'quality': {'type': 'string', 'description': '可选质量参数，由服务商定义'},
+              'references': {
                 'type': 'array',
-                'items': {'type': 'string'},
-                'description': '可选参考图附件 ID',
+                'description':
+                    '可选参考图列表。每项为受控引用字符串或 {ref, role} 对象，仅限已登记附件 ID、已导入素材键或官方素材键，禁止任意路径或 URL',
+                'items': {
+                  'anyOf': [
+                    {'type': 'string'},
+                    {
+                      'type': 'object',
+                      'properties': {
+                        'ref': {'type': 'string'},
+                        'role': {'type': 'string'},
+                      },
+                      'required': ['ref'],
+                      'additionalProperties': true,
+                    },
+                  ],
+                },
               },
             },
           ),
@@ -1500,12 +1706,25 @@ class BuiltinAgentController extends ChangeNotifier {
     if (!_isActive(generation) || !_isWriteLeaseValid()) {
       return _toolError('NOT_AUTHORIZED', '当前会话无写入许可或写租约已失效。');
     }
-    if (!settings.image.enabled || settings.image.baseUrl.trim().isEmpty) {
+    if (!settings.image.enabled ||
+        settings.image.baseUrl.trim().isEmpty ||
+        settings.image.modelId.trim().isEmpty) {
       return _toolError('NOT_AUTHORIZED', '生图服务未配置或未启用。');
     }
     final targetBeatRef = _str(args['targetBeatRef']);
-    if (targetBeatRef == null || targetBeatRef.trim().isEmpty) {
+    if (targetBeatRef == null) {
       return _toolError('INVALID_OPERATION', 'image_propose 需要 targetBeatRef。');
+    }
+    if (workspace.refs.beatLocation(targetBeatRef) == null) {
+      final available = <String>[
+        for (final sceneRef in workspace.refs.sceneRefs)
+          ...workspace.refs.beatRefsOf(sceneRef),
+      ];
+      return _toolError(
+        'INVALID_OPERATION',
+        'targetBeatRef $targetBeatRef 不是有效分镜引用。'
+            '可用分镜引用：${available.isEmpty ? '无' : available.join('、')}',
+      );
     }
     final prompt = _str(args['prompt']) ?? '';
     if (prompt.trim().isEmpty) {
@@ -1514,12 +1733,12 @@ class BuiltinAgentController extends ChangeNotifier {
     final usageRaw = (_str(args['usage']) ?? 'background').toLowerCase();
     final usage = switch (usageRaw) {
       'cg' => ImageUsageKind.cg,
-      'character' => ImageUsageKind.character,
+      'character' || 'portrait' => ImageUsageKind.character,
       'prop' => ImageUsageKind.prop,
       _ => ImageUsageKind.background,
     };
     final references = <ImageReferenceInput>[];
-    final rawRefs = args['references'];
+    final rawRefs = args['references'] ?? args['referenceAttachmentIds'];
     if (rawRefs is List) {
       for (final raw in rawRefs) {
         final ref = raw is Map
@@ -1539,6 +1758,12 @@ class BuiltinAgentController extends ChangeNotifier {
       }
     }
 
+    final rawCount = args['count'];
+    if (rawCount != null &&
+        (rawCount is! int || rawCount < 1 || rawCount > 4)) {
+      return _toolError('INVALID_OPERATION', 'image_propose 的 count 必须是 1 到 4 之间的整数。');
+    }
+    final count = rawCount is int ? rawCount : 1;
     try {
       final proposal = await imageGenService.createProposal(
         sessionId: _session!.id,
@@ -1548,12 +1773,13 @@ class BuiltinAgentController extends ChangeNotifier {
         usage: usage,
         prompt: prompt,
         size: _str(args['size']) ?? '1024x1024',
-        count: args['count'] is int ? args['count'] as int : 1,
+        count: count,
         quality: _str(args['quality']),
         references: references,
         imageConfig: settings.image,
       );
       _pendingProposal = proposal;
+      _activeImageProposal = proposal;
       try {
         await workspace.addPendingCandidate(
           PendingCandidate(
@@ -2156,19 +2382,43 @@ class BuiltinAgentController extends ChangeNotifier {
     final rid =
         requestId ??
         'req_${proposal.proposalId}_${DateTime.now().microsecondsSinceEpoch}';
-    final result = await imageGenService.confirmAndGenerate(
-      proposalId: proposal.proposalId,
-      confirmationFingerprint: confirmationFingerprint,
-      requestId: rid,
-      currentSessionId: session.id,
-      currentProjectRevision: workspace.revision,
-      currentConfigVersion: settings.configVersion,
-      imageConfig: settings.image,
-      imageApiKey: key,
+    final token = ImageCancellationToken();
+    _activeImageCancelToken = token;
+    _pendingProposal = null;
+    _activeImageProposal = _withProposalStatus(
+      proposal,
+      ImageProposalStatus.inFlight,
     );
+    notifyListeners();
+    ImageGenResult result;
+    try {
+      result = await imageGenService.confirmAndGenerate(
+        proposalId: proposal.proposalId,
+        confirmationFingerprint: confirmationFingerprint,
+        requestId: rid,
+        currentSessionId: session.id,
+        currentProjectRevision: workspace.revision,
+        currentConfigVersion: settings.configVersion,
+        imageConfig: settings.image,
+        imageApiKey: key,
+        cancellationToken: token,
+      );
+    } finally {
+      if (identical(_activeImageCancelToken, token)) {
+        _activeImageCancelToken = null;
+      }
+    }
+    final activeStillCurrent =
+        _activeImageProposal?.proposalId == proposal.proposalId;
+    if (!activeStillCurrent) {
+      return result;
+    }
     _lastImageGenResult = result;
     if (result.success) {
       _pendingProposal = null;
+      _activeImageProposal =
+          result.proposal ??
+          _withProposalStatus(proposal, ImageProposalStatus.completed);
       _generatedImages[proposal.proposalId] = result.images;
       _lastGeneratedImages = result.images;
       final message = AgentChatMessage.user(
@@ -2184,6 +2434,7 @@ class BuiltinAgentController extends ChangeNotifier {
       if (continueRun) await _continueLoop();
       return result;
     }
+    _activeImageProposal = result.proposal ?? _activeImageProposal;
     final failure = result.failure;
     if (failure?.errorCode == 'UNKNOWN_BILLING' ||
         result.proposal?.status == ImageProposalStatus.unknownBilling) {
@@ -2198,12 +2449,40 @@ class BuiltinAgentController extends ChangeNotifier {
         ),
       );
       _lastNotice = '生图请求结果未知，可能已计费，已登记未知计费记录。';
-    } else {
-      _lastError = failure?.sanitizedMessage ?? '生图请求被拒绝。';
+      _state = BuiltinAgentRunState.idle;
+      notifyListeners();
+      return result;
     }
-    _pendingProposal = null;
+    if (failure?.category == ImageGenFailureCategory.cancelled) {
+      _lastNotice = failure?.sanitizedMessage ?? '已取消生图请求。';
+      _state = BuiltinAgentRunState.idle;
+      notifyListeners();
+      return result;
+    }
+    if (failure?.category == ImageGenFailureCategory.auth) {
+      _lastError = failure?.sanitizedMessage ?? '生图服务认证失败。';
+      _state = BuiltinAgentRunState.idle;
+      notifyListeners();
+      return result;
+    }
+    _lastError = failure?.sanitizedMessage ?? '生图请求被拒绝。';
+    final notice = AgentChatMessage.user(
+      _imageFailureNotice(proposal.proposalId, failure),
+      displayKind: AgentMessageDisplayKind.systemNotice,
+      turnId: _currentTurnId,
+    );
+    _messages.add(notice);
+    await _persistMessage(notice);
     _state = BuiltinAgentRunState.idle;
     notifyListeners();
+    if (continueRun) {
+      final latest = settingsProvider();
+      if (latest.chat.enabled &&
+          latest.chat.baseUrl.trim().isNotEmpty &&
+          latest.chat.modelId.trim().isNotEmpty) {
+        await _continueLoop();
+      }
+    }
     return result;
   }
 
@@ -2219,6 +2498,9 @@ class BuiltinAgentController extends ChangeNotifier {
     imageGenService.rejectProposal(proposal.proposalId);
     _rejectedProposalIds.add(proposal.proposalId);
     _pendingProposal = null;
+    if (_activeImageProposal?.proposalId == proposal.proposalId) {
+      _activeImageProposal = null;
+    }
     final trimmed = reason?.trim() ?? '';
     final message = AgentChatMessage.user(
       '用户已跳过/拒绝生图提议 ${proposal.proposalId}'
@@ -2276,12 +2558,16 @@ class BuiltinAgentController extends ChangeNotifier {
       bytes: image.bytes,
       name: name,
     );
+    if (_activeImageProposal?.proposalId == proposalId) {
+      _activeImageProposal = null;
+      _lastGeneratedImages = const [];
+    }
     _lastNotice = '已导入生成图素材 ${result.assetKey}。';
     notifyListeners();
     if (continueRun) {
       final message = AgentChatMessage.user(
         '用户已采用生成图（proposalId=$proposalId, index=$imageIndex）'
-        '并导入素材 ${result.assetKey}（${result.name}）。请基于该素材继续编排。',
+        '并导入素材 ${result.assetKey}（${result.name}）。请基于该素材继续编排；如需写入分镜，请接着调用 story_patch。',
         displayKind: AgentMessageDisplayKind.systemNotice,
         turnId: _currentTurnId,
       );
@@ -2359,6 +2645,217 @@ class BuiltinAgentController extends ChangeNotifier {
     if (continueRun) await _continueLoop();
   }
 
+  ImageProposal _withProposalStatus(
+    ImageProposal proposal,
+    ImageProposalStatus status,
+  ) => ImageProposal(
+    proposalId: proposal.proposalId,
+    sessionId: proposal.sessionId,
+    projectRevision: proposal.projectRevision,
+    configVersion: proposal.configVersion,
+    targetBeatRef: proposal.targetBeatRef,
+    usage: proposal.usage,
+    prompt: proposal.prompt,
+    size: proposal.size,
+    count: proposal.count,
+    quality: proposal.quality,
+    transparentRequested: proposal.transparentRequested,
+    transparentFallbackNote: proposal.transparentFallbackNote,
+    mode: proposal.mode,
+    references: proposal.references,
+    serviceBaseUrl: proposal.serviceBaseUrl,
+    serviceDomain: proposal.serviceDomain,
+    modelId: proposal.modelId,
+    estimatedCostNote: proposal.estimatedCostNote,
+    confirmationFingerprint: proposal.confirmationFingerprint,
+    createdAt: proposal.createdAt,
+    expiresAt: proposal.expiresAt,
+    status: status,
+  );
+
+  String _imageFailureNotice(String proposalId, ImageGenFailure? failure) {
+    if (failure == null) {
+      return '[生图失败] 提议 $proposalId 生图未成功，未返回失败详情。'
+          '请向用户解释失败原因，不要自动重试生图。';
+    }
+    final status = failure.statusCode == null
+        ? ''
+        : 'HTTP ${failure.statusCode}，';
+    return '[生图失败] 提议 $proposalId 生图未成功：$status'
+        '错误码=${failure.errorCode}，分类=${failure.category.name}，'
+        '信息=${failure.sanitizedMessage}。'
+        '建议：${_imageFailureSuggestion(failure.category)} '
+        '请向用户解释失败原因，不要自动重试生图。';
+  }
+
+  String _imageFailureSuggestion(ImageGenFailureCategory category) =>
+      switch (category) {
+        ImageGenFailureCategory.unsupportedParam =>
+          '调整提示词、尺寸、质量或参考图参数后再决定是否重试。',
+        ImageGenFailureCategory.contentPolicy =>
+          '调整提示词或参考图以规避内容策略限制，不要原样重试。',
+        ImageGenFailureCategory.auth => '检查生图 API Key 或服务权限。',
+        ImageGenFailureCategory.rateLimit => '服务商限流，稍后再试。',
+        ImageGenFailureCategory.serverError => '服务商暂时不可用，稍后再试。',
+        ImageGenFailureCategory.network => '检查网络连接后再决定是否重试。',
+        ImageGenFailureCategory.timeout => '请求超时，结果可能已计费，请先确认再决定是否重试。',
+        ImageGenFailureCategory.validation => '检查生图配置与提议状态后再决定是否重试。',
+        ImageGenFailureCategory.cancelled => '用户已取消本次请求。',
+      };
+
+  /// 仅在存在待确认提议时更新其内容并刷新确认指纹。
+  Future<ImageProposal?> updateActiveImageProposal({
+    String? prompt,
+    String? size,
+    int? count,
+    String? quality,
+    List<ImageReferenceInput>? references,
+  }) async {
+    final pending = _pendingProposal;
+    if (pending == null) return null;
+    final settings = settingsProvider();
+    try {
+      final updated = await imageGenService.updateProposal(
+        pending.proposalId,
+        prompt: prompt,
+        size: size,
+        count: count,
+        quality: quality,
+        references: references,
+        imageConfig: settings.image,
+        configVersion: settings.configVersion,
+      );
+      if (_pendingProposal?.proposalId == updated.proposalId) {
+        _pendingProposal = updated;
+        _activeImageProposal = updated;
+      }
+      notifyListeners();
+      return updated;
+    } on ImageGenException catch (error) {
+      _lastError = error.message;
+      notifyListeners();
+      return null;
+    }
+  }
+
+  /// 仅对下载失败的生成结果重试下载，绝不重新发起计费的生图请求。
+  Future<ImageGenResult> retryActiveImageDownload({
+    bool continueRun = false,
+  }) async {
+    final active = _activeImageProposal;
+    if (active == null ||
+        active.status != ImageProposalStatus.downloadFailed) {
+      final result = _imageFailure(
+        'NO_RETRYABLE_DOWNLOAD',
+        '当前没有可重试下载的生成图。',
+        active,
+      );
+      _lastError = result.failure?.sanitizedMessage;
+      notifyListeners();
+      return result;
+    }
+    final settings = settingsProvider();
+    final key = await imageApiKeyProvider?.call();
+    if (key == null || key.trim().isEmpty) {
+      _lastError = '缺少生图 API Key，无法重试下载。';
+      notifyListeners();
+      return _imageFailure('MISSING_API_KEY', '缺少生图 API Key。', active);
+    }
+    final token = ImageCancellationToken();
+    _activeImageCancelToken = token;
+    notifyListeners();
+    ImageGenResult result;
+    try {
+      result = await imageGenService.retryDownload(
+        active.proposalId,
+        imageConfig: settings.image,
+        imageApiKey: key,
+        cancellationToken: token,
+      );
+    } on ImageGenException catch (error) {
+      result = _imageFailure(error.code, error.message, active);
+    } finally {
+      if (identical(_activeImageCancelToken, token)) {
+        _activeImageCancelToken = null;
+      }
+    }
+    if (_activeImageProposal?.proposalId != active.proposalId) {
+      return result;
+    }
+    _lastImageGenResult = result;
+    _activeImageProposal = result.proposal ?? _activeImageProposal;
+    if (result.success) {
+      final id = result.proposal?.proposalId ?? active.proposalId;
+      _generatedImages[id] = result.images;
+      _lastGeneratedImages = result.images;
+      final message = AgentChatMessage.user(
+        '用户重试下载生图提议 $id 成功，共 ${result.images.length} 张图片'
+        '（索引 0..${result.images.length - 1}）。是否采用由用户决定，请勿自动写入作品。',
+        displayKind: AgentMessageDisplayKind.systemNotice,
+        turnId: _currentTurnId,
+      );
+      _messages.add(message);
+      await _persistMessage(message);
+      _state = BuiltinAgentRunState.idle;
+      notifyListeners();
+      if (continueRun) await _continueLoop();
+      return result;
+    }
+    _lastError = result.failure?.sanitizedMessage ?? '重试下载失败。';
+    _state = BuiltinAgentRunState.idle;
+    notifyListeners();
+    return result;
+  }
+
+  /// 放弃当前生图提议或已生成结果，并通知模型继续其他编排。
+  Future<void> discardActiveImageProposal({
+    String? reason,
+    bool continueRun = true,
+  }) async {
+    final trimmed = reason?.trim() ?? '';
+    if (_state == BuiltinAgentRunState.awaitingImageConfirmation &&
+        _pendingProposal != null) {
+      await rejectPendingProposal(reason: reason);
+      return;
+    }
+    final active = _activeImageProposal;
+    if (active == null) {
+      _lastNotice = '没有可放弃的生图结果。';
+      notifyListeners();
+      return;
+    }
+    _activeImageCancelToken?.cancel();
+    _activeImageCancelToken = null;
+    _activeImageProposal = null;
+    _lastGeneratedImages = const [];
+    _lastImageGenResult = null;
+    _generatedImages.remove(active.proposalId);
+    final message = AgentChatMessage.user(
+      '用户已放弃/跳过本次生图结果（proposalId=${active.proposalId}）'
+      '${trimmed.isEmpty ? '' : '（原因：$trimmed）'}。'
+      '请勿继续催问该生图结果，请继续完成其他编排。',
+      displayKind: AgentMessageDisplayKind.systemNotice,
+      turnId: _currentTurnId,
+    );
+    _messages.add(message);
+    await _persistMessage(message);
+    _state = BuiltinAgentRunState.idle;
+    notifyListeners();
+    if (continueRun) {
+      final settings = settingsProvider();
+      if (settings.chat.enabled &&
+          settings.chat.baseUrl.trim().isNotEmpty &&
+          settings.chat.modelId.trim().isNotEmpty) {
+        await _continueLoop();
+      }
+    }
+  }
+
+  /// 仅取消正在进行的生图/下载请求，不撤销会话写租约。
+  void cancelActiveImageRequest() {
+    _activeImageCancelToken?.cancel();
+  }
+
   ImageGenResult _imageFailure(
     String code,
     String message, [
@@ -2372,7 +2869,6 @@ class BuiltinAgentController extends ChangeNotifier {
       category: ImageGenFailureCategory.validation,
     ),
   );
-
   // ---------------------------------------------------------------------------
   // 停止、消息上下文与历史压缩
   // ---------------------------------------------------------------------------
@@ -2394,6 +2890,12 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     _boundLease = null;
     _pendingProposal = null;
+    _activeImageProposal = null;
+    _activeImageCancelToken?.cancel();
+    _activeImageCancelToken = null;
+    _lastImageGenResult = null;
+    _lastGeneratedImages = const [];
+    _generatedImages.clear();
     _state = BuiltinAgentRunState.stopped;
     _pendingAttachmentUsageProposal = null;
     final stopSummary = _lastNotice ?? '已停止当前运行。';
@@ -2418,6 +2920,7 @@ class BuiltinAgentController extends ChangeNotifier {
       _stopRequested = true;
       _cancelToken?.cancel();
       _activePreviewToken?.cancel();
+      _activeImageCancelToken?.cancel();
     }
     _messages = [];
     _lastDelivery = null;
@@ -2425,6 +2928,16 @@ class BuiltinAgentController extends ChangeNotifier {
     _lastNotice = null;
     _lastPreviewError = null;
     _pendingProposal = null;
+    _activeImageProposal = null;
+    _activeImageCancelToken?.cancel();
+    _activeImageCancelToken = null;
+    _lastImageGenResult = null;
+    _lastGeneratedImages = const [];
+    _generatedImages.clear();
+    _attachmentsById.clear();
+    _turnModelContexts.clear();
+    _turnAttachmentSummaries.clear();
+    _turnAttachmentInputs.clear();
     _pendingAttachmentUsageProposal = null;
     _pendingPreviewFeedback = null;
     _turnSummaries.clear();
@@ -2449,12 +2962,33 @@ class BuiltinAgentController extends ChangeNotifier {
     final canVisual = _canSendImages(settings);
     final sanitized = <AgentChatMessage>[];
     for (final message in _messages) {
-      if (message.images.isEmpty || canVisual) {
-        sanitized.add(message);
+      var outgoing = message;
+      final turnId = message.turnId;
+      if (message.role == AgentMessageRole.user &&
+          message.displayKind == AgentMessageDisplayKind.userPrompt &&
+          turnId != null &&
+          _turnModelContexts.containsKey(turnId)) {
+        final enriched = _composeUserPromptText(
+          message.text,
+          _turnAttachmentInputs[turnId] ?? const [],
+          _turnModelContexts[turnId],
+          settings,
+        );
+        if (enriched != message.text) {
+          outgoing = AgentChatMessage.user(
+            enriched,
+            images: message.images,
+            displayKind: message.displayKind,
+            turnId: turnId,
+          );
+        }
+      }
+      if (outgoing.images.isEmpty || canVisual) {
+        sanitized.add(outgoing);
         continue;
       }
       // 当前模型不支持图片输入时，历史里任何图片字节都不得再次发出。
-      sanitized.add(_stripImages(message));
+      sanitized.add(_stripImages(outgoing));
     }
     return [_systemMessage(settings), ...sanitized];
   }

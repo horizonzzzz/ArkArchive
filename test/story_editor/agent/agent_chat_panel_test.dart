@@ -52,7 +52,7 @@ void _setSurface(WidgetTester tester) {
 AgentChatPanel _panel({
   Key? key,
   bool showHeader = false,
-  bool showContextChip = true,
+  bool showContextChip = false,
   bool isRunning = false,
   String? statusLabel,
   EditorActiveContext? activeContext,
@@ -82,6 +82,9 @@ AgentChatPanel _panel({
   VoidCallback? onClearError,
   String? errorBanner,
   void Function(String, String)? onLinkTap,
+  List<String> reasoningEfforts = const [],
+  String? reasoningEffort,
+  ValueChanged<String>? onReasoningEffortChanged,
 }) {
   return AgentChatPanel(
     key: key,
@@ -117,6 +120,9 @@ AgentChatPanel _panel({
     onClearError: onClearError,
     errorBanner: errorBanner,
     onLinkTap: onLinkTap,
+    reasoningEfforts: reasoningEfforts,
+    reasoningEffort: reasoningEffort,
+    onReasoningEffortChanged: onReasoningEffortChanged,
   );
 }
 
@@ -522,6 +528,7 @@ void main() {
     await tester.pumpWidget(
       _wrap(
         _panel(
+          showContextChip: true,
           activeContext: const EditorActiveContext(
             sceneRef: 's1',
             beatRef: 'b2',
@@ -1127,5 +1134,150 @@ void main() {
     );
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+
+  _testWidgets('默认不展示上下文芯片，用户消息附件只显示文件名与大小', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        AgentChatPanel(
+          workingCopyName: '雨夜副本 v2',
+          writableScopeLabel: '场景 1 / 分镜 2-4',
+          onStop: () {},
+          activeContext: const EditorActiveContext(
+            sceneRef: 's1',
+            beatRef: 'b2',
+            playheadTimeMs: 65000,
+            commandRefs: ['cmd:1'],
+          ),
+          messages: [
+            AgentChatMessageView(
+              id: 'u1',
+              role: AgentChatRole.user,
+              body: '看下这两个附件',
+              attachments: [
+                AgentAttachmentDraft(
+                  id: 'internal-img-id',
+                  fileName: 'scene.png',
+                  sizeBytes: 2048,
+                  usages: const {AttachmentUsage.addToProject},
+                  mimeType: 'image/png',
+                  thumbnailBytes: _pngBytes,
+                ),
+                const AgentAttachmentDraft(
+                  id: 'internal-txt-id',
+                  fileName: 'notes.txt',
+                  sizeBytes: 128,
+                  mimeType: 'text/plain',
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('agent-context-chip')), findsNothing);
+    expect(find.text('scene.png'), findsOneWidget);
+    expect(find.text('2.0 KB'), findsOneWidget);
+    expect(find.text('notes.txt'), findsOneWidget);
+    expect(find.text('128 B'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('agent-message-attachment-internal-img-id')),
+        matching: find.byType(Image),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('internal-img-id'), findsNothing);
+    expect(find.textContaining('internal-txt-id'), findsNothing);
+    expect(find.textContaining('addToProject'), findsNothing);
+  });
+
+  _testWidgets('未提供思考强度选项时不渲染切换器', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(_panel(onReasoningEffortChanged: (_) {})),
+    );
+    expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsNothing);
+  });
+
+  _testWidgets('思考强度快捷切换触发回调并展示当前值', (tester) async {
+    _setSurface(tester);
+    final changes = <String>[];
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          reasoningEfforts: const ['low', 'medium', 'high'],
+          reasoningEffort: 'medium',
+          onReasoningEffortChanged: changes.add,
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsOneWidget);
+    expect(find.text('medium'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('agent-chat-reasoning-effort')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('high').last);
+    await tester.pumpAndSettle();
+    expect(changes, ['high']);
+
+    await tester.tap(find.byKey(const Key('agent-chat-reasoning-effort')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('自动（不传）'));
+    await tester.pumpAndSettle();
+    expect(changes, ['high', '']);
+  });
+
+  _testWidgets('运行中禁用思考强度切换', (tester) async {
+    _setSurface(tester);
+    final changes = <String>[];
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          isRunning: true,
+          reasoningEfforts: const ['low', 'high'],
+          reasoningEffort: 'low',
+          onReasoningEffortChanged: changes.add,
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsOneWidget);
+    await tester.tap(
+      find.byKey(const Key('agent-chat-reasoning-effort')),
+      warnIfMissed: false,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('自动（不传）'), findsNothing);
+    expect(changes, isEmpty);
+  });
+
+  _testWidgets('320px 窄面板下思考强度切换器同处一行不溢出', (tester) async {
+    _setSurface(tester);
+    final drafts = [
+      for (var i = 0; i < 5; i++)
+        AgentAttachmentDraft(
+          id: 'a$i',
+          fileName: 'file$i.txt',
+          sizeBytes: 128,
+        ),
+    ];
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          draftAttachments: drafts,
+          reasoningEfforts: const ['ultra-high-reasoning', 'high'],
+          reasoningEffort: 'ultra-high-reasoning',
+          onReasoningEffortChanged: (_) {},
+          onSend: (_, _) {},
+        ),
+        width: 320,
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('agent-chat-add-attachment')), findsOneWidget);
+    expect(find.byKey(const Key('agent-attachment-count')), findsOneWidget);
+    expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsOneWidget);
+    expect(find.byKey(const Key('agent-chat-send')), findsOneWidget);
   });
 }

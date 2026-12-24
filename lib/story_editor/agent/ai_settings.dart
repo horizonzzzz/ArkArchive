@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, defaultTargetPlatform, listEquals;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
@@ -562,52 +562,6 @@ class ModelCapabilityCache {
     return '$scheme://$host:$port${uri.path}';
   }
 }
-
-/// 向 OpenAI 兼容 `/chat/completions` 接口下发思考参数的方式。
-enum ModelThinkingMode {
-  /// OpenAI 标准 `reasoning_effort` 字段。
-  reasoningEffort('reasoning_effort'),
-
-  /// `thinking: {"type": "enabled" | "disabled"}`。
-  thinkingToggle('thinking'),
-
-  /// `enable_thinking: true | false`。
-  enableThinking('enable_thinking'),
-
-  /// `reasoning_split: true | false`。
-  reasoningSplit('reasoning_split'),
-
-  /// 不向请求体下发任何思考字段。
-  none('不发送');
-
-  const ModelThinkingMode(this.label);
-
-  final String label;
-
-  /// 是否仅区分开启/关闭而不支持多档位数值强度。
-  bool get isBinaryToggle =>
-      this == ModelThinkingMode.thinkingToggle ||
-      this == ModelThinkingMode.enableThinking ||
-      this == ModelThinkingMode.reasoningSplit;
-}
-
-/// 思考强度等级，对齐 OpenAI `reasoning_effort` 常见取值。
-enum ModelReasoningEffort {
-  /// 跟随服务端默认，不显式下发强度字段。
-  auto('auto', '自动（不传）'),
-  none('none', '关闭（none）'),
-  minimal('minimal', '极低（minimal）'),
-  low('low', '低（low）'),
-  medium('medium', '中（medium）'),
-  high('high', '高（high）'),
-  xhigh('xhigh', '极高（xhigh）');
-
-  const ModelReasoningEffort(this.apiValue, this.label);
-
-  final String apiValue;
-  final String label;
-}
-
 /// 单个对话模型的能力与思考参数配置。
 class AiModelProfile {
   const AiModelProfile({
@@ -615,34 +569,50 @@ class AiModelProfile {
     this.displayName = '',
     this.supportsVision = true,
     this.supportsThinking = false,
-    this.thinkingMode = ModelThinkingMode.reasoningEffort,
-    this.reasoningEffort = ModelReasoningEffort.auto,
+    this.reasoningEfforts = const <String>[],
+    this.reasoningEffort = '',
   });
 
   final String modelId;
   final String displayName;
   final bool supportsVision;
   final bool supportsThinking;
-  final ModelThinkingMode thinkingMode;
-  final ModelReasoningEffort reasoningEffort;
+
+  /// 用户自定义录入的思考强度取值列表，供模型级下拉选择。
+  final List<String> reasoningEfforts;
+
+  /// 当前选中的思考强度；空串表示「自动（不传）」，跟随服务端默认。
+  final String reasoningEffort;
+
+  /// 去除首尾空白、过滤空串并保序去重。
+  static List<String> normalizeReasoningEfforts(Iterable<String> raw) {
+    final result = <String>[];
+    final seen = <String>{};
+    for (final item in raw) {
+      final trimmed = item.trim();
+      if (trimmed.isEmpty) continue;
+      if (seen.add(trimmed)) result.add(trimmed);
+    }
+    return result;
+  }
 
   /// 是否需要向 `/chat/completions` 注入思考相关请求字段。
   bool get shouldSendThinkingParam =>
-      supportsThinking && thinkingMode != ModelThinkingMode.none;
+      supportsThinking && reasoningEffort.trim().isNotEmpty;
 
   AiModelProfile copyWith({
     String? modelId,
     String? displayName,
     bool? supportsVision,
     bool? supportsThinking,
-    ModelThinkingMode? thinkingMode,
-    ModelReasoningEffort? reasoningEffort,
+    List<String>? reasoningEfforts,
+    String? reasoningEffort,
   }) => AiModelProfile(
     modelId: modelId ?? this.modelId,
     displayName: displayName ?? this.displayName,
     supportsVision: supportsVision ?? this.supportsVision,
     supportsThinking: supportsThinking ?? this.supportsThinking,
-    thinkingMode: thinkingMode ?? this.thinkingMode,
+    reasoningEfforts: reasoningEfforts ?? this.reasoningEfforts,
     reasoningEffort: reasoningEffort ?? this.reasoningEffort,
   );
 
@@ -651,11 +621,14 @@ class AiModelProfile {
     'displayName': displayName,
     'supportsVision': supportsVision,
     'supportsThinking': supportsThinking,
-    'thinkingMode': thinkingMode.name,
-    'reasoningEffort': reasoningEffort.name,
+    'reasoningEfforts': reasoningEfforts,
+    'reasoningEffort': reasoningEffort,
   };
 
-  factory AiModelProfile.fromJson(Object? raw, {String fallbackModelId = ''}) {
+  factory AiModelProfile.fromJson(
+    Object? raw, {
+    String fallbackModelId = '',
+  }) {
     if (raw is! Map) {
       return AiModelProfile(modelId: fallbackModelId.trim());
     }
@@ -663,16 +636,26 @@ class AiModelProfile {
     final id = (rawId is String && rawId.trim().isNotEmpty)
         ? rawId.trim()
         : fallbackModelId.trim();
-    final modeName = raw['thinkingMode'];
-    final thinkingMode = ModelThinkingMode.values.firstWhere(
-      (value) => value.name == modeName,
-      orElse: () => ModelThinkingMode.reasoningEffort,
-    );
-    final effortName = raw['reasoningEffort'];
-    final reasoningEffort = ModelReasoningEffort.values.firstWhere(
-      (value) => value.name == effortName,
-      orElse: () => ModelReasoningEffort.auto,
-    );
+    final rawEfforts = raw['reasoningEfforts'];
+    final efforts = rawEfforts is List
+        ? AiModelProfile.normalizeReasoningEfforts(
+            rawEfforts.whereType<String>(),
+          )
+        : <String>[];
+    var effort = '';
+    // 旧版用 thinkingMode == 'none' 表示不发送，迁移为自动（空串）。
+    if (raw['thinkingMode'] == 'none') {
+      effort = '';
+    } else {
+      final rawEffort = raw['reasoningEffort'];
+      if (rawEffort is String) {
+        final trimmed = rawEffort.trim();
+        if (trimmed.isNotEmpty && trimmed != 'auto') {
+          effort = trimmed;
+          if (!efforts.contains(effort)) efforts.add(effort);
+        }
+      }
+    }
     return AiModelProfile(
       modelId: id,
       displayName: raw['displayName'] is String
@@ -684,8 +667,8 @@ class AiModelProfile {
       supportsThinking: raw['supportsThinking'] is bool
           ? raw['supportsThinking'] as bool
           : false,
-      thinkingMode: thinkingMode,
-      reasoningEffort: reasoningEffort,
+      reasoningEfforts: List<String>.unmodifiable(efforts),
+      reasoningEffort: effort,
     );
   }
 
@@ -696,7 +679,7 @@ class AiModelProfile {
       other.displayName == displayName &&
       other.supportsVision == supportsVision &&
       other.supportsThinking == supportsThinking &&
-      other.thinkingMode == thinkingMode &&
+      listEquals(other.reasoningEfforts, reasoningEfforts) &&
       other.reasoningEffort == reasoningEffort;
 
   @override
@@ -705,7 +688,7 @@ class AiModelProfile {
     displayName,
     supportsVision,
     supportsThinking,
-    thinkingMode,
+    Object.hashAll(reasoningEfforts),
     reasoningEffort,
   );
 }

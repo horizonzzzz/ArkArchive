@@ -726,11 +726,27 @@ class _SettingsPageState extends State<SettingsPage> {
       );
       if (!mounted) return;
       if (result.success) {
+        final verifiedImage = current.image.copyWith(
+          status: ImageServiceStatus.verified,
+        );
+        await repo.saveImageConfig(verifiedImage);
+        if (!mounted) return;
+        setState(() {
+          _aiSettings = _aiSettings.copyWith(image: verifiedImage);
+        });
         _showAiNotice(
           '测试图片已生成（${result.images.length} 张）。',
           AkNoticeTone.success,
         );
       } else {
+        final unavailableImage = current.image.copyWith(
+          status: ImageServiceStatus.unavailable,
+        );
+        await repo.saveImageConfig(unavailableImage);
+        if (!mounted) return;
+        setState(() {
+          _aiSettings = _aiSettings.copyWith(image: unavailableImage);
+        });
         final message = result.failure?.sanitizedMessage ?? '生图请求被拒绝。';
         _showAiNotice(
           '生图测试失败：${_redactSensitive(message, apiKey: key)}',

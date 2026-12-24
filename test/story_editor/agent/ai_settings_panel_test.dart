@@ -230,8 +230,8 @@ void main() {
             modelId: 'existing-model',
             supportsVision: false,
             supportsThinking: true,
-            thinkingMode: ModelThinkingMode.thinkingToggle,
-            reasoningEffort: ModelReasoningEffort.high,
+            reasoningEfforts: ['high'],
+            reasoningEffort: 'high',
           ),
         },
       ),
@@ -289,8 +289,8 @@ void main() {
     final kept = settings.chat.profileFor('existing-model')!;
     expect(kept.supportsVision, isFalse);
     expect(kept.supportsThinking, isTrue);
-    expect(kept.thinkingMode, ModelThinkingMode.thinkingToggle);
-    expect(kept.reasoningEffort, ModelReasoningEffort.high);
+    expect(kept.reasoningEfforts, ['high']);
+    expect(kept.reasoningEffort, 'high');
     // 新导入模型继承元数据能力。
     final added = settings.chat.profileFor('vision-reasoner')!;
     expect(added.displayName, 'Vision Reasoner');
@@ -298,7 +298,7 @@ void main() {
     expect(added.supportsThinking, isTrue);
   });
 
-  testWidgets('支持手填添加模型并配置图片、思考协议与思考强度', (tester) async {
+  testWidgets('支持手填添加模型并配置自定义思考强度', (tester) async {
     _setSurface(tester);
     var settings = const AiSettings(
       chat: AiChatConfig(
@@ -341,36 +341,118 @@ void main() {
     );
     expect(
       find.byKey(const Key('ai-model-profile-thinking-mode-my-custom-model')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.byKey(const Key('ai-model-profile-effort-my-custom-model')),
       findsOneWidget,
     );
 
-    // 切换思考强度为高（high）。
+    // 逐个录入时会去除首尾空白。
+    await _enterInput(
+      tester,
+      'ai-model-profile-efforts-input-my-custom-model',
+      ' high ',
+    );
+    await _tapKey(tester, 'ai-model-profile-efforts-add-my-custom-model');
+    expect(
+      settings.chat.profileFor('my-custom-model')?.reasoningEfforts,
+      ['high'],
+    );
+
+    // 逗号批量录入并保序去重。
+    await _enterInput(
+      tester,
+      'ai-model-profile-efforts-input-my-custom-model',
+      'low, high，medium',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(
+      settings.chat.profileFor('my-custom-model')?.reasoningEfforts,
+      ['high', 'low', 'medium'],
+    );
+
+    // 选择当前默认思考强度。
     await _tapKey(tester, 'ai-model-profile-effort-my-custom-model');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('高（high）').last);
+    await tester.tap(find.text('high').last);
     await tester.pumpAndSettle();
     expect(
       settings.chat.profileFor('my-custom-model')?.reasoningEffort,
-      ModelReasoningEffort.high,
+      'high',
     );
 
-    // 切换为二元开关协议并展示提示。
-    await _tapKey(tester, 'ai-model-profile-thinking-mode-my-custom-model');
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('enable_thinking').last);
-    await tester.pumpAndSettle();
-    expect(
-      settings.chat.profileFor('my-custom-model')?.thinkingMode,
-      ModelThinkingMode.enableThinking,
+    // 删除已选中的芯片时自动回退到自动（不传）。
+    final chip = find.byKey(
+      const Key('ai-model-profile-effort-chip-my-custom-model-high'),
     );
-    expect(find.textContaining('该协议仅区分开/关'), findsOneWidget);
+    await tester.ensureVisible(chip);
+    await tester.tap(
+      find.descendant(of: chip, matching: find.byIcon(Icons.close)),
+    );
+    await tester.pump();
+    final afterDelete = settings.chat.profileFor('my-custom-model')!;
+    expect(afterDelete.reasoningEfforts, ['low', 'medium']);
+    expect(afterDelete.reasoningEffort, '');
 
     await _tapKey(tester, 'ai-model-profile-remove-my-custom-model');
     expect(settings.chat.profileFor('my-custom-model'), isNull);
+  });
+
+  testWidgets('图片区块展示状态、接口地址、独立密钥提示与高级参数', (tester) async {
+    _setSurface(tester);
+    var settings = const AiSettings(
+      image: AiImageConfig(
+        enabled: true,
+        baseUrl: 'https://api.example.com/v1',
+        modelId: 'gpt-image-1',
+        status: ImageServiceStatus.configured,
+      ),
+    );
+
+    await tester.pumpWidget(
+      _wrap(
+        StatefulBuilder(
+          builder: (context, setState) => AiSettingsPanel(
+            settings: settings,
+            onChanged: (next) => setState(() => settings = next),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('留空则使用对话密钥'), findsNothing);
+    expect(find.byKey(const Key('ai-settings-image-status')), findsOneWidget);
+    expect(find.text('已配置'), findsOneWidget);
+    expect(
+      find.text('文生图：https://api.example.com/v1/images/generations'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('参考图编辑：https://api.example.com/v1/images/edits'),
+      findsOneWidget,
+    );
+
+    // 高级参数默认收起。
+    expect(
+      find.byKey(const Key('ai-settings-image-supports-edits')),
+      findsNothing,
+    );
+    await tester.ensureVisible(find.text('高级参数'));
+    await tester.tap(find.text('高级参数'));
+    await tester.pumpAndSettle();
+
+    await _tapKey(tester, 'ai-settings-image-supports-edits');
+    expect(settings.image.supportsEdits, isFalse);
+    await _tapKey(tester, 'ai-settings-image-transparent-background');
+    expect(settings.image.supportsTransparentBackground, isTrue);
+
+    await _tapKey(tester, 'ai-settings-image-response-format');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('不发送').last);
+    await tester.pumpAndSettle();
+    expect(settings.image.sendResponseFormat, isFalse);
   });
 
   testWidgets('Android（isDesktop: false）隐藏 MCP 区块', (tester) async {

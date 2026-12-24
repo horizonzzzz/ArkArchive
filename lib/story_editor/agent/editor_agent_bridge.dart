@@ -220,6 +220,45 @@ class EditorAgentBridge extends ChangeNotifier {
         chat.modelId.trim().isNotEmpty;
   }
 
+  /// 当前激活对话模型已录入的自定义思考强度候选列表；未开启思考时返回空列表。
+  List<String> get activeModelReasoningEfforts {
+    final profile = _settingsRepository.current.chat.activeModelProfile;
+    if (profile == null || !profile.supportsThinking) return const [];
+    return profile.reasoningEfforts;
+  }
+
+  /// 当前激活对话模型的思考强度取值；空串表示自动（不传）。
+  String get activeModelReasoningEffort {
+    final profile = _settingsRepository.current.chat.activeModelProfile;
+    if (profile == null || !profile.supportsThinking) return '';
+    return profile.reasoningEffort;
+  }
+
+  /// 从对话输入区快捷切换并持久化当前激活模型的思考强度。
+  Future<void> setActiveModelReasoningEffort(String effort) async {
+    final chat = _settingsRepository.current.chat;
+    final profile = chat.activeModelProfile;
+    if (profile == null || !profile.supportsThinking) return;
+    final trimmed = effort.trim();
+    if (trimmed == profile.reasoningEffort.trim()) return;
+    final nextEfforts =
+        trimmed.isNotEmpty && !profile.reasoningEfforts.contains(trimmed)
+        ? List<String>.unmodifiable([...profile.reasoningEfforts, trimmed])
+        : profile.reasoningEfforts;
+    final updatedProfile = profile.copyWith(
+      reasoningEfforts: nextEfforts,
+      reasoningEffort: trimmed,
+    );
+    final nextProfiles = Map<String, AiModelProfile>.from(chat.modelProfiles)
+      ..[profile.modelId] = updatedProfile;
+    await _settingsRepository.saveChatConfig(
+      chat.copyWith(
+        modelProfiles: Map<String, AiModelProfile>.unmodifiable(nextProfiles),
+      ),
+    );
+    if (!_disposed) notifyListeners();
+  }
+
   Future<void> _loadSettingsSafely() async {
     try {
       await _settingsRepository.loadSettings();
@@ -603,7 +642,8 @@ class EditorAgentBridge extends ChangeNotifier {
           AgentChatMessageView(
             id: 'msg-$i',
             role: AgentChatRole.user,
-            body: message.text,
+            body: _stripLegacyUserMetadata(message.text),
+            attachments: _userAttachmentsFor(controller, message),
           ),
         );
         continue;
@@ -627,16 +667,22 @@ class EditorAgentBridge extends ChangeNotifier {
     }
     flush(isLast: true);
 
-    final proposal = controller.pendingImageProposal;
+    final proposal = controller.activeImageProposal;
     if (proposal != null) {
+      final result = controller.lastImageGenResult;
+      final matchesResult =
+          result?.proposal?.proposalId == proposal.proposalId;
       views.add(
         AgentChatMessageView(
           id: 'proposal-${proposal.proposalId}',
           role: AgentChatRole.assistant,
           body: '',
           proposal: proposal,
-          proposalImages: controller.lastGeneratedImages,
-          proposalFailure: controller.lastImageGenResult?.failure,
+          proposalImages: matchesResult ||
+                  proposal.status == ImageProposalStatus.completed
+              ? controller.lastGeneratedImages
+              : const [],
+          proposalFailure: matchesResult ? result?.failure : null,
           proposalDownloadHost: proposal.serviceDomain,
         ),
       );
@@ -673,6 +719,64 @@ class EditorAgentBridge extends ChangeNotifier {
       );
     }
     return views;
+  }
+
+  List<AgentAttachmentDraft> _userAttachmentsFor(
+    BuiltinAgentController controller,
+    AgentChatMessage message,
+  ) {
+    final items = controller.attachmentsForTurn(message.turnId);
+    if (items.isEmpty) return const [];
+    return [
+      for (final item in items)
+        AgentAttachmentDraft(
+          id: item.id,
+          fileName: item.name,
+          sizeBytes: item.sizeBytes,
+          mimeType: item.mimeType,
+          thumbnailBytes: item.thumbnailBytes,
+          usages: item.usages
+              .map(
+                (usage) => switch (usage) {
+                  UserAttachmentUsage.understand =>
+                    AttachmentUsage.understandingReference,
+                  UserAttachmentUsage.imageReference =>
+                    AttachmentUsage.imageReference,
+                  UserAttachmentUsage.projectAsset =>
+                    AttachmentUsage.addToProject,
+                },
+              )
+              .toSet(),
+        ),
+    ];
+  }
+
+  /// 只读剥离旧版会话记录中混入用户消息正文的内部上下文与附件说明，不回写磁盘。
+  String _stripLegacyUserMetadata(String raw) {
+    var text = raw.replaceAll('\r\n', '\n');
+    const contextHeader = '[当前编辑器上下文]\n';
+    if (text.startsWith(contextHeader)) {
+      final lines = text.substring(contextHeader.length).split('\n');
+      var index = 0;
+      while (index < lines.length &&
+          RegExp(
+            r'^(sceneRef|beatRef|commandRefs|playheadTimeMs): ',
+          ).hasMatch(lines[index])) {
+        index++;
+      }
+      text = lines.skip(index).join('\n');
+    }
+    final attachmentMarker = text.indexOf('\n[用户附件]');
+    if (attachmentMarker >= 0) {
+      text = text.substring(0, attachmentMarker);
+    } else if (text.startsWith('[用户附件]')) {
+      text = '';
+    }
+    text = text.replaceFirst(
+      RegExp(r'\n?当前模型不支持图片输入：未附带任何图片字节，画面待人工复核。\s*$'),
+      '',
+    );
+    return text.trim();
   }
 
   bool _isVisibleUser(AgentChatMessage message) {
@@ -911,6 +1015,14 @@ class EditorAgentBridge extends ChangeNotifier {
     final controller = _controller;
     if (controller == null) return const AgentProposalActions();
     return AgentProposalActions(
+      onUpdateProposal: ({String? prompt, int? count, String? size}) =>
+          unawaited(
+            controller.updateActiveImageProposal(
+              prompt: prompt,
+              count: count,
+              size: size,
+            ),
+          ),
       onConfirm: () {
         final proposal = controller.pendingImageProposal;
         if (proposal == null) return;
@@ -923,18 +1035,39 @@ class EditorAgentBridge extends ChangeNotifier {
         );
       },
       onTextOnly: () => unawaited(
-        controller.rejectPendingProposal(reason: '用户选择仅使用文字稿'),
+        controller.pendingImageProposal != null
+            ? controller.rejectPendingProposal(reason: '用户选择仅使用文字稿')
+            : controller.discardActiveImageProposal(
+                reason: '用户选择仅使用文字稿',
+                continueRun: true,
+              ),
       ),
       onSkip: () => unawaited(
-        controller.rejectPendingProposal(reason: '用户跳过本次生图'),
+        controller.pendingImageProposal != null
+            ? controller.rejectPendingProposal(reason: '用户跳过本次生图')
+            : controller.discardActiveImageProposal(
+                reason: '用户跳过本次生图',
+                continueRun: true,
+              ),
       ),
-      onCancel: controller.stop,
-      onAbandon: controller.stop,
+      onCancel: controller.cancelActiveImageRequest,
+      onAbandon: () => unawaited(
+        controller.discardActiveImageProposal(
+          reason: '用户放弃本次生图',
+          continueRun: true,
+        ),
+      ),
+      onRetryDownload: () => unawaited(
+        controller.retryActiveImageDownload(continueRun: false),
+      ),
       onDiscard: () => unawaited(
-        controller.rejectPendingProposal(reason: '用户放弃生成图'),
+        controller.discardActiveImageProposal(
+          reason: '用户放弃生成图',
+          continueRun: true,
+        ),
       ),
       onApplyToBeat: (image) {
-        final proposal = controller.pendingImageProposal;
+        final proposal = controller.activeImageProposal;
         if (proposal == null) return;
         final index = controller.lastGeneratedImages.indexWhere(
           (item) => item.sha256 == image.sha256,
