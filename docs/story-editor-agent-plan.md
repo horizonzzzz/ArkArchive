@@ -728,3 +728,38 @@ V1 的「独立工作副本 → 最后点合并回原作品」把代码工具的
 - **静态分析**：`flutter analyze`（`lib/story_editor/agent`、`lib/story_editor/mcp`、`settings_page.dart`、`story_launcher.dart`、`story_editor_page_widgets.dart`、`test/story_editor/agent`、`test/story_editor/mcp`）→ **`No issues found!`**
 - **自动化测试**：受影响套件（`test/story_editor/agent`、`test/story_editor/mcp`、`test/app/settings_platform_test.dart`）首轮 192 项中 191 项通过；暴露并修复 `ai_settings_panel.dart` 两处问题（弹窗打开前未复位 `_fetchingModels` 导致转圈阻塞 `pumpAndSettle`，以及弹窗默认预选已添加旧模型导致「导入并设为当前」顺序错位），修复后重跑 `flutter analyze lib/story_editor/agent/ai_settings_panel.dart`（0 问题）与 `flutter test test/story_editor/agent/ai_settings_panel_test.dart`（**9/9 passed**）。
 - **待验证项**：尚未针对真实上游网关验证 `/models` 元数据与思考参数兼容性；尚未重新构建客户端并在桌面/移动端完成界面人工视觉巡检。
+
+### 9.11 纯净对话、生图闭环与自定义思考强度 Checkpoint（2026-12-24）
+
+依据新一轮实机体验反馈，在 `feat/story-editor-agent` 分支拆分为 3 个独立 worktree 任务并行实施并完成 Wave 2 桥接集成，覆盖用户消息净化、生图工具 schema 与卡片生命周期修复，以及按模型自定义思考强度配置。若前文第 2.1、9.2、9.10 节涉及默认展示上下文芯片、固定思考强度下拉或思考参数协议下拉的描述与本节冲突，以本节为准。
+
+#### 已确认决策（2026-12-24）
+
+1. 底层暂仅使用 OpenAI 兼容标准 `reasoning_effort` 字段；后续接入 Anthropic 等其他接口格式时，再扩展其他思考参数协议。
+2. 移除对话输入区上下文芯片（`agent-context-chip`，如 `◎ s1 / b2 · 0:00`），避免向用户暴露内部引用。
+3. 在对话输入区旁提供当前激活模型的思考强度快捷切换器（仅开启思考且已录入候选值时显示）。
+
+#### 问题根因
+
+1. **用户消息混入内部信息**：`builtin_agent_controller.dart` 原先直接将 `[当前编辑器上下文]`、`[用户附件]`、`id=` 与用途说明拼入 `AgentChatMessage.user.text` 并持久化；`editor_agent_bridge.dart` 原样渲染 `message.text` 且未映射用户附件。
+2. **生图工具与卡片生命周期断链**：`image_propose` schema 缺失处理器必填的 `targetBeatRef`，枚举写为 `portrait`（处理器检查 `character`），引用参数写为 `referenceAttachmentIds`（处理器读取 `references`），暴露门控缺少 `modelId` 校验；`story_patch` schema 缺失 `move`/`duplicate`/`remove`/`set_marker` 所需字段（`ref`/`parent`/`before`/`after`/`index` 等）。同时 `confirmPendingProposal` 在成功与失败后均清空 `_pendingProposal`，桥接层仅渲染 `pendingImageProposal`，导致预览/失败/下载重试卡片消失、`onApplyToBeat` 早退、`onCancel` 误调用 `stop()` 撤销写租约；生图设置提示误导「留空则使用对话密钥」，且未展示实际端点、服务状态与高级参数开关。
+3. **思考配置门槛过高**：内置固定枚举下拉与「思考参数协议」下拉无法适配不同服务商的自定义档位，也增加了普通用户理解成本。
+
+#### 合并交付清单
+
+| 阶段 / 任务 | 主要文件 | 变更摘要 |
+| --- | --- | --- |
+| Task A（`pi` / `DeepSeek-V4.1-Flash-1214-TokenPlan`，`thinking: xhigh`） | `ai_settings.dart`、`chat_model_adapter.dart`、`ai_settings_panel.dart`、`settings_page.dart` 及 3 个测试文件 | 删除 `ModelThinkingMode` 与 `ModelReasoningEffort` 枚举；`AiModelProfile` 改为 `reasoningEfforts: List<String>` + `reasoningEffort: String`（空串表示自动/不传）并兼容旧 JSON（`thinkingMode: 'none'` 与 `'auto'` 迁移为空串）；`_applyThinkingParams` 统一仅注入标准 `reasoning_effort`；模型配置移除协议下拉，改为自定义强度输入（支持逗号/空白批量录入、芯片删除与默认强度下拉）；生图设置修正独立密钥提示、展示 `generationsUrl`/`editsUrl` 与服务状态标签、新增默认收起的「高级参数」（`supportsEdits`、`sendResponseFormat` 三态、`supportsTransparentBackground`）；测试生图成功标记 `verified`、服务返回失败标记 `unavailable`（缺本地密钥不误标）。 |
+| Task B（`pi` / `DeepSeek-V4.1-Flash-1214-TokenPlan`，`thinking: max`） | `builtin_agent_controller.dart`、`builtin_agent_controller_test.dart` | `AgentChatMessage.user.text` 仅保留并持久化纯净用户输入，上下文与附件信息改为按轮次记录（`AgentUserAttachmentSummary`、`attachmentsForTurn`）并在 `_buildRequestMessages` 发请求时临时注入；`image_propose` 门控补充 `modelId` 校验，schema 对齐 `required: ['targetBeatRef', 'prompt', 'usage']`、`character`、`count`/`quality`/`references` 并兼容 `portrait`/`referenceAttachmentIds` 别名，无效 `targetBeatRef` 回传可用分镜列表；`story_patch` schema 补齐 `ref`/`parent`/`before`/`after`/`index`/`raw`/`name`/`marker`/`color`/`note` 等字段；新增 `activeImageProposal` 与 `updateActiveImageProposal`/`retryActiveImageDownload`/`discardActiveImageProposal`/`cancelActiveImageRequest`，保留成功/失败/下载失败/未知计费/取消卡片状态，非 `auth`/`cancelled`/`unknownBilling` 失败在 `continueRun: true` 时回传脱敏错误且不自动重发；清理移至 `sendUserMessage` 开头，返回前校验 `proposalId` 防止 `inFlight` 放弃后竞态复活。 |
+| Task C（`pi` / `DeepSeek-V4.1-Flash-1214-TokenPlan`，`thinking: xhigh`） | `agent_chat_panel.dart`、`story_editor_page_widgets.dart`、`agent_chat_panel_test.dart` | `showContextChip` 默认改为 `false` 并在编辑页显式传 `false`、`_buildAgentActiveContext` 的 `playheadTimeMs` 改为 `null`；用户消息附件改为缩略图/图标 + 文件名 + 大小紧凑卡片（不显示内部 `id` 与 `usages`）；输入区底部新增 `AkMenuButton<String>`（`Key('agent-chat-reasoning-effort')`）思考强度快捷切换器（运行中禁用、320px 窄屏防溢出、候选为空时隐藏）。 |
+| Wave 2 桥接集成（主线） | `editor_agent_bridge.dart`、`story_editor_page_widgets.dart`、`editor_agent_integration_test.dart` | `messageViews` 只读剥离旧会话中的 `[当前编辑器上下文]` 与 `[用户附件]` 尾注（不改写磁盘）并绑定 `attachmentsForTurn`；改用 `activeImageProposal` 渲染并按 `proposalId` 匹配图片与失败详情；补齐 `onUpdateProposal`/`onRetryDownload`/`onDiscard`/`onAbandon`/`onCancel`（仅取消请求不撤销写租约）与 `onApplyToBeat`；新增 `activeModelReasoningEfforts`/`activeModelReasoningEffort`/`setActiveModelReasoningEffort` 持久化切换并接入 `AgentChatPanel`；补充桥接集成测试（旧会话剥离、快捷切换持久化且保留密钥、本地回环 `HttpServer` 下下载失败保留→取消保租约→重试下载不重发生图→采用清卡片）。 |
+
+#### 验收结果与剩余待办
+
+- **静态分析**：`flutter analyze lib/story_editor/agent/ lib/story_editor/workspaces/story_editor_page_widgets.dart lib/app/home/settings_page.dart test/story_editor/agent/ test/app/settings_platform_test.dart` → **`No issues found!`**（随后仅调整集成测试文件，复跑该文件静态分析见本轮校验记录）。
+- **自动化测试**：`flutter test test/story_editor/agent/ test/app/settings_platform_test.dart` 首轮 184/185 通过（仅新增桥接测试因 `MockClient` 未拦截 `HttpClient` 及占位 PNG 字节不完整失败）；改用本地回环 `HttpServer` 与标准 1×1 PNG 后，重跑 `test/story_editor/agent/editor_agent_integration_test.dart` → **7/7 passed**（合并计 **185 passed / 0 failed**）。
+- **UI 组件规范扫描**：`agent_chat_panel.dart`、`ai_settings_panel.dart`、`story_editor_page_widgets.dart`、`settings_page.dart` 中禁用 Material 交互控件 **0 命中**。
+- **未验证 / 后续跟进**：
+  1. `story_launcher.dart` 与 `settings_page.dart` 构造 `ImageGenService()` 时尚未注入 `resolveOfficialAsset`，官方素材作为生图参考图仍会返回 `REFERENCE_FETCH_FAILED`，后续需结合 `MediaCatalog` 与缓存读取能力补齐。
+  2. 用户附件摘要（`_turnAttachmentSummaries`）当前仅存内存，重启恢复历史会话后附件气泡不回显（文本已净化）；如需持久展示需扩展会话存储字段。
+  3. 尚未重新构建 Windows 客户端并连接真实付费对话/生图 API 完成实机端到端复测；非 Windows 平台（Android/macOS/Linux）未构建验证。
