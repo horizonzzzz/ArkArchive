@@ -1182,6 +1182,7 @@ class EditorAgentBridge extends ChangeNotifier {
   }
 
   AgentDeliverySummary? get deliverySummary {
+    if (_controller?.lastTurnSummary == null) return null;
     final delivery = _controller?.lastDelivery;
     if (delivery == null) return null;
     final statusLabel = switch (delivery.verdict) {

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 
 import 'package:flutter/foundation.dart';
+import 'package:image/image.dart' as image;
 
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
@@ -10,6 +11,15 @@ import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
+
+Uint8List? _encodePreviewJpeg(Uint8List png) {
+  try {
+    final decoded = image.decodePng(png);
+    return decoded == null ? null : image.encodeJpg(decoded, quality: 80);
+  } on Exception {
+    return null;
+  }
+}
 
 /// 内置对话 Agent 外层循环的运行状态。
 enum BuiltinAgentRunState {
@@ -504,6 +514,7 @@ class BuiltinAgentController extends ChangeNotifier {
     );
     _boundLease = _session!.canWrite ? _session!.leaseToken : null;
 
+    _stripHistoricalPreviewFrames();
     _messages.add(userMessage);
     await _persistMessage(userMessage);
     _runGeneration++;
@@ -513,6 +524,37 @@ class BuiltinAgentController extends ChangeNotifier {
     _state = BuiltinAgentRunState.running;
     notifyListeners();
     await _driveLoop(gen);
+  }
+
+  void _stripHistoricalPreviewFrames() {
+    // 试播摘要继续参与对话。用户附件与当前轮试播图不受影响。
+    const note = '\n历史试播帧的图片已移除，保留帧号和文字摘要。';
+    var removed = false;
+    for (var i = 0; i < _messages.length; i++) {
+      final message = _messages[i];
+      if (message.displayKind == AgentMessageDisplayKind.previewFeedback &&
+          message.images.isNotEmpty) {
+        _messages[i] = AgentChatMessage.user(
+          message.text + note,
+          displayKind: message.displayKind,
+          turnId: message.turnId,
+        );
+        removed = true;
+      }
+    }
+    // 上一次请求的 token 统计包含已移除的图片，不能作为下一轮的估算基准。
+    if (removed) _lastPromptTokens = null;
+    final history = workspace.originalSentencesMessages;
+    for (var i = 0; i < history.length; i++) {
+      final message = history[i];
+      if (message['displayKind'] == AgentMessageDisplayKind.previewFeedback.name &&
+          message.containsKey('images')) {
+        history[i] = {
+          ...message,
+          'text': '${message['text']}$note',
+        }..remove('images');
+      }
+    }
   }
 
   /// 恢复当前暂停/空闲对话的模型循环（不重置本次运行统计）。
@@ -922,7 +964,7 @@ class BuiltinAgentController extends ChangeNotifier {
       if (_pendingPreviewFeedback != null) {
         final report = _pendingPreviewFeedback!;
         _pendingPreviewFeedback = null;
-        await _deliverPreviewFeedback(report, settings);
+        await _deliverPreviewFeedback(report, settings, generation);
         if (!_isActive(generation)) return;
       }
       if (_earlyStopped) continue;
@@ -2350,6 +2392,7 @@ class BuiltinAgentController extends ChangeNotifier {
   Future<void> _deliverPreviewFeedback(
     PreviewReport report,
     AiSettings settings,
+    int generation,
   ) async {
     final canVisual = _canSendImages(settings);
     final frames = report.frames
@@ -2442,10 +2485,20 @@ class BuiltinAgentController extends ChangeNotifier {
         '标签 ${frame.label.isEmpty ? '-' : frame.label}',
       );
       if (canVisual) {
+        final png = frame.pngBytes!;
+        final jpeg =
+            png.length >= 8 &&
+                png[0] == 0x89 &&
+                png[1] == 0x50 &&
+                png[2] == 0x4e &&
+                png[3] == 0x47
+            ? await compute(_encodePreviewJpeg, png)
+            : null;
+        if (!_isActive(generation)) return;
         images.add(
           AgentImageAttachment(
-            bytes: Uint8List.fromList(frame.pngBytes!),
-            mimeType: 'image/png',
+            bytes: jpeg ?? png,
+            mimeType: jpeg == null ? 'image/png' : 'image/jpeg',
             label: '${frame.frameId}@${frame.timecode}',
             frameId: frame.frameId,
           ),
@@ -2457,7 +2510,7 @@ class BuiltinAgentController extends ChangeNotifier {
       if (sentThisRound.isNotEmpty) {
         _sentFrameIds.addAll(sentThisRound);
         buffer.writeln(
-          '已回传上述受控 PNG 试播帧，请在回复中引用帧号（如 ${sentThisRound.first}）。',
+          '已回传上述试播帧，请在回复中引用帧号（如 ${sentThisRound.first}）。',
         );
       } else if (!report.framesRenderedWithAssets) {
         buffer.writeln('离屏试播未加载可见纹理，已跳过截图渲染（并非黑图故障），画面待人工复核。');

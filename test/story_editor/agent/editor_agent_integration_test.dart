@@ -1110,7 +1110,7 @@ void main() {
     );
   });
 
-  test('桥接层接入 previewResources 后可真实渲染离屏 PNG 并避免重复复核文案', () async {
+  test('试播回传 JPEG，仅保留当前轮试播图片，无改动轮次隐藏交付卡', () async {
     final storage = EditorStorageFake();
     final assetBytes = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -1166,12 +1166,14 @@ void main() {
       ),
       (_) async => _turn(text: '已完成渲染验证。'),
     ]);
+    adapter.handlers.add((_) async => _turn(text: '这是只读答复。'));
+    final sessionStore = MemoryAgentSessionStore();
     final bridge = EditorAgentBridge(
       storage: storage,
       store: store,
       aiSettingsRepository: repo,
       chatModelAdapter: adapter,
-      agentSessionStore: MemoryAgentSessionStore(),
+      agentSessionStore: sessionStore,
       previewResources: resources,
       activeContextProvider: () => const EditorActiveContext(),
       onProjectMerged: (_) {},
@@ -1183,7 +1185,15 @@ void main() {
     );
     addTearDown(bridge.dispose);
     await bridge.bindProject(project);
-    await bridge.sendMessage('修改台词并验证画面', const []);
+    await bridge.sendMessage('修改台词并验证画面', [
+      AgentAttachmentDraft(
+        id: 'att-reference',
+        fileName: 'reference.png',
+        sizeBytes: assetBytes.length,
+        mimeType: 'image/png',
+        bytes: assetBytes,
+      ),
+    ]);
 
     expect(bridge.deliverySummary?.statusLabel, '通过');
     expect(bridge.turnSummary?.statusLabel, '通过');
@@ -1201,6 +1211,37 @@ void main() {
       (m) => m.role == AgentMessageRole.user && m.text.contains('自动试播结果'),
     );
     expect(feedback.images, isNotEmpty);
-    expect(feedback.images.first.mimeType, 'image/png');
+    expect(feedback.images.first.mimeType, 'image/jpeg');
+    expect(feedback.images.first.bytes.take(3), [0xff, 0xd8, 0xff]);
+    final frameId = feedback.images.first.frameId!;
+    expect(
+      (await sessionStore.read(project.id)).messages
+          .map(AgentChatMessage.fromJson)
+          .singleWhere((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
+          .images.first.mimeType,
+      'image/jpeg',
+    );
+
+    await bridge.sendMessage('只解释上一轮修改', const []);
+
+    expect(bridge.turnSummary, isNull);
+    expect(bridge.deliverySummary, isNull);
+    for (final messages in [
+      adapter.requests.last.messages,
+      (await sessionStore.read(project.id)).messages
+          .map(AgentChatMessage.fromJson),
+    ]) {
+      final history = messages.singleWhere(
+        (m) => m.displayKind == AgentMessageDisplayKind.previewFeedback,
+      );
+      expect(history.images, isEmpty);
+      expect(history.text, contains(frameId));
+      expect(history.text, contains('已移除'));
+      final original = messages.firstWhere(
+        (m) => m.displayKind == AgentMessageDisplayKind.userPrompt,
+      );
+      expect(original.images.single.bytes, assetBytes);
+      expect(original.images.single.mimeType, 'image/png');
+    }
   });
 }
