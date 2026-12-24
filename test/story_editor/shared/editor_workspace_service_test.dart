@@ -1101,5 +1101,35 @@ void main() {
         'char_002_amiya_1',
       );
     });
+
+    test('saveCompressionSnapshot 独立持久化，不覆写 messages 且后续追加不丢失', () async {
+      final store = MemoryAgentSessionStore();
+      final project = sampleProject();
+      final ws = await EditorWorkspaceService.open(
+        project: project,
+        sessionStore: store,
+      );
+      await ws.recordMessage({'role': 'user', 'text': '第一条'});
+      await ws.recordMessage({'role': 'assistant', 'text': '第二条'});
+      await ws.saveCompressionSnapshot(
+        summary: '早期历史摘要',
+        compressedMessageCount: 1,
+      );
+      await ws.recordMessage({'role': 'user', 'text': '第三条'});
+
+      final stored = await store.read(project.id);
+      expect(stored.messages.length, 3);
+      expect(stored.messages.first['text'], '第一条');
+      expect(stored.contextSummary, '早期历史摘要');
+      expect(stored.compressedMessageCount, 1);
+
+      final reopened = await EditorWorkspaceService.open(
+        project: project,
+        sessionStore: store,
+      );
+      expect(reopened.originalSentencesMessages.length, 3);
+      expect(reopened.contextSummary, '早期历史摘要');
+      expect(reopened.compressedMessageCount, 1);
+    });
   });
 }

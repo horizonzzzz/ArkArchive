@@ -382,6 +382,9 @@ class EditorWorkspaceService {
     required List<PendingCandidate> pendingCandidates,
     required List<EditorAttachment> attachments,
     required Map<String, EditorAsset> stagedAssets,
+    List<Map<String, Object?>> messages = const [],
+    String? contextSummary,
+    int compressedMessageCount = 0,
     EditorMaterialIndex? materialIndex,
     MediaCatalog? catalog,
     bool dirty = false,
@@ -400,7 +403,15 @@ class EditorWorkspaceService {
        _stagedAssets = stagedAssets,
        _materialIndex = materialIndex,
        _catalog = catalog,
-       _dirty = dirty;
+       _dirty = dirty {
+    _messages = [
+      for (final message in messages) Map<String, Object?>.from(message),
+    ];
+    _contextSummary = contextSummary;
+    _compressedMessageCount = compressedMessageCount < 0
+        ? 0
+        : compressedMessageCount;
+  }
 
   /// 打开工作区：优先恢复未交付的工作副本；无法恢复时以 [project] 为基线新建。
   static Future<EditorWorkspaceService> open({
@@ -497,6 +508,9 @@ class EditorWorkspaceService {
       stagedAssets: staged,
       materialIndex: materialIndex,
       catalog: catalog,
+      messages: data.messages,
+      contextSummary: data.contextSummary,
+      compressedMessageCount: data.compressedMessageCount,
       dirty: dirty,
     );
   }
@@ -2198,8 +2212,26 @@ class EditorWorkspaceService {
     await _persistWithMessages([...originalSentencesMessages, message]);
   }
 
+  /// 保存仅用于模型请求的压缩快照，不修改 `messages` 中的完整原文。
+  Future<void> saveCompressionSnapshot({
+    required String? summary,
+    required int compressedMessageCount,
+  }) async {
+    _contextSummary = summary;
+    _compressedMessageCount = compressedMessageCount < 0
+        ? 0
+        : compressedMessageCount;
+    await _persist();
+  }
+
   List<Map<String, Object?>> _messages = [];
   List<Map<String, Object?>> get originalSentencesMessages => _messages;
+
+  String? _contextSummary;
+  int _compressedMessageCount = 0;
+
+  String? get contextSummary => _contextSummary;
+  int get compressedMessageCount => _compressedMessageCount;
 
   Future<void> addOriginalSentence(OriginalSentenceEntry entry) async {
     originalSentences.add(entry);
@@ -2269,6 +2301,8 @@ class EditorWorkspaceService {
       AgentProjectSessionData(
         projectId: projectId,
         messages: _messages,
+        contextSummary: _contextSummary,
+        compressedMessageCount: _compressedMessageCount,
         originalSentences: originalSentences,
         constraints: constraints,
         requestRecords: requestRecords,

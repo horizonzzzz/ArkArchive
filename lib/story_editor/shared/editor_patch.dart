@@ -713,7 +713,37 @@ class _Draft {
   }
 
   void _insertCommands(Map<String, Object?> op) {
-    final beatRef = _resolve(op['beatRef'], field: 'beatRef');
+    final rawBeat = op['beatRef'];
+    final inferFromAnchor =
+        rawBeat == null || (rawBeat is String && rawBeat.trim().isEmpty);
+    String beatRef;
+    if (inferFromAnchor) {
+      String? resolveAnchorBeat(Object? raw) {
+        if (raw is! String || raw.trim().isEmpty) return null;
+        final String anchorRef;
+        try {
+          anchorRef = _resolve(raw, field: 'anchor');
+        } on EditorToolError {
+          // 锚点不是有效指令引用时视为未提供，最终仍按缺少 beatRef 报错。
+          return null;
+        }
+        final location = refs.commandLocation(anchorRef);
+        if (location == null) return null;
+        return refs.beatRefAt(location.scene, location.beat);
+      }
+
+      final afterBeat = resolveAnchorBeat(op['after']);
+      final beforeBeat = resolveAnchorBeat(op['before']);
+      if (afterBeat != null && beforeBeat != null && afterBeat != beforeBeat) {
+        throw const EditorToolError(
+          code: EditorToolError.invalidOperation,
+          message: 'before 与 after 锚点不在同一分镜，无法反查 beatRef',
+        );
+      }
+      beatRef = afterBeat ?? beforeBeat ?? _resolve(rawBeat, field: 'beatRef');
+    } else {
+      beatRef = _resolve(rawBeat, field: 'beatRef');
+    }
     _requireScopeRef('insert_commands', beatRef);
     final location = refs.beatLocation(beatRef);
     if (location == null) {
@@ -891,7 +921,18 @@ class _Draft {
   }
 
   EditCommand _buildCommand(Object? entry) {
-    if (entry is String) return _buildRawCommand(entry);
+    if (entry is String) {
+      final command = _buildRawCommand(entry);
+      if (command.raw != null) {
+        throw EditorToolError(
+          code: EditorToolError.invalidOperation,
+          message: '字符串指令无法解析为可执行的结构化指令：${entry.trim()}',
+          suggestedAction:
+              '改用 {tag, args} 结构化对象；若确需原样保留文本，请显式传入 {raw: "..."}',
+        );
+      }
+      return command;
+    }
     if (entry is! Map) {
       throw const EditorToolError(
         code: EditorToolError.invalidOperation,

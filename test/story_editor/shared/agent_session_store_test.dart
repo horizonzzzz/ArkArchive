@@ -141,6 +141,40 @@ void main() {
       final data = await store.read(projectA);
       expect(data.projectId, projectA);
       expect(data.messages, isEmpty);
+      expect(data.contextSummary, isNull);
+      expect(data.compressedMessageCount, 0);
+    });
+
+    test('contextSummary 与 compressedMessageCount 往返、兼容旧数据并夹紧负数', () async {
+      await store.write(
+        projectA,
+        AgentProjectSessionData(
+          projectId: projectA,
+          contextSummary: '压缩摘要',
+          compressedMessageCount: 12,
+        ),
+      );
+      final restored = await store.read(projectA);
+      expect(restored.contextSummary, '压缩摘要');
+      expect(restored.compressedMessageCount, 12);
+
+      final legacy = AgentProjectSessionData.fromJson(
+        {'projectId': projectA, 'messages': []},
+        projectId: projectA,
+      );
+      expect(legacy.contextSummary, isNull);
+      expect(legacy.compressedMessageCount, 0);
+
+      final negative = AgentProjectSessionData.fromJson(
+        {
+          'projectId': projectA,
+          'contextSummary': 123,
+          'compressedMessageCount': -5,
+        },
+        projectId: projectA,
+      );
+      expect(negative.contextSummary, isNull);
+      expect(negative.compressedMessageCount, 0);
     });
   });
 }

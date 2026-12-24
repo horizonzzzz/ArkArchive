@@ -583,4 +583,86 @@ void main() {
     await _tapKey(tester, 'mcp-session-revoke-s2');
     expect(revokedId, 's2');
   });
+
+  testWidgets('模型上下文上限支持默认、预设与自定义输入', (tester) async {
+    _setSurface(tester);
+    var settings = const AiSettings(
+      chat: AiChatConfig(
+        enabled: true,
+        baseUrl: 'https://api.example.com/v1',
+        modelId: 'context-model',
+        modelProfiles: {
+          'context-model': AiModelProfile(modelId: 'context-model'),
+        },
+      ),
+    );
+
+    await tester.pumpWidget(
+      _wrap(
+        StatefulBuilder(
+          builder: (context, setState) => AiSettingsPanel(
+            settings: settings,
+            onChanged: (next) => setState(() => settings = next),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('上下文 默认 256K'), findsOneWidget);
+    expect(
+      find.textContaining('留空默认 256K，达到上限 85% 时'),
+      findsOneWidget,
+    );
+
+    await _tapKey(tester, 'ai-model-profile-context-128K-context-model');
+    expect(
+      settings.chat.profileFor('context-model')?.contextWindowTokens,
+      128000,
+    );
+    expect(find.text('上下文 128K'), findsOneWidget);
+
+    await _enterInput(
+      tester,
+      'ai-model-profile-context-input-context-model',
+      '200k',
+    );
+    await _tapKey(tester, 'ai-model-profile-context-apply-context-model');
+    expect(
+      settings.chat.profileFor('context-model')?.contextWindowTokens,
+      200000,
+    );
+    expect(find.text('上下文 200K'), findsOneWidget);
+
+    await _enterInput(
+      tester,
+      'ai-model-profile-context-input-context-model',
+      '150000',
+    );
+    await _tapKey(tester, 'ai-model-profile-context-apply-context-model');
+    expect(
+      settings.chat.profileFor('context-model')?.contextWindowTokens,
+      150000,
+    );
+
+    // 非法输入不写入配置。
+    await _enterInput(
+      tester,
+      'ai-model-profile-context-input-context-model',
+      'abc',
+    );
+    await _tapKey(tester, 'ai-model-profile-context-apply-context-model');
+    expect(
+      settings.chat.profileFor('context-model')?.contextWindowTokens,
+      150000,
+    );
+    expect(find.textContaining('无效的上下文上限'), findsOneWidget);
+
+    await _tapKey(tester, 'ai-model-profile-context-default-context-model');
+    expect(
+      settings.chat.profileFor('context-model')?.contextWindowTokens,
+      isNull,
+    );
+    expect(find.text('上下文 默认 256K'), findsOneWidget);
+  });
 }

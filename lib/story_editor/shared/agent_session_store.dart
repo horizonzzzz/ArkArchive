@@ -347,6 +347,8 @@ class AgentProjectSessionData {
     Map<String, RequestRecord>? requestRecords,
     List<UnknownBillingRecord>? unknownBilling,
     List<PendingCandidate>? pendingCandidates,
+    this.contextSummary,
+    int compressedMessageCount = 0,
     this.workingCopy,
     this.refTable,
     this.activeContext,
@@ -356,7 +358,10 @@ class AgentProjectSessionData {
        constraints = constraints ?? [],
        requestRecords = requestRecords ?? {},
        unknownBilling = unknownBilling ?? [],
-       pendingCandidates = pendingCandidates ?? [];
+       pendingCandidates = pendingCandidates ?? [],
+       compressedMessageCount = compressedMessageCount < 0
+           ? 0
+           : compressedMessageCount;
 
   final String projectId;
   final int schemaVersion;
@@ -368,6 +373,12 @@ class AgentProjectSessionData {
   final Map<String, RequestRecord> requestRecords;
   final List<UnknownBillingRecord> unknownBilling;
   final List<PendingCandidate> pendingCandidates;
+
+  /// 仅发送给模型的早期历史压缩摘要；`messages` 仍保留完整原文。
+  final String? contextSummary;
+
+  /// `messages` 开头已被 [contextSummary] 覆盖的消息条数。
+  final int compressedMessageCount;
 
   /// 工作副本元数据；没有未交付副本时为 null。
   final WorkingCopyMeta? workingCopy;
@@ -383,6 +394,8 @@ class AgentProjectSessionData {
     'version': schemaVersion,
     'projectId': projectId,
     'messages': messages,
+    'contextSummary': contextSummary,
+    'compressedMessageCount': compressedMessageCount,
     'originalSentences': [for (final item in originalSentences) item.toJson()],
     'constraints': [for (final item in constraints) item.toJson()],
     'requestRecords': {
@@ -433,6 +446,13 @@ class AgentProjectSessionData {
       projectId: projectId,
       schemaVersion: json['version'] is int ? json['version'] as int : 1,
       messages: messages,
+      contextSummary: json['contextSummary'] is String
+          ? json['contextSummary'] as String
+          : null,
+      compressedMessageCount: switch (json['compressedMessageCount']) {
+        final int value when value > 0 => value,
+        _ => 0,
+      },
       originalSentences: [
         for (final item in json['originalSentences'] as List? ?? const [])
           ?OriginalSentenceEntry.fromJson(item),

@@ -571,6 +571,7 @@ class AiModelProfile {
     this.supportsThinking = false,
     this.reasoningEfforts = const <String>[],
     this.reasoningEffort = '',
+    this.contextWindowTokens,
   });
 
   final String modelId;
@@ -583,6 +584,60 @@ class AiModelProfile {
 
   /// 当前选中的思考强度；空串表示「自动（不传）」，跟随服务端默认。
   final String reasoningEffort;
+
+  /// 单模型上下文上限；null 表示沿用默认值。
+  final int? contextWindowTokens;
+
+  static const int defaultContextWindowTokens = 256000;
+  static const double defaultCompressThresholdRatio = 0.85;
+
+  int get effectiveContextWindowTokens {
+    final configured = contextWindowTokens;
+    return configured != null && configured > 0
+        ? configured
+        : defaultContextWindowTokens;
+  }
+
+  int get compressTriggerTokens =>
+      (effectiveContextWindowTokens * defaultCompressThresholdRatio).round();
+
+  /// 解析上下文上限输入：支持正整数、带 k/m 后缀的数值，非法输入返回 null。
+  static int? parseContextWindowTokens(Object? raw) {
+    if (raw is int) return raw > 0 ? raw : null;
+    if (raw is num) {
+      if (!raw.isFinite || raw <= 0) return null;
+      if (raw != raw.roundToDouble()) return null;
+      return raw.round();
+    }
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final match = RegExp(
+      r'^(\d+(?:\.\d+)?)\s*([km])?$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (match == null) return null;
+    final value = double.tryParse(match.group(1)!);
+    if (value == null || !value.isFinite || value <= 0) return null;
+    final multiplier = switch (match.group(2)?.toLowerCase()) {
+      'k' => 1000,
+      'm' => 1000000,
+      _ => 1,
+    };
+    final tokens = (value * multiplier).round();
+    return tokens > 0 ? tokens : null;
+  }
+
+  /// 以 K/M 简洁展示上下文上限，非整千时保留原始数字。
+  static String formatContextWindowTokens(int tokens) {
+    if (tokens > 0 && tokens % 1000000 == 0) {
+      return '${tokens ~/ 1000000}M';
+    }
+    if (tokens > 0 && tokens % 1000 == 0) {
+      return '${tokens ~/ 1000}K';
+    }
+    return tokens.toString();
+  }
 
   /// 去除首尾空白、过滤空串并保序去重。
   static List<String> normalizeReasoningEfforts(Iterable<String> raw) {
@@ -607,6 +662,8 @@ class AiModelProfile {
     bool? supportsThinking,
     List<String>? reasoningEfforts,
     String? reasoningEffort,
+    int? contextWindowTokens,
+    bool clearContextWindowTokens = false,
   }) => AiModelProfile(
     modelId: modelId ?? this.modelId,
     displayName: displayName ?? this.displayName,
@@ -614,6 +671,9 @@ class AiModelProfile {
     supportsThinking: supportsThinking ?? this.supportsThinking,
     reasoningEfforts: reasoningEfforts ?? this.reasoningEfforts,
     reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+    contextWindowTokens: clearContextWindowTokens
+        ? null
+        : (contextWindowTokens ?? this.contextWindowTokens),
   );
 
   Map<String, Object?> toJson() => {
@@ -623,6 +683,7 @@ class AiModelProfile {
     'supportsThinking': supportsThinking,
     'reasoningEfforts': reasoningEfforts,
     'reasoningEffort': reasoningEffort,
+    if (contextWindowTokens != null) 'contextWindowTokens': contextWindowTokens,
   };
 
   factory AiModelProfile.fromJson(
@@ -669,6 +730,9 @@ class AiModelProfile {
           : false,
       reasoningEfforts: List<String>.unmodifiable(efforts),
       reasoningEffort: effort,
+      contextWindowTokens: AiModelProfile.parseContextWindowTokens(
+        raw['contextWindowTokens'],
+      ),
     );
   }
 
@@ -680,7 +744,8 @@ class AiModelProfile {
       other.supportsVision == supportsVision &&
       other.supportsThinking == supportsThinking &&
       listEquals(other.reasoningEfforts, reasoningEfforts) &&
-      other.reasoningEffort == reasoningEffort;
+      other.reasoningEffort == reasoningEffort &&
+      other.contextWindowTokens == contextWindowTokens;
 
   @override
   int get hashCode => Object.hash(
@@ -690,6 +755,7 @@ class AiModelProfile {
     supportsThinking,
     Object.hashAll(reasoningEfforts),
     reasoningEffort,
+    contextWindowTokens,
   );
 }
 
@@ -731,6 +797,17 @@ class AiChatConfig {
     }
     return true;
   }
+
+  /// 当前模型生效的上下文上限；未配置模型时使用默认值。
+  int get effectiveContextWindowTokens =>
+      activeModelProfile?.effectiveContextWindowTokens ??
+      AiModelProfile.defaultContextWindowTokens;
+
+  int get compressTriggerTokens =>
+      activeModelProfile?.compressTriggerTokens ??
+      (AiModelProfile.defaultContextWindowTokens *
+              AiModelProfile.defaultCompressThresholdRatio)
+          .round();
 
   /// 当前模型生效的思考参数配置；未开启思考或不发送参数时返回 null。
   AiModelProfile? get activeThinkingProfile {

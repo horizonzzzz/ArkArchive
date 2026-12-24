@@ -537,6 +537,81 @@ void main() {
       );
       expect(overriddenFalse.effectiveSupportsVision, isFalse);
     });
+
+    test('上下文上限默认值、解析、格式化与往返序列化', () {
+      const profile = AiModelProfile(modelId: 'ctx-model');
+      expect(AiModelProfile.defaultContextWindowTokens, 256000);
+      expect(AiModelProfile.defaultCompressThresholdRatio, 0.85);
+      expect(profile.contextWindowTokens, isNull);
+      expect(profile.effectiveContextWindowTokens, 256000);
+      expect(profile.compressTriggerTokens, 217600);
+
+      expect(AiModelProfile.parseContextWindowTokens(128000), 128000);
+      expect(AiModelProfile.parseContextWindowTokens(128000.0), 128000);
+      expect(AiModelProfile.parseContextWindowTokens('128k'), 128000);
+      expect(AiModelProfile.parseContextWindowTokens(' 256K '), 256000);
+      expect(AiModelProfile.parseContextWindowTokens('1m'), 1000000);
+      expect(AiModelProfile.parseContextWindowTokens('2M'), 2000000);
+      expect(AiModelProfile.parseContextWindowTokens(0), isNull);
+      expect(AiModelProfile.parseContextWindowTokens(-1), isNull);
+      expect(AiModelProfile.parseContextWindowTokens(''), isNull);
+      expect(AiModelProfile.parseContextWindowTokens('abc'), isNull);
+      expect(AiModelProfile.parseContextWindowTokens(double.nan), isNull);
+      expect(
+        AiModelProfile.parseContextWindowTokens(double.infinity),
+        isNull,
+      );
+      expect(AiModelProfile.parseContextWindowTokens(null), isNull);
+
+      expect(AiModelProfile.formatContextWindowTokens(256000), '256K');
+      expect(AiModelProfile.formatContextWindowTokens(128000), '128K');
+      expect(AiModelProfile.formatContextWindowTokens(1000000), '1M');
+      expect(AiModelProfile.formatContextWindowTokens(150000), '150K');
+      expect(AiModelProfile.formatContextWindowTokens(217600), '217600');
+
+      final configured = profile.copyWith(contextWindowTokens: 128000);
+      expect(configured.effectiveContextWindowTokens, 128000);
+      expect(configured.compressTriggerTokens, 108800);
+      expect(configured.copyWith(displayName: 'x').contextWindowTokens, 128000);
+      expect(configured.toJson()['contextWindowTokens'], 128000);
+      expect(AiModelProfile.fromJson(configured.toJson()), configured);
+
+      final cleared = configured.copyWith(clearContextWindowTokens: true);
+      expect(cleared.contextWindowTokens, isNull);
+      expect(cleared.effectiveContextWindowTokens, 256000);
+      expect(cleared.compressTriggerTokens, 217600);
+      expect(cleared.toJson().containsKey('contextWindowTokens'), isFalse);
+
+      final legacy = AiModelProfile.fromJson({'modelId': 'legacy'});
+      expect(legacy.contextWindowTokens, isNull);
+      expect(legacy.effectiveContextWindowTokens, 256000);
+    });
+
+    test('AiChatConfig 上下文上限跟随 activeModelProfile', () {
+      const noProfile = AiChatConfig(
+        baseUrl: 'https://api.example.com/v1',
+        modelId: 'm1',
+      );
+      expect(noProfile.effectiveContextWindowTokens, 256000);
+      expect(noProfile.compressTriggerTokens, 217600);
+
+      final configured = noProfile.copyWith(
+        modelProfiles: const {
+          'm1': AiModelProfile(
+            modelId: 'm1',
+            contextWindowTokens: 128000,
+          ),
+        },
+      );
+      expect(configured.effectiveContextWindowTokens, 128000);
+      expect(configured.compressTriggerTokens, 108800);
+
+      final defaultProfile = configured.copyWith(
+        modelProfiles: const {'m1': AiModelProfile(modelId: 'm1')},
+      );
+      expect(defaultProfile.effectiveContextWindowTokens, 256000);
+      expect(defaultProfile.compressTriggerTokens, 217600);
+    });
   });
 
   group('AiSettingsRepository 密钥隔离与安全存储', () {

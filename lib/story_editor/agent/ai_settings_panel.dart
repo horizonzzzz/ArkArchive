@@ -150,6 +150,14 @@ class AiSettingsPanel extends StatefulWidget {
 
 class _AiSettingsPanelState extends State<AiSettingsPanel> {
   static const _defaultTestPrompt = '一张简洁的测试图片：纯色背景上放置一个几何图形，用于验证图片生成接口连通性。';
+  static const _contextWindowPresets = <({String label, int tokens})>[
+    (label: '32K', tokens: 32000),
+    (label: '64K', tokens: 64000),
+    (label: '128K', tokens: 128000),
+    (label: '200K', tokens: 200000),
+    (label: '256K', tokens: 256000),
+    (label: '1M', tokens: 1000000),
+  ];
 
   late AiSettings _settings;
   late final TextEditingController _chatUrlCtrl;
@@ -164,6 +172,9 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   final Set<String> _expandedModelIds = <String>{};
   final Map<String, TextEditingController> _effortControllers =
       <String, TextEditingController>{};
+  final Map<String, TextEditingController> _contextWindowControllers =
+      <String, TextEditingController>{};
+  final Map<String, String?> _contextWindowErrors = <String, String?>{};
   List<DiscoveredModelInfo> _discoveredModels = const <DiscoveredModelInfo>[];
 
   @override
@@ -210,6 +221,9 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     _imageModelCtrl.dispose();
     _imageKeyCtrl.dispose();
     for (final controller in _effortControllers.values) {
+      controller.dispose();
+    }
+    for (final controller in _contextWindowControllers.values) {
       controller.dispose();
     }
     super.dispose();
@@ -332,6 +346,48 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
       ),
       expand: true,
     );
+  }
+
+  TextEditingController _contextWindowController(AiModelProfile profile) {
+    return _contextWindowControllers.putIfAbsent(profile.modelId, () {
+      final tokens = profile.contextWindowTokens;
+      return TextEditingController(
+        text: tokens == null
+            ? ''
+            : AiModelProfile.formatContextWindowTokens(tokens),
+      );
+    });
+  }
+
+  void _setContextWindowTokens(AiModelProfile profile, int? tokens) {
+    _contextWindowErrors.remove(profile.modelId);
+    _contextWindowController(profile).text = tokens == null
+        ? ''
+        : AiModelProfile.formatContextWindowTokens(tokens);
+    _upsertModelProfile(
+      profile.copyWith(
+        contextWindowTokens: tokens,
+        clearContextWindowTokens: tokens == null,
+      ),
+      expand: true,
+    );
+  }
+
+  void _applyContextWindowInput(AiModelProfile profile, String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      _setContextWindowTokens(profile, null);
+      return;
+    }
+    final parsed = AiModelProfile.parseContextWindowTokens(trimmed);
+    if (parsed == null) {
+      setState(() {
+        _contextWindowErrors[profile.modelId] =
+            '无效的上下文上限，请输入正整数或带 k/m 后缀的数值';
+      });
+      return;
+    }
+    _setContextWindowTokens(profile, parsed);
   }
 
   void _addTypedModel() {
@@ -1226,6 +1282,13 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                           : '思考',
                       tone: AkTagTone.accentSoft,
                     ),
+                  AkTag(
+                    key: Key('ai-model-profile-context-badge-$modelId'),
+                    profile.contextWindowTokens == null
+                        ? '上下文 默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}'
+                        : '上下文 ${AiModelProfile.formatContextWindowTokens(profile.contextWindowTokens!)}',
+                    tone: AkTagTone.subtle,
+                  ),
                 ],
               ),
             ),
@@ -1399,6 +1462,66 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                       },
                     ),
                   ],
+                  const SizedBox(height: AkSpacing.s2),
+                  Text(
+                    '上下文上限',
+                    style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: AkSpacing.s1,
+                    runSpacing: AkSpacing.s1,
+                    children: [
+                      AkChip(
+                        key: Key('ai-model-profile-context-default-$modelId'),
+                        label: '默认',
+                        selected: profile.contextWindowTokens == null,
+                        onTap: () => _setContextWindowTokens(profile, null),
+                      ),
+                      for (final preset in _contextWindowPresets)
+                        AkChip(
+                          key: Key(
+                            'ai-model-profile-context-${preset.label}-$modelId',
+                          ),
+                          label: preset.label,
+                          selected: profile.contextWindowTokens == preset.tokens,
+                          onTap: () =>
+                              _setContextWindowTokens(profile, preset.tokens),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: AkSpacing.s1),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: AkInput(
+                          key: Key('ai-model-profile-context-input-$modelId'),
+                          controller: _contextWindowController(profile),
+                          hintText: '自定义，如 150000 或 200k',
+                          errorText: _contextWindowErrors[modelId],
+                          compact: true,
+                          onSubmitted: (value) =>
+                              _applyContextWindowInput(profile, value),
+                        ),
+                      ),
+                      const SizedBox(width: AkSpacing.s2),
+                      AkButton(
+                        key: Key('ai-model-profile-context-apply-$modelId'),
+                        label: '应用',
+                        size: AkControlSize.sm,
+                        variant: AkButtonVariant.standard,
+                        onPressed: () => _applyContextWindowInput(
+                          profile,
+                          _contextWindowController(profile).text,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AkSpacing.s1),
+                  Text(
+                    '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，达到上限 85% 时为模型折叠早期历史（完整对话日志仍保留）。',
+                    style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                  ),
                 ],
               ),
             ),

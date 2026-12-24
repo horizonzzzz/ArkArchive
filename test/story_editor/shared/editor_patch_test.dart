@@ -563,5 +563,188 @@ void main() {
         ),
       );
     });
+
+    test('insert_commands 省略 beatRef 时可从 after/before 反查并校验跨分镜与权限', () {
+      final project = sampleProject();
+      final refs = EditorRefTable.fromProject(project);
+      final afterRes = EditorPatch.apply(
+        project: project,
+        refs: refs,
+        operations: [
+          {
+            'op': 'insert_commands',
+            'after': 'c1',
+            'commands': [
+              {
+                'tag': 'delay',
+                'args': {'time': '0.5'},
+              },
+            ],
+          },
+        ],
+      );
+      expect(afterRes.project.scenes[0].beats[0].commands.length, 3);
+      expect(
+        afterRes.project.scenes[0].beats[0].commands[1].args['time'],
+        '0.5',
+      );
+
+      final beforeRes = EditorPatch.apply(
+        project: project,
+        refs: EditorRefTable.fromProject(project),
+        operations: [
+          {
+            'op': 'insert_commands',
+            'before': 'c3',
+            'commands': [
+              {
+                'tag': 'delay',
+                'args': {'time': '0.2'},
+              },
+            ],
+          },
+        ],
+      );
+      expect(beforeRes.project.scenes[0].beats[1].commands[0].tag, 'delay');
+
+      expect(
+        () => EditorPatch.apply(
+          project: project,
+          refs: EditorRefTable.fromProject(project),
+          operations: [
+            {
+              'op': 'insert_commands',
+              'before': 'c1',
+              'after': 'c3',
+              'commands': [
+                {
+                  'tag': 'delay',
+                  'args': {'time': '1'},
+                },
+              ],
+            },
+          ],
+        ),
+        throwsA(
+          isA<EditorToolError>()
+              .having((e) => e.code, 'code', EditorToolError.invalidOperation)
+              .having((e) => e.message, 'message', contains('同一分镜')),
+        ),
+      );
+
+      expect(
+        () => EditorPatch.apply(
+          project: project,
+          refs: EditorRefTable.fromProject(project),
+          scope: const EditorScope.limited(beatRefs: {'b1'}),
+          operations: [
+            {
+              'op': 'insert_commands',
+              'after': 'c3',
+              'commands': [
+                {
+                  'tag': 'delay',
+                  'args': {'time': '1'},
+                },
+              ],
+            },
+          ],
+        ),
+        throwsA(
+          isA<EditorToolError>().having(
+            (e) => e.code,
+            'code',
+            EditorToolError.permissionDenied,
+          ),
+        ),
+      );
+
+      expect(
+        () => EditorPatch.apply(
+          project: project,
+          refs: EditorRefTable.fromProject(project),
+          operations: [
+            {
+              'op': 'insert_commands',
+              'commands': [
+                {
+                  'tag': 'delay',
+                  'args': {'time': '1'},
+                },
+              ],
+            },
+          ],
+        ),
+        throwsA(
+          isA<EditorToolError>()
+              .having((e) => e.code, 'code', EditorToolError.invalidOperation)
+              .having((e) => e.message, 'message', contains('beatRef')),
+        ),
+      );
+    });
+
+    test('insert_commands 禁止字符串指令静默退化为 rawOnly，显式 raw 对象仍保留', () {
+      final project = sampleProject();
+      final refs = EditorRefTable.fromProject(project);
+      final structured = EditorPatch.apply(
+        project: project,
+        refs: refs,
+        operations: [
+          {
+            'op': 'insert_commands',
+            'beatRef': 'b1',
+            'commands': ['[delay(time="2")]'],
+          },
+        ],
+      );
+      expect(structured.project.scenes[0].beats[0].commands.last.raw, isNull);
+      expect(
+        structured.project.scenes[0].beats[0].commands.last.args['time'],
+        '2',
+      );
+
+      for (final bad in [
+        '[unknown_cmd(foo="1")]',
+        '[delay(unknown="1")]',
+        '[delay(time="")]',
+      ]) {
+        expect(
+          () => EditorPatch.apply(
+            project: project,
+            refs: EditorRefTable.fromProject(project),
+            operations: [
+              {
+                'op': 'insert_commands',
+                'beatRef': 'b1',
+                'commands': [bad],
+              },
+            ],
+          ),
+          throwsA(
+            isA<EditorToolError>()
+                .having((e) => e.code, 'code', EditorToolError.invalidOperation)
+                .having((e) => e.message, 'message', contains('结构化指令')),
+          ),
+        );
+      }
+
+      final explicitRaw = EditorPatch.apply(
+        project: project,
+        refs: EditorRefTable.fromProject(project),
+        operations: [
+          {
+            'op': 'insert_commands',
+            'beatRef': 'b1',
+            'commands': [
+              {'raw': '[unknown_cmd(foo="1")]'},
+            ],
+          },
+        ],
+      );
+      expect(
+        explicitRaw.project.scenes[0].beats[0].commands.last.raw,
+        '[unknown_cmd(foo="1")]',
+      );
+    });
   });
 }
