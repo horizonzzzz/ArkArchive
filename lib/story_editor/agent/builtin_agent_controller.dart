@@ -2116,7 +2116,7 @@ class BuiltinAgentController extends ChangeNotifier {
         PreviewSample.atCommand(
           unique[i],
           offset: 120,
-          label: refByIndex[unique[i]] ?? '第 ${i + 1} 条',
+          label: refByIndex[unique[i]] ?? '第 ${unique[i] + 1} 条',
         ),
     ];
   }
