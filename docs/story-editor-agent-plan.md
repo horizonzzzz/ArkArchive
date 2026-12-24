@@ -763,3 +763,35 @@ V1 的「独立工作副本 → 最后点合并回原作品」把代码工具的
   1. `story_launcher.dart` 与 `settings_page.dart` 构造 `ImageGenService()` 时尚未注入 `resolveOfficialAsset`，官方素材作为生图参考图仍会返回 `REFERENCE_FETCH_FAILED`，后续需结合 `MediaCatalog` 与缓存读取能力补齐。
   2. 用户附件摘要（`_turnAttachmentSummaries`）当前仅存内存，重启恢复历史会话后附件气泡不回显（文本已净化）；如需持久展示需扩展会话存储字段。
   3. 尚未重新构建 Windows 客户端并连接真实付费对话/生图 API 完成实机端到端复测；非 Windows 平台（Android/macOS/Linux）未构建验证。
+
+### 9.12 实测日志复盘修复 Checkpoint（2026-12-24）
+
+基于真实生图测试会话日志（`ace8578311479ca77ab0bfb0829c33b7.json`，`revision 11`）定位到的阻塞与体验问题，在 `feat/story-editor-agent` 分支拆分为 3 个独立 worktree 并行修复，并在主线完成跨模块接线与测试验收。若前文关于 `delivery.summary` 回填完整回复正文、同批 `image_propose` 强制丢弃后续提议、或默认空纹理 `StagePreviewFrameRenderer.basic()` 产出截图的描述与本节冲突，以本节为准。
+
+#### 已定位根因（来自本地实测日志）
+
+1. **采用生成图无法挂进作品（死循环）**：`adoptGeneratedImage` 原先仅调用 `workspace.assetImport` 将图片写入 `_stagedAssets`；随后模型直接 `update_args` 触发「本地素材缺失」，改调 `attach_asset` 传无扩展名中文显示名（如「兜帽博士立绘」）时，`editor_patch.dart` 的 `_resolveAssetSource` 把显示名直接交给 `EditorAsset.create`，按 `name.split('.').last` 校验抛出误导性的 `FormatException('素材格式、尺寸或体积不受支持')`，进一步误导模型误调只接受用户附件的 `asset_import`。
+2. **最终交付重复输出两遍**：`_finalCheckAndDeliver` / `_deliverTerminal` 将整段 `finalText`（含 Markdown 表格与粗体）直接塞入 `BuiltinAgentDelivery.summary` → `_recordTurnSummary` → `_buildSummaryCard` 以普通 `Text` 原文再次渲染。
+3. **官方参考图未接线 & `story_read(view: 'source')` 恒空**：`story_launcher.dart` 构造 `ImageGenService()` 未传 `resolveOfficialAsset`；`_toolStoryRead` 漏序列化 `result.source` 与 `result.lineMap`。
+4. **离屏试播全黑假帧与编号混用**：默认 `StagePreviewFrameRenderer.basic()` 未传纹理却仍输出全黑 PNG 诱导模型排查渲染层故障；`StoryPreviewService` 产出顺序编号 `b0.x`/`cN` 而非 `RefTable` 稳定引用 `b1`/`c43`；静态校验失败（`validation.ok == false`）时仍被 `preview.verdict == 'passed'` 掩盖。
+5. **其他交互与状态问题**：`【历史压缩摘要】` 因正文含「附件」被 `_noticeLabel` 误标为「附件确认」；素材加载 2s 硬超时易静默降级；同轮多个 `image_propose` 被 `PAUSED_FOR_IMAGE_CONFIRMATION` 丢弃；`pendingCandidates` 只增不删；`compressHistory` 在无用户发言时输出空「用户发言：」行。
+
+#### 合并交付清单
+
+| 阶段 / 任务 | 主要文件 | 变更摘要 |
+| --- | --- | --- |
+| Task 1（`pi` / `DeepSeek-V4.1-Flash-1214-TokenPlan`，`thinking: max`） | `editor_patch.dart`、`editor_workspace_service.dart`、`editor_patch_test.dart`、`editor_workspace_service_test.dart` | `EditorMediaProbe.require` 改为仅校验魔数与宽高；`_resolveAssetSource` 按探测 `info.extension` 自动补齐/替换显示名后缀并保留字节 sha256 键，捕获 `FormatException` 抛出带原因的 `EditorToolError.unsupportedAsset`；新增 `removePendingCandidate(String id)` 并持久化。 |
+| Task 2（`pi` / `DeepSeek-V4.1-Flash-1214-TokenPlan`，`thinking: max`） | `builtin_agent_controller.dart`、`builtin_agent_controller_test.dart` | 交付摘要与轮次摘要改为精简单行纯文本（不再复制 `finalText` Markdown）；`adoptGeneratedImage` 在全作品权限下自动调用 `attach_asset` 内嵌进 `project.assets` 并触发 `onPatchCommitted`；`_toolStoryRead` 补齐 `source` 与 `lineMap`；静态校验失败时在 `_previewSummary` 与 `_deliverPreviewFeedback` 显式告警；新增 `_queuedImageProposals` 支持同轮多个 `image_propose` 排队（非 `image_propose` 工具仍强暂停）；`compressHistory` 省略空字段行；补充 `attach_asset` schema 说明。 |
+| Task 3（`pi` / `DeepSeek-V4.1-Flash-1214-TokenPlan`，`thinking: xhigh`） | `story_preview_service.dart`、`editor_agent_bridge.dart`、`story_preview_service_test.dart`、`editor_agent_integration_test.dart` | `_noticeLabel` 优先识别 `【历史压缩摘要】` 标为「历史压缩」；`_loadMaterialsWithTimeout` 放宽至 8s 并记录 `materialsTimedOut`/`materialsDiagnostic`；新增 `PreviewFrameRendererVisualAssets.hasVisualAssets` 扩展（保持其他测试替身 `implements PreviewFrameRenderer` 兼容），空纹理时跳过全黑 PNG 并置 `framesRenderedWithAssets: false`；`PreviewRequest` 新增可选 `commandRefByIndex` 与 `beatRefByCoord` 映射稳定引用；默认试播服务改为传入已加载目录，无目录时 `renderer` 为 `null`。 |
+| 主线接线与修正 | `story_launcher.dart`、`builtin_agent_controller.dart`、`builtin_agent_controller_test.dart`、`editor_agent_integration_test.dart` | 为 `ImageGenService` 注入 `_resolveOfficialAsset`（复用 `MediaCatalog.load(..., transient: true)` 与 `AssetStore.loadTransient` 按角色/背景/CG 解析官方参考图并校验魔数）；`_buildPreviewRequest` 传入 `RefTable` 映射表；`_deliverPreviewFeedback` 在 `!framesRenderedWithAssets` 时明确说明跳过截图原因；在确认成功/未知计费/拒绝/采用/放弃时调用 `removePendingCandidate`；修正排队交互使第一张生成图先保留预览卡片供采用或放弃，处理完后再弹出下一张提议。 |
+
+#### 验收结果与剩余待办
+
+- **静态分析**：`flutter analyze` 覆盖全部 11 个改动文件（移除 `story_launcher.dart` 一处多余 import 后复检）→ **`No issues found!`**
+- **自动化测试**：`flutter test test/story_editor/agent/ test/story_editor/shared/ test/story_editor/preview_runner/` 首轮 250/251 通过，同步更新 `editor_agent_integration_test.dart` 对精简摘要的新断言后复跑 **8/8 passed**（合计 **251 passed / 0 failed**）。
+- **UI 组件规范扫描**：6 个修改的 `lib/` 文件中禁用 Material 交互控件 **0 命中**。
+- **未验证 / 后续跟进**：
+  1. 尚未在真实 Windows 桌面端重新构建并跑完含真实对话、生图 API 及官方参考图下载的端到端测试；非 Windows 平台未构建验证。
+  2. 离屏试播当前在无纹理环境下已安全跳过截图（不再发全黑假帧）；若后续需要模型复核真实画面，需为 `EditorAgentBridge` 注入带真实 `MediaCatalog` 与纹理加载能力的 `PreviewFrameRenderer`。
+  3. 日志中 `messages[2]` 的 `asset_search` 返回 `[]` 因前 31 条消息已被压缩而无法确认原始入参，若 8s 超时放宽后仍复现，可结合 `materialsDiagnostic` 继续排查。
+  4. `deliverySummary.manualReviewNote` 目前同时拼接了 `delivery.summary` 末尾的「画面待人工复核」与「视觉检查尚未人工复核，请播放确认。」，后续可顺手去重措辞。
