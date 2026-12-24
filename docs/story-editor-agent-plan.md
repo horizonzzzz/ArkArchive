@@ -861,3 +861,66 @@ V1 的「独立工作副本 → 最后点合并回原作品」把代码工具的
 - **`7e0e23d` 验证**：`flutter analyze`（7 个改动文件）→ **`No issues found!`**；`flutter test test/story_editor/agent` 初轮 198 通过 / 2 失败（两条均为新增测试的缺省 `modelId` 与节流等待位置），修正后重跑 `chat_model_adapter_test.dart` 与 `builtin_agent_controller_test.dart` → **`72/72 All tests passed!`**（其余文件未再改动）。
 - **UI 组件规范**：新增原语与面板改动均基于 `Ak*` 组件与设计 Token，无禁用 Material 交互控件。
 - **未验证项**：实际桌面端接真实 LLM 服务时的流式逐字手感、滚动稳定性、动效视觉节奏与跨工具阶段切换体验待手动确认；未运行 `test/story_editor/agent` 之外的全量测试与跨平台打包构建。
+
+### 9.16 真实纹理试播、证据/检索修复、演出检查与后续优化方案 Checkpoint（2026-12-24）
+
+基于两轮漫画改编实机测试会话（`3907c2d1dde79211294fcc9e666aa117` 与 `3104f0a1b5ccb2edcda545226b27d2b3`）定位的问题与模型自检反馈，在 `feat/story-editor-agent` 分支完成真实纹理离屏试播接线、轨迹省略与证据反查修复、交付摘要卡精简、素材检索元数据修复、试播时长三口径拆分、取帧时机优化及两条非阻断演出检查，并记录后续校验工具与提示词优化方案。
+
+#### 问题根因
+
+1. **无纹理离屏试播误判未通过（`3907`）**：`StoryEditorPage` 未注入带纹理加载能力的 `previewService`，`EditorAgentBridge._buildFallbackPreviewService` 始终走空纹理 `StagePreviewFrameRenderer.basic()`，触发 `FRAMES_PENDING_REVIEW` → `verdict=partial`；`_finalCheckAndDeliver` 将其当作硬未通过并打回，引发多轮无效重跑。
+2. **`evidenceRead` 引用碰撞与轨迹静默截断（`3907`）**：`StoryPreviewService.evidenceRead` 直接把稳定引用 `c12`/`c25` 解析为扁平下标而查错或查空；`_previewSummary`（前 20 条）与 `_deliverPreviewFeedback`（前 12 条）未告知截断范围，诱发重复试播。
+3. **摘要卡冗余与文案重复**：交付摘要卡保留了低频按钮且不可关闭、继续对话后不清空；`_failedDeliverySummary` 拼出「试播部分通过：试播仅部分通过」，`EditorAgentBridge` 重复追加「视觉检查尚未人工复核」。
+4. **`asset_search` 元数据丢失与在线资源误解（`3104`）**：`BuiltinAgentController._toolAssetSearch` 将 `AssetSearchResult` 强行压成裸数组 `[...]`，丢弃了 `totalCount` / `nextCursor` / `note`，且对 `limit` / `cursor` 仅判 `is int`（忽略 JSON 浮点数 `20.0` / `0.0`）；叠加 `includeMaterials=false` 返回 `[]` 与工具文案多处强调「已授权」，模型误把官方在线曲目 `$farce_loop` 当作「未获会话授权」并移除。
+5. **试播时长口径混同与取帧偏早（`3104`）**：试播使用 `typingIntervalMs: 1, autoWaitSeconds: 0.02` 快速扫过，报告仅展示 `totalDurationMs`（约 1 秒），未区分固定停留与预计阅读时长；`_defaultSamples` 遗漏 `subtitle` 且固定 `offset: 120`，导致 `background(fadetime=0.5)` 截到淡入途中暗帧。
+6. **演出缺陷无确定性提示（`3104`）**：初版字幕与对白框同屏叠加、多人对话中说话人与高亮槽位不一致时，试播报告没有任何非阻断提示。
+7. **待定位事项（本次未改）**：`3104` 中两张漫画 JPEG 与 `3907` 逐字节一致且客户端请求构造链路正常（`DataPart` → `ContentPart.imageUrl`），但模型首轮（`exec-*`）调用了 `source_read` 并声称看不到画面，转而原创「食堂布丁」剧情。按用户决定，暂保留附件发送、`_composeUserPromptText` 与 `source_read` 原样，待直接测试模型识图能力后再定位。
+
+#### 本次合并交付清单（未含 pre-existing `pubspec.lock` 改动）
+
+| 主要文件 | 变更摘要 |
+| --- | --- |
+| `lib/story_editor/preview_runner/story_preview_service.dart` | 新增 `PreviewPreparedStage` 与 `PreviewStagePreparer` 按需准备渲染上下文并在 `finally` 释放；修复 `evidenceRead` 优先按 `commandRefByIndex` 反查稳定引用（映射表非空且未命中时返回空切片）；`PreviewReport` 新增 `autoSweepMs`、`fixedDelayMs`（阻塞 `delay` 累计）与 `estimatedReadingSeconds`（复用 `project.estimatedSeconds`）；新增两条非阻断 `warning`：`SUBTITLE_OVERLAPS_DIALOGUE`（`onStart` 与 `onDialogue` 双向检测并去重）和 `SPEAKER_FOCUS_MISMATCH`（通过可选 `characterNameResolver` 匹配在场 `>=2` 可见立绘且排除全亮/全暗及未知别名）。 |
+| `lib/story_editor/mcp/mcp_ipc_host.dart` | 移除 `evidenceRead` 调用前已失效的 `c\d+` 正则分流，统一交由 `StoryPreviewService.evidenceRead` 处理。 |
+| `lib/story_editor/agent/editor_agent_bridge.dart`、`lib/story_editor/workspaces/story_editor_page_widgets.dart` | 注入 `EditorPreviewResources` 并新增 `_prepareAgentPreviewStage`（12s 超时保护、懒加载 `StageBundleResources`、区分无视觉引用与缺纹理回退）；接入 `EditorMaterialIndex` 作为 `characterNameResolver`；`deliverySummary` 与 `turnSummary` 去重 `manualReviewNote`。 |
+| `lib/story_editor/agent/builtin_agent_controller.dart` | `sendUserMessage` 开头重置上一轮摘要；试播请求统一改为 `960×540`；提取 `_isTexturelessFramesOnly`，在仅剩无纹理或非视觉 `FRAMES_PENDING_REVIEW` 且无阻断问题时免除打回循环并输出精简摘要；`trace` 改用头尾保留截断（`_previewSummary` 10+10、反馈 7+5）并附 `traceTotal` / `traceTruncated` / `traceOmittedRange` / `traceNote` 与 `evidence_read` 指引；`_toolAssetSearch` 返回完整 `result.toJson()` 并兼容 `num`→`int`；`_defaultSamples` 纳入非空 `subtitle`、背景/图片按 `fadetime`/`duration` 结束稳态偏移取帧、紧跟 `delay` 的字幕挂到 `delay` 中点；系统提示词收窄 `dryRun: true` 触发范围、补充无纹理不补素材不重跑说明，以及用途隔离不约束官方 `online` 目录资源的澄清；未修改 `_composeUserPromptText`、`source_read` 及 P3 特定演出配方。 |
+| `lib/story_editor/agent/agent_chat_panel.dart` | 精简本轮摘要卡为仅保留「播放」「撤回本轮」主操作（保留既有可选回调参数兼容外部调用），移除「定位」与「更多」菜单，并新增右上角 `×` 关闭按钮（`Key('agent-summary-dismiss')`，使用 `AkButton` ghost xs）。 |
+| `lib/story_editor/shared/editor_workspace_service.dart` | `assetSearch` 补充空关键词上位词重试提示、`includeMaterials=false` 且本地为空时改传 `true` 的提示，以及官方 `status=online` 资源可直接引用播放、无需额外授权或导入的说明。 |
+| `test/story_editor/...`（6 个测试文件） | 补齐 `stagePreparer`、`evidenceRead` 反查、字幕重叠与焦点不一致、头尾截断、新消息清空摘要、简化摘要卡关闭、`asset_search` 完整对象与浮点分页、三口径时长与字幕/渐变取帧、真实纹理离屏 PNG 集成测试；同步修复 `story_editor_v2_layout_test.dart` 既有 `Duration(seconds: 3)` → `9` 超时断言。 |
+
+#### 验收结果与实测观察
+
+- **真实纹理试播已在 `3104` 实测生效**：`MSG[18]` / `MSG[27]` 均返回 `framesRenderedWithAssets: true`、`verdict: "passed"`；抽查 `f002`（`960×540` PNG）确认绘制出真实食堂背景、阿米娅/煌立绘、焦点明暗与居中字幕；`trace` 头尾省略元数据与行内指引均按预期输出。
+- **静态分析**：两轮改动后 `flutter analyze` 覆盖全部修改的源码与测试文件 → **`No issues found!`**
+- **自动化测试**：
+  - 第一批（真实纹理试播、证据反查、截断与摘要卡精简）：`test/story_editor/preview_runner/`、`test/story_editor/agent/`、`test/story_editor/shared/editor_workspace_service_test.dart`、`test/story_editor/mcp/`、`test/story_editor/story_editor_v2_layout_test.dart` → **290/290 passed**（修复 `editor_agent_integration_test.dart:303` 与 `story_editor_v2_layout_test.dart:139` 后全绿）。
+  - 第二批（素材检索元数据、时长三口径、取帧时机与两条非阻断演出检查）：`test/story_editor/preview_runner/`、`test/story_editor/agent/`、`test/story_editor/shared/editor_workspace_service_test.dart` 首轮 **268/269 passed**，仅新增 `test 46` 因复用带 `bg_room` 的夹具而失败；改为独立空剧本夹具后单跑 `test 46` → **1/1 passed**（生产代码未再变更）。
+- **UI 组件规范**：`agent_chat_panel.dart` 新增关闭按钮使用 `AkButton`，无禁用 Material 交互控件。
+- **未验证项**：尚未以第二批改动重新编译 Windows 桌面端并跑真实大模型端到端回归；Android / macOS / Linux 未构建验证；`3104` 中两张漫画 JPEG 未被模型读取的根因（上游网关过滤 vs 提示词误导）待用户直接向模型测图后确认。
+
+#### 后续优化方案（待拍板分批实施）
+
+**一、剧情合理性与演出校验工具**
+
+1. **三层分级校验模型**：
+   - **L1 硬阻断（`blocking` / `failed`）**：编译错误、未知指令、缺失本地资源、死循环截断、分支不可达、静态引用异常。
+   - **L2 确定性演出 `warning`（非阻断、按类别去重与限量）**：在 `SUBTITLE_OVERLAPS_DIALOGUE` 与 `SPEAKER_FOCUS_MISMATCH` 基础上，后续按高频实测缺陷逐步补齐未停 BGM、空场残留立绘、无立绘切 `focus`、`subtitle` 与紧邻 `dialogue` 重复文案、背景无淡入硬切等；保留伪装名/`???`/旁白跳过条件防止误报。
+   - **L3 剧情与意图自检摘要**：由 `story_preview` 输出紧凑的分镜级摘要（每镜：背景、在场立绘、说话人序列、BGM、预计阅读时长、旁白条数），供模型对照用户需求逐镜核对角色完整性、剧情偏离、节奏与结尾。
+2. **取帧策略与多模态体积控制**：
+   - 改为**按事件取帧**（上限 4–6 帧）：优先覆盖首镜稳态、非空旁白字幕停留中点、发言人/焦点切换、结尾定格。
+   - **控制会话 JSON 体积**：`3104` 两轮 6 张 `960×540` PNG（base64 约 4.9 MB）加上 2 张漫画 JPEG（约 1.15 MB）已使会话文件达 **6.1 MB**。后续建议回传试播帧改编码为 JPEG（如 q=80）并在进入新一轮对话时剥离历史旧试播帧 base64（仅留元数据和文字摘要，必要时经 `evidence_read` 单帧重取），避免多轮后逼近 8 MB 上限。
+   - **非阻塞渐变稳态等待**：区分阻塞指令返回即采与 `background(block=false, fadetime>0)` 等非阻塞过渡等待 `targetMs` 到达后再采样。
+3. **统一工具契约与收紧 `story_patch` Schema**：
+   - 将 `story_read` / `asset_search` / `story_preview` 统一收敛为带 `note` / `truncated` / `nextCursor` 的对象契约并统一 `num` 解析。
+   - 收紧 `story_patch` 当前 17 个 `op` 共享约 40 个可选参数的扁平 Schema，报错时直接附带对应 `op` 的最小合法示例。
+
+**二、提示词体系（待图片问题定位后统一优化）**
+
+1. **系统提示词重组为 5 层短小高密度结构**：① 身份与工具边界（不编造结果、不提及仓库不存在的能力如 `Sound 插件`）；② 资源与权限边界（用途隔离仅约束用户本地附件，官方 `online` 目录可直接引用）；③ 输入缺失回退（任务依赖附件图片但看不到画面时先停下请用户补发或概述，禁止静默改原创）；④ 通用演出原则（资源键、纯切 `focus` 不重传 `name`、字幕与对白错开配 `delay`、切说话人同步切 `focus`、淡入淡出与 BGM 收尾）；⑤ 交付自检闭环（查资源 → 必要时 `dryRun` → 结合分镜摘要与截图核对 → 汇报区分硬通过、待确认 warning 与未覆盖项）。
+2. **渐进式披露**：常驻提示词只留原则，细则下沉至边界/报错瞬间的返回 `note`（空关键词、关闭官方目录、轨迹截断、图片元数据返回等）。
+3. **收敛「已授权」措辞**：仅在 `asset_import`、`attachment_usage_propose`、`source_read` 等真涉及用户权限隔离处使用，避免在 `asset_search` 等通用检索处误导模型。
+4. **小型固定回归评测集**：固化 5–6 个典型场景（漫画改编、多人焦点切换、旁白字幕+`delay`、分支路线、附件用途隔离、无纹理降级），每次调整提示词或校验工具后统一对比工具轮数、重复试播次数、warning 命中/误报率及是否出现幻觉/擅自改原创。
+
+**三、附件图片排查待办**
+
+- 先由用户直接测试当前模型/网关能否识别上传图片；确认后再决定是否增加 debug 脱敏请求摘要日志（仅记录 `role`、`part type`、`mimeType`、`base64Len`），并统一落地 `_composeUserPromptText` 内联说明、`source_read` 元数据提示及「读不到图禁止擅自改原创」护栏。
