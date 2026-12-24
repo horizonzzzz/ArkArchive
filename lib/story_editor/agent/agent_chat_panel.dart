@@ -425,6 +425,17 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
   bool _stickToBottom = true;
   bool _justSent = false;
   bool _summaryWarningsExpanded = false;
+  String? _dismissedSummaryKey;
+
+  String? _currentSummaryKey() {
+    final turn = widget.turnSummary;
+    if (turn != null) return 'turn:${turn.turnId}:${turn.patchCount}:${turn.summary}';
+    final legacy = widget.deliverySummary;
+    if (legacy != null) {
+      return 'delivery:${legacy.versionLabel}:${legacy.statusLabel}:${legacy.manualReviewNote ?? ''}';
+    }
+    return null;
+  }
 
   @override
   void initState() {
@@ -444,6 +455,10 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     }
     if (widget.turnSummary?.turnId != oldWidget.turnSummary?.turnId) {
       _summaryWarningsExpanded = false;
+    }
+    final summaryKey = _currentSummaryKey();
+    if (_dismissedSummaryKey != null && _dismissedSummaryKey != summaryKey) {
+      _dismissedSummaryKey = null;
     }
     final oldWorking = oldWidget.isWorking ?? oldWidget.isRunning;
     final startedWorking = _isWorking && !oldWorking;
@@ -605,8 +620,9 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                       label: _workingBannerLabel(),
                     ),
                   ],
-                  if (widget.turnSummary != null ||
-                      widget.deliverySummary != null) ...[
+                  if ((widget.turnSummary != null ||
+                          widget.deliverySummary != null) &&
+                      _dismissedSummaryKey != _currentSummaryKey()) ...[
                     const SizedBox(height: AkSpacing.s3),
                     _buildSummaryCard(context),
                   ],
@@ -1195,6 +1211,16 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                   ),
                 ),
               ],
+              const SizedBox(width: AkSpacing.s1),
+              AkButton(
+                key: const Key('agent-summary-dismiss'),
+                icon: Icons.close,
+                tooltip: '关闭',
+                variant: AkButtonVariant.ghost,
+                size: AkControlSize.xs,
+                onPressed: () =>
+                    setState(() => _dismissedSummaryKey = _currentSummaryKey()),
+              ),
             ],
           ),
           if (warnings.isNotEmpty) ...[
@@ -1295,13 +1321,6 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                 variant: AkButtonVariant.primary,
                 onPressed: widget.onPlay,
               ),
-              AkButton(
-                key: const Key('agent-summary-locate'),
-                label: '定位',
-                icon: Icons.flag_outlined,
-                size: AkControlSize.sm,
-                onPressed: widget.onLocateChanges ?? widget.onLocateIssue,
-              ),
               if (canUndoTurn)
                 AkButton(
                   key: const Key('agent-summary-undo-turn'),
@@ -1311,61 +1330,6 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                   variant: AkButtonVariant.outline,
                   onPressed: widget.onUndoTurn,
                 ),
-              AkMenuButton<String>(
-                key: const Key('agent-summary-more'),
-                icon: Icons.more_horiz,
-                tooltip: '更多操作',
-                mobileSheetTitle: '本轮变更操作',
-                size: AkControlSize.sm,
-                itemBuilder: (_) => [
-                  AkMenuEntry(
-                    value: 'compare',
-                    label: '查看前后对比',
-                    icon: Icons.compare_arrows,
-                    enabled: widget.onCompareBeforeAfter != null,
-                  ),
-                  AkMenuEntry(
-                    value: 'save-as-new',
-                    label: '另存为新作品…',
-                    icon: Icons.save_alt,
-                    enabled: widget.onSaveAsNew != null,
-                  ),
-                  if (widget.onMergeToOriginal != null)
-                    const AkMenuEntry(
-                      value: 'merge',
-                      label: '合并回原作品',
-                      icon: Icons.merge_type,
-                    ),
-                  if (widget.onDiscardCopy != null)
-                    const AkMenuEntry(
-                      value: 'discard',
-                      label: '放弃副本',
-                      icon: Icons.delete_outline,
-                      danger: true,
-                    ),
-                  AkMenuEntry(
-                    value: 'restore',
-                    label: '恢复到会话开始前',
-                    icon: Icons.restore,
-                    danger: true,
-                    enabled: widget.onRestoreSnapshot != null,
-                  ),
-                ],
-                onSelected: (action) {
-                  switch (action) {
-                    case 'compare':
-                      widget.onCompareBeforeAfter?.call();
-                    case 'save-as-new':
-                      widget.onSaveAsNew?.call();
-                    case 'merge':
-                      widget.onMergeToOriginal?.call();
-                    case 'discard':
-                      widget.onDiscardCopy?.call();
-                    case 'restore':
-                      widget.onRestoreSnapshot?.call();
-                  }
-                },
-              ),
             ],
           ),
         ],

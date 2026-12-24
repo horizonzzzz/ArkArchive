@@ -13,6 +13,7 @@ import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
+import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
@@ -299,7 +300,11 @@ void main() {
       assistantViews.any((view) => view.body.contains('已把等待时间改为 3 秒')),
       isTrue,
     );
-    expect(bridge.deliverySummary!.manualReviewNote, contains('视觉检查尚未人工复核'));
+    expect(bridge.deliverySummary!.manualReviewNote, contains('画面待人工复核'));
+    expect(
+      bridge.deliverySummary!.manualReviewNote,
+      isNot(contains('视觉检查尚未人工复核')),
+    );
     expect(
       bridge.deliverySummary!.manualReviewNote,
       contains('已完成 1 批次修改（当前 v1）'),
@@ -742,18 +747,14 @@ void main() {
     }
     expect(adapter.requests, hasLength(2));
     expect(find.byKey(const Key('agent-turn-summary')), findsOneWidget);
+    expect(find.byKey(const Key('agent-summary-play')), findsOneWidget);
+    expect(find.byKey(const Key('agent-summary-undo-turn')), findsOneWidget);
+    expect(find.byKey(const Key('agent-summary-locate')), findsNothing);
+    expect(find.byKey(const Key('agent-summary-more')), findsNothing);
 
-    await tester.tap(find.byKey(const Key('agent-summary-more')));
+    await tester.tap(find.byKey(const Key('agent-summary-dismiss')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('查看前后对比'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('前后对比'), findsOneWidget);
-    expect(find.textContaining('当前作品：对比作品'), findsOneWidget);
-    expect(
-      find.text('修改已实时写入当前作品，可通过左上角撤回或「恢复到会话开始前」回退。'),
-      findsOneWidget,
-    );
+    expect(find.byKey(const Key('agent-turn-summary')), findsNothing);
   });
 
   test('桥接层：旧会话剥离、快捷思考强度持久化与生图卡片生命周期', () async {
@@ -1107,5 +1108,99 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  test('桥接层接入 previewResources 后可真实渲染离屏 PNG 并避免重复复核文案', () async {
+    final storage = EditorStorageFake();
+    final assetBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    );
+    final asset = EditorAsset.create(
+      'bg_test.png',
+      assetBytes,
+      width: 1,
+      height: 1,
+    );
+    final project = EditorProject(
+      id: 'proj_real_preview',
+      title: '真实离屏渲染',
+      scenes: [
+        EditorScene(
+          '第一幕',
+          [
+            StoryBeat(
+              '开场',
+              [
+                EditCommand('background', {'image': asset.key}),
+                EditCommand('dialogue', {'name': '旁白', 'text': '测试真实出图。'}),
+              ],
+            ),
+          ],
+        ),
+      ],
+      assets: {asset.key: asset},
+    );
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final resources = EditorPreviewResources(store);
+    addTearDown(resources.dispose);
+    final repo = await _settingsRepository(store);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          AgentToolCall(
+            id: 'rp-1',
+            name: 'story_patch',
+            arguments: const {
+              'operations': [
+                {
+                  'op': 'update_args',
+                  'commandRef': 'c2',
+                  'args': {'text': '已验证真实渲染。'},
+                },
+              ],
+            },
+          ),
+        ],
+      ),
+      (_) async => _turn(text: '已完成渲染验证。'),
+    ]);
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: repo,
+      chatModelAdapter: adapter,
+      agentSessionStore: MemoryAgentSessionStore(),
+      previewResources: resources,
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+    );
+    addTearDown(bridge.dispose);
+    await bridge.bindProject(project);
+    await bridge.sendMessage('修改台词并验证画面', const []);
+
+    expect(bridge.deliverySummary?.statusLabel, '通过');
+    expect(bridge.turnSummary?.statusLabel, '通过');
+    final toolMsg = adapter.requests[1].messages.firstWhere(
+      (m) => m.role == AgentMessageRole.tool && m.toolCallId == 'rp-1',
+    );
+    final decoded = jsonDecode(toolMsg.text) as Map<String, Object?>;
+    final preview = decoded['preview'] as Map<String, Object?>;
+    expect(preview['framesRenderedWithAssets'], isTrue);
+    expect(preview['verdict'], 'passed');
+    final frames = preview['frames'] as List<Object?>;
+    expect(frames, isNotEmpty);
+    expect((frames.first as Map<String, Object?>)['hasPng'], isTrue);
+    final feedback = adapter.requests[1].messages.lastWhere(
+      (m) => m.role == AgentMessageRole.user && m.text.contains('自动试播结果'),
+    );
+    expect(feedback.images, isNotEmpty);
+    expect(feedback.images.first.mimeType, 'image/png');
   });
 }

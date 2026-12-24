@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/painting.dart';
 
 import '../../story_player/data/media_catalog.dart';
+import '../../story_player/fx/fx_asset.dart';
 import '../../story_player/runtime/story_engine.dart';
 import '../../story_player/script.dart';
 import '../../story_player/stage_state.dart';
@@ -56,6 +57,8 @@ abstract final class PreviewIssueCodes {
   static const framesPendingReview = 'FRAMES_PENDING_REVIEW';
   static const frameLimit = 'FRAME_LIMIT';
   static const sampleOutOfRange = 'SAMPLE_OUT_OF_RANGE';
+  static const subtitleOverlapsDialogue = 'SUBTITLE_OVERLAPS_DIALOGUE';
+  static const speakerFocusMismatch = 'SPEAKER_FOCUS_MISMATCH';
 }
 
 // ---------------------------------------------------------------------------
@@ -749,6 +752,8 @@ class PreviewReport {
     required this.contactSheetFrameIds,
     required this.partialVerification,
     this.framesRenderedWithAssets = true,
+    this.fixedDelayMs = 0,
+    this.estimatedReadingSeconds = 0,
   });
 
   final String reportId;
@@ -758,6 +763,8 @@ class PreviewReport {
   PreviewVerdict verdict;
   final String continuityMode;
   final double totalDurationMs;
+  final double fixedDelayMs;
+  final double estimatedReadingSeconds;
   final int rangeStartCommand, rangeEndCommand;
   final List<PreviewCommandTrace> trace;
   final List<PreviewFrame> frames;
@@ -826,6 +833,9 @@ class PreviewReport {
     'verdict': verdict.name,
     'continuityMode': continuityMode,
     'totalDurationMs': _round(totalDurationMs),
+    'autoSweepMs': _round(totalDurationMs),
+    'fixedDelayMs': _round(fixedDelayMs),
+    'estimatedReadingSeconds': _round(estimatedReadingSeconds),
     'rangeStartCommand': rangeStartCommand,
     'rangeEndCommand': rangeEndCommand,
     'range': request.range.toJson(),
@@ -927,6 +937,33 @@ abstract class PreviewFrameRenderer {
     required int height,
   });
 }
+
+/// 单次试播前准备好的真实渲染上下文（目录、特效资源、纹理渲染器与回收回调）。
+class PreviewPreparedStage {
+  const PreviewPreparedStage({
+    required this.renderer,
+    this.catalog,
+    this.effectAssets = const {},
+    this.characterArtSize,
+    this.imageNaturalWidth,
+    this.warnings = const [],
+    this.onDispose,
+  });
+
+  final PreviewFrameRenderer renderer;
+  final MediaCatalog? catalog;
+  final Map<String, FxAsset> effectAssets;
+  final Offset? Function(String key)? characterArtSize;
+  final double? Function(String key)? imageNaturalWidth;
+  final List<String> warnings;
+  final VoidCallback? onDispose;
+}
+
+/// 在请求需要画面证据且未显式指定渲染器时，按当前作品按需准备纹理渲染上下文。
+typedef PreviewStagePreparer = Future<PreviewPreparedStage?> Function(
+  PreviewRequest request,
+  PreviewCancellationToken token,
+);
 /// 渲染器是否具备可见纹理；自定义替身默认视为有画面，Stage 渲染器按纹理判断。
 extension PreviewFrameRendererVisualAssets on PreviewFrameRenderer {
   bool get hasVisualAssets => switch (this) {
@@ -1049,7 +1086,9 @@ class _DialogueRecord {
 class StoryPreviewService {
   StoryPreviewService({
     this.renderer,
+    this.stagePreparer,
     MediaCatalog? catalog,
+    this.characterNameResolver,
     this.audioFeatureExtractor = const AudioFeatureExtractor(),
     this.maxContactSheetTiles = 6,
     DateTime Function()? clock,
@@ -1062,7 +1101,9 @@ class StoryPreviewService {
        _clock = clock ?? DateTime.now;
 
   final PreviewFrameRenderer? renderer;
+  final PreviewStagePreparer? stagePreparer;
   final MediaCatalog catalog;
+  final String? Function(String key)? characterNameResolver;
   final AudioFeatureExtractor audioFeatureExtractor;
   final int maxContactSheetTiles;
   final DateTime Function() _clock;
@@ -1119,11 +1160,36 @@ class StoryPreviewService {
     if (report == null) {
       throw StateError('未找到试播报告 $reportId');
     }
-    final index = commandIndex ??
-        (commandRef == null ? null : parsePreviewCommandRef(commandRef));
-    final expectedRef = index == null
-        ? null
-        : report.request.commandRefByIndex?[index] ?? 'c$index';
+    final refMap = report.request.commandRefByIndex;
+    int? index = commandIndex;
+    String? expectedRef;
+    if (index == null && commandRef != null && commandRef.trim().isNotEmpty) {
+      final normalized = commandRef.trim().toLowerCase();
+      if (refMap != null && refMap.isNotEmpty) {
+        for (final entry in refMap.entries) {
+          if (entry.value.trim().toLowerCase() == normalized) {
+            index = entry.key;
+            expectedRef = entry.value;
+            break;
+          }
+        }
+        if (index == null) {
+          // 已提供稳定引用映射时，未命中不得再按数字截成扁平下标误配其他指令。
+          return PreviewEvidenceSlice(
+            reportId: reportId,
+            stale: report.stale,
+            fromMs: fromMs,
+            toMs: toMs,
+            trace: const [],
+            frames: const [],
+            audioEvents: const [],
+          );
+        }
+      } else {
+        index = parsePreviewCommandRef(commandRef);
+      }
+    }
+    expectedRef ??= index == null ? null : (refMap?[index] ?? 'c$index');
     bool inTime(double start, double end) {
       if (fromMs != null && end < fromMs) return false;
       if (toMs != null && start > toMs) return false;
@@ -1213,6 +1279,68 @@ class StoryPreviewService {
         audioFeatures: null,
       );
     }
+
+    PreviewPreparedStage? prepared;
+    final wantsVisual =
+        request.wants(PreviewEvidenceKind.frames) ||
+        request.wants(PreviewEvidenceKind.contactSheet);
+    if (wantsVisual && request.renderer == null && stagePreparer != null) {
+      try {
+        prepared = await stagePreparer!(request, token);
+      } catch (error) {
+        warnings.add('离屏纹理准备失败，已降级为无纹理模式：$error');
+      }
+    }
+    try {
+      return await _runWithPrepared(
+        request: request,
+        token: token,
+        reportId: reportId,
+        createdAt: createdAt,
+        compiled: compiled,
+        prepared: prepared,
+        issues: issues,
+        warnings: warnings,
+        trace: trace,
+        frames: frames,
+        dialogue: dialogue,
+        decisions: decisions,
+        videoHits: videoHits,
+        omittedRanges: omittedRanges,
+        coveredBeats: coveredBeats,
+        pendingSamples: pendingSamples,
+        atSamples: atSamples,
+      );
+    } finally {
+      prepared?.onDispose?.call();
+    }
+  }
+
+  Future<PreviewReport> _runWithPrepared({
+    required PreviewRequest request,
+    required PreviewCancellationToken token,
+    required String reportId,
+    required int createdAt,
+    required CompiledProject compiled,
+    required PreviewPreparedStage? prepared,
+    required List<PreviewIssue> issues,
+    required List<String> warnings,
+    required List<PreviewCommandTrace> trace,
+    required List<PreviewFrame> frames,
+    required List<_DialogueRecord> dialogue,
+    required List<PreviewDecisionTrace> decisions,
+    required List<String> videoHits,
+    required List<PreviewTimeRange> omittedRanges,
+    required Set<String> coveredBeats,
+    required List<_FrameTarget> pendingSamples,
+    required List<_FrameTarget> atSamples,
+  }) async {
+    if (prepared != null) {
+      for (final warning in prepared.warnings) {
+        if (!warnings.contains(warning)) warnings.add(warning);
+      }
+    }
+    final effectiveCatalog = prepared?.catalog ?? catalog;
 
     final commands = compiled.script.commands;
     final beatByCommand = <int, (int, int)>{};
@@ -1358,8 +1486,10 @@ class StoryPreviewService {
 
     late StoryEngine engine;
     final activeEntries = <int, PreviewCommandTrace>{};
+    final overlapWarned = <int>{};
+    final focusWarned = <int>{};
     final audioRecorder = AudioTimelineRecorder(
-      catalog: catalog,
+      catalog: effectiveCatalog,
       nowSeconds: () => engine.playbackMicros / 1000000.0,
       onWarning: (message) {
         if (!warnings.contains(message)) warnings.add(message);
@@ -1386,6 +1516,19 @@ class StoryPreviewService {
         if (index >= startCommand && index < endCommand) {
           coveredBeats.add(beatRef);
           if (command.tag == 'video') videoHits.add(commandRefFor(index));
+          if (command.tag == 'subtitle' &&
+              command.value('text').trim().isNotEmpty &&
+              engine.state.dialogueVisible &&
+              overlapWarned.add(index)) {
+            issues.add(
+              PreviewIssue(
+                code: PreviewIssueCodes.subtitleOverlapsDialogue,
+                message: '对白框可见期间叠加了字幕，请确认是否需先清空对话框',
+                severity: PreviewIssueSeverity.warning,
+                commandRef: commandRefFor(index),
+              ),
+            );
+          }
         }
         if (request.samples.isEmpty &&
             index >= startCommand &&
@@ -1443,6 +1586,80 @@ class StoryPreviewService {
         );
         final entry = activeEntries[index];
         if (entry != null) entry.dialogueText = text;
+        if (text.trim().isNotEmpty &&
+            index >= startCommand &&
+            index < endCommand) {
+          final subtitle = engine.state.subtitle;
+          if (subtitle != null &&
+              subtitle.visible &&
+              subtitle.alpha > 0.1 &&
+              subtitle.text.trim().isNotEmpty &&
+              overlapWarned.add(index)) {
+            issues.add(
+              PreviewIssue(
+                code: PreviewIssueCodes.subtitleOverlapsDialogue,
+                message: '字幕与对白同时显示，请确认是否需先清空字幕',
+                severity: PreviewIssueSeverity.warning,
+                commandRef: commandRefFor(index),
+              ),
+            );
+          }
+          final resolver = characterNameResolver;
+          final trimmedSpeaker = speaker.trim();
+          if (resolver != null &&
+              trimmedSpeaker.isNotEmpty &&
+              !focusWarned.contains(index)) {
+            final visibleBySlot = <String, dynamic>{};
+            for (final node in engine.state.characters) {
+              if (node.alpha * node.contentAlpha <= 0.2) continue;
+              visibleBySlot[node.slot] = node;
+            }
+            if (visibleBySlot.length >= 2) {
+              final normalizedSpeaker = trimmedSpeaker.toLowerCase();
+              final matchedSlots = <String>[];
+              for (final slotEntry in visibleBySlot.entries) {
+                final nodeName = slotEntry.value.name as String;
+                final resolved = resolver(nodeName)?.trim();
+                if (resolved == null ||
+                    resolved.isEmpty ||
+                    resolved == nodeName) {
+                  continue;
+                }
+                if (resolved.toLowerCase() == normalizedSpeaker) {
+                  matchedSlots.add(slotEntry.key);
+                }
+              }
+              if (matchedSlots.length == 1) {
+                final targetSlot = matchedSlots.first;
+                final targetBrightness =
+                    visibleBySlot[targetSlot].brightness as double;
+                final brightSlots = [
+                  for (final slotEntry in visibleBySlot.entries)
+                    if (slotEntry.key != targetSlot &&
+                        (slotEntry.value.brightness as double) >= 0.75)
+                      slotEntry.key,
+                ];
+                if (targetBrightness < 0.75 && brightSlots.isNotEmpty) {
+                  focusWarned.add(index);
+                  issues.add(
+                    PreviewIssue(
+                      code: PreviewIssueCodes.speakerFocusMismatch,
+                      message:
+                          '说话人「$trimmedSpeaker」所在槽位 $targetSlot 当前未高亮，高亮槽位为 ${brightSlots.join(',')}',
+                      severity: PreviewIssueSeverity.warning,
+                      commandRef: commandRefFor(index),
+                      evidence: [
+                        'speaker=$trimmedSpeaker',
+                        'speakerSlot=$targetSlot',
+                        'brightSlots=${brightSlots.join(',')}',
+                      ],
+                    ),
+                  );
+                }
+              }
+            }
+          }
+        }
         if (request.samples.isEmpty &&
             text.trim().isNotEmpty &&
             index >= startCommand &&
@@ -1496,7 +1713,10 @@ class StoryPreviewService {
     engine = StoryEngine(
       compiled.script,
       audio: audioRecorder,
-      variables: catalog.variables,
+      variables: effectiveCatalog.variables,
+      effectAssets: prepared?.effectAssets ?? const {},
+      characterArtSize: prepared?.characterArtSize,
+      imageNaturalWidth: prepared?.imageNaturalWidth,
       typingInterval: Duration(
         milliseconds:
             (request.profile == PreviewProfile.export
@@ -1525,7 +1745,7 @@ class StoryPreviewService {
     var omittedStart = 0.0;
     var omittedEnd = 0.0;
 
-    final renderer = request.renderer ?? this.renderer;
+    final renderer = request.renderer ?? prepared?.renderer ?? this.renderer;
     final rendererHasVisualAssets =
         renderer != null && renderer.hasVisualAssets;
     final layout = request.width >= request.height
@@ -1859,6 +2079,14 @@ class StoryPreviewService {
     }
 
     final totalDurationMs = _maxEndTime(trace, engine.playbackMicros / 1000.0);
+    var fixedDelayMs = 0.0;
+    for (final entry in trace) {
+      if (entry.tag == 'delay' &&
+          entry.endMs != null &&
+          entry.endMs! > entry.startMs) {
+        fixedDelayMs += entry.endMs! - entry.startMs;
+      }
+    }
     final audioEvents = _audioEvents(audioRecorder.events, trace);
     final conditions = _evaluateChecks(
       request: request,
@@ -2004,6 +2232,8 @@ class StoryPreviewService {
       contactSheetFrameIds: List.unmodifiable(contactSheetFrameIds),
       partialVerification: partialVerification,
       framesRenderedWithAssets: rendererHasVisualAssets,
+      fixedDelayMs: fixedDelayMs,
+      estimatedReadingSeconds: request.project.estimatedSeconds,
     );
   }
 

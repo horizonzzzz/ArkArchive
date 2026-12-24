@@ -2108,6 +2108,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       agentSessionStore: widget.agentSessionStore,
       mcpIpcHost: widget.mcpIpcHost,
       previewService: widget.previewService,
+      previewResources: _resources,
       materialIndexProvider: () => _resources.materialIndex,
       catalogProvider: () => _mediaCatalog,
       onProjectMerged: _onAgentProjectMerged,

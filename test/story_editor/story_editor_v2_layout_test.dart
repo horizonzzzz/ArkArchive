@@ -136,8 +136,8 @@ Future<void> _pumpEditor(
     ),
   );
   await tester.pumpAndSettle();
-  // 等待可选的素材索引/目录加载超时降级，并完成工作副本初始化。
-  await tester.pump(const Duration(seconds: 3));
+  // 等待可选的素材索引/目录加载超时降级（8 秒），并完成工作副本初始化。
+  await tester.pump(const Duration(seconds: 9));
   await tester.pumpAndSettle();
 }
 

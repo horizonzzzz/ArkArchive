@@ -2105,12 +2105,7 @@ class McpIpcHost extends ChangeNotifier {
     final explicitFrameId = _stringParam(params, 'frameId');
     if (explicitFrameId != null) frameId = explicitFrameId;
     final commandRef = _stringParam(params, 'commandRef');
-    int? commandIndex;
-    if (_stringParam(params, 'commandIndex') != null) {
-      commandIndex = _intParam(params, 'commandIndex');
-    } else if (commandRef != null && RegExp(r'^c\d+$').hasMatch(commandRef)) {
-      commandIndex = int.tryParse(commandRef.substring(1));
-    }
+    final commandIndex = _intParam(params, 'commandIndex');
     final PreviewEvidenceSlice slice;
     try {
       slice = _previewService.evidenceRead(

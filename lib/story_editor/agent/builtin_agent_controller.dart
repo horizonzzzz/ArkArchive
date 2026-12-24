@@ -489,6 +489,8 @@ class BuiltinAgentController extends ChangeNotifier {
     _turnPatchCount = 0;
     _turnAffectedBeatRefs.clear();
     _turnSummaryRecorded = false;
+    _lastDelivery = null;
+    _lastTurnSummary = null;
     final userMessage = _buildUserMessage(
       text,
       attachments,
@@ -1049,7 +1051,7 @@ class BuiltinAgentController extends ChangeNotifier {
       ),
       _spec(
         'asset_search',
-        '搜索作品素材、已授权附件或官方素材目录（默认搜索官方素材目录）',
+        '搜索作品本地素材、已授权附件或官方素材目录（默认搜索官方素材目录；官方 online 资源可直接引用播放，无需额外授权或导入）',
         properties: const {
           'keyword': {'type': 'string', 'description': '关键词'},
           'type': {
@@ -1408,21 +1410,17 @@ class BuiltinAgentController extends ChangeNotifier {
           );
           return jsonEncode(query.toJson());
         case 'asset_search':
+          final rawLimit = call.arguments['limit'];
+          final rawCursor = call.arguments['cursor'];
           final result = await workspace.assetSearch(
             sessionId: _session?.id,
             keyword: _str(call.arguments['keyword']),
             type: _str(call.arguments['type']),
             includeMaterials: call.arguments['includeMaterials'] != false,
-            limit: call.arguments['limit'] is int
-                ? call.arguments['limit'] as int
-                : null,
-            cursor: call.arguments['cursor'] is int
-                ? call.arguments['cursor'] as int
-                : null,
+            limit: rawLimit is num ? rawLimit.toInt() : null,
+            cursor: rawCursor is num ? rawCursor.toInt() : null,
           );
-          return jsonEncode([
-            for (final item in result.items) item.toJson(),
-          ]);
+          return jsonEncode(result.toJson());
         case 'asset_preview':
           return await _toolAssetPreview(call.arguments);
         case 'story_validate':
@@ -2090,6 +2088,8 @@ class BuiltinAgentController extends ChangeNotifier {
         autoWaitSeconds: 0.02,
       ),
       samples: samples,
+      width: 960,
+      height: 540,
       evidence: const {
         PreviewEvidenceKind.trace,
         PreviewEvidenceKind.frames,
@@ -2105,6 +2105,7 @@ class BuiltinAgentController extends ChangeNotifier {
     const sampleTags = {
       'dialogue',
       'dialog',
+      'subtitle',
       'background',
       'image',
       'show',
@@ -2114,8 +2115,14 @@ class BuiltinAgentController extends ChangeNotifier {
       'decision',
       'choice',
     };
-    final indices = <int>[];
-    final refByIndex = <int, String>{};
+    const transitionTags = {
+      'background',
+      'image',
+      'cg',
+      'scene',
+      'title',
+    };
+    final candidates = <({int index, double offsetMs, String label})>[];
     var index = 0;
     for (var s = 0; s < project.scenes.length; s++) {
       final scene = project.scenes[s];
@@ -2124,45 +2131,82 @@ class BuiltinAgentController extends ChangeNotifier {
         for (var c = 0; c < beat.commands.length; c++) {
           final command = beat.commands[c];
           if (sampleTags.contains(command.tag)) {
-            indices.add(index);
+            if (command.tag == 'subtitle' &&
+                command.value('text').trim().isEmpty) {
+              index++;
+              continue;
+            }
             final ref = workspace.refs.commandRefAt(s, b, c);
-            if (ref != null && ref.isNotEmpty) refByIndex[index] = ref;
+            final baseLabel = ref ?? '第 ${index + 1} 条';
+            if (command.tag == 'subtitle' && c + 1 < beat.commands.length) {
+              final next = beat.commands[c + 1];
+              final delaySec = next.tag == 'delay'
+                  ? (double.tryParse(next.value('time')) ?? 0)
+                  : 0.0;
+              if (delaySec > 0) {
+                // 字幕命令执行后会立即返回，将停留中点采样挂在紧跟的 delay 上以捕获稳定显示帧。
+                candidates.add((
+                  index: index + 1,
+                  offsetMs: ((delaySec * 1000) / 2).round().clamp(120, 2000).toDouble(),
+                  label: '$baseLabel(字幕停留)',
+                ));
+                index++;
+                continue;
+              }
+            }
+            var offsetMs = 120.0;
+            if (transitionTags.contains(command.tag)) {
+              final fadeSec = double.tryParse(command.value('fadetime')) ??
+                  double.tryParse(command.value('duration')) ??
+                  0.0;
+              if (fadeSec > 0) {
+                offsetMs = (fadeSec * 1000).round().clamp(120, 3000) + 50.0;
+              }
+            }
+            candidates.add((
+              index: index,
+              offsetMs: offsetMs,
+              label: baseLabel,
+            ));
           }
           index++;
         }
       }
     }
-    if (indices.isEmpty) return const [];
-    final picked = <int>[];
-    if (indices.length <= 4) {
-      picked.addAll(indices);
+    if (candidates.isEmpty) return const [];
+    final picked = <({int index, double offsetMs, String label})>[];
+    if (candidates.length <= 4) {
+      picked.addAll(candidates);
     } else {
+      final seen = <int>{};
       for (var i = 0; i < 4; i++) {
-        picked.add(indices[(i * (indices.length - 1) / 3).round()]);
+        final item = candidates[(i * (candidates.length - 1) / 3).round()];
+        if (seen.add(item.index)) picked.add(item);
       }
     }
-    final unique = picked.toSet().toList(growable: false);
     return [
-      for (var i = 0; i < unique.length; i++)
+      for (final item in picked)
         PreviewSample.atCommand(
-          unique[i],
-          offset: 120,
-          label: refByIndex[unique[i]] ?? '第 ${unique[i] + 1} 条',
+          item.index,
+          offset: item.offsetMs,
+          label: item.label,
         ),
     ];
   }
 
+  bool _isTexturelessFramesOnly(PreviewReport report) =>
+      report.verdict == PreviewVerdict.partial &&
+      report.status == PreviewStatus.completed &&
+      report.blockingIssues.isEmpty &&
+      report.conditions.every((condition) => condition.passed) &&
+      !report.framesRenderedWithAssets &&
+      report.issues.isNotEmpty &&
+      report.issues.every(
+        (issue) => issue.code == PreviewIssueCodes.framesPendingReview,
+      );
+
   void _recordPreviewOutcome(PreviewReport report) {
-    final texturelessFramesPending =
-        report.verdict == PreviewVerdict.partial &&
-        report.status == PreviewStatus.completed &&
-        report.blockingIssues.isEmpty &&
-        report.conditions.every((condition) => condition.passed) &&
-        !report.framesRenderedWithAssets &&
-        report.issues.isNotEmpty &&
-        report.issues.every(
-          (issue) => issue.code == PreviewIssueCodes.framesPendingReview,
-        );
+    final texturelessFramesPending = _isTexturelessFramesOnly(report);
     final failedConditions = report.conditions
         .where((condition) => !condition.passed)
         .map((condition) => '${condition.kind}:${condition.commandRef ?? ''}')
@@ -2224,6 +2268,9 @@ class BuiltinAgentController extends ChangeNotifier {
     'verdict': report.verdict.name,
     'stale': report.stale,
     'totalDurationMs': report.totalDurationMs,
+    'autoSweepMs': report.totalDurationMs,
+    'fixedDelayMs': report.fixedDelayMs,
+    'estimatedReadingSeconds': report.estimatedReadingSeconds,
     'framesRenderedWithAssets': report.framesRenderedWithAssets,
     'issues': [for (final issue in report.issues) issue.toJson()],
     'uncoveredDecisions': [
@@ -2246,7 +2293,7 @@ class BuiltinAgentController extends ChangeNotifier {
         },
     ],
     'trace': [
-      for (final entry in report.trace.take(20))
+      for (final entry in _sliceTraceHeadTail(report.trace, head: 10, tail: 10))
         {
           'commandRef': entry.commandRef,
           'tag': entry.tag,
@@ -2254,6 +2301,49 @@ class BuiltinAgentController extends ChangeNotifier {
           'endMs': entry.endMs,
         },
     ],
+    'traceTotal': report.trace.length,
+    'traceTruncated': report.trace.length > 20,
+    if (report.trace.length > 20) ..._traceTruncationMeta(report, head: 10, tail: 10),
+    };
+  }
+
+  List<PreviewCommandTrace> _sliceTraceHeadTail(
+    List<PreviewCommandTrace> trace, {
+    required int head,
+    required int tail,
+  }) {
+    if (trace.length <= head + tail) return trace;
+    return [
+      ...trace.take(head),
+      ...trace.skip(trace.length - tail),
+    ];
+  }
+
+  Map<String, Object?> _traceTruncationMeta(
+    PreviewReport report, {
+    required int head,
+    required int tail,
+  }) {
+    final trace = report.trace;
+    final omittedStart = trace[head];
+    final omittedEnd = trace[trace.length - tail - 1];
+    final omittedCount = trace.length - head - tail;
+    final fromMs = omittedStart.startMs.round();
+    final toMs = (omittedEnd.endMs ?? omittedEnd.startMs).round();
+    return {
+      'traceHeadCount': head,
+      'traceTailCount': tail,
+      'traceOmittedCount': omittedCount,
+      'traceOmittedRange': {
+        'fromRef': omittedStart.commandRef,
+        'toRef': omittedEnd.commandRef,
+        'fromMs': fromMs,
+        'toMs': toMs,
+      },
+      'traceNote':
+          '轨迹共 ${trace.length} 条，已保留前 $head 条与末 $tail 条，'
+          '省略中间 $omittedCount 条（${omittedStart.commandRef}..${omittedEnd.commandRef} @$fromMs-${toMs}ms）。'
+          '如需查看省略区段，请调用 evidence_read(reportId="${report.reportId}", fromMs=$fromMs, toMs=$toMs) 或传 commandRef。',
     };
   }
 
@@ -2310,13 +2400,40 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     final trace = report.trace;
     if (trace.isNotEmpty) {
-      final preview = trace.take(12).map((entry) {
+      String fmt(PreviewCommandTrace entry) {
         final end = entry.endMs == null ? '' : '-${entry.endMs!.round()}ms';
         return '${entry.commandRef}(${entry.tag}@${entry.startMs.round()}$end)';
-      }).join(', ');
-      buffer.writeln('时间线摘要：$preview');
+      }
+
+      if (trace.length <= 12) {
+        buffer.writeln('时间线摘要：${trace.map(fmt).join(', ')}');
+      } else {
+        const headCount = 7;
+        const tailCount = 5;
+        final headText = trace.take(headCount).map(fmt).join(', ');
+        final tailText = trace
+            .skip(trace.length - tailCount)
+            .map(fmt)
+            .join(', ');
+        final omittedStart = trace[headCount];
+        final omittedEnd = trace[trace.length - tailCount - 1];
+        final omittedCount = trace.length - headCount - tailCount;
+        final fromMs = omittedStart.startMs.round();
+        final toMs = (omittedEnd.endMs ?? omittedEnd.startMs).round();
+        buffer.writeln(
+          '时间线摘要（共 ${trace.length} 条，保留首 $headCount 与末 $tailCount 条）：'
+          '$headText, ...[已省略中间 $omittedCount 条：'
+          '${omittedStart.commandRef}..${omittedEnd.commandRef} @$fromMs-${toMs}ms，'
+          '如需核对请调用 evidence_read(reportId=${report.reportId}, fromMs=$fromMs, toMs=$toMs) 或传入 commandRef]..., '
+          '$tailText',
+        );
+      }
     }
-    buffer.writeln('总时长 ${report.totalDurationMs.round()}ms。');
+    buffer.writeln(
+      '自动扫过耗时 ${report.totalDurationMs.round()}ms'
+      '（其中固定停留 ${report.fixedDelayMs.round()}ms）；'
+      '预计阅读时长约 ${report.estimatedReadingSeconds.round()}s。',
+    );
     final selected = frames.take(3).toList(growable: false);
     for (final frame in selected) {
       buffer.writeln(
@@ -2457,9 +2574,16 @@ class BuiltinAgentController extends ChangeNotifier {
 
   String _failedDeliverySummary(
     PreviewVerdict verdict,
-    List<String> unresolved,
-  ) {
-    final detail = _compactUnresolved(unresolved);
+    List<String> unresolved, {
+    bool texturelessFramesOnly = false,
+  }) {
+    if (texturelessFramesOnly) {
+      return '结构与时序已通过（无纹理跳过截图）';
+    }
+    final specific = unresolved
+        .where((item) => item != '试播仅部分通过' && item != '试播判定失败')
+        .toList(growable: false);
+    final detail = _compactUnresolved(specific);
     if (verdict == PreviewVerdict.partial) {
       return detail.isEmpty ? '试播部分通过' : '试播部分通过：$detail';
     }
@@ -2518,6 +2642,20 @@ class BuiltinAgentController extends ChangeNotifier {
     }
 
     final unresolved = _collectUnresolved(report);
+    final onlyPartialPlaceholder = unresolved.every(
+      (item) => item == '试播仅部分通过',
+    );
+    final texturelessOnly =
+        report != null &&
+        _isTexturelessFramesOnly(report) &&
+        onlyPartialPlaceholder;
+    final nonVisionFramesOnly =
+        !_canSendImages(settings) &&
+        report != null &&
+        report.status == PreviewStatus.completed &&
+        report.blockingIssues.isEmpty &&
+        report.conditions.every((condition) => condition.passed) &&
+        onlyPartialPlaceholder;
     final passed =
         unresolved.isEmpty &&
         report != null &&
@@ -2527,7 +2665,9 @@ class BuiltinAgentController extends ChangeNotifier {
         report.request.range.isWholeStory;
 
     if (!passed) {
-      if (!_earlyStopped &&
+      if (!texturelessOnly &&
+          !nonVisionFramesOnly &&
+          !_earlyStopped &&
           _finalFeedbackCount == 0 &&
           _isActive(generation)) {
         _finalFeedbackCount++;
@@ -2554,8 +2694,12 @@ class BuiltinAgentController extends ChangeNotifier {
           : PreviewVerdict.partial;
       final delivery = BuiltinAgentDelivery(
         verdict: verdict,
-        summary: _failedDeliverySummary(verdict, unresolved),
-        unresolvedIssues: unresolved,
+        summary: _failedDeliverySummary(
+          verdict,
+          unresolved,
+          texturelessFramesOnly: texturelessOnly,
+        ),
+        unresolvedIssues: texturelessOnly ? const [] : unresolved,
         visualVerified: _visualVerified(),
         visualPendingReview: !_visualVerified(),
         reportId: report?.reportId,
@@ -3466,9 +3610,12 @@ class BuiltinAgentController extends ChangeNotifier {
       ..writeln(
         'charslot.name 必须使用 asset_search 返回的官方立绘资源键（如 char_002_amiya_1）或本地素材键 local_*，不要填写中文角色名。',
       )
-      ..writeln('禁止用 dryRun: false 试探字段名；验证补丁结构必须先用 dryRun: true。')
+      ..writeln('不确定字段结构、跨幕重排或大批量修改时先用 dryRun: true；禁止用 dryRun: false 试探字段名。')
       ..writeln(
-        '当试播返回 FRAMES_PENDING_REVIEW 且无纹理时，说明当前环境仅校验结构与时序、跳过截图渲染，不应因此中止其他任务（如生图或清理草稿）。',
+        '当试播返回 FRAMES_PENDING_REVIEW 且无纹理时，说明当前环境仅校验结构与时序、跳过截图渲染，不要为消除该提示而补充立绘/背景或重复试播，也不应因此中止其他任务（如生图或清理草稿）。',
+      )
+      ..writeln(
+        '用途隔离仅约束用户上传的本地附件；asset_search 返回的官方目录资源（status=online）可直接写入脚本并由播放器在线加载，无需额外授权或导入。',
       )
       ..writeln('当前作品版本：${workspace.revision}')
       ..writeln(

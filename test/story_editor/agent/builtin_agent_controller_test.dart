@@ -1021,8 +1021,8 @@ void main() {
           _call('a1', 'asset_search', {
             'keyword': '离线',
             'type': 'background',
-            'limit': 1,
-            'cursor': 0,
+            'limit': 1.0,
+            'cursor': 0.0,
           }),
           _call('a2', 'asset_search', {
             'keyword': '离线',
@@ -1049,8 +1049,13 @@ void main() {
     expect((properties['cursor'] as Map)['description'], contains('分页'));
     final tools = _toolMessages(controller);
     expect(tools, hasLength(2));
-    expect(tools[0].text, contains('bg_offline'));
-    expect(tools[1].text, isNot(contains('bg_offline')));
+    final first = jsonDecode(tools[0].text) as Map<String, Object?>;
+    expect(first['totalCount'], 1);
+    expect(first['note'], contains('online'));
+    expect((first['items'] as List).single.toString(), contains('bg_offline'));
+    final second = jsonDecode(tools[1].text) as Map<String, Object?>;
+    expect(second['items'], isEmpty);
+    expect(second['note'], contains('includeMaterials=true'));
   });
 
   test('13. attachment_usage_propose 硬暂停，接受后升级用途可导入，拒绝不入库', () async {
@@ -2165,7 +2170,7 @@ void main() {
     expect(controller.messages.last.text, '当前保留消息');
   });
 
-  test('28. 无纹理 FRAMES_PENDING_REVIEW 不计入早停，模型可继续后续任务', () async {
+  test('28. 无纹理 FRAMES_PENDING_REVIEW 不计入早停，也不再打回强拦交付', () async {
     final env = await _openEnv(
       delay: '0.9',
       frameRenderer: StagePreviewFrameRenderer.basic(),
@@ -2182,19 +2187,18 @@ void main() {
         ],
       ),
       (_) async => _turn(text: '已完成结构确认'),
-      (_) async => _turn(text: '仍然仅部分通过，交付当前可恢复版本'),
     ]);
     final controller = env.controller(adapter);
     controller.attachSession(_writeSession(env));
     await controller.sendUserMessage('修正延迟并继续编排');
 
-    expect(adapter.callCount, 4, reason: '无纹理提醒不应触发早停，模型应继续完成后续轮次');
+    expect(adapter.callCount, 3, reason: '仅无纹理提醒时不应打回重跑第四轮');
     expect(controller.lastDelivery, isNotNull);
     expect(controller.lastDelivery!.earlyStopped, isFalse);
-    expect(controller.lastDelivery!.verdict, isNot(PreviewVerdict.passed));
     expect(controller.lastDelivery!.verdict, PreviewVerdict.partial);
-    expect(controller.lastDelivery!.summary, contains('试播部分通过'));
-    expect(controller.lastDelivery!.summary, isNot(contains('终检未通过')));
+    expect(controller.lastDelivery!.visualPendingReview, isTrue);
+    expect(controller.lastDelivery!.unresolvedIssues, isEmpty);
+    expect(controller.lastDelivery!.summary, '结构与时序已通过（无纹理跳过截图）');
     expect(controller.lastReport?.verdict, PreviewVerdict.partial);
     expect(controller.lastReport?.framesRenderedWithAssets, isFalse);
     expect(
@@ -2914,5 +2918,154 @@ void main() {
     expect(seenEmptyAfterStream, isNotEmpty);
     expect(controller.streamingAssistantText, isEmpty);
     expect(controller.messages.last.text, '重试成功');
+  });
+
+  test('44. 试播轨迹超过上限时保留首尾指令并显式告知省略区间', () async {
+    final env = await _openEnv();
+    final cmds = [
+      for (var i = 0; i < 24; i++)
+        {
+          'tag': 'dialogue',
+          'args': {'name': '旁白', 'text': '第 ${i + 1} 句'},
+        },
+    ];
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('tr-1', 'story_patch', {
+            'operations': [
+              {
+                'op': 'insert_commands',
+                'beatRef': 'b1',
+                'commands': cmds,
+              },
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已确认首尾轨迹'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('写入 24 句对白');
+
+    final toolMsg = adapter.requests[1].messages.firstWhere(
+      (m) => m.role == AgentMessageRole.tool && m.toolCallId == 'tr-1',
+    );
+    final decoded = jsonDecode(toolMsg.text) as Map<String, Object?>;
+    final preview = decoded['preview'] as Map<String, Object?>;
+    final trace = preview['trace'] as List<Object?>;
+    expect(preview['traceTotal'], greaterThan(20));
+    expect(preview['traceTruncated'], isTrue);
+    expect(preview['traceOmittedCount'], (preview['traceTotal'] as int) - 20);
+    expect(preview['traceNote'], contains('evidence_read'));
+    expect(trace.length, 20);
+    final lastRef = controller.lastReport!.trace.last.commandRef;
+    expect((trace.last as Map<String, Object?>)['commandRef'], lastRef);
+
+    final feedback = adapter.requests[1].messages.lastWhere(
+      (m) => m.role == AgentMessageRole.user && m.text.contains('时间线摘要'),
+    );
+    expect(feedback.text, contains('已省略中间'));
+    expect(feedback.text, contains('evidence_read'));
+    expect(feedback.text, contains(lastRef));
+  });
+
+  test('45. 继续发送新消息时会清空上一轮交付摘要与变更摘要', () async {
+    final env = await _openEnv(delay: '0.9');
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('clr-1', '0.1'),
+      (_) async => _turn(text: '第一轮完成'),
+      (_) async => _turn(text: '第二轮仅回复'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('修改等待时间');
+    expect(controller.lastDelivery, isNotNull);
+    expect(controller.lastTurnSummary, isNotNull);
+
+    await controller.sendUserMessage('再聊聊');
+    expect(controller.lastTurnSummary, isNull);
+    expect(controller.lastDelivery?.summary, '本轮未修改作品');
+  });
+
+  test('46. 试播反馈拆出自动扫过耗时、固定停留与预计阅读时长，并采样非空字幕停留帧', () async {
+    final emptyProject = EditorProject(
+      id: '0123456789abcdef0123456789abcdef',
+      title: '字幕与时长测试',
+      scenes: [EditorScene('第一幕', [StoryBeat('分镜 1', const [])])],
+      updatedAt: DateTime.utc(2026, 1, 1),
+    );
+    final env = await _openEnv(project: emptyProject);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('sub-1', 'story_patch', {
+            'baseRevision': 0,
+            'dryRun': false,
+            'operations': [
+              {
+                'op': 'insert_commands',
+                'beatRef': 'b1',
+                'commands': [
+                  {
+                    'tag': 'background',
+                    'args': {'image': 'bg_canteen', 'fadetime': 0.5, 'block': true},
+                  },
+                  {
+                    'tag': 'subtitle',
+                    'args': {
+                      'text': '罗德岛午休时间',
+                      'x': 240,
+                      'y': 338,
+                      'width': 800,
+                    },
+                  },
+                  {
+                    'tag': 'delay',
+                    'args': {'time': 1.2},
+                  },
+                  {
+                    'tag': 'subtitle',
+                    'args': <String, Object?>{},
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      previewChecks: const PreviewChecks(),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('写入背景与字幕');
+
+    final toolMsg = adapter.requests[1].messages.firstWhere(
+      (m) => m.role == AgentMessageRole.tool && m.toolCallId == 'sub-1',
+    );
+    final decoded = jsonDecode(toolMsg.text) as Map<String, Object?>;
+    final preview = decoded['preview'] as Map<String, Object?>;
+    expect(preview['autoSweepMs'], preview['totalDurationMs']);
+    expect(preview['fixedDelayMs'], greaterThanOrEqualTo(1100));
+    expect(preview['estimatedReadingSeconds'], greaterThan(0));
+    final frames = preview['frames'] as List<Object?>;
+    expect(
+      frames.any((f) => ((f as Map)['label'] as String).contains('字幕停留')),
+      isTrue,
+    );
+    final bgFrame = frames.firstWhere(
+      (f) => ((f as Map)['commandRef'] as String?) == 'c1',
+    ) as Map<String, Object?>;
+    expect(bgFrame['actualMs'], greaterThanOrEqualTo(490));
+
+    final feedback = adapter.requests[1].messages.lastWhere(
+      (m) => m.role == AgentMessageRole.user && m.text.contains('自动扫过耗时'),
+    );
+    expect(feedback.text, contains('固定停留'));
+    expect(feedback.text, contains('预计阅读时长'));
   });
 }

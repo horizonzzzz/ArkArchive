@@ -824,38 +824,23 @@ void main() {
 
     await _tapVisible(tester, find.byKey(const Key('agent-summary-play')));
     expect(played, 1);
-    await _tapVisible(tester, find.byKey(const Key('agent-summary-locate')));
-    expect(locatedChanges, 1);
-    expect(locatedIssue, 0);
     await _tapVisible(tester, find.byKey(const Key('agent-summary-undo-turn')));
     expect(undoTurn, 1);
+    expect(find.byKey(const Key('agent-summary-locate')), findsNothing);
+    expect(find.byKey(const Key('agent-summary-more')), findsNothing);
+    expect(locatedChanges, 0);
+    expect(locatedIssue, 0);
+    expect(compared, 0);
+    expect(savedAsNew, 0);
+    expect(restored, 0);
 
-    await _tapVisible(tester, find.byKey(const Key('agent-summary-more')));
-    expect(find.text('查看前后对比'), findsOneWidget);
-    expect(find.text('另存为新作品…'), findsOneWidget);
-    expect(find.text('恢复到会话开始前'), findsOneWidget);
-    expect(find.text('合并回原作品'), findsNothing);
-    await tester.tap(find.text('查看前后对比'));
-    await tester.pumpAndSettle();
-    expect(compared, 1);
-
-    await _tapVisible(tester, find.byKey(const Key('agent-summary-more')));
-    await tester.tap(find.text('另存为新作品…'));
-    await tester.pumpAndSettle();
-    expect(savedAsNew, 1);
-
-    await _tapVisible(tester, find.byKey(const Key('agent-summary-more')));
-    await tester.tap(find.text('恢复到会话开始前'));
-    await tester.pumpAndSettle();
-    expect(restored, 1);
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-dismiss')));
+    expect(find.byKey(const Key('agent-turn-summary')), findsNothing);
   });
 
-  _testWidgets('旧交付摘要按轻量摘要条渲染，旧三选一操作收进更多菜单', (tester) async {
+  _testWidgets('旧交付摘要仅保留播放与关闭按钮，且新轮次到来后自动重新显示', (tester) async {
     _setSurface(tester);
-    var locatedIssue = 0;
-    var merged = 0;
-    var discarded = 0;
-    var savedAsNew = 0;
+    var played = 0;
 
     await tester.pumpWidget(
       _wrap(
@@ -874,35 +859,40 @@ void main() {
             visuallyVerified: true,
             manualReviewNote: '人工复核一下',
           ),
-          onLocateIssue: () => locatedIssue++,
-          onMergeToOriginal: () => merged++,
-          onDiscardCopy: () => discarded++,
-          onSaveAsNew: () => savedAsNew++,
+          onPlay: () => played++,
+          onLocateIssue: () {},
+          onMergeToOriginal: () {},
+          onDiscardCopy: () {},
+          onSaveAsNew: () {},
         ),
       ),
     );
 
     expect(find.byKey(const Key('agent-turn-summary')), findsOneWidget);
     expect(find.text('交付摘要 · v3'), findsOneWidget);
-    expect(find.text('合并回原作品'), findsNothing);
-    expect(find.text('放弃副本'), findsNothing);
     expect(find.byKey(const Key('agent-summary-undo-turn')), findsNothing);
+    expect(find.byKey(const Key('agent-summary-locate')), findsNothing);
+    expect(find.byKey(const Key('agent-summary-more')), findsNothing);
 
-    await _tapVisible(tester, find.byKey(const Key('agent-summary-locate')));
-    expect(locatedIssue, 1);
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-play')));
+    expect(played, 1);
+    await _tapVisible(tester, find.byKey(const Key('agent-summary-dismiss')));
+    expect(find.byKey(const Key('agent-turn-summary')), findsNothing);
 
-    await _tapVisible(tester, find.byKey(const Key('agent-summary-more')));
-    expect(find.text('合并回原作品'), findsOneWidget);
-    expect(find.text('放弃副本'), findsOneWidget);
-    expect(find.text('另存为新作品…'), findsOneWidget);
-    await tester.tap(find.text('合并回原作品'));
-    await tester.pumpAndSettle();
-    expect(merged, 1);
-
-    await _tapVisible(tester, find.byKey(const Key('agent-summary-more')));
-    await tester.tap(find.text('放弃副本'));
-    await tester.pumpAndSettle();
-    expect(discarded, 1);
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          turnSummary: const AgentTurnChangeSummary(
+            turnId: 't-next',
+            patchCount: 1,
+            summary: '下一轮修改',
+          ),
+          onPlay: () => played++,
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('agent-turn-summary')), findsOneWidget);
+    expect(find.text('下一轮修改'), findsOneWidget);
   });
 
   _testWidgets('turnSummary 优先于旧 deliverySummary 展示', (tester) async {

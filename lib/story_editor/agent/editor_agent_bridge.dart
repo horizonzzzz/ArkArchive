@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 // ignore_for_file: prefer_initializing_formals
 
 import 'package:flutter/foundation.dart';
@@ -12,12 +13,14 @@ import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_file_picker.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
+import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/story_preview_service.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart';
 
 /// 助手面板单层头部状态灯。
 enum AgentPanelHeaderStatus { idle, running, awaitingConfirm, error }
@@ -77,6 +80,7 @@ class EditorAgentBridge extends ChangeNotifier {
     AgentSessionStore? agentSessionStore,
     McpIpcHost? mcpIpcHost,
     StoryPreviewService? previewService,
+    EditorPreviewResources? previewResources,
     Future<EditorMaterialIndex> Function()? materialIndexProvider,
     Future<MediaCatalog> Function()? catalogProvider,
     Future<PickAgentAttachmentsResult> Function({int maxCount})?
@@ -93,6 +97,7 @@ class EditorAgentBridge extends ChangeNotifier {
     void Function(List<String> beatRefs)? onLocateBeatRefs,
     VoidCallback? onTurnFinished,
   }) : _previewService = previewService,
+       _previewResources = previewResources,
        _storage = storage,
        _activeContextProvider = activeContextProvider,
        _onProjectMerged = onProjectMerged,
@@ -140,6 +145,9 @@ class EditorAgentBridge extends ChangeNotifier {
   final AgentSessionStore _sessionStore;
   final McpIpcHost? _mcpIpcHost;
   final StoryPreviewService? _previewService;
+  final EditorPreviewResources? _previewResources;
+  StageBundleResources? _bundleResources;
+  Future<StageBundleResources?>? _bundleResourcesFuture;
   final Future<EditorMaterialIndex> Function()? _materialIndexProvider;
   final Future<MediaCatalog> Function()? _catalogProvider;
   final Future<PickAgentAttachmentsResult> Function({int maxCount})
@@ -318,13 +326,154 @@ class EditorAgentBridge extends ChangeNotifier {
     }
   }
 
-  StoryPreviewService _buildFallbackPreviewService(MediaCatalog? catalog) {
-    // 缺少解码纹理时服务会按 hasVisualAssets 跳过 PNG 渲染，避免全黑帧误导视觉模型。
+  static const _previewPrepareTimeout = Duration(seconds: 12);
+
+  Future<StageBundleResources?> _loadBundleResourcesSafely() {
+    final existing = _bundleResources;
+    if (existing != null) return Future.value(existing);
+    final pending = _bundleResourcesFuture ??= () async {
+      try {
+        final loaded = await StageBundleResources.load();
+        if (_disposed) {
+          loaded.dispose();
+          return null;
+        }
+        _bundleResources = loaded;
+        return loaded;
+      } catch (_) {
+        return null;
+      }
+    }();
+    return pending;
+  }
+
+  /// 按当前作品准备带真实纹理与舞台资源的离屏渲染上下文；超时或异常时返回 null 交由无纹理路径降级。
+  Future<PreviewPreparedStage?> _prepareAgentPreviewStage(
+    PreviewRequest request,
+    PreviewCancellationToken token,
+  ) async {
+    final resources = _previewResources;
+    if (resources == null || _disposed || token.isCancelled) return null;
+    final CompiledProject compiled;
+    try {
+      compiled = request.project.compile();
+    } on FormatException {
+      return null;
+    }
+    var active = true;
+    final prepareFuture = resources.prepare(
+      request.project,
+      compiled,
+      end: compiled.script.commands.length,
+      audible: false,
+      active: () => active && !_disposed && !token.isCancelled,
+    );
+    final PreparedStage prepared;
+    try {
+      prepared = await prepareFuture.timeout(
+        _previewPrepareTimeout,
+        onTimeout: () {
+          active = false;
+          throw TimeoutException('离屏试播纹理准备超时');
+        },
+      );
+    } on TimeoutException {
+      return null;
+    } catch (_) {
+      active = false;
+      return null;
+    }
+    if (_disposed || token.isCancelled) {
+      prepared.dispose();
+      return null;
+    }
+    final bundle = await _loadBundleResourcesSafely();
+    if (_disposed || token.isCancelled) {
+      prepared.dispose();
+      return null;
+    }
+    var hasVisualMediaRef = false;
+    prepared.catalog.collect(
+      compiled.script,
+      <String>[],
+      onReference: (_, ref) {
+        if (ref.kind != AssetKind.music &&
+            ref.kind != AssetKind.sfx &&
+            ref.kind != AssetKind.video &&
+            ref.files.isNotEmpty) {
+          hasVisualMediaRef = true;
+        }
+      },
+    );
+    if (!hasVisualMediaRef) {
+      hasVisualMediaRef = compiled.script.commands.any(
+        (c) =>
+            (c.tag == 'bgeffect' || c.tag == 'effect') &&
+            c.value('name').isNotEmpty,
+      );
+    }
+    final hasMissingTexture = prepared.warnings.any(
+      (warning) =>
+          warning.message.contains('无法加载图片') ||
+          warning.message.contains('无法加载特效'),
+    );
+    // 纯对白作品本身没有图片/特效引用，只要资源准备正常完成即可真实绘制对白框与舞台。
+    final canRenderRealFrame =
+        prepared.textures.isNotEmpty ||
+        (!hasVisualMediaRef && !hasMissingTexture);
+    final painter = StageFramePainter(
+      catalog: prepared.catalog,
+      textures: prepared.textures,
+      slideMask: bundle?.slideMask,
+      slideMaskShader: bundle?.slideMaskShader,
+      sprites: bundle?.sprites ?? const {},
+      fontFamily: bundle?.fontFamily ?? StageBundleResources.defaultFontFamily,
+    );
+    return PreviewPreparedStage(
+      renderer: StagePreviewFrameRenderer(
+        painter: painter,
+        hasVisualAssets: canRenderRealFrame,
+      ),
+      catalog: prepared.catalog,
+      effectAssets: prepared.engine.effectAssets,
+      characterArtSize: (key) {
+        final art = prepared.catalog.character(key);
+        return art == null
+            ? null
+            : ui.Offset(art.size.width, art.size.height);
+      },
+      imageNaturalWidth: (key) => prepared
+          .textures[prepared.catalog.image(key, cg: true)]
+          ?.width
+          .toDouble(),
+      warnings: [for (final warning in prepared.warnings) warning.message],
+      onDispose: prepared.dispose,
+    );
+  }
+
+  StoryPreviewService _buildFallbackPreviewService(
+    MediaCatalog? catalog, {
+    EditorMaterialIndex? materialIndex,
+  }) {
+    // 未注入 previewResources 或纹理准备失败时回退无纹理渲染器，避免全黑假帧误导视觉模型。
     return StoryPreviewService(
       renderer: catalog == null
           ? null
           : StagePreviewFrameRenderer.basic(catalog: catalog),
+      stagePreparer: _previewResources == null
+          ? null
+          : _prepareAgentPreviewStage,
       catalog: catalog,
+      characterNameResolver: materialIndex == null
+          ? null
+          : (key) {
+              final label = materialIndex
+                  .describe(type: FieldType.character, key: key)
+                  .label
+                  .trim();
+              if (label.isEmpty || label == key) return null;
+              return label;
+            },
     );
   }
 
@@ -410,7 +559,10 @@ class EditorAgentBridge extends ChangeNotifier {
       workspace: workspace,
       previewService:
           _previewService ??
-          _buildFallbackPreviewService(loaded[1] as MediaCatalog?),
+          _buildFallbackPreviewService(
+            loaded[1] as MediaCatalog?,
+            materialIndex: loaded[0] as EditorMaterialIndex?,
+          ),
       imageGenService: _imageGenService,
       sessionStore: _sessionStore,
       modelAdapter: _modelAdapter,
@@ -1038,9 +1190,12 @@ class EditorAgentBridge extends ChangeNotifier {
       PreviewVerdict.failed => '未通过',
     };
     final summary = delivery.summary.trim();
+    final alreadyMentionsReview =
+        summary.contains('人工复核') || summary.contains('跳过截图');
     final noteParts = <String>[
       if (summary.isNotEmpty) summary,
-      if (delivery.visualPendingReview) '视觉检查尚未人工复核，请播放确认。',
+      if (delivery.visualPendingReview && !alreadyMentionsReview)
+        '视觉检查尚未人工复核，请播放确认。',
     ];
     return AgentDeliverySummary(
       versionLabel: 'v${delivery.revision}',
@@ -1061,7 +1216,11 @@ class EditorAgentBridge extends ChangeNotifier {
       PreviewVerdict.failed => '未通过',
     };
     final delivery = _controller?.lastDelivery;
-    final note = delivery?.visualPendingReview ?? false
+    final alreadyMentionsReview =
+        summary.summary.contains('人工复核') ||
+        summary.summary.contains('跳过截图');
+    final note =
+        (delivery?.visualPendingReview ?? false) && !alreadyMentionsReview
         ? '视觉检查尚未人工复核，请播放确认。'
         : null;
     return AgentTurnChangeSummary(
@@ -1676,6 +1835,8 @@ class EditorAgentBridge extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _cancelBindTimeout();
+    _bundleResources?.dispose();
+    _bundleResources = null;
     _focusTargets.remove(this);
     _mcpIpcHost?.removeListener(_onHostChanged);
     final controller = _controller;

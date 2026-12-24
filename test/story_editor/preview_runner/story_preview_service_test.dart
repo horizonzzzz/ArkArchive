@@ -749,5 +749,200 @@ void main() {
       expect(report.frames.single.beatRef, 'b0.0');
       expect(report.trace.first.commandRef, 'c0');
     });
+
+    test('evidenceRead 在 commandRefByIndex 存在时优先反向查找稳定引用且不误命中数字下标', () async {
+      final service = StoryPreviewService(
+        renderer: _FakeRenderer(uniqueBytes: true),
+        catalog: _catalog(),
+      );
+      final report = await service.run(
+        PreviewRequest(
+          project: frameProject(),
+          playback: _playback,
+          samples: const [
+            PreviewSample.atCommand(0),
+            PreviewSample.atCommand(1),
+          ],
+          evidence: const {PreviewEvidenceKind.frames},
+          commandRefByIndex: const {0: 'c12', 1: 'c25'},
+          beatRefByCoord: const {'0.0': 'b1'},
+        ),
+      );
+      final first = service.evidenceRead(report.reportId, commandRef: 'c12');
+      expect(first.trace.single.commandIndex, 0);
+      expect(first.trace.single.commandRef, 'c12');
+      expect(first.frames.single.commandRef, 'c12');
+
+      final second = service.evidenceRead(report.reportId, commandRef: 'c25');
+      expect(second.trace.single.commandIndex, 1);
+      expect(second.trace.single.commandRef, 'c25');
+
+      final missing = service.evidenceRead(report.reportId, commandRef: 'c1');
+      expect(missing.trace, isEmpty);
+      expect(missing.frames, isEmpty);
+    });
+
+    test('stagePreparer 按需提供渲染器与资源并在试播结束后调用 onDispose', () async {
+      var prepareCalls = 0;
+      var disposed = false;
+      final service = StoryPreviewService(
+        stagePreparer: (request, token) async {
+          prepareCalls++;
+          return PreviewPreparedStage(
+            renderer: _FakeRenderer(uniqueBytes: true),
+            catalog: _catalog(),
+            onDispose: () => disposed = true,
+          );
+        },
+      );
+      final report = await service.run(
+        PreviewRequest(
+          project: frameProject(),
+          playback: _playback,
+          samples: const [PreviewSample.atCommand(0)],
+          evidence: const {PreviewEvidenceKind.frames},
+        ),
+      );
+      expect(prepareCalls, 1);
+      expect(disposed, isTrue);
+      expect(report.framesRenderedWithAssets, isTrue);
+      expect(report.verdict, PreviewVerdict.passed);
+      expect(report.frames.single.pngBytes, isNotNull);
+    });
+
+    test('检测字幕与对白同屏及说话人焦点不一致并输出 warning', () async {
+      final project = EditorProject(
+        id: 'p-stage-warn',
+        title: '演出检查',
+        scenes: [
+          EditorScene(
+            '第一幕',
+            [
+              StoryBeat(
+                '分镜 1',
+                [
+                  EditCommand('charslot', const {
+                    'slot': 'l',
+                    'name': 'char_002_amiya_1',
+                    'focus': 'l',
+                  }),
+                  EditCommand('charslot', const {
+                    'slot': 'r',
+                    'name': 'char_017_homura_3',
+                    'focus': 'l',
+                  }),
+                  EditCommand('subtitle', const {
+                    'text': '旁白仍在屏幕上',
+                    'x': '100',
+                    'y': '300',
+                    'width': '800',
+                  }),
+                  EditCommand('dialogue', const {
+                    'name': '煌',
+                    'text': '喂，轮到我说话了！',
+                  }),
+                  EditCommand('delay', const {'time': '0.5'}),
+                  EditCommand('subtitle', const {}),
+                  EditCommand('charslot', const {'slot': 'r', 'focus': 'r'}),
+                  EditCommand('dialogue', const {
+                    'name': '煌',
+                    'text': '这次高亮对了。',
+                  }),
+                ],
+              ),
+            ],
+          ),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+      final service = StoryPreviewService(
+        characterNameResolver: (key) => switch (key) {
+          'char_002_amiya_1' => '阿米娅',
+          'char_017_homura_3' => '煌',
+          _ => null,
+        },
+      );
+      final report = await service.run(
+        PreviewRequest(
+          project: project,
+          playback: _playback,
+          evidence: const {PreviewEvidenceKind.trace},
+        ),
+      );
+      expect(report.verdict, PreviewVerdict.passed);
+      expect(
+        report.issues.any(
+          (i) =>
+              i.code == PreviewIssueCodes.subtitleOverlapsDialogue &&
+              i.severity == PreviewIssueSeverity.warning,
+        ),
+        isTrue,
+      );
+      expect(
+        report.issues.where(
+          (i) => i.code == PreviewIssueCodes.speakerFocusMismatch,
+        ),
+        hasLength(1),
+      );
+      expect(report.fixedDelayMs, greaterThanOrEqualTo(490));
+      expect(report.estimatedReadingSeconds, greaterThan(0));
+      final json = report.toJson();
+      expect(json['autoSweepMs'], json['totalDurationMs']);
+      expect(json['fixedDelayMs'], greaterThanOrEqualTo(490));
+      expect(json['estimatedReadingSeconds'], greaterThan(0));
+    });
+
+    test('已清空字幕且对白框隐藏时不误报 SUBTITLE_OVERLAPS_DIALOGUE', () async {
+      final project = EditorProject(
+        id: 'p-stage-clean',
+        title: '干净切换',
+        scenes: [
+          EditorScene(
+            '第一幕',
+            [
+              StoryBeat(
+                '分镜 1',
+                [
+                  EditCommand('subtitle', const {
+                    'text': '先显示旁白',
+                    'x': '100',
+                    'y': '300',
+                    'width': '800',
+                  }),
+                  EditCommand('delay', const {'time': '0.3'}),
+                  EditCommand('subtitle', const {}),
+                  EditCommand('dialogue', const {
+                    'name': '阿米娅',
+                    'text': '再说对白',
+                  }),
+                  EditCommand('dialog', const {}),
+                  EditCommand('subtitle', const {
+                    'text': '最后回旁白',
+                    'x': '100',
+                    'y': '300',
+                    'width': '800',
+                  }),
+                ],
+              ),
+            ],
+          ),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+      final service = StoryPreviewService();
+      final report = await service.run(
+        PreviewRequest(
+          project: project,
+          playback: _playback,
+          evidence: const {PreviewEvidenceKind.trace},
+        ),
+      );
+      expect(
+        report.issues.where(
+          (i) => i.code == PreviewIssueCodes.subtitleOverlapsDialogue,
+        ),
+        isEmpty,
+      );
+    });
   });
 }

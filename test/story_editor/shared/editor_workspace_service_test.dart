@@ -1131,5 +1131,30 @@ void main() {
       expect(reopened.contextSummary, '早期历史摘要');
       expect(reopened.compressedMessageCount, 1);
     });
+
+    test('assetSearch 关键词无命中时返回上位词检索提示', () async {
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+      );
+      final result = await ws.assetSearch(keyword: '甲板', type: 'background');
+      expect(result.items, isEmpty);
+      expect(result.note, contains('未命中关键词「甲板」'));
+      expect(result.note, contains('上位场景词'));
+    });
+
+    test('assetSearch 关闭官方目录且本地为空时提示改传 includeMaterials=true', () async {
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+      );
+      final result = await ws.assetSearch(
+        type: 'music',
+        includeMaterials: false,
+      );
+      expect(result.items, isEmpty);
+      expect(result.note, contains('includeMaterials=true'));
+      expect(result.note, contains('online'));
+    });
   });
 }

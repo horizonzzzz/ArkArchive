@@ -1549,11 +1549,16 @@ class EditorWorkspaceService {
     final page = offset >= all.length
         ? const <AssetCandidate>[]
         : all.sublist(offset, end);
+    final note = all.isEmpty && !includeMaterials
+        ? '当前未检索官方素材目录（includeMaterials=false），作品本地素材库暂无匹配素材；如需使用官方背景、立绘、CG、BGM 或音效，请传 includeMaterials=true（官方 online 资源可直接引用播放）。'
+        : all.isEmpty && query.isNotEmpty
+        ? '未命中关键词「${keyword!.trim()}」，可改用上位场景词或地点名重试，或不传 keyword 分页浏览。'
+        : 'status=online 表示官方目录可用资源，可直接写入脚本并由播放器在线加载，无需额外授权或导入；仅 status=unavailable 不可写入。';
     return AssetSearchResult(
       items: page,
       totalCount: all.length,
       nextCursor: end < all.length ? end : null,
-      note: 'status=online 仅表示官方目录中存在，本地尚未缓存；unavailable 不能作为可用素材写入。',
+      note: note,
     );
   }
 
