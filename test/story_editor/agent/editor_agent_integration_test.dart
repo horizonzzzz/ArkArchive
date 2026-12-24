@@ -558,7 +558,10 @@ void main() {
     final catalog = MediaCatalog(
       variables: const {},
       characters: const {},
-      backgroundPpu: const {'bg_official_test': 1.0},
+      backgroundPpu: const {
+        'bg_corridor': 1.0,
+        'bg_official_test': 1.0,
+      },
     );
     final notices = <String>[];
     EditorProject? liveProject;

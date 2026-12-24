@@ -1009,7 +1009,7 @@ class BuiltinAgentController extends ChangeNotifier {
       ),
       _spec(
         'asset_preview',
-        '查看单个素材的元数据（默认搜索官方素材目录）',
+        '查看单个素材详情；人物立绘同时返回可用形象、差分键与用法提示（默认搜索官方素材目录）',
         properties: const {
           'assetKey': {'type': 'string', 'description': '素材键'},
           'keyword': {'type': 'string', 'description': '素材名称关键词'},
@@ -1453,21 +1453,14 @@ class BuiltinAgentController extends ChangeNotifier {
 
   Future<String> _toolAssetPreview(Map<String, Object?> args) async {
     final key = _str(args['assetKey']) ?? _str(args['ref']);
-    final keyword = _str(args['keyword']) ?? key;
-    final search = await workspace.assetSearch(
+    final keyword = _str(args['keyword']);
+    final result = await workspace.assetPreview(
       sessionId: _session?.id,
+      assetKey: key,
       keyword: keyword,
       includeMaterials: args['includeMaterials'] != false,
     );
-    if (key != null) {
-      for (final item in search.items) {
-        if (item.key == key || item.name == key) return jsonEncode(item.toJson());
-      }
-    }
-    return jsonEncode({
-      'items': [for (final item in search.items.take(5)) item.toJson()],
-      'note': search.note,
-    });
+    return jsonEncode(result);
   }
 
   Future<String> _toolStoryPreview(
@@ -2467,8 +2460,13 @@ class BuiltinAgentController extends ChangeNotifier {
     );
     if (earlyStopped || verdict != PreviewVerdict.passed) {
       final reason = _singleLineSummary(delivery.summary);
+      final label = earlyStopped
+          ? '已提前停止'
+          : verdict == PreviewVerdict.partial
+          ? '部分通过'
+          : '交付未通过';
       final notice = AgentChatMessage.assistant(
-        '${earlyStopped ? '已提前停止' : '交付未通过'}：$reason（当前可恢复版本 v${workspace.revision}）',
+        '$label：$reason（当前可恢复版本 v${workspace.revision}）',
         displayKind: AgentMessageDisplayKind.assistantText,
         turnId: _currentTurnId,
       );

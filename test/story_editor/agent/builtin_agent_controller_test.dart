@@ -2424,4 +2424,46 @@ void main() {
       contains('当前可恢复版本 v${env.workspace.revision}'),
     );
   });
+
+  test('34. asset_preview 返回人物形象、差分键与用法提示', () async {
+    final catalog = MediaCatalog(
+      variables: const {},
+      characters: const {
+        'char_002_amiya': {
+          'size': {'x': 1, 'y': 1},
+          'pos': {'x': 0, 'y': 0},
+          'array': [
+            {'image': 'char/0', 'body': 0, 'index': 0, 'alias': ''},
+            {'image': 'char/1', 'body': 0, 'index': 1, 'alias': ''},
+          ],
+        },
+      },
+      backgroundPpu: const {},
+    );
+    final env = await _openEnv(
+      catalog: catalog,
+      materialIndex: EditorMaterialIndex(data: const EditorMaterialIndexData()),
+    );
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('ap-1', 'asset_preview', {'assetKey': 'char_002_amiya#2'}),
+        ],
+      ),
+      (_) async => _turn(text: '已确认立绘差分键'),
+    ]);
+    final controller = env.controller(adapter);
+    await controller.sendUserMessage('查看阿米娅立绘差分');
+
+    final msg = _toolMessages(
+      controller,
+    ).firstWhere((m) => m.toolCallId == 'ap-1');
+    final decoded = jsonDecode(msg.text) as Map<String, Object?>;
+    expect(decoded['key'], 'char_002_amiya');
+    expect(decoded['kind'], 'character');
+    expect(decoded['variantCount'], 2);
+    expect(decoded['appearances'], isA<List>());
+    expect(decoded['variants'], isA<List>());
+    expect(decoded['usageHint'], contains('charslot.name'));
+  });
 }

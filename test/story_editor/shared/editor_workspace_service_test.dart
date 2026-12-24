@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:arknights_story_player/app/character/character_archive_data.dart';
+import 'package:arknights_story_player/app/character/character_archive_paths.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
@@ -1003,6 +1005,101 @@ void main() {
       final missing = await ws.assetPreview(assetKey: 'no_such_asset');
       expect(missing['items'], isA<List>());
       expect(missing['note'], isNotEmpty);
+
+      final blankKeyFallback = await ws.assetPreview(
+        assetKey: '   ',
+        keyword: 'amiya',
+      );
+      expect(
+        (blankKeyFallback['items'] as List).single['key'],
+        'char_002_amiya',
+      );
+
+      final withVariant = await ws.assetPreview(assetKey: 'char_002_amiya#2');
+      expect(withVariant['key'], 'char_002_amiya');
+      expect(withVariant['variantCount'], greaterThanOrEqualTo(2));
+      expect(withVariant['usageHint'], contains('charslot.name'));
+    });
+
+    test('assetPreview 命中同角色非主形象键并返回该形象差分，无索引时仍可回退官方目录', () async {
+      final catalog = MediaCatalog(
+        variables: const {},
+        characters: const {
+          'char_002_amiya': {
+            'size': {'x': 1, 'y': 1},
+            'pos': {'x': 0, 'y': 0},
+            'array': [
+              {'image': 'char/a0', 'body': 0, 'index': 0, 'alias': ''},
+            ],
+          },
+          'char_002_amiya_1': {
+            'size': {'x': 1, 'y': 1},
+            'pos': {'x': 0, 'y': 0},
+            'array': [
+              {'image': 'char/b0', 'body': 0, 'index': 0, 'alias': ''},
+              {'image': 'char/b1', 'body': 0, 'index': 1, 'alias': ''},
+            ],
+          },
+        },
+        backgroundPpu: const {},
+      );
+      final characters = CharacterIndex.fromJson({
+        'schema': 1,
+        'coverage': {'complete': true},
+        'stories': <String, dynamic>{},
+        'people': [
+          {
+            'id': 'op:char_002_amiya',
+            'name': '阿米娅',
+            'kind': 'operator',
+            'detailFile': characterDetailFilename('op:char_002_amiya'),
+          },
+        ],
+      });
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+        materialIndex: EditorMaterialIndex(
+          characters: characters,
+          data: const EditorMaterialIndexData(
+            characterArt: {
+              'char_002_amiya': MaterialMetadata(
+                label: '阿米娅',
+                personId: 'op:char_002_amiya',
+                scriptCount: 100,
+              ),
+              'char_002_amiya_1': MaterialMetadata(
+                label: '阿米娅',
+                personId: 'op:char_002_amiya',
+                scriptCount: 10,
+              ),
+            },
+          ),
+        ),
+        catalog: catalog,
+      );
+
+      final preview = await ws.assetPreview(assetKey: 'char_002_amiya_1');
+      expect(preview['key'], 'char_002_amiya');
+      expect(preview['variantCount'], 2);
+      expect(
+        (preview['variants'] as List).first['key'],
+        'char_002_amiya_1',
+      );
+      expect((preview['appearances'] as List).length, 2);
+
+      final noIndexWs = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+        catalog: catalog,
+      );
+      final direct = await noIndexWs.assetPreview(assetKey: 'char_002_amiya_1#2');
+      expect(direct['kind'], 'character');
+      expect(direct['variantCount'], 2);
+      expect(
+        (direct['variants'] as List).first['key'],
+        'char_002_amiya_1',
+      );
     });
   });
 }

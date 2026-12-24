@@ -1550,44 +1550,95 @@ class EditorWorkspaceService {
     String? keyword,
     bool includeMaterials = true,
   }) async {
+    final catalog = _catalog;
+    final trimmedKey = assetKey?.trim();
+    final requestedKey =
+        (trimmedKey == null || trimmedKey.isEmpty) ? null : trimmedKey;
+    final trimmedKeyword = keyword?.trim();
+    final normalizedKeyword =
+        (trimmedKeyword == null || trimmedKeyword.isEmpty)
+        ? null
+        : trimmedKeyword;
+    final baseKey =
+        requestedKey == null ? null : catalog?.characterBase(requestedKey);
     final search = await assetSearch(
       sessionId: sessionId,
-      keyword: assetKey ?? keyword,
+      keyword: baseKey ?? requestedKey ?? normalizedKeyword,
       includeMaterials: includeMaterials,
-      limit: assetKey == null ? null : 50,
+      limit: requestedKey == null ? null : 50,
     );
     AssetCandidate? hit;
-    if (assetKey != null) {
-      final lower = assetKey.toLowerCase();
+    EditorMaterialItem? matchedGroup;
+    if (requestedKey != null) {
+      final lower = requestedKey.toLowerCase();
       for (final item in search.items) {
-        if (item.key == assetKey) {
+        if (item.key == requestedKey || item.key.toLowerCase() == lower) {
           hit = item;
           break;
+        }
+      }
+      if (hit == null && baseKey != null) {
+        for (final item in search.items) {
+          if (item.key.toLowerCase() == baseKey) {
+            hit = item;
+            break;
+          }
+        }
+      }
+      final index = _materialIndex;
+      if (hit == null &&
+          catalog != null &&
+          catalog.characters.isNotEmpty &&
+          index != null) {
+        matchedGroup = index
+            .buildCharacterGroups(catalog, _project.assets)
+            .where((item) => item.containsKey(requestedKey))
+            .firstOrNull;
+        if (matchedGroup != null) {
+          hit = search.items
+              .where((item) => item.key == matchedGroup!.key)
+              .firstOrNull;
         }
       }
       hit ??= search.items
           .where((item) => item.name.toLowerCase() == lower)
           .firstOrNull;
     }
-    if (hit == null) {
+
+    final resolvedFromRequest =
+        requestedKey != null &&
+            catalog != null &&
+            catalog.characters.isNotEmpty
+        ? resolveCharacterVariants(catalog, requestedKey)
+        : null;
+
+    if (hit == null && resolvedFromRequest == null) {
       return {
         'items': [for (final item in search.items.take(5)) item.toJson()],
         'note': search.note,
       };
     }
 
-    final preview = <String, Object?>{...hit.toJson()};
-    final catalog = _catalog;
-    if (hit.kind == 'character' &&
+    final preview = hit != null
+        ? <String, Object?>{...hit.toJson()}
+        : <String, Object?>{
+            'key': baseKey ?? requestedKey!,
+            'name': requestedKey!,
+            'kind': 'character',
+            'source': 'official',
+            'status': 'online',
+          };
+    if ((hit?.kind == 'character' || resolvedFromRequest != null) &&
         catalog != null &&
         catalog.characters.isNotEmpty) {
+      final lookupKey = resolvedFromRequest != null ? requestedKey! : hit!.key;
       final index = _materialIndex;
       if (index != null) {
-        final group = index
+        matchedGroup ??= index
             .buildCharacterGroups(catalog, _project.assets)
-            .where((item) => item.containsKey(hit!.key))
+            .where((item) => item.containsKey(lookupKey))
             .firstOrNull;
-        final appearances = group?.appearances ?? const [];
+        final appearances = matchedGroup?.appearances ?? const [];
         if (appearances.isNotEmpty) {
           preview['appearances'] = [
             for (final appearance in appearances)
@@ -1599,7 +1650,8 @@ class EditorWorkspaceService {
           ];
         }
       }
-      final resolved = resolveCharacterVariants(catalog, hit.key);
+      final resolved =
+          resolvedFromRequest ?? resolveCharacterVariants(catalog, lookupKey);
       if (resolved != null) {
         preview['variants'] = [
           for (final variant in resolved.variants.take(24))
@@ -1615,7 +1667,6 @@ class EditorWorkspaceService {
     }
     return preview;
   }
-
 
   /// 导入素材到会话暂存区。只有引用它的编辑批次提交时才会随作品落盘。
   Future<AssetImportResult> assetImport({
