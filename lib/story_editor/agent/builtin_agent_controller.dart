@@ -834,7 +834,23 @@ class BuiltinAgentController extends ChangeNotifier {
           notifyListeners();
           return;
         }
-        if (_earlyStopped) break;
+        if (_earlyStopped) {
+          for (final rest in result.toolCalls.skip(index + 1)) {
+            final paused = AgentChatMessage.tool(
+              toolCallId: rest.id,
+              toolName: rest.name,
+              content: _toolError(
+                'PAUSED_FOR_EARLY_STOP',
+                '已触发早停，本轮其余工具调用未执行。',
+              ),
+              displayKind: AgentMessageDisplayKind.toolInternal,
+              turnId: _currentTurnId,
+            );
+            _messages.add(paused);
+            await _persistMessage(paused);
+          }
+          break;
+        }
       }
       if (!_isActive(generation)) return;
 
@@ -1048,8 +1064,9 @@ class BuiltinAgentController extends ChangeNotifier {
               'operations 数组每项必须带 op 字段：'
               'set_metadata / insert_scene / insert_beat / insert_commands / update_args / '
               'replace_command / replace_raw / move / duplicate / remove / set_marker / '
-              'import_script / insert_dialogues / attach_asset / replace_asset / rename_asset。'
-              'move、duplicate、remove、set_marker 统一用 ref 指定目标；移动或复制可用 parent（幕或分镜父级）与 before/after/index 定位。'
+              'import_script / insert_dialogues / attach_asset / replace_asset / rename_asset / rename。'
+              'move、duplicate、remove、set_marker、rename 统一用 ref 指定目标；移动或复制可用 parent（幕或分镜父级）与 before/after/index 定位。'
+              'rename 使用 ref（幕 s* 或分镜 b* 引用）与 title 重命名幕或分镜；update_args 仅用于指令引用 c*。'
               '同批次中 insert_beat 定义的 tempRef 可立即被后续 insert_commands 的 beatRef 引用。'
               'attach_asset 通过 assetRef 引用已导入/暂存素材键（或改用 base64 提供字节），name 缺少扩展名时会自动按真实格式补齐；不要使用 asset_import 导入 local_* 键。',
           required: const ['operations'],
@@ -1085,11 +1102,12 @@ class BuiltinAgentController extends ChangeNotifier {
                       'attach_asset',
                       'replace_asset',
                       'rename_asset',
+                      'rename',
                     ],
                   },
                   'ref': {
                     'type': 'string',
-                    'description': '目标引用；move/duplicate/remove/set_marker 必填，update_args/replace_command/replace_raw 可替代 commandRef',
+                    'description': '目标引用；move/duplicate/remove/set_marker/rename 必填，update_args/replace_command/replace_raw 可替代 commandRef',
                   },
                   'sceneRef': {'type': 'string'},
                   'beatRef': {'type': 'string'},
@@ -1111,8 +1129,15 @@ class BuiltinAgentController extends ChangeNotifier {
                   },
                   'refKey': {'type': 'string'},
                   'beatTempRef': {'type': 'string'},
-                  'title': {'type': 'string'},
-                  'beatTitle': {'type': 'string'},
+                  'title': {
+                    'type': 'string',
+                    'description':
+                        '标题：用于 set_metadata（放在顶层字段，当前作品模型不支持 description）、insert_scene、insert_beat、rename',
+                  },
+                  'beatTitle': {
+                    'type': 'string',
+                    'description': '仅用于 insert_scene 指定初始分镜标题',
+                  },
                   'name': {
                     'type': 'string',
                     'description': '指令名、素材名或 rename_asset 的新名称',
@@ -1145,12 +1170,20 @@ class BuiltinAgentController extends ChangeNotifier {
                   'marker': {
                     'type': 'object',
                     'properties': {
-                      'color': {'type': 'string'},
+                      'color': {
+                        'type': 'string',
+                        'enum': ['amber', 'red', 'cyan', 'green', 'purple'],
+                        'description': '仅支持这 5 个预设色名，不支持十六进制色值',
+                      },
                       'note': {'type': 'string'},
                     },
                     'additionalProperties': true,
                   },
-                  'color': {'type': 'string'},
+                  'color': {
+                    'type': 'string',
+                    'enum': ['amber', 'red', 'cyan', 'green', 'purple'],
+                    'description': '仅支持这 5 个预设色名，不支持十六进制色值',
+                  },
                   'note': {'type': 'string'},
                   'script': {'type': 'string'},
                   'splitMode': {
@@ -1690,7 +1723,7 @@ class BuiltinAgentController extends ChangeNotifier {
     }
 
     return jsonEncode({
-      'ok': outcome.applied,
+      'ok': outcome.dryRun ? true : outcome.applied,
       'applied': outcome.applied,
       'dryRun': outcome.dryRun,
       'replayed': outcome.replayed,
@@ -2004,6 +2037,16 @@ class BuiltinAgentController extends ChangeNotifier {
   }
 
   void _recordPreviewOutcome(PreviewReport report) {
+    final texturelessFramesPending =
+        report.verdict == PreviewVerdict.partial &&
+        report.status == PreviewStatus.completed &&
+        report.blockingIssues.isEmpty &&
+        report.conditions.every((condition) => condition.passed) &&
+        !report.framesRenderedWithAssets &&
+        report.issues.isNotEmpty &&
+        report.issues.every(
+          (issue) => issue.code == PreviewIssueCodes.framesPendingReview,
+        );
     final failedConditions = report.conditions
         .where((condition) => !condition.passed)
         .map((condition) => '${condition.kind}:${condition.commandRef ?? ''}')
@@ -2012,7 +2055,10 @@ class BuiltinAgentController extends ChangeNotifier {
         '${report.status.name}|${report.verdict.name}|'
         '${report.issues.map((issue) => '${issue.severity.name}:${issue.code}:${issue.commandRef ?? ''}:${issue.beatRef ?? ''}').join(',')}'
         '|$failedConditions';
-    if (_previewRunCount > 0 && signature == _lastPreviewSignature) {
+    if (texturelessFramesPending) {
+      // 无纹理环境仅跳过截图渲染，不视为判定停滞，也不计入早停。
+      _unchangedVerdicts = 0;
+    } else if (_previewRunCount > 0 && signature == _lastPreviewSignature) {
       _unchangedVerdicts++;
     } else {
       _unchangedVerdicts = 1;
@@ -2022,7 +2068,8 @@ class BuiltinAgentController extends ChangeNotifier {
     _activeIssueCodes = {
       for (final issue in report.blockingIssues) issue.code,
     };
-    if (report.verdict != PreviewVerdict.passed &&
+    if (!texturelessFramesPending &&
+        report.verdict != PreviewVerdict.passed &&
         _unchangedVerdicts >= budget.maxUnchangedVerdicts) {
       _earlyStopped = true;
     }
@@ -2418,6 +2465,17 @@ class BuiltinAgentController extends ChangeNotifier {
       citedFrameIds: Set.unmodifiable(_citedFrameIds),
       earlyStopped: earlyStopped,
     );
+    if (earlyStopped || verdict != PreviewVerdict.passed) {
+      final reason = _singleLineSummary(delivery.summary);
+      final notice = AgentChatMessage.assistant(
+        '${earlyStopped ? '已提前停止' : '交付未通过'}：$reason（当前可恢复版本 v${workspace.revision}）',
+        displayKind: AgentMessageDisplayKind.assistantText,
+        turnId: _currentTurnId,
+      );
+      _messages.add(notice);
+      await _persistMessage(notice);
+      notifyListeners();
+    }
     await _completeWith(delivery);
   }
 
@@ -3230,6 +3288,13 @@ class BuiltinAgentController extends ChangeNotifier {
       ..writeln('你是「方舟档案室」内置剧情编辑助手。')
       ..writeln('只可调用本轮提供的工具；未暴露工具一律拒绝。')
       ..writeln('不得编造校验或试播结果；写入后必须依据自动试播证据修订。')
+      ..writeln(
+        'charslot.name 必须使用 asset_search 返回的官方立绘资源键（如 char_002_amiya_1）或本地素材键 local_*，不要填写中文角色名。',
+      )
+      ..writeln('禁止用 dryRun: false 试探字段名；验证补丁结构必须先用 dryRun: true。')
+      ..writeln(
+        '当试播返回 FRAMES_PENDING_REVIEW 且无纹理时，说明当前环境仅校验结构与时序、跳过截图渲染，不应因此中止其他任务（如生图或清理草稿）。',
+      )
       ..writeln('当前作品版本：${workspace.revision}')
       ..writeln(
         '当前会话：${session?.id ?? '未绑定'}，可写：${session?.canWrite == true}',
@@ -3291,7 +3356,12 @@ class BuiltinAgentController extends ChangeNotifier {
   /// 压缩早期轮次摘要；始终保留原句索引、活跃约束与当前活跃轮次的真实用户发言。
   Future<void> compressHistory({int keepRecent = 8}) async {
     if (_messages.length <= keepRecent) return;
-    final cut = _messages.length - keepRecent;
+    var cut = _messages.length - keepRecent;
+    // 切点必须前移到完整工具调用组的 assistant 之前，避免压缩后 recent 以孤立 tool 开头。
+    while (cut > 0 && _messages[cut].role == AgentMessageRole.tool) {
+      cut--;
+    }
+    if (cut <= 0) return;
     var older = _messages.sublist(0, cut);
     var recent = _messages.sublist(cut);
     final activeUserIndex = _activeTurnUserIndex(older);

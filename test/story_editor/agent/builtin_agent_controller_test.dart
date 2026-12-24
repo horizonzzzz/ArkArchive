@@ -202,6 +202,7 @@ Future<_Env> _openEnv({
   EditorMaterialIndex? materialIndex,
   MediaCatalog? catalog,
   ImageGenService? imageGenService,
+  PreviewFrameRenderer? frameRenderer,
 }) async {
   final store = MemoryAgentSessionStore();
   final workspace = await EditorWorkspaceService.open(
@@ -212,7 +213,7 @@ Future<_Env> _openEnv({
   );
   final renderer = _FakeRenderer();
   final previewService = StoryPreviewService(
-    renderer: renderer,
+    renderer: frameRenderer ?? renderer,
     catalog: _catalog(),
   );
   var httpCalls = 0;
@@ -2139,5 +2140,288 @@ void main() {
     expect(summary.text, isNot(contains('助手结论：')));
     expect(summary.text, contains('涉及工具：story_read, story_patch'));
     expect(controller.messages[1].text, '当前保留消息');
+  });
+
+  test('28. 无纹理 FRAMES_PENDING_REVIEW 不计入早停，模型可继续后续任务', () async {
+    final env = await _openEnv(
+      delay: '0.9',
+      frameRenderer: StagePreviewFrameRenderer.basic(),
+    );
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('nr-1', '0.1'),
+      (_) async => _turn(
+        toolCalls: [
+          _call('nr-2', 'story_patch', {
+            'operations': [
+              {'op': 'set_metadata', 'title': '时间检查二'},
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已完成结构确认'),
+      (_) async => _turn(text: '仍然仅部分通过，交付当前可恢复版本'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('修正延迟并继续编排');
+
+    expect(adapter.callCount, 4, reason: '无纹理提醒不应触发早停，模型应继续完成后续轮次');
+    expect(controller.lastDelivery, isNotNull);
+    expect(controller.lastDelivery!.earlyStopped, isFalse);
+    expect(controller.lastDelivery!.verdict, isNot(PreviewVerdict.passed));
+    expect(controller.lastReport?.verdict, PreviewVerdict.partial);
+    expect(controller.lastReport?.framesRenderedWithAssets, isFalse);
+    expect(
+      controller.lastReport?.issues.every(
+        (issue) => issue.code == PreviewIssueCodes.framesPendingReview,
+      ),
+      isTrue,
+    );
+    final feedback = adapter.requests[1].messages.lastWhere(
+      (m) => m.role == AgentMessageRole.user && m.text.contains('试播'),
+    );
+    expect(feedback.text, contains('FRAMES_PENDING_REVIEW'));
+    expect(feedback.text, contains('未加载可见纹理'));
+  });
+
+  test('29. 早停 break 为同轮未执行工具补齐 PAUSED_FOR_EARLY_STOP 响应', () async {
+    final env = await _openEnv(delay: '0.1');
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('es-1', '0.9'),
+      (_) async => _turn(
+        toolCalls: [
+          _call('es-2', 'story_patch', {
+            'operations': [
+              {
+                'op': 'update_args',
+                'commandRef': 'c5',
+                'args': {'time': '0.85'},
+              },
+            ],
+          }),
+          _call('es-3', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('反复尝试调整 delay');
+
+    expect(adapter.callCount, 2);
+    final assistantIndex = controller.messages.indexWhere(
+      (m) =>
+          m.role == AgentMessageRole.assistant &&
+          m.toolCalls.any((call) => call.id == 'es-2'),
+    );
+    expect(assistantIndex, greaterThanOrEqualTo(0));
+    final assistant = controller.messages[assistantIndex];
+    expect(assistant.toolCalls.map((call) => call.id), ['es-2', 'es-3']);
+    final responses = controller.messages
+        .skip(assistantIndex + 1)
+        .take(2)
+        .toList();
+    expect(responses.map((m) => m.role), everyElement(AgentMessageRole.tool));
+    expect(responses.map((m) => m.toolCallId), ['es-2', 'es-3']);
+    expect(responses[1].text, contains('PAUSED_FOR_EARLY_STOP'));
+    expect(responses[1].text, contains('未执行'));
+    expect(
+      controller.messages[assistantIndex + 3].role,
+      isNot(AgentMessageRole.tool),
+    );
+
+    final data = await env.store.read(env.workspace.projectId);
+    final persisted = data.messages.map(AgentChatMessage.fromJson).toList();
+    final persistedAssistantIndex = persisted.indexWhere(
+      (m) =>
+          m.role == AgentMessageRole.assistant &&
+          m.toolCalls.any((call) => call.id == 'es-2'),
+    );
+    expect(persistedAssistantIndex, greaterThanOrEqualTo(0));
+    expect(persisted[persistedAssistantIndex + 1].toolCallId, 'es-2');
+    expect(persisted[persistedAssistantIndex + 2].toolCallId, 'es-3');
+    expect(
+      persisted[persistedAssistantIndex + 2].text,
+      contains('PAUSED_FOR_EARLY_STOP'),
+    );
+  });
+
+  test('30. story_patch dryRun:true 预演通过返回 ok:true 且不落盘', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('dry-1', 'story_patch', {
+            'dryRun': true,
+            'operations': [
+              {'op': 'set_metadata', 'title': '预演标题'},
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '预演结构通过，无需落盘'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('预演标题修改');
+
+    final result = _toolMessages(controller).firstWhere(
+      (m) => m.toolCallId == 'dry-1',
+    );
+    final payload = jsonDecode(result.text) as Map<String, Object?>;
+    expect(payload['ok'], isTrue);
+    expect(payload['dryRun'], isTrue);
+    expect(payload['applied'], isFalse);
+    expect(env.workspace.revision, 0);
+    expect(env.workspace.project.title, '时间检查');
+    expect(controller.lastDelivery?.summary, '本轮未修改作品');
+  });
+
+  test('31. story_patch schema 覆盖 rename/title/beatTitle/预设色，系统提示包含关键约束', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([(_) async => _turn(text: '收到')]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('查看工具说明');
+
+    final storySpec = adapter.requests.first.tools.firstWhere(
+      (tool) => tool.name == 'story_patch',
+    );
+    expect(storySpec.description, contains('rename'));
+    expect(storySpec.description, contains('update_args 仅用于指令引用 c*'));
+    final props = storySpec.inputSchema['properties'] as Map;
+    final opProps =
+        ((props['operations'] as Map)['items'] as Map)['properties'] as Map;
+    expect((opProps['op'] as Map)['enum'], contains('rename'));
+    expect((opProps['title'] as Map)['description'], contains('set_metadata'));
+    expect((opProps['title'] as Map)['description'], contains('rename'));
+    expect(
+      (opProps['beatTitle'] as Map)['description'],
+      contains('insert_scene'),
+    );
+    const presets = ['amber', 'red', 'cyan', 'green', 'purple'];
+    expect((opProps['color'] as Map)['enum'], presets);
+    expect(
+      (opProps['color'] as Map)['description'],
+      contains('不支持十六进制色值'),
+    );
+    final markerProps = (opProps['marker'] as Map)['properties'] as Map;
+    expect((markerProps['color'] as Map)['enum'], presets);
+    expect(
+      (markerProps['color'] as Map)['description'],
+      contains('不支持十六进制色值'),
+    );
+
+    final system = adapter.requests.first.messages.firstWhere(
+      (m) => m.role == AgentMessageRole.system,
+    );
+    expect(system.text, contains('charslot.name'));
+    expect(system.text, contains('char_002_amiya_1'));
+    expect(system.text, contains('local_*'));
+    expect(system.text, contains('禁止用 dryRun: false 试探字段名'));
+    expect(system.text, contains('dryRun: true'));
+    expect(system.text, contains('FRAMES_PENDING_REVIEW'));
+    expect(system.text, contains('跳过截图渲染'));
+  });
+
+  test('32. compressHistory 对齐完整工具调用组并安全处理越界', () async {
+    final env = await _openEnv();
+    final data = await env.store.read(env.workspace.projectId);
+    data.messages.addAll([
+      AgentChatMessage.user(
+        '旧需求',
+        displayKind: AgentMessageDisplayKind.userPrompt,
+      ).toJson(),
+      AgentChatMessage.assistant(
+        '',
+        toolCalls: [
+          AgentToolCall(id: 'hist-call-1', name: 'story_read', arguments: {}),
+          AgentToolCall(id: 'hist-call-2', name: 'story_read', arguments: {}),
+        ],
+      ).toJson(),
+      AgentChatMessage.tool(
+        toolCallId: 'hist-call-1',
+        toolName: 'story_read',
+        content: '{}',
+        displayKind: AgentMessageDisplayKind.toolInternal,
+      ).toJson(),
+      AgentChatMessage.tool(
+        toolCallId: 'hist-call-2',
+        toolName: 'story_read',
+        content: '{}',
+        displayKind: AgentMessageDisplayKind.toolInternal,
+      ).toJson(),
+      AgentChatMessage.assistant(
+        '最新回复',
+        displayKind: AgentMessageDisplayKind.assistantText,
+      ).toJson(),
+    ]);
+    await env.store.write(env.workspace.projectId, data);
+    final controller = env.controller(_FakeAdapter([]));
+    await controller.restoreFromStore();
+    await controller.compressHistory(keepRecent: 2);
+
+    expect(controller.messages.first.role, AgentMessageRole.system);
+    expect(controller.messages[1].role, AgentMessageRole.assistant);
+    expect(controller.messages[1].toolCalls.length, 2);
+    expect(controller.messages[2].toolCallId, 'hist-call-1');
+    expect(controller.messages[3].toolCallId, 'hist-call-2');
+    expect(controller.messages[4].text, '最新回复');
+
+    final groupEnv = await _openEnv();
+    final groupData = await groupEnv.store.read(groupEnv.workspace.projectId);
+    groupData.messages.addAll([
+      AgentChatMessage.assistant(
+        '',
+        toolCalls: [
+          AgentToolCall(id: 'only-call', name: 'story_read', arguments: {}),
+        ],
+      ).toJson(),
+      AgentChatMessage.tool(
+        toolCallId: 'only-call',
+        toolName: 'story_read',
+        content: '{}',
+        displayKind: AgentMessageDisplayKind.toolInternal,
+      ).toJson(),
+    ]);
+    await groupEnv.store.write(groupEnv.workspace.projectId, groupData);
+    final groupController = groupEnv.controller(_FakeAdapter([]));
+    await groupController.restoreFromStore();
+    await groupController.compressHistory(keepRecent: 1);
+
+    expect(groupController.messages.first.role, AgentMessageRole.assistant);
+    expect(groupController.messages[1].role, AgentMessageRole.tool);
+  });
+
+  test('33. 早停终止时落盘可见说明消息，重开会话仍可看到原因与可恢复版本', () async {
+    final env = await _openEnv(delay: '0.1');
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('term-1', '0.9'),
+      (_) async => _patchTurn('term-2', '0.85'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('调整 delay');
+
+    final delivery = controller.lastDelivery!;
+    expect(delivery.earlyStopped, isTrue);
+    final lastMessage = controller.messages.last;
+    expect(lastMessage.role, AgentMessageRole.assistant);
+    expect(lastMessage.displayKind, AgentMessageDisplayKind.assistantText);
+    expect(lastMessage.turnId, isNotNull);
+    expect(lastMessage.text, contains('提前停止'));
+    expect(
+      lastMessage.text,
+      contains('当前可恢复版本 v${env.workspace.revision}'),
+    );
+    expect(lastMessage.text, isNot(contains('\n')));
+
+    final data = await env.store.read(env.workspace.projectId);
+    final persisted = data.messages.map(AgentChatMessage.fromJson).toList();
+    expect(persisted.last.role, AgentMessageRole.assistant);
+    expect(persisted.last.text, contains('提前停止'));
+    expect(
+      persisted.last.text,
+      contains('当前可恢复版本 v${env.workspace.revision}'),
+    );
   });
 }
