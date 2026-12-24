@@ -1543,6 +1543,80 @@ class EditorWorkspaceService {
     );
   }
 
+  /// 预览单个素材的详情与可用差分键；未精确命中时返回候选列表。
+  Future<Map<String, Object?>> assetPreview({
+    String? sessionId,
+    String? assetKey,
+    String? keyword,
+    bool includeMaterials = true,
+  }) async {
+    final search = await assetSearch(
+      sessionId: sessionId,
+      keyword: assetKey ?? keyword,
+      includeMaterials: includeMaterials,
+      limit: assetKey == null ? null : 50,
+    );
+    AssetCandidate? hit;
+    if (assetKey != null) {
+      final lower = assetKey.toLowerCase();
+      for (final item in search.items) {
+        if (item.key == assetKey) {
+          hit = item;
+          break;
+        }
+      }
+      hit ??= search.items
+          .where((item) => item.name.toLowerCase() == lower)
+          .firstOrNull;
+    }
+    if (hit == null) {
+      return {
+        'items': [for (final item in search.items.take(5)) item.toJson()],
+        'note': search.note,
+      };
+    }
+
+    final preview = <String, Object?>{...hit.toJson()};
+    final catalog = _catalog;
+    if (hit.kind == 'character' &&
+        catalog != null &&
+        catalog.characters.isNotEmpty) {
+      final index = _materialIndex;
+      if (index != null) {
+        final group = index
+            .buildCharacterGroups(catalog, _project.assets)
+            .where((item) => item.containsKey(hit!.key))
+            .firstOrNull;
+        final appearances = group?.appearances ?? const [];
+        if (appearances.isNotEmpty) {
+          preview['appearances'] = [
+            for (final appearance in appearances)
+              {
+                'key': appearance.key,
+                'label': appearance.label,
+                'variantCount': appearance.variants.length,
+              },
+          ];
+        }
+      }
+      final resolved = resolveCharacterVariants(catalog, hit.key);
+      if (resolved != null) {
+        preview['variants'] = [
+          for (final variant in resolved.variants.take(24))
+            {
+              'key': variant.key,
+              'label': variant.label,
+              'subtitle': variant.subtitle,
+            },
+        ];
+        preview['variantCount'] = resolved.variants.length;
+      }
+      preview['usageHint'] = 'charslot.name 请直接使用 key 或 variants[*].key，不要填写中文显示名';
+    }
+    return preview;
+  }
+
+
   /// 导入素材到会话暂存区。只有引用它的编辑批次提交时才会随作品落盘。
   Future<AssetImportResult> assetImport({
     required String sessionId,
@@ -1747,6 +1821,82 @@ class EditorWorkspaceService {
               'commandRef': _refs.commandRefAt(s, b, c),
               'message': '引用的本地素材不存在',
             });
+          }
+          final catalog = _catalog;
+          if (catalog != null) {
+            bool skipKey(String value) =>
+                value.isEmpty ||
+                value == 'char_empty' ||
+                value.startsWith('local_');
+            void addOfficialMissing(
+              String value,
+              String arg,
+              String message,
+            ) {
+              missingAssets.add({
+                'assetKey': value,
+                'arg': arg,
+                'tag': command.tag,
+                'sceneRef': _refs.sceneRefAt(s),
+                'beatRef': _refs.beatRefAt(s, b),
+                'commandRef': _refs.commandRefAt(s, b, c),
+                'message': message,
+              });
+            }
+
+            switch (command.tag) {
+              case 'charslot' || 'character' || 'charactercutin':
+                if (catalog.characters.isNotEmpty) {
+                  final checks = [
+                    ('name', command.args['name'] ?? ''),
+                    if (command.tag == 'character')
+                      ('name2', command.args['name2'] ?? ''),
+                  ];
+                  for (final (arg, raw) in checks) {
+                    final value = raw.trim();
+                    if (skipKey(value)) continue;
+                    if (catalog.character(value) == null) {
+                      addOfficialMissing(
+                        value,
+                        arg,
+                        '立绘键不在官方目录中，请填写官方立绘键（如 char_002_amiya_1），不要填写中文显示名',
+                      );
+                    }
+                  }
+                }
+              case 'background':
+                if (catalog.backgroundPpu.isNotEmpty) {
+                  final value = (command.args['image'] ?? '').trim();
+                  if (!skipKey(value)) {
+                    final lower = value.toLowerCase();
+                    final known =
+                        catalog.backgroundPpu.containsKey(lower) ||
+                        (_materialIndex?.data.backgrounds.containsKey(lower) ??
+                            false);
+                    if (!known) {
+                      addOfficialMissing(
+                        value,
+                        'image',
+                        '背景键不在官方目录中，请填写官方背景键（如 bg_corridor）',
+                      );
+                    }
+                  }
+                }
+              case 'playmusic' || 'playsound':
+                if (catalog.variables.isNotEmpty) {
+                  for (final arg in const ['key', 'intro']) {
+                    final value = (command.args[arg] ?? '').trim();
+                    if (skipKey(value)) continue;
+                    if (catalog.audio(value) == null) {
+                      addOfficialMissing(
+                        value,
+                        arg,
+                        '音频键不在官方目录中，请填写官方音频键（如 \$bgm1）',
+                      );
+                    }
+                  }
+                }
+            }
           }
         }
       }
@@ -2274,7 +2424,7 @@ class EditorWorkspaceService {
               music = null;
               musicFrom = null;
             case 'playmusic':
-              music = args['name'] ?? '';
+              music = args['key'] ?? '';
               musicFrom = _refs.beatRefAt(s, b);
           }
         }

@@ -563,6 +563,8 @@ class _Draft {
         _replaceAsset(op);
       case 'rename_asset':
         _renameAsset(op);
+      case 'rename':
+        _rename(op);
       default:
         throw EditorToolError(
           code: EditorToolError.invalidOperation,
@@ -572,7 +574,7 @@ class _Draft {
     changes.add({
       'index': index,
       'op': name,
-      'affectedRefs': _lastOpRefs,
+      'affectedRefs': List<String>.of(_lastOpRefs),
     });
   }
 
@@ -587,13 +589,66 @@ class _Draft {
   // ---- 作品与结构 ----
 
   void _setMetadata(Map<String, Object?> op) {
-    final next = op['title'];
-    if (next is String && next.trim().isNotEmpty) {
-      title = next.trim();
+    final args = op['args'] is Map ? op['args'] as Map : null;
+    final topTitle = op['title'];
+    final rawTitle = topTitle is String && topTitle.trim().isNotEmpty
+        ? topTitle
+        : args?['title'];
+    final next = rawTitle is String && rawTitle.trim().isNotEmpty
+        ? rawTitle.trim()
+        : null;
+    final hasUnsupported =
+        op.containsKey('description') ||
+        args?.containsKey('description') == true;
+    if (next == null) {
+      throw EditorToolError(
+        code: EditorToolError.invalidOperation,
+        message: hasUnsupported
+            ? 'set_metadata 不支持写入 description，当前仅支持非空 title'
+            : 'set_metadata 需要非空 title',
+      );
+    }
+    title = next;
+    if (hasUnsupported) {
+      warnings.add('set_metadata 不支持持久化字段 description，已忽略该字段');
     }
     _lastOpRefs
       ..clear()
       ..add('title');
+  }
+
+  void _rename(Map<String, Object?> op) {
+    final ref = _resolve(
+      op['ref'] ?? op['sceneRef'] ?? op['beatRef'],
+      field: 'ref',
+    );
+    _requireScopeRef('rename', ref);
+    final rawTitle = op['title'];
+    if (rawTitle is! String || rawTitle.trim().isEmpty) {
+      throw EditorToolError(
+        code: EditorToolError.invalidOperation,
+        message: 'rename 需要非空 title',
+        location: ref,
+      );
+    }
+    final nextTitle = rawTitle.trim();
+    final sceneIndex = refs.sceneIndex(ref);
+    if (sceneIndex != null) {
+      nodes[sceneIndex].title = nextTitle;
+      _beginOp(ref);
+      return;
+    }
+    final beat = refs.beatLocation(ref);
+    if (beat != null) {
+      nodes[beat.scene].beats[beat.beat].title = nextTitle;
+      _beginOp(ref);
+      return;
+    }
+    throw EditorToolError(
+      code: EditorToolError.invalidOperation,
+      message: '重命名仅支持幕或分镜引用',
+      location: ref,
+    );
   }
 
   void _insertScene(Map<String, Object?> op) {
@@ -646,7 +701,11 @@ class _Draft {
     final beatRef = refs.addBeat(sceneIndex, insertAt);
     scene.beats.insert(
       insertAt,
-      _BeatNode(_stringOr(op['title'], '新分镜'), const EditorMarker(), []),
+      _BeatNode(
+        _stringOr(op['title'], _stringOr(op['beatTitle'], '新分镜')),
+        const EditorMarker(),
+        [],
+      ),
     );
     _registerTemp(op, 'beatRef', beatRef);
     _beginOp(beatRef);
@@ -1368,6 +1427,20 @@ class _Draft {
         (op.containsKey('color') || op.containsKey('note')
             ? {'color': op['color'] ?? '', 'note': op['note'] ?? ''}
             : null);
+    for (final raw in [
+      if (markerRaw is Map) markerRaw['color'],
+      op['color'],
+    ]) {
+      if (raw is! String) continue;
+      final color = raw.trim();
+      if (color.isEmpty || editorMarkerColors.containsKey(color)) continue;
+      throw EditorToolError(
+        code: EditorToolError.invalidOperation,
+        message:
+            '不支持的标记颜色 $color，仅支持：${editorMarkerColors.keys.join('、')}',
+        location: ref,
+      );
+    }
     final marker = markerRaw == null
         ? const EditorMarker()
         : EditorMarker.fromJson(markerRaw);

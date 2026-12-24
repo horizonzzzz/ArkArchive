@@ -871,4 +871,138 @@ void main() {
       expect(names.first.compareTo(names.last), greaterThan(0));
     });
   });
+
+  group('补丁契约、官方资源校验、继承与素材详情', () {
+    test('storyValidate 校验官方立绘、背景与音频键并忽略占位键', () async {
+      final catalog = MediaCatalog(
+        variables: const {'bgm_main': 'sound_beta_2/music/bgm_main'},
+        characters: const {
+          'char_002_amiya': {
+            'size': {'x': 1, 'y': 1},
+            'pos': {'x': 0, 'y': 0},
+            'array': [
+              {'image': 'char/0', 'body': 0, 'index': 0, 'alias': ''},
+              {'image': 'char/1', 'body': 0, 'index': 1, 'alias': ''},
+            ],
+          },
+        },
+        backgroundPpu: const {'bg_corridor': 1},
+      );
+      final project = EditorProject(
+        id: 'a' * 32,
+        title: '官方资源校验',
+        scenes: [
+          EditorScene('第一幕', [
+            StoryBeat('分镜', [
+              const EditCommand('charslot', {'name': '阿米娅'}),
+              const EditCommand('character', {
+                'name': 'char_empty',
+                'name2': 'char_002_amiya',
+              }),
+              const EditCommand('background', {'image': 'bg_corridor'}),
+              const EditCommand('background', {'image': 'bg_unknown'}),
+              const EditCommand('playmusic', {'key': r'$bgm_main'}),
+              const EditCommand('playmusic', {'key': r'$missing'}),
+              const EditCommand('playsound', {'intro': 'bad_intro'}),
+            ]),
+          ]),
+        ],
+      );
+      final ws = await EditorWorkspaceService.open(
+        project: project,
+        sessionStore: MemoryAgentSessionStore(),
+        materialIndex: EditorMaterialIndex(
+          data: const EditorMaterialIndexData(),
+        ),
+        catalog: catalog,
+      );
+      final result = await ws.storyValidate();
+      final keys = result.missingAssets.map((entry) => entry['assetKey']).toList();
+      expect(keys, containsAll(['阿米娅', r'$missing', 'bad_intro', 'bg_unknown']));
+      expect(keys, isNot(contains('char_002_amiya')));
+      expect(keys, isNot(contains('char_empty')));
+      expect(keys, isNot(contains('bg_corridor')));
+      expect(keys, isNot(contains(r'$bgm_main')));
+      final characterEntry = result.missingAssets.firstWhere(
+        (entry) => entry['assetKey'] == '阿米娅',
+      );
+      expect(characterEntry['message'], contains('官方立绘键'));
+      expect(characterEntry['message'], contains('char_002_amiya_1'));
+    });
+
+    test('storyRead 继承音乐时读取 playmusic 的 key 参数', () async {
+      final project = EditorProject(
+        id: 'a' * 32,
+        title: '音乐继承',
+        scenes: [
+          EditorScene('第一幕', [
+            StoryBeat('起', [
+              const EditCommand('playmusic', {'key': 'bgm_main'}),
+            ]),
+            StoryBeat('承', [
+              const EditCommand('delay', {'time': '1'}),
+            ]),
+          ]),
+        ],
+      );
+      final ws = await EditorWorkspaceService.open(
+        project: project,
+        sessionStore: MemoryAgentSessionStore(),
+      );
+      final detail = await ws.storyRead(view: 'detail');
+      final music = detail.inherited
+          .map((row) => (row['inherited'] as Map)['music'])
+          .whereType<Map>()
+          .firstOrNull;
+      expect(music?['value'], 'bgm_main');
+      expect(music?['fromBeatRef'], 'b1');
+    });
+
+    test('assetPreview 返回人物差分、形象与用法提示，未命中返回候选', () async {
+      final catalog = MediaCatalog(
+        variables: const {},
+        characters: const {
+          'char_002_amiya': {
+            'size': {'x': 1, 'y': 1},
+            'pos': {'x': 0, 'y': 0},
+            'array': [
+              {'image': 'char/0', 'body': 0, 'index': 0, 'alias': ''},
+              {'image': 'char/1', 'body': 0, 'index': 1, 'alias': ''},
+              {'image': 'char/2', 'body': 0, 'index': 2, 'alias': ''},
+            ],
+          },
+        },
+        backgroundPpu: const {},
+      );
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+        materialIndex: EditorMaterialIndex(
+          data: const EditorMaterialIndexData(),
+        ),
+        catalog: catalog,
+      );
+
+      final preview = await ws.assetPreview(assetKey: 'char_002_amiya');
+      expect(preview['key'], 'char_002_amiya');
+      expect(preview['kind'], 'character');
+      expect(preview['variantCount'], greaterThanOrEqualTo(2));
+      expect(preview['variants'], isA<List>());
+      expect(
+        (preview['variants'] as List).first['key'],
+        'char_002_amiya',
+      );
+      expect(preview['appearances'], isA<List>());
+      expect(preview['appearances'] as List, isNotEmpty);
+      expect(preview['usageHint'], contains('charslot.name'));
+      expect(preview['usageHint'], contains('不要填写中文显示名'));
+
+      final byKeyword = await ws.assetPreview(keyword: 'amiya');
+      expect((byKeyword['items'] as List).single['key'], 'char_002_amiya');
+
+      final missing = await ws.assetPreview(assetKey: 'no_such_asset');
+      expect(missing['items'], isA<List>());
+      expect(missing['note'], isNotEmpty);
+    });
+  });
 }
