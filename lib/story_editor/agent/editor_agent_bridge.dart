@@ -580,6 +580,9 @@ class EditorAgentBridge extends ChangeNotifier {
       runState == BuiltinAgentRunState.awaitingImageConfirmation ||
       runState == BuiltinAgentRunState.awaitingAttachmentConfirmation;
 
+  /// 是否正在后台执行模型调用或工具（排除等待用户确认的暂停态）。
+  bool get isWorking => runState == BuiltinAgentRunState.running;
+
   AgentPanelHeaderStatus get headerStatus {
     if (runState == BuiltinAgentRunState.awaitingImageConfirmation ||
         runState == BuiltinAgentRunState.awaitingAttachmentConfirmation) {

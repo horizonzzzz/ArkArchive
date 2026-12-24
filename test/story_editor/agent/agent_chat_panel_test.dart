@@ -54,6 +54,7 @@ AgentChatPanel _panel({
   bool showHeader = false,
   bool showContextChip = false,
   bool isRunning = false,
+  bool? isWorking,
   String? statusLabel,
   EditorActiveContext? activeContext,
   List<AgentChatMessageView> messages = const [],
@@ -94,6 +95,7 @@ AgentChatPanel _panel({
     showHeader: showHeader,
     showContextChip: showContextChip,
     isRunning: isRunning,
+    isWorking: isWorking,
     statusLabel: statusLabel,
     activeContext: activeContext,
     messages: messages,
@@ -1247,9 +1249,65 @@ void main() {
       find.byKey(const Key('agent-chat-reasoning-effort')),
       warnIfMissed: false,
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(find.text('自动（不传）'), findsNothing);
     expect(changes, isEmpty);
+  });
+
+  _testWidgets('工作态展示 ak-ui 工作条与计时，等待确认态不展示工作条', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          key: const ValueKey('working'),
+          isRunning: true,
+          isWorking: true,
+          statusLabel: '正在检查并修改工作副本',
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('agent-working-banner')), findsOneWidget);
+    expect(find.text('正在检查并修改工作副本'), findsOneWidget);
+    expect(find.text('0:00'), findsOneWidget);
+    expect(find.byType(AkSpinner), findsOneWidget);
+    expect(find.byType(AkScanBar), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('0:03'), findsOneWidget);
+
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          key: const ValueKey('awaiting'),
+          isRunning: true,
+          isWorking: false,
+          statusLabel: '等待确认生图',
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('agent-working-banner')), findsNothing);
+    expect(find.byKey(const Key('agent-chat-stop')), findsOneWidget);
+  });
+
+  _testWidgets('减少动画与 320px 窄面板下工作态稳定渲染不溢出', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(
+        MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: _panel(
+            isRunning: true,
+            isWorking: true,
+            statusLabel: '正在检查并修改工作副本',
+          ),
+        ),
+        width: 320,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('agent-working-banner')), findsOneWidget);
   });
 
   _testWidgets('320px 窄面板下思考强度切换器同处一行不溢出', (tester) async {

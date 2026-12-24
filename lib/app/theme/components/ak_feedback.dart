@@ -550,3 +550,229 @@ class AkSkeleton extends StatelessWidget {
     return Container(width: width, height: height, color: c.bgSurface2);
   }
 }
+
+/// 脉冲信号灯：运行态在实心圆点外扩散一圈低对比度涟漪，尊重系统「减少动画」。
+class AkPulseDot extends StatefulWidget {
+  const AkPulseDot({
+    super.key,
+    required this.color,
+    this.size = 8,
+    this.active = false,
+  });
+
+  final Color color;
+  final double size;
+  final bool active;
+
+  @override
+  State<AkPulseDot> createState() => _AkPulseDotState();
+}
+
+class _AkPulseDotState extends State<AkPulseDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncAnimation();
+  }
+
+  @override
+  void didUpdateWidget(AkPulseDot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) _syncAnimation();
+  }
+
+  void _syncAnimation() {
+    if (!widget.active || MediaQuery.disableAnimationsOf(context)) {
+      _controller.stop();
+      _controller.value = 0;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = widget.size;
+    if (!widget.active) {
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
+      );
+    }
+    return SizedBox(
+      width: size,
+      height: size,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) => CustomPaint(
+          painter: _PulseDotPainter(
+            color: widget.color,
+            progress: _controller.value,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PulseDotPainter extends CustomPainter {
+  const _PulseDotPainter({required this.color, required this.progress});
+
+  final Color color;
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final baseRadius = size.shortestSide / 2;
+    if (progress > 0) {
+      final rippleRadius = baseRadius * (1 + 1.05 * Curves.easeOut.transform(progress));
+      final rippleAlpha = (0.55 * (1 - Curves.easeIn.transform(progress))).clamp(0.0, 1.0);
+      canvas.drawCircle(
+        center,
+        rippleRadius,
+        Paint()
+          ..color = color.withValues(alpha: rippleAlpha)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2,
+      );
+    }
+    canvas.drawCircle(
+      center,
+      baseRadius,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.fill,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_PulseDotPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.progress != progress;
+}
+
+/// 直角扫描光轨：用于表示未知时长的持续处理中，尊重系统「减少动画」。
+class AkScanBar extends StatefulWidget {
+  const AkScanBar({
+    super.key,
+    this.height = 2,
+    this.color,
+    this.backgroundColor,
+    this.runnerFraction = 0.28,
+  });
+
+  final double height;
+  final Color? color;
+  final Color? backgroundColor;
+  final double runnerFraction;
+
+  @override
+  State<AkScanBar> createState() => _AkScanBarState();
+}
+
+class _AkScanBarState extends State<AkScanBar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1500),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.stop();
+      _controller.value = 0.45;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final fg = widget.color ?? c.accent;
+    final bg = widget.backgroundColor ?? c.bgSurface3;
+    return SizedBox(
+      height: widget.height,
+      width: double.infinity,
+      child: ClipRect(
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) => CustomPaint(
+            painter: _ScanBarPainter(
+              color: fg,
+              backgroundColor: bg,
+              progress: _controller.value,
+              runnerFraction: widget.runnerFraction,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ScanBarPainter extends CustomPainter {
+  const _ScanBarPainter({
+    required this.color,
+    required this.backgroundColor,
+    required this.progress,
+    required this.runnerFraction,
+  });
+
+  final Color color;
+  final Color backgroundColor;
+  final double progress;
+  final double runnerFraction;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = backgroundColor,
+    );
+    final runnerWidth = size.width * runnerFraction.clamp(0.1, 0.8);
+    final startX = -runnerWidth + (size.width + runnerWidth) * progress;
+    final rect = Rect.fromLTWH(startX, 0, runnerWidth, size.height);
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          colors: [
+            color.withValues(alpha: 0.0),
+            color.withValues(alpha: 0.85),
+            color,
+          ],
+          stops: const [0.0, 0.72, 1.0],
+        ).createShader(rect),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ScanBarPainter oldDelegate) =>
+      oldDelegate.color != color ||
+      oldDelegate.backgroundColor != backgroundColor ||
+      oldDelegate.progress != progress ||
+      oldDelegate.runnerFraction != runnerFraction;
+}

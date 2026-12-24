@@ -1,4 +1,6 @@
 
+import 'dart:async';
+
 import 'package:arknights_story_player/app/theme/ak_control_theme.dart';
 import 'package:arknights_story_player/app/theme/components/components.dart';
 import 'package:arknights_story_player/app/theme/tokens/tokens.dart';
@@ -322,6 +324,7 @@ class AgentChatPanel extends StatefulWidget {
     required this.onStop,
     this.activeContext,
     this.isRunning = false,
+    this.isWorking,
     this.statusLabel,
     this.checklist = const [],
     this.checklistExpanded = false,
@@ -361,6 +364,9 @@ class AgentChatPanel extends StatefulWidget {
   final String writableScopeLabel;
   final EditorActiveContext? activeContext;
   final bool isRunning;
+
+  /// 是否显示模型运行中动效；省略时沿用 [isRunning]，便于区分「等待确认」暂停态。
+  final bool? isWorking;
   final String? statusLabel;
   final VoidCallback onStop;
   final List<AgentShotChecklistItem> checklist;
@@ -427,6 +433,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     _scroll.addListener(_onScroll);
   }
 
+  bool get _isWorking => widget.isWorking ?? widget.isRunning;
+
   @override
   void didUpdateWidget(AgentChatPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -437,6 +445,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     if (widget.turnSummary?.turnId != oldWidget.turnSummary?.turnId) {
       _summaryWarningsExpanded = false;
     }
+    final oldWorking = oldWidget.isWorking ?? oldWidget.isRunning;
+    final startedWorking = _isWorking && !oldWorking;
     final oldLast = oldWidget.messages.isEmpty
         ? null
         : oldWidget.messages.last.id;
@@ -446,7 +456,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     final hasNewMessage =
         widget.messages.length > oldWidget.messages.length ||
         (newLast != null && newLast != oldLast);
-    if (hasNewMessage && (_stickToBottom || _justSent)) {
+    if ((hasNewMessage || startedWorking) && (_stickToBottom || _justSent)) {
       _justSent = false;
       _scrollToBottomSoon();
     }
@@ -583,6 +593,13 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                     const SizedBox(height: AkSpacing.s2),
                   ],
                   ..._buildMessages(context),
+                  if (_isWorking) ...[
+                    const SizedBox(height: AkSpacing.s2),
+                    _AgentWorkingBanner(
+                      key: const Key('agent-working-banner'),
+                      label: _workingBannerLabel(),
+                    ),
+                  ],
                   if (widget.turnSummary != null ||
                       widget.deliverySummary != null) ...[
                     const SizedBox(height: AkSpacing.s3),
@@ -632,6 +649,14 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     return c.fgMuted;
   }
 
+  String _workingBannerLabel() {
+    final raw = widget.statusLabel?.trim();
+    if (raw == null || raw.isEmpty || raw == '空闲' || raw == '运行中') {
+      return '正在处理中';
+    }
+    return raw;
+  }
+
   Widget _buildHeader(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
     final label = widget.statusLabel ?? (widget.isRunning ? '运行中' : '空闲');
@@ -645,13 +670,10 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       ),
       child: Row(
         children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              color: _headerDotColor(c),
-              shape: BoxShape.circle,
-            ),
+          AkPulseDot(
+            color: _headerDotColor(c),
+            size: 8,
+            active: _isWorking,
           ),
           const SizedBox(width: AkSpacing.s2),
           Expanded(
@@ -1916,11 +1938,8 @@ class _AgentActivityGroupViewState extends State<_AgentActivityGroupView> {
         AgentActivityStepStatus.failed => c.danger,
       };
 
-  Widget _dot(Color color, double size) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-  );
+  Widget _dot(Color color, double size, {bool active = false}) =>
+      AkPulseDot(color: color, size: size, active: active);
 
   String _formatDuration(int ms) {
     if (ms < 1000) return '${ms}ms';
@@ -1976,7 +1995,7 @@ class _AgentActivityGroupViewState extends State<_AgentActivityGroupView> {
             ),
             child: Row(
               children: [
-                _dot(_dotColor(c, group), 7),
+                _dot(_dotColor(c, group), 7, active: group.isRunning),
                 const SizedBox(width: 6),
                 Text(
                   _expanded ? '▾' : '▸',
@@ -2100,7 +2119,11 @@ class _AgentActivityGroupViewState extends State<_AgentActivityGroupView> {
         children: [
           Row(
             children: [
-              _dot(_stepColor(c, step.status), 6),
+              _dot(
+                _stepColor(c, step.status),
+                6,
+                active: step.status == AgentActivityStepStatus.running,
+              ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
@@ -2268,6 +2291,174 @@ class _AgentActivityGroupViewState extends State<_AgentActivityGroupView> {
           ],
         );
       },
+    );
+  }
+}
+
+/// 模型持续处理期间的底部工业风状态条：菱形涟漪、步进方块、等宽计时与扫描光轨。
+class _AgentWorkingBanner extends StatefulWidget {
+  const _AgentWorkingBanner({super.key, required this.label});
+
+  final String label;
+
+  @override
+  State<_AgentWorkingBanner> createState() => _AgentWorkingBannerState();
+}
+
+class _AgentWorkingBannerState extends State<_AgentWorkingBanner>
+    with SingleTickerProviderStateMixin {
+  Timer? _elapsedTimer;
+  int _elapsedSeconds = 0;
+  late final AnimationController _stepController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() => _elapsedSeconds++);
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _stepController.stop();
+      _stepController.value = 0;
+    } else if (!_stepController.isAnimating) {
+      _stepController.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _elapsedTimer?.cancel();
+    _stepController.dispose();
+    super.dispose();
+  }
+
+  String _formatElapsed(int totalSeconds) {
+    final m = totalSeconds ~/ 60;
+    final s = totalSeconds % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: c.bgSurface2,
+        border: Border.all(color: c.borderSubtle),
+        borderRadius: AkRadius.none,
+      ),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(width: 3, color: c.accent),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AkSpacing.s2,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        AkSpinner(
+                          size: 16,
+                          color: c.accent,
+                          semanticsLabel: null,
+                        ),
+                        const SizedBox(width: AkSpacing.s2),
+                        Expanded(
+                          child: Semantics(
+                            liveRegion: true,
+                            label: widget.label,
+                            child: ExcludeSemantics(
+                              child: Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      widget.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontFamily: AkTypography.sans,
+                                        fontSize: AkTypography.sm,
+                                        fontWeight: FontWeight.w600,
+                                        color: c.fg,
+                                        height: 1.25,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  AnimatedBuilder(
+                                    animation: _stepController,
+                                    builder: (context, _) {
+                                      final activeIndex = disableAnimations
+                                          ? -1
+                                          : (_stepController.value * 3).floor() %
+                                                3;
+                                      return Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          for (var i = 0; i < 3; i++) ...[
+                                            if (i > 0) const SizedBox(width: 3),
+                                            Container(
+                                              width: 4,
+                                              height: 4,
+                                              color: disableAnimations ||
+                                                      i == activeIndex
+                                                  ? c.accent
+                                                  : c.borderStrong,
+                                            ),
+                                          ],
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: AkSpacing.s2),
+                        // 等宽计时只作可视化参考，避免每秒触发无障碍实时播报。
+                        ExcludeSemantics(
+                          child: Text(
+                            _formatElapsed(_elapsedSeconds),
+                            key: const Key('agent-working-elapsed'),
+                            style: AkTypography.tabular.copyWith(
+                              fontSize: AkTypography.xs,
+                              color: c.fgMuted,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  AkScanBar(
+                    height: 2,
+                    color: c.accent,
+                    backgroundColor: c.bgSurface3,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

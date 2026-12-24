@@ -2605,11 +2605,11 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     };
     return Tooltip(
       message: detail,
-      child: Container(
+      child: AkPulseDot(
         key: const Key('editor-agent-status-dot'),
-        width: 8,
-        height: 8,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        color: color,
+        size: 8,
+        active: status == AgentPanelHeaderStatus.running,
       ),
     );
   }
@@ -2784,6 +2784,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                   writableScopeLabel: bridge.writableScopeLabel,
                   activeContext: bridge.activeContext,
                   isRunning: bridge.isRunning,
+                  isWorking: bridge.isWorking,
                   statusLabel: bridge.statusLabel,
                   checklist: bridge.checklist,
                   checklistExpanded: _agentChecklistExpanded,
