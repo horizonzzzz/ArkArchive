@@ -427,6 +427,33 @@ void main() {
       final temps = await store.listTemp(original.id);
       expect(temps.any((name) => name.startsWith('rollback_')), isTrue);
     });
+
+    test('removePendingCandidate 移除全部匹配项并持久化，未知 id 返回 false', () async {
+      final store = MemoryAgentSessionStore();
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: store,
+      );
+      await ws.addPendingCandidate(
+        const PendingCandidate(id: 'cand_1', kind: 'image_proposal'),
+      );
+      await ws.addPendingCandidate(
+        const PendingCandidate(id: 'cand_1', kind: 'image_proposal'),
+      );
+      await ws.addPendingCandidate(
+        const PendingCandidate(id: 'cand_2', kind: 'rewrite_proposal'),
+      );
+
+      expect(await ws.removePendingCandidate('cand_1'), isTrue);
+      expect(ws.pendingCandidates.map((item) => item.id), ['cand_2']);
+      final persisted = await store.read(ws.projectId);
+      expect(persisted.pendingCandidates.map((item) => item.id), ['cand_2']);
+
+      expect(await ws.removePendingCandidate('missing'), isFalse);
+      expect(ws.pendingCandidates.map((item) => item.id), ['cand_2']);
+      final unchanged = await store.read(ws.projectId);
+      expect(unchanged.pendingCandidates.map((item) => item.id), ['cand_2']);
+    });
   });
 
   group('素材检索 V2：类型过滤、分页、官方目录与实时同步', () {

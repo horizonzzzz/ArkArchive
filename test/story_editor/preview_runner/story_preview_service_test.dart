@@ -674,4 +674,80 @@ void main() {
       expect(service.isBusy, isFalse);
     });
   });
+  group('稳定引用与无纹理渲染', () {
+    test('空纹理渲染器跳过全黑 PNG 并标记 framesRenderedWithAssets=false', () async {
+      final service = StoryPreviewService(
+        renderer: StagePreviewFrameRenderer.basic(),
+        catalog: _catalog(),
+      );
+      final report = await service.run(
+        PreviewRequest(
+          project: frameProject(),
+          playback: _playback,
+          samples: const [PreviewSample.atCommand(0)],
+          evidence: const {PreviewEvidenceKind.frames},
+        ),
+      );
+      expect(report.framesRenderedWithAssets, isFalse);
+      expect(report.frames.single.pngBytes, isNull);
+      expect(report.frames.single.imageOmitted, isTrue);
+      expect(report.sentFrameIds, isEmpty);
+      expect(
+        report.warnings.any(
+          (warning) => warning.contains('可见纹理') && warning.contains('待人工复核'),
+        ),
+        isTrue,
+      );
+      expect(report.verdict, PreviewVerdict.partial);
+    });
+
+    test('命令与分镜稳定引用映射优先用于报告字段', () async {
+      final service = StoryPreviewService(
+        renderer: _FakeRenderer(),
+        catalog: _catalog(),
+      );
+      final report = await service.run(
+        PreviewRequest(
+          project: frameProject(),
+          playback: _playback,
+          samples: const [
+            PreviewSample.atCommand(0),
+            PreviewSample.atCommand(1),
+          ],
+          evidence: const {PreviewEvidenceKind.frames},
+          checks: const PreviewChecks(
+            dialogueCleared: [PreviewDialogueClearedCheck(commandIndex: 1)],
+          ),
+          commandRefByIndex: const {0: 'c43', 1: 'c45'},
+          beatRefByCoord: const {'0.0': 'b1'},
+        ),
+      );
+      expect(report.framesRenderedWithAssets, isTrue);
+      expect(report.frames.first.commandRef, 'c43');
+      expect(report.frames.first.beatRef, 'b1');
+      expect(report.trace.first.commandRef, 'c43');
+      expect(report.conditions.single.commandRef, 'c45');
+      final slice = service.evidenceRead(report.reportId, commandIndex: 0);
+      expect(slice.frames.single.commandRef, 'c43');
+      expect(slice.trace.single.commandRef, 'c43');
+    });
+
+    test('未提供稳定引用映射时保持顺序编号向后兼容', () async {
+      final service = StoryPreviewService(
+        renderer: _FakeRenderer(),
+        catalog: _catalog(),
+      );
+      final report = await service.run(
+        PreviewRequest(
+          project: frameProject(),
+          playback: _playback,
+          samples: const [PreviewSample.atCommand(0)],
+          evidence: const {PreviewEvidenceKind.frames},
+        ),
+      );
+      expect(report.frames.single.commandRef, 'c0');
+      expect(report.frames.single.beatRef, 'b0.0');
+      expect(report.trace.first.commandRef, 'c0');
+    });
+  });
 }

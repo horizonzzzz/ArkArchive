@@ -2015,6 +2015,14 @@ class EditorWorkspaceService {
     await _persist();
   }
 
+  Future<bool> removePendingCandidate(String id) async {
+    final before = pendingCandidates.length;
+    pendingCandidates.removeWhere((item) => item.id == id);
+    if (pendingCandidates.length == before) return false;
+    await _persist();
+    return true;
+  }
+
   Future<void> recordUnknownBilling(UnknownBillingRecord record) async {
     unknownBilling.add(record);
     await _persist();

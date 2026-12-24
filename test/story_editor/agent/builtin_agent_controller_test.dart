@@ -179,15 +179,33 @@ class _Env {
   );
 }
 
+EditorProject _missingAssetProject({String delay = '0.9'}) {
+  final base = _timingProject(delay: delay);
+  final commands = base.scenes.first.beats.first.commands
+      .map(
+        (command) => command.tag == 'background'
+            ? EditCommand('background', {'image': 'local_missing'})
+            : command,
+      )
+      .toList();
+  return EditorProject(
+    id: base.id,
+    title: base.title,
+    scenes: [EditorScene('第一幕', [StoryBeat('开场', commands)])],
+    updatedAt: base.updatedAt,
+  );
+}
+
 Future<_Env> _openEnv({
   String delay = '0.1',
+  EditorProject? project,
   EditorMaterialIndex? materialIndex,
   MediaCatalog? catalog,
   ImageGenService? imageGenService,
 }) async {
   final store = MemoryAgentSessionStore();
   final workspace = await EditorWorkspaceService.open(
-    project: _timingProject(delay: delay),
+    project: project ?? _timingProject(delay: delay),
     sessionStore: store,
     materialIndex: materialIndex,
     catalog: catalog,
@@ -1189,6 +1207,10 @@ void main() {
       views.add((jsonDecode(message.text) as Map<String, Object?>)['view']);
     }
     expect(views, ['outline', 'detail', 'source', 'diff']);
+    final sourceJson =
+        jsonDecode(toolMessages[2].text) as Map<String, Object?>;
+    expect(sourceJson['source'], isNotNull);
+    expect(sourceJson['lineMap'], isNotNull);
     expect(controller.state, BuiltinAgentRunState.completed);
   });
 
@@ -1446,9 +1468,12 @@ void main() {
       ),
       (_) async => _turn(text: '素材已导入，继续完成'),
     ]);
+    final committed = <(PatchOutcome, String, String)>[];
     final controller = env.controller(
       adapter,
       settings: _settings(imageEnabled: true),
+      onPatchCommitted: (outcome, turnId, note) =>
+          committed.add((outcome, turnId, note)),
     );
     controller.attachSession(_writeSession(env));
     await controller.sendUserMessage('生成背景');
@@ -1482,6 +1507,11 @@ void main() {
     );
     expect(adopted, isNotNull);
     final assetKey = adopted!.assetKey;
+    expect(env.workspace.revision, 1);
+    expect(env.workspace.project.assets.keys, contains(assetKey));
+    expect(committed, hasLength(1));
+    expect(committed.first.$1.applied, isTrue);
+    expect(committed.first.$3, contains('采用生成图'));
     expect(controller.activeImageProposal, isNull);
     expect(controller.lastGeneratedImages, isEmpty);
     expect(adapter.callCount, 2);
@@ -1490,6 +1520,8 @@ void main() {
     );
     expect(adoptMessage.text, contains(assetKey));
     expect(adoptMessage.text, contains('story_patch'));
+    expect(adoptMessage.text, contains('已写入作品素材库'));
+    expect(adoptMessage.text, contains('无需再调用 asset_import 或 attach_asset'));
     expect(controller.state, BuiltinAgentRunState.completed);
     expect(controller.messages.last.text, '素材已导入，继续完成');
   });
@@ -1905,5 +1937,207 @@ void main() {
     expect(clearController.activeImageProposal, isNull);
     expect(clearController.messages, isEmpty);
     expect(clearController.state, BuiltinAgentRunState.idle);
+  });
+
+  test('24. 交付摘要与轮次摘要为单行纯文本，失败分支同样精简', () async {
+    final markdown = '**已完成**\n\n| 项目 | 结果 |\n| --- | --- |\n| 背景 | 完成 |';
+    final passEnv = await _openEnv(delay: '0.9');
+    final passAdapter = _FakeAdapter([
+      (_) async => _patchTurn('sum-patch', '0.1'),
+      (_) async => _turn(text: markdown),
+    ]);
+    final passController = passEnv.controller(passAdapter);
+    passController.attachSession(_writeSession(passEnv));
+    await passController.sendUserMessage('修改延迟并交付');
+    final passedDelivery = passController.lastDelivery!;
+    expect(passedDelivery.verdict, PreviewVerdict.passed);
+    expect(passedDelivery.summary, startsWith('已完成 1 批次修改（当前 v1）'));
+    expect(passedDelivery.summary, isNot(contains('\n')));
+    expect(passedDelivery.summary, isNot(contains('**')));
+    expect(passedDelivery.summary, isNot(contains('|')));
+    expect(passController.lastTurnSummary?.summary, passedDelivery.summary);
+
+    final noWriteEnv = await _openEnv();
+    final noWriteAdapter = _FakeAdapter([(_) async => _turn(text: markdown)]);
+    final noWriteController = noWriteEnv.controller(noWriteAdapter);
+    noWriteController.attachSession(_readSession(noWriteEnv));
+    await noWriteController.sendUserMessage('说明当前状态');
+    expect(noWriteController.lastDelivery?.summary, '本轮未修改作品');
+    expect(noWriteController.lastDelivery?.summary, isNot(contains('**')));
+
+    final failEnv = await _openEnv(project: _missingAssetProject());
+    final failAdapter = _FakeAdapter([
+      (_) async => _patchTurn('fail-patch', '0.1'),
+      (_) async => _turn(text: markdown),
+      (_) async => _turn(text: markdown),
+    ]);
+    final failController = failEnv.controller(failAdapter);
+    failController.attachSession(_writeSession(failEnv));
+    await failController.sendUserMessage('修复缺失素材');
+    final failedDelivery = failController.lastDelivery!;
+    expect(failedDelivery.verdict, PreviewVerdict.failed);
+    expect(failedDelivery.summary, startsWith('终检未通过（failed）：'));
+    expect(failedDelivery.summary, isNot(contains('\n')));
+    expect(failedDelivery.summary, isNot(contains('**')));
+    expect(failedDelivery.summary, isNot(contains('|')));
+  });
+
+  test('25. 静态校验未通过时试播反馈带警告，不被 preview passed 掩盖', () async {
+    final markdown = '**已完成**\n\n| 项目 | 结果 |\n| --- | --- |\n| 背景 | 完成 |';
+    final env = await _openEnv(project: _missingAssetProject());
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('warn-patch', '0.1'),
+      (_) async => _turn(text: markdown),
+      (_) async => _turn(text: markdown),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('修复缺失素材');
+
+    expect(controller.lastReport?.verdict, PreviewVerdict.passed);
+    expect(controller.lastValidate?.ok, isFalse);
+    final feedback = controller.messages
+        .where((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
+        .toList();
+    expect(feedback, isNotEmpty);
+    expect(
+      feedback.every((m) => m.text.contains('警告：静态校验未通过（不可视为可交付）')),
+      isTrue,
+    );
+    expect(feedback.first.text, contains('local_missing'));
+    expect(controller.lastDelivery?.verdict, PreviewVerdict.failed);
+  });
+
+  test('26. 同轮多个 image_propose 排队，后续工具暂停且逐个确认不生图', () async {
+    var generationCalls = 0;
+    final service = ImageGenService(
+      clientFactory: () => MockClient((request) async {
+        generationCalls++;
+        return http.Response(
+          jsonEncode({
+            'data': [
+              {'b64_json': _tinyPngBase64},
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+    );
+    final env = await _openEnv(imageGenService: service);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('queue-1', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '雨夜街道',
+            'usage': 'background',
+          }),
+          _call('queue-2', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '室内灯光',
+            'usage': 'background',
+          }),
+          _call('queue-3', 'story_patch', {
+            'operations': <Object?>[],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已跳过排队提议，继续完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(imageEnabled: true),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成两张背景');
+
+    final tools = _toolMessages(controller);
+    expect(tools, hasLength(3));
+    final first = jsonDecode(tools[0].text) as Map<String, Object?>;
+    final second = jsonDecode(tools[1].text) as Map<String, Object?>;
+    expect(first['status'], 'awaiting_user_confirmation');
+    expect(second['status'], 'queued_for_user_confirmation');
+    expect(second['queuePosition'], 1);
+    expect(tools[2].text, contains('PAUSED_FOR_IMAGE_CONFIRMATION'));
+    expect(generationCalls, 0);
+    expect(env.workspace.revision, 0);
+    final firstProposal = controller.pendingImageProposal!;
+    final secondId = second['proposalId'] as String;
+    expect(secondId, isNot(firstProposal.proposalId));
+    expect(controller.state, BuiltinAgentRunState.awaitingImageConfirmation);
+
+    final result = await controller.confirmPendingProposal(
+      confirmationFingerprint: firstProposal.confirmationFingerprint,
+      requestId: 'req-queue-1',
+      continueRun: false,
+    );
+    expect(result.success, isTrue);
+    expect(generationCalls, 1);
+    expect(adapter.callCount, 1);
+    // 生成完成后应保留第一张结果供用户决定是否采用，不能立即被下一条提议覆盖。
+    expect(controller.state, BuiltinAgentRunState.idle);
+    expect(controller.activeImageProposal?.proposalId, firstProposal.proposalId);
+    expect(controller.activeImageProposal?.status, ImageProposalStatus.completed);
+    expect(controller.pendingImageProposal, isNull);
+    expect(
+      controller.pendingCandidates.any((c) => c.id == firstProposal.proposalId),
+      isFalse,
+    );
+
+    final adopted = await controller.adoptGeneratedImage(
+      proposalId: firstProposal.proposalId,
+      imageIndex: 0,
+      continueRun: false,
+    );
+    expect(adopted, isNotNull);
+    expect(controller.state, BuiltinAgentRunState.awaitingImageConfirmation);
+    expect(controller.pendingImageProposal?.proposalId, secondId);
+    expect(controller.activeImageProposal?.proposalId, secondId);
+    expect(controller.pendingImageProposal?.status, ImageProposalStatus.pending);
+    expect(generationCalls, 1);
+
+    await controller.rejectPendingProposal(reason: '测试结束');
+    expect(
+      controller.pendingCandidates.any((c) => c.id == secondId),
+      isFalse,
+    );
+    expect(generationCalls, 1);
+    expect(adapter.callCount, 2);
+    expect(controller.state, BuiltinAgentRunState.completed);
+  });
+
+  test('27. compressHistory 无真实用户发言时不输出空“用户发言：”行', () async {
+    final env = await _openEnv();
+    final data = await env.store.read(env.workspace.projectId);
+    data.messages.addAll([
+      AgentChatMessage.tool(
+        toolCallId: 'compress-tool-1',
+        toolName: 'story_read',
+        content: '{}',
+        displayKind: AgentMessageDisplayKind.toolInternal,
+      ).toJson(),
+      AgentChatMessage.tool(
+        toolCallId: 'compress-tool-2',
+        toolName: 'story_patch',
+        content: '{}',
+        displayKind: AgentMessageDisplayKind.toolInternal,
+      ).toJson(),
+      AgentChatMessage.assistant(
+        '当前保留消息',
+        displayKind: AgentMessageDisplayKind.assistantText,
+      ).toJson(),
+    ]);
+    await env.store.write(env.workspace.projectId, data);
+    final controller = env.controller(_FakeAdapter([]));
+    await controller.restoreFromStore();
+    await controller.compressHistory(keepRecent: 1);
+
+    final summary = controller.messages.first;
+    expect(summary.role, AgentMessageRole.system);
+    expect(summary.text, isNot(contains('用户发言：')));
+    expect(summary.text, isNot(contains('助手结论：')));
+    expect(summary.text, contains('涉及工具：story_read, story_patch'));
+    expect(controller.messages[1].text, '当前保留消息');
   });
 }

@@ -327,6 +327,8 @@ class PreviewRequest {
     this.audioWavBytes,
     this.audioIntroDurationMs,
     this.renderer,
+    this.commandRefByIndex,
+    this.beatRefByCoord,
     this.headerTitle = '',
     this.headerSubtitle = '',
   });
@@ -351,6 +353,12 @@ class PreviewRequest {
   final Uint8List? audioWavBytes;
   final double? audioIntroDurationMs;
   final PreviewFrameRenderer? renderer;
+
+  /// 可选：命令索引到 RefTable 稳定引用的映射，优先用于报告字段。
+  final Map<int, String>? commandRefByIndex;
+
+  /// 可选：`'scene.beat'` 坐标到分镜稳定引用的映射。
+  final Map<String, String>? beatRefByCoord;
   final String headerTitle, headerSubtitle;
 
   bool wants(PreviewEvidenceKind kind) => evidence.contains(kind);
@@ -481,6 +489,7 @@ class PreviewCommandTrace {
     this.dialogueClearedBefore = true,
     this.dialogueVisibleAtEnd = false,
     this.dialogueText,
+    this.commandRefOverride,
   });
 
   final int commandIndex;
@@ -496,7 +505,9 @@ class PreviewCommandTrace {
   bool dialogueVisibleAtEnd;
   String? dialogueText;
 
-  String get commandRef => 'c$commandIndex';
+  final String? commandRefOverride;
+
+  String get commandRef => commandRefOverride ?? 'c$commandIndex';
 
   double get durationMs => math.max(0, (endMs ?? startMs) - startMs);
 
@@ -737,6 +748,7 @@ class PreviewReport {
     required this.contactSheetPng,
     required this.contactSheetFrameIds,
     required this.partialVerification,
+    this.framesRenderedWithAssets = true,
   });
 
   final String reportId;
@@ -765,6 +777,9 @@ class PreviewReport {
   final Uint8List? contactSheetPng;
   final List<String> contactSheetFrameIds;
   final bool partialVerification;
+
+  /// 画面是否在具备可见纹理的渲染器上生成；false 表示跳过了无纹理全黑帧。
+  final bool framesRenderedWithAssets;
 
   /// 画面证据已产出但尚未经人工/视觉复核，或请求了画面却没有可用画面。
   bool get framesPendingReview {
@@ -823,6 +838,7 @@ class PreviewReport {
     ],
     'skippedVideoCommands': skippedVideoCommands,
     'partialVerification': partialVerification,
+    'framesRenderedWithAssets': framesRenderedWithAssets,
     'framesPendingReview': framesPendingReview,
     'sentFrameIds': sentFrameIds.toList(),
     'reviewedFrameIds': reviewedFrameIds.toList(),
@@ -911,6 +927,14 @@ abstract class PreviewFrameRenderer {
     required int height,
   });
 }
+/// 渲染器是否具备可见纹理；自定义替身默认视为有画面，Stage 渲染器按纹理判断。
+extension PreviewFrameRendererVisualAssets on PreviewFrameRenderer {
+  bool get hasVisualAssets => switch (this) {
+    StagePreviewFrameRenderer(:final hasVisualAssets) => hasVisualAssets,
+    _ => true,
+  };
+}
+
 
 /// 使用 [StageFramePainter.renderFrameRgba] 渲染并编码 PNG。
 class StagePreviewFrameRenderer implements PreviewFrameRenderer {
@@ -919,7 +943,8 @@ class StagePreviewFrameRenderer implements PreviewFrameRenderer {
     this.layout = VideoCanvasLayout.landscape16x9,
     this.showDialogue = true,
     this.showFanmadeNotice = false,
-  });
+    bool? hasVisualAssets,
+  }) : hasVisualAssets = hasVisualAssets ?? painter.textures.isNotEmpty;
 
   /// 无外置纹理时的默认离屏渲染器，可直接绘制舞台、对白、贴纸与选项。
   factory StagePreviewFrameRenderer.basic({
@@ -945,6 +970,7 @@ class StagePreviewFrameRenderer implements PreviewFrameRenderer {
   );
 
   final StageFramePainter painter;
+  final bool hasVisualAssets;
   final VideoCanvasLayout layout;
   final bool showDialogue, showFanmadeNotice;
 
@@ -1095,6 +1121,9 @@ class StoryPreviewService {
     }
     final index = commandIndex ??
         (commandRef == null ? null : parsePreviewCommandRef(commandRef));
+    final expectedRef = index == null
+        ? null
+        : report.request.commandRefByIndex?[index] ?? 'c$index';
     bool inTime(double start, double end) {
       if (fromMs != null && end < fromMs) return false;
       if (toMs != null && start > toMs) return false;
@@ -1107,11 +1136,19 @@ class StoryPreviewService {
     }).toList(growable: false);
     final frames = report.frames.where((frame) {
       if (frameId != null && frame.frameId != frameId) return false;
-      if (index != null && frame.commandRef != 'c$index') return false;
+      if (index != null &&
+          frame.commandRef != expectedRef &&
+          frame.commandRef != 'c$index') {
+        return false;
+      }
       return inTime(frame.actualMs, frame.actualMs);
     }).toList(growable: false);
     final audioEvents = report.audioEvents.where((event) {
-      if (index != null && event.commandRef != 'c$index') return false;
+      if (index != null &&
+          event.commandRef != expectedRef &&
+          event.commandRef != 'c$index') {
+        return false;
+      }
       return inTime(event.timeMs, event.timeMs);
     }).toList(growable: false);
     return PreviewEvidenceSlice(
@@ -1191,6 +1228,14 @@ class StoryPreviewService {
         beatByCommand[i] = (sceneIndex, beatIndex);
       }
     }
+
+    String commandRefFor(int index) =>
+        request.commandRefByIndex?[index] ?? 'c$index';
+    String beatRefFor(int sceneIndex, int beatIndex) =>
+        request.beatRefByCoord?['$sceneIndex.$beatIndex'] ??
+        'b$sceneIndex.$beatIndex';
+    String beatLabelFor(int sceneIndex, int beatIndex) =>
+        beatLabelByRef['b$sceneIndex.$beatIndex'] ?? request.project.title;
 
     final int startCommand;
     final int endCommand;
@@ -1289,13 +1334,14 @@ class StoryPreviewService {
         continue;
       }
       if (index < executionStart || index >= endCommand) {
-        warnings.add('采样点 c$index 不在执行范围内，已忽略');
+        final ref = commandRefFor(index);
+        warnings.add('采样点 $ref 不在执行范围内，已忽略');
         issues.add(
           PreviewIssue(
             code: PreviewIssueCodes.sampleOutOfRange,
-            message: '采样点 c$index 不在执行范围内',
+            message: '采样点 $ref 不在执行范围内',
             severity: PreviewIssueSeverity.warning,
-            commandRef: 'c$index',
+            commandRef: ref,
           ),
         );
         continue;
@@ -1322,14 +1368,15 @@ class StoryPreviewService {
     final observer = _RecordingObserver(
       onStart: (index, command, timeMs) {
         final beat = beatByCommand[index] ?? (0, 0);
-        final beatRef = 'b${beat.$1}.${beat.$2}';
+        final beatRef = beatRefFor(beat.$1, beat.$2);
         final entry = PreviewCommandTrace(
           commandIndex: index,
+          commandRefOverride: commandRefFor(index),
           tag: command.tag,
           sceneIndex: beat.$1,
           beatIndex: beat.$2,
           beatRef: beatRef,
-          beatLabel: beatLabelByRef[beatRef] ?? request.project.title,
+          beatLabel: beatLabelFor(beat.$1, beat.$2),
           startMs: timeMs,
           reentryCount: (activeEntries[index]?.reentryCount ?? 0) + 1,
           dialogueClearedBefore: !engine.state.dialogueVisible,
@@ -1338,7 +1385,7 @@ class StoryPreviewService {
         activeEntries[index] = entry;
         if (index >= startCommand && index < endCommand) {
           coveredBeats.add(beatRef);
-          if (command.tag == 'video') videoHits.add('c$index');
+          if (command.tag == 'video') videoHits.add(commandRefFor(index));
         }
         if (request.samples.isEmpty &&
             index >= startCommand &&
@@ -1369,14 +1416,15 @@ class StoryPreviewService {
       },
       onSkipped: (index, command, timeMs, reason) {
         final beat = beatByCommand[index] ?? (0, 0);
-        final beatRef = 'b${beat.$1}.${beat.$2}';
+        final beatRef = beatRefFor(beat.$1, beat.$2);
         final entry = PreviewCommandTrace(
           commandIndex: index,
+          commandRefOverride: commandRefFor(index),
           tag: command.tag,
           sceneIndex: beat.$1,
           beatIndex: beat.$2,
           beatRef: beatRef,
-          beatLabel: beatLabelByRef[beatRef] ?? request.project.title,
+          beatLabel: beatLabelFor(beat.$1, beat.$2),
           startMs: timeMs,
           reentryCount: (activeEntries[index]?.reentryCount ?? 0) + 1,
           skippedReason: reason,
@@ -1414,12 +1462,12 @@ class StoryPreviewService {
       },
       onDecision: (index, choices, chosenValue, timeMs) {
         final beat = beatByCommand[index] ?? (0, 0);
-        final beatRef = 'b${beat.$1}.${beat.$2}';
+        final beatRef = beatRefFor(beat.$1, beat.$2);
         if (chosenValue == null) {
           decisions.add(
             PreviewDecisionTrace(
               commandIndex: index,
-              commandRef: 'c$index',
+              commandRef: commandRefFor(index),
               beatRef: beatRef,
               choices: List<String>.of(choices),
               reachedAtMs: timeMs,
@@ -1431,7 +1479,7 @@ class StoryPreviewService {
             decisions.add(
               PreviewDecisionTrace(
                 commandIndex: index,
-                commandRef: 'c$index',
+                commandRef: commandRefFor(index),
                 beatRef: beatRef,
                 choices: List<String>.of(choices),
                 reachedAtMs: timeMs,
@@ -1478,6 +1526,8 @@ class StoryPreviewService {
     var omittedEnd = 0.0;
 
     final renderer = request.renderer ?? this.renderer;
+    final rendererHasVisualAssets =
+        renderer != null && renderer.hasVisualAssets;
     final layout = request.width >= request.height
         ? VideoCanvasLayout.landscape16x9
         : VideoCanvasLayout.portrait9x16;
@@ -1530,7 +1580,7 @@ class StoryPreviewService {
         final beatEntry = _traceAt(trace, targetMs);
         final objects = _visibleObjects(engine.state);
         Uint8List? png;
-        if (renderer != null) {
+        if (rendererHasVisualAssets) {
           try {
             png = await renderer.renderFrame(
               PreviewRenderRequest(
@@ -1554,7 +1604,7 @@ class StoryPreviewService {
         frameCounter++;
         final frameId =
             'f${frameCounter.toString().padLeft(3, '0')}';
-        var omitted = false;
+        var omitted = renderer != null && !rendererHasVisualAssets;
         if (png != null) {
           if (lastPng != null && _bytesEqual(lastPng, png)) {
             omitted = true;
@@ -1578,10 +1628,10 @@ class StoryPreviewService {
             requestedMs: targetMs,
             actualMs: nowMs,
             beatLabel: beatEntry?.beatLabel ?? request.project.title,
-            beatRef: beatEntry?.beatRef ?? 'b0.0',
+            beatRef: beatEntry?.beatRef ?? beatRefFor(0, 0),
             commandRef: sample.commandIndex == null
                 ? null
-                : 'c${sample.commandIndex}',
+                : commandRefFor(sample.commandIndex!),
             label: sample.label,
             visibleObjects: objects,
             pngBytes: png,
@@ -1639,8 +1689,9 @@ class StoryPreviewService {
           issues.add(
             PreviewIssue(
               code: PreviewIssueCodes.routeUnreachable,
-              message: '无法定位到所选起点 c$executionStart，可能位于不可达分支',
-              commandRef: 'c$executionStart',
+              message:
+                  '无法定位到所选起点 ${commandRefFor(executionStart)}，可能位于不可达分支',
+              commandRef: commandRefFor(executionStart),
             ),
           );
           return _failedReport(
@@ -1719,8 +1770,8 @@ class StoryPreviewService {
             issues.add(
               PreviewIssue(
                 code: PreviewIssueCodes.routeUnreachable,
-                message: '分支 c$decisionIndex 没有可选选项',
-                commandRef: 'c$decisionIndex',
+                message: '分支 ${commandRefFor(decisionIndex)} 没有可选选项',
+                commandRef: commandRefFor(decisionIndex),
               ),
             );
             break;
@@ -1731,9 +1782,9 @@ class StoryPreviewService {
             issues.add(
               PreviewIssue(
                 code: PreviewIssueCodes.routeUnreachable,
-                message: '分支 c$decisionIndex 不存在选项 $requested',
-                commandRef: 'c$decisionIndex',
-                evidence: ['可选：${enabled.map((c) => c.value).join(', ')}'],
+                message:
+                    '分支 ${commandRefFor(decisionIndex)} 不存在选项 $requested',
+                commandRef: commandRefFor(decisionIndex),
               ),
             );
             value = enabled.first.value;
@@ -1830,26 +1881,39 @@ class StoryPreviewService {
         issues.add(
           PreviewIssue(
             code: PreviewIssueCodes.routeUnreachable,
-            message: '路线指定的分支 c${entry.key} 未被执行',
-            commandRef: 'c${entry.key}',
+            message: '路线指定的分支 ${commandRefFor(entry.key)} 未被执行',
+            commandRef: commandRefFor(entry.key),
           ),
         );
       } else if (decision.chosenValue != entry.value) {
         issues.add(
           PreviewIssue(
             code: PreviewIssueCodes.routeUnreachable,
-            message: '分支 c${entry.key} 实际选择 ${decision.chosenValue}，与路线 ${entry.value} 不一致',
-            commandRef: 'c${entry.key}',
+            message:
+                '分支 ${commandRefFor(entry.key)} 实际选择 ${decision.chosenValue}，与路线 ${entry.value} 不一致',
+            commandRef: commandRefFor(entry.key),
           ),
         );
       }
     }
 
-    final uncovered = _uncoveredDecisions(commands, decisions, startCommand, endCommand);
+    final uncovered = _uncoveredDecisions(
+      commands,
+      decisions,
+      startCommand,
+      endCommand,
+      request,
+      beatByCommand,
+    );
     final sentFrameIds = <String>{
       for (final frame in frames)
         if (frame.pngBytes != null) frame.frameId,
     };
+    if (request.wants(PreviewEvidenceKind.frames) &&
+        renderer != null &&
+        !rendererHasVisualAssets) {
+      warnings.add('离屏渲染器未加载可见纹理，已跳过 PNG 渲染以避免生成全黑假帧，画面待人工复核');
+    }
     final visualEvidenceRequested =
         request.wants(PreviewEvidenceKind.frames) ||
         request.wants(PreviewEvidenceKind.contactSheet);
@@ -1866,7 +1930,8 @@ class StoryPreviewService {
 
     Uint8List? contactSheet;
     final contactSheetFrameIds = <String>[];
-    if (request.wants(PreviewEvidenceKind.contactSheet) && renderer != null) {
+    if (request.wants(PreviewEvidenceKind.contactSheet) &&
+        rendererHasVisualAssets) {
       final tiles = frames
           .where((frame) => frame.pngBytes != null)
           .take(maxContactSheetTiles)
@@ -1923,7 +1988,7 @@ class StoryPreviewService {
       trace: List.unmodifiable(trace),
       frames: List.unmodifiable(frames),
       omittedStaticRanges: List.unmodifiable(omittedRanges),
-      dialogueIntervals: _dialogueIntervals(dialogue),
+      dialogueIntervals: _dialogueIntervals(dialogue, request),
       audioEvents: List.unmodifiable(audioEvents),
       audioFeatures: audioFeatures,
       coveredBeats: Set.unmodifiable(coveredBeats),
@@ -1938,6 +2003,7 @@ class StoryPreviewService {
       contactSheetPng: contactSheet,
       contactSheetFrameIds: List.unmodifiable(contactSheetFrameIds),
       partialVerification: partialVerification,
+      framesRenderedWithAssets: rendererHasVisualAssets,
     );
   }
 
@@ -1976,7 +2042,7 @@ class StoryPreviewService {
     trace: List.unmodifiable(trace),
     frames: List.unmodifiable(frames),
     omittedStaticRanges: List.unmodifiable(omittedRanges),
-    dialogueIntervals: _dialogueIntervals(dialogue),
+    dialogueIntervals: _dialogueIntervals(dialogue, request),
     audioEvents: List.unmodifiable(audioEvents),
     audioFeatures: audioFeatures,
     coveredBeats: Set.unmodifiable(coveredBeats),
@@ -2036,6 +2102,8 @@ class StoryPreviewService {
     required List<PreviewIssue> issues,
   }) {
     final results = <PreviewCheckResult>[];
+    String refOf(int? index) =>
+        index == null ? 'c-1' : (request.commandRefByIndex?[index] ?? 'c$index');
     PreviewCommandTrace? entryFor(int? index) {
       if (index == null) return null;
       return trace.where((entry) => entry.commandIndex == index).lastOrNull;
@@ -2053,7 +2121,7 @@ class StoryPreviewService {
         PreviewCheckResult(
           kind: 'startGapMs',
           passed: passed,
-          commandRef: check.toCommandRef ?? 'c${check.resolvedTo ?? -1}',
+          commandRef: check.toCommandRef ?? refOf(check.resolvedTo),
           targetMs: check.targetMs,
           measuredMs: measured,
           detail: passed
@@ -2066,7 +2134,7 @@ class StoryPreviewService {
           PreviewIssue(
             code: PreviewIssueCodes.timingMismatch,
             message: '换景间隔不符合预期',
-            commandRef: check.toCommandRef ?? 'c${check.resolvedTo ?? -1}',
+            commandRef: check.toCommandRef ?? refOf(check.resolvedTo),
             expectedMs: check.targetMs,
             observedMs: measured,
             evidence: [
@@ -2085,7 +2153,7 @@ class StoryPreviewService {
         PreviewCheckResult(
           kind: 'dialogueCleared',
           passed: cleared,
-          commandRef: check.commandRef ?? 'c${check.resolvedCommandIndex ?? -1}',
+          commandRef: check.commandRef ?? refOf(check.resolvedCommandIndex),
           detail: cleared
               ? '指令结束时对话框已清空'
               : entry == null
@@ -2098,7 +2166,7 @@ class StoryPreviewService {
           PreviewIssue(
             code: PreviewIssueCodes.dialogueNotCleared,
             message: entry == null ? '目标指令未执行，无法确认对话框清空' : '对话框未清空',
-            commandRef: check.commandRef ?? 'c${check.resolvedCommandIndex ?? -1}',
+            commandRef: check.commandRef ?? refOf(check.resolvedCommandIndex),
             evidence: [
               if (entry != null) 'dialogueVisibleAtEnd=${entry.dialogueVisibleAtEnd}',
             ],
@@ -2128,7 +2196,7 @@ class StoryPreviewService {
         PreviewCheckResult(
           kind: 'musicFadeMs',
           passed: passed,
-          commandRef: check.commandRef ?? 'c${index ?? -1}',
+          commandRef: check.commandRef ?? refOf(index),
           targetMs: check.targetMs,
           measuredMs: measured,
           detail: passed
@@ -2141,7 +2209,7 @@ class StoryPreviewService {
           PreviewIssue(
             code: PreviewIssueCodes.musicFadeMismatch,
             message: '音乐淡出时长与预期不一致',
-            commandRef: check.commandRef ?? 'c${index ?? -1}',
+            commandRef: check.commandRef ?? refOf(index),
             expectedMs: check.targetMs,
             observedMs: measured,
           ),
@@ -2190,7 +2258,7 @@ class StoryPreviewService {
             .lastOrNull;
         final text = record?.text ?? '';
         if (!_dialogueMatches(text, expected)) {
-          failures.add('c$i');
+          failures.add(request.commandRefByIndex?[i] ?? 'c$i');
         }
       }
       final passed = failures.isEmpty;
@@ -2431,11 +2499,14 @@ List<PreviewVisibleObject> _visibleObjects(StageState state) {
 
 List<PreviewDialogueInterval> _dialogueIntervals(
   List<_DialogueRecord> records,
+  PreviewRequest request,
 ) => [
   for (final record in records)
     PreviewDialogueInterval(
       commandIndex: record.commandIndex,
-      commandRef: 'c${record.commandIndex}',
+      commandRef:
+          request.commandRefByIndex?[record.commandIndex] ??
+          'c${record.commandIndex}',
       speaker: record.speaker,
       text: record.text,
       startMs: record.timeMs,
@@ -2461,7 +2532,7 @@ String? _commandRefAt(List<PreviewCommandTrace> trace, double timeMs) {
       if (end == null || end >= timeMs - 1) best = entry;
     }
   }
-  return best == null ? null : 'c${best.commandIndex}';
+  return best?.commandRef;
 }
 
 List<PreviewUncoveredDecision> _uncoveredDecisions(
@@ -2469,7 +2540,16 @@ List<PreviewUncoveredDecision> _uncoveredDecisions(
   List<PreviewDecisionTrace> decisions,
   int startCommand,
   int endCommand,
+  PreviewRequest request,
+  Map<int, (int, int)> beatByCommand,
 ) {
+  String? beatRefForCommand(int index) {
+    final beat = beatByCommand[index];
+    if (beat == null) return null;
+    return request.beatRefByCoord?['${beat.$1}.${beat.$2}'] ??
+        'b${beat.$1}.${beat.$2}';
+  }
+
   final result = <PreviewUncoveredDecision>[];
   for (var i = startCommand; i < endCommand && i < commands.length; i++) {
     final command = commands[i];
@@ -2487,8 +2567,8 @@ List<PreviewUncoveredDecision> _uncoveredDecisions(
       result.add(
         PreviewUncoveredDecision(
           commandIndex: i,
-          commandRef: 'c$i',
-          beatRef: 'b?',
+          commandRef: request.commandRefByIndex?[i] ?? 'c$i',
+          beatRef: beatRefForCommand(i) ?? 'b?',
           reached: false,
           uncoveredValues: declaredValues,
         ),
@@ -2502,7 +2582,7 @@ List<PreviewUncoveredDecision> _uncoveredDecisions(
       result.add(
         PreviewUncoveredDecision(
           commandIndex: i,
-          commandRef: 'c$i',
+          commandRef: decision.commandRef,
           beatRef: decision.beatRef,
           reached: true,
           uncoveredValues: uncovered,

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -239,6 +241,137 @@ void main() {
             'code',
             EditorToolError.permissionDenied,
           ),
+        ),
+      );
+    });
+
+    test('attach_asset 为暂存 PNG 补齐无扩展名中文名并保留 local_<sha256> 键', () {
+      final source = EditorAsset.create(
+        'generated_abc.png',
+        pngBytes(1024, 1536),
+        width: 1024,
+        height: 1536,
+      );
+      final project = sampleProject();
+      final refs = EditorRefTable.fromProject(project);
+
+      final first = EditorPatch.apply(
+        project: project,
+        refs: refs,
+        availableAssets: {source.key: source},
+        operations: [
+          {
+            'op': 'attach_asset',
+            'name': '兜帽博士立绘',
+            'assetRef': source.key,
+          },
+        ],
+      );
+      expect(first.project.assets.containsKey(source.key), isTrue);
+      expect(first.project.assets[source.key]?.name, '兜帽博士立绘.png');
+      expect(first.attachedAssets.keys, [source.key]);
+
+      // existing 已在 assets 中时用同一 key 改显示名，仍保留字节哈希键。
+      final renamed = EditorPatch.apply(
+        project: first.project,
+        refs: first.refs,
+        operations: [
+          {
+            'op': 'attach_asset',
+            'name': '改名后的立绘',
+            'assetRef': source.key,
+          },
+        ],
+      );
+      expect(renamed.project.assets.keys, [source.key]);
+      expect(renamed.project.assets[source.key]?.name, '改名后的立绘.png');
+      expect(source.key, startsWith('local_'));
+    });
+
+    test('attach_asset 将错误后缀替换为探测到的真实扩展名', () {
+      final source = EditorAsset.create(
+        'cover.png',
+        pngBytes(320, 240),
+        width: 320,
+        height: 240,
+      );
+      final project = sampleProject();
+      final result = EditorPatch.apply(
+        project: project,
+        refs: EditorRefTable.fromProject(project),
+        availableAssets: {source.key: source},
+        operations: [
+          {
+            'op': 'attach_asset',
+            'name': 'cover.jpg',
+            'assetRef': source.key,
+          },
+        ],
+      );
+      expect(result.project.assets[source.key]?.name, 'cover.png');
+    });
+
+    test('attach_asset 的 base64 分支同样规范化无扩展名', () {
+      final project = sampleProject();
+      final result = EditorPatch.apply(
+        project: project,
+        refs: EditorRefTable.fromProject(project),
+        operations: [
+          {
+            'op': 'attach_asset',
+            'name': '无后缀立绘',
+            'base64': base64Encode(pngBytes(32, 48)),
+          },
+        ],
+      );
+      final asset = result.project.assets.values.single;
+      expect(asset.name, '无后缀立绘.png');
+      expect(asset.key, startsWith('local_'));
+      expect(asset.width, 32);
+      expect(asset.height, 48);
+    });
+
+    test('attach_asset 对非法魔数与超限尺寸返回 unsupportedAsset', () {
+      final project = sampleProject();
+      final refs = EditorRefTable.fromProject(project);
+
+      expect(
+        () => EditorPatch.apply(
+          project: project,
+          refs: refs,
+          operations: [
+            {
+              'op': 'attach_asset',
+              'name': '坏图.png',
+              'base64': base64Encode([1, 2, 3, 4]),
+            },
+          ],
+        ),
+        throwsA(
+          isA<EditorToolError>()
+              .having((e) => e.code, 'code', EditorToolError.unsupportedAsset)
+              .having((e) => e.failedOpIndex, 'failedOpIndex', 0)
+              .having((e) => e.message, 'message', contains('魔数')),
+        ),
+      );
+
+      expect(
+        () => EditorPatch.apply(
+          project: project,
+          refs: refs,
+          operations: [
+            {
+              'op': 'attach_asset',
+              'name': '超大图.png',
+              'base64': base64Encode(pngBytes(9000, 100)),
+            },
+          ],
+        ),
+        throwsA(
+          isA<EditorToolError>()
+              .having((e) => e.code, 'code', EditorToolError.unsupportedAsset)
+              .having((e) => e.failedOpIndex, 'failedOpIndex', 0)
+              .having((e) => e.message, 'message', contains('8192')),
         ),
       );
     });

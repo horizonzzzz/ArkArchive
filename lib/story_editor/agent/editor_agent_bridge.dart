@@ -195,6 +195,8 @@ class EditorAgentBridge extends ChangeNotifier {
   String? _lastErrorText;
   Timer? _bindTimeoutTimer;
   bool _hasRollbackSnapshot = false;
+  bool _materialsTimedOut = false;
+  String? _materialsDiagnostic;
   final List<AgentAttachmentDraft> _draftAttachments = [];
   final Set<String> _highlightedBeatRefs = <String>{};
   int _draftSeq = 0;
@@ -203,6 +205,12 @@ class EditorAgentBridge extends ChangeNotifier {
   EditorProject? get originalProject => _originalProject;
   BuiltinAgentController? get controller => _controller;
   bool get isReady => _workspace != null && _controller != null;
+
+  /// 本次绑定是否因读取官方素材超时而降级为空目录。
+  bool get materialsTimedOut => _materialsTimedOut;
+
+  /// 素材索引或目录加载失败的诊断信息；正常时为空。
+  String? get materialsDiagnostic => _materialsDiagnostic;
   bool get isBusy => _busy;
   bool get hasRollbackSnapshot => _hasRollbackSnapshot;
   String? get lastActionMessage => _lastActionMessage;
@@ -310,11 +318,24 @@ class EditorAgentBridge extends ChangeNotifier {
     }
   }
 
+  StoryPreviewService _buildFallbackPreviewService(MediaCatalog? catalog) {
+    // 缺少解码纹理时服务会按 hasVisualAssets 跳过 PNG 渲染，避免全黑帧误导视觉模型。
+    return StoryPreviewService(
+      renderer: catalog == null
+          ? null
+          : StagePreviewFrameRenderer.basic(catalog: catalog),
+      catalog: catalog,
+    );
+  }
+
   Future<List<Object?>> _loadMaterialsWithTimeout() {
     final completer = Completer<List<Object?>>();
     _bindTimeoutTimer?.cancel();
-    final timer = Timer(const Duration(seconds: 2), () {
+    _materialsTimedOut = false;
+    final timer = Timer(const Duration(seconds: 8), () {
       if (!completer.isCompleted) {
+        _materialsTimedOut = true;
+        _materialsDiagnostic = '素材索引与目录加载超过 8 秒，本次绑定降级为空目录';
         completer.complete(const <Object?>[null, null]);
       }
     });
@@ -328,13 +349,22 @@ class EditorAgentBridge extends ChangeNotifier {
           _bindTimeoutTimer = null;
         }
         timer.cancel();
-        if (!completer.isCompleted) completer.complete(result);
+        if (!completer.isCompleted) {
+          final notes = <String>[
+            if (_materialIndexProvider != null && result[0] == null)
+              '官方素材索引不可用',
+            if (_catalogProvider != null && result[1] == null) '素材目录不可用',
+          ];
+          if (notes.isNotEmpty) _materialsDiagnostic = notes.join('；');
+          completer.complete(result);
+        }
       },
-      onError: (_) {
+      onError: (error) {
         if (identical(_bindTimeoutTimer, timer)) {
           _bindTimeoutTimer = null;
         }
         timer.cancel();
+        _materialsDiagnostic = '素材索引与目录加载失败：$error';
         if (!completer.isCompleted) {
           completer.complete(const <Object?>[null, null]);
         }
@@ -351,6 +381,8 @@ class EditorAgentBridge extends ChangeNotifier {
   Future<void> bindProject(EditorProject project) async {
     final generation = ++_bindGeneration;
     _cancelBindTimeout();
+    _materialsTimedOut = false;
+    _materialsDiagnostic = null;
     _originalProject = project;
     _draftAttachments.clear();
     _highlightedBeatRefs.clear();
@@ -378,7 +410,7 @@ class EditorAgentBridge extends ChangeNotifier {
       workspace: workspace,
       previewService:
           _previewService ??
-          StoryPreviewService(renderer: StagePreviewFrameRenderer.basic()),
+          _buildFallbackPreviewService(loaded[1] as MediaCatalog?),
       imageGenService: _imageGenService,
       sessionStore: _sessionStore,
       modelAdapter: _modelAdapter,
@@ -449,6 +481,8 @@ class EditorAgentBridge extends ChangeNotifier {
   Future<void> unbind() async {
     _bindGeneration++;
     _cancelBindTimeout();
+    _materialsTimedOut = false;
+    _materialsDiagnostic = null;
     await _detachController();
     _workspace = null;
     _originalProject = null;
@@ -906,6 +940,10 @@ class EditorAgentBridge extends ChangeNotifier {
   }
 
   (String, String) _noticeLabel(String text) {
+    // 压缩摘要正文可能自然提到「附件」「生图」，必须先按前缀识别，避免误标步骤类型。
+    if (text.startsWith('【历史压缩摘要】')) {
+      return ('历史对话压缩摘要', '历史压缩');
+    }
     if (text.contains('附件')) return ('确认附件用途', '附件确认');
     if (text.contains('生图')) return ('处理生图提议', '生图确认');
     if (text.contains('交付') || text.contains('终检')) return ('交付前终检', '终检');

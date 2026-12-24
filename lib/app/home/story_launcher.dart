@@ -121,7 +121,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
     store: _repository.store,
   );
   static const ChatModelAdapter _chatModelAdapter = DartanticChatModelAdapter();
-  final ImageGenService _imageGenService = ImageGenService();
+  late final ImageGenService _imageGenService = ImageGenService(
+    resolveOfficialAsset: _resolveOfficialAsset,
+  );
+  Future<MediaCatalog?>? _officialMediaCatalogFuture;
   late final _agentSessionStore = _LazyFileAgentSessionStore(
     directoryProvider: _editorStorage.directoryPath,
   );
@@ -1717,6 +1720,46 @@ class _StoryLauncherState extends State<StoryLauncher> {
           _editorMaterialIndexFuture = null;
           return null;
         });
+  }
+
+  Future<MediaCatalog?> _ensureOfficialMediaCatalog() {
+    return _officialMediaCatalogFuture ??= MediaCatalog.load(
+      _repository.store,
+      transient: true,
+    ).then<MediaCatalog?>((catalog) => catalog).catchError((Object _) {
+      // 网络或缓存瞬时失败时清空缓存，避免后续参考图解析永久失效。
+      _officialMediaCatalogFuture = null;
+      return null;
+    });
+  }
+
+  /// 为生图参考图按受控官方键拉取图片字节（复用本地缓存与瞬态拉取，不写死外部地址）。
+  Future<Uint8List?> _resolveOfficialAsset(String refId) async {
+    final trimmed = refId.trim();
+    if (trimmed.isEmpty) return null;
+    final catalog = await _ensureOfficialMediaCatalog();
+    if (catalog == null) return null;
+    final candidates = <Uri>[];
+    final characterBody = catalog.character(trimmed)?.body;
+    if (characterBody != null) {
+      candidates.add(characterBody);
+    } else if (catalog.backgroundPpu.containsKey(trimmed.toLowerCase())) {
+      candidates.add(catalog.image(trimmed, cg: false));
+    } else {
+      candidates.add(catalog.image(trimmed, cg: false));
+      candidates.add(catalog.image(trimmed, cg: true));
+    }
+    for (final uri in candidates) {
+      try {
+        final bytes = await _repository.store.loadTransient(uri);
+        if (bytes.isNotEmpty && detectImageMimeType(bytes) != null) {
+          return bytes;
+        }
+      } catch (_) {
+        // 单个候选类别 404 或瞬时失败时继续尝试下一候选，最终由生图服务统一返回 REFERENCE_FETCH_FAILED。
+      }
+    }
+    return null;
   }
 
   void _onDeriveCacheCompleted(CacheJob job) {

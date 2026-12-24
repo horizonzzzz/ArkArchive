@@ -104,44 +104,28 @@ class EditorMediaProbe {
     return null;
   }
 
-  /// 核验扩展名与魔数一致；返回可用于 [EditorAsset.create] 的尺寸信息。
+  /// 核验文件魔数与图片宽高。扩展名由调用方按 [EditorMediaInfo.extension] 规范化，
+  /// 因此不拒绝无扩展名或后缀与魔数不一致的显示名。
   static EditorMediaInfo require(Uint8List bytes, String name) {
     final info = inspect(bytes);
     if (info == null) {
       throw const EditorToolError(
         code: EditorToolError.unsupportedAsset,
         message: '文件魔数不在支持范围（PNG/JPEG/WebP/MP3/WAV/M4A/OGG）',
-      );
-    }
-    final extension = name.contains('.')
-        ? name.split('.').last.toLowerCase()
-        : '';
-    if (!_extensionsFor(info.kind).contains(extension)) {
-      throw EditorToolError(
-        code: EditorToolError.unsupportedAsset,
-        message: '扩展名「$extension」与文件魔数（${info.kind}）不一致',
+        suggestedAction: '换用受支持的图片或音频文件',
       );
     }
     if (info.isImage && (info.width <= 0 || info.height <= 0)) {
       throw EditorToolError(
         code: EditorToolError.unsupportedAsset,
         message: '无法读取图片宽高',
+        suggestedAction: '重新导出或换用其他图片文件',
         details: {'kind': info.kind, 'width': info.width, 'height': info.height},
       );
     }
     return info;
   }
 
-  static Set<String> _extensionsFor(String kind) => switch (kind) {
-    'png' => const {'png'},
-    'jpeg' => const {'jpg', 'jpeg'},
-    'webp' => const {'webp'},
-    'mp3' => const {'mp3'},
-    'wav' => const {'wav'},
-    'm4a' => const {'m4a'},
-    'ogg' => const {'ogg'},
-    _ => const {},
-  };
 
   static int _u16(Uint8List b, int offset, [bool little = false]) =>
       little
@@ -1616,12 +1600,7 @@ class _Draft {
           availableAssets[mapped] ?? assets[mapped] ?? attachedAssets[mapped];
       if (existing != null) {
         final info = EditorMediaProbe.require(existing.bytes, existing.name);
-        return EditorAsset.create(
-          name,
-          existing.bytes,
-          width: info.width,
-          height: info.height,
-        );
+        return _createResolvedAsset(name, existing.bytes, info);
       }
       // 允许直接引用作品已有素材键（仅改用途，不改字节）。
       if (assets.containsKey(keyRaw)) return assets[keyRaw]!;
@@ -1648,13 +1627,52 @@ class _Draft {
       );
     }
     final info = EditorMediaProbe.require(bytes, name);
-    final asset = EditorAsset.create(
-      name,
-      bytes,
-      width: info.width,
-      height: info.height,
-    );
-    return asset;
+    return _createResolvedAsset(name, bytes, info);
+  }
+
+  EditorAsset _createResolvedAsset(
+    String name,
+    Uint8List bytes,
+    EditorMediaInfo info,
+  ) {
+    final normalized = _normalizeAssetName(name, info.extension);
+    try {
+      return EditorAsset.create(
+        normalized,
+        bytes,
+        width: info.width,
+        height: info.height,
+      );
+    } on FormatException catch (error) {
+      final reason = bytes.isEmpty
+          ? '素材内容为空'
+          : bytes.length > maxAssetBytes
+          ? '素材体积 ${bytes.length} 字节超过 32 MiB 上限'
+          : info.isImage && (info.width > 8192 || info.height > 8192)
+          ? '图片尺寸 ${info.width}x${info.height} 超过 8192 像素上限'
+          : '素材格式不受支持：${error.message}';
+      throw EditorToolError(
+        code: EditorToolError.unsupportedAsset,
+        message: reason,
+        suggestedAction:
+            '仅支持 PNG/JPEG/WebP/MP3/WAV/M4A/OGG，图片宽高不超过 8192 像素且单文件不超过 32 MiB',
+        details: {
+          'name': normalized,
+          'sizeBytes': bytes.length,
+          'width': info.width,
+          'height': info.height,
+          'kind': info.kind,
+        },
+      );
+    }
+  }
+
+  String _normalizeAssetName(String name, String extension) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return 'asset.$extension';
+    if (trimmed.toLowerCase().endsWith('.$extension')) return trimmed;
+    final base = trimmed.replaceAll(RegExp(r'\.[A-Za-z0-9]+$'), '');
+    return '${base.isEmpty ? 'asset' : base}.$extension';
   }
 
   void _replaceAsset(Map<String, Object?> op) {

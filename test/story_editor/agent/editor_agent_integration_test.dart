@@ -154,7 +154,7 @@ Future<void> _pumpEditor(
   );
   await tester.pumpAndSettle();
   // 等待可选的素材索引/目录加载超时降级，并完成工作副本初始化。
-  await tester.pump(const Duration(seconds: 3));
+  await tester.pump(const Duration(seconds: 9));
   await tester.pumpAndSettle();
 }
 
@@ -290,9 +290,23 @@ void main() {
     expect(bridge.workspace!.project.scenes.first.beats.first.commands[1].args['time'], '3');
     expect(bridge.messageViews.length, greaterThanOrEqualTo(3));
     expect(bridge.deliverySummary, isNotNull);
-    // 视觉未人工复核时仍需保留模型交付摘要，不能互相覆盖。
+    // 交付正文仅在助手消息中展示一次，摘要卡只保留精简状态与待复核提示。
+    final assistantViews = bridge.messageViews.where(
+      (view) => view.role == AgentChatRole.assistant,
+    );
+    expect(
+      assistantViews.any((view) => view.body.contains('已把等待时间改为 3 秒')),
+      isTrue,
+    );
     expect(bridge.deliverySummary!.manualReviewNote, contains('视觉检查尚未人工复核'));
-    expect(bridge.deliverySummary!.manualReviewNote, contains('已把等待时间改为 3 秒'));
+    expect(
+      bridge.deliverySummary!.manualReviewNote,
+      contains('已完成 1 批次修改（当前 v1）'),
+    );
+    expect(
+      bridge.deliverySummary!.manualReviewNote,
+      isNot(contains('已把等待时间改为 3 秒')),
+    );
 
     // 原作品被外部篡改：阻止静默覆盖。
     storage.projects[original.id] = original.copyWith(title: '外部修改');
@@ -948,5 +962,49 @@ void main() {
     }
     expect(bridge.controller!.activeImageProposal, isNull);
     expect(bridge.controller!.session!.canWrite, isTrue);
+  });
+  test('历史压缩摘要系统消息标为历史压缩而非附件确认', () async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '历史压缩测试');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final sessions = MemoryAgentSessionStore();
+    await sessions.write(
+      project.id,
+      AgentProjectSessionData(
+        projectId: project.id,
+        messages: [
+          AgentChatMessage.system(
+            '【历史压缩摘要】已压缩 2 条早期消息。\n'
+            '涉及工具：asset_import（只接受本轮登记的附件）、image_propose（生图方案）',
+          ).toJson(),
+        ],
+      ),
+    );
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: settings,
+      chatModelAdapter: _FakeAdapter([]),
+      imageGenService: ImageGenService(),
+      agentSessionStore: sessions,
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+    );
+    addTearDown(bridge.dispose);
+    await bridge.bindProject(project);
+    final activity = bridge.messageViews.firstWhere(
+      (view) => view.activityGroup != null,
+    );
+    expect(activity.activityGroup!.summary, contains('历史压缩'));
+    expect(activity.activityGroup!.summary, isNot(contains('附件确认')));
   });
 }
