@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -1009,5 +1010,102 @@ void main() {
     );
     expect(activity.activityGroup!.summary, contains('历史压缩'));
     expect(activity.activityGroup!.summary, isNot(contains('附件确认')));
+  });
+
+  test('桥接层实时透传流式正文与正在执行的工具步骤', () async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '实时流测试');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final firstGate = Completer<void>();
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: settings,
+      chatModelAdapter: _FakeAdapter([
+        (request) async {
+          request.onPartialText?.call('正在分析分镜');
+          await firstGate.future;
+          return _turn(
+            text: '正在分析分镜。',
+            toolCalls: [
+              AgentToolCall(
+                id: 'live-1',
+                name: 'story_read',
+                arguments: const {'view': 'outline'},
+              ),
+            ],
+          );
+        },
+        (_) async => _turn(text: '分析完成'),
+      ]),
+      imageGenService: ImageGenService(),
+      agentSessionStore: MemoryAgentSessionStore(),
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+    );
+    addTearDown(bridge.dispose);
+    await bridge.bindProject(project);
+
+    final seenStatusLabels = <String>[];
+    var sawActiveToolStep = false;
+    bridge.addListener(() {
+      seenStatusLabels.add(bridge.statusLabel);
+      for (final view in bridge.messageViews) {
+        final group = view.activityGroup;
+        if (group == null) continue;
+        if (group.isRunning &&
+            group.steps.any(
+              (s) =>
+                  s.id == 'active-tool' &&
+                  s.label == '读取分镜结构' &&
+                  s.status == AgentActivityStepStatus.running,
+            )) {
+          sawActiveToolStep = true;
+        }
+      }
+    });
+
+    final runFuture = bridge.sendMessage('帮我检查分镜', const []);
+    await Future<void>.delayed(Duration.zero);
+    expect(bridge.isWorking, isTrue);
+    expect(bridge.statusLabel, '正在生成回复');
+    expect(
+      bridge.messageViews.any(
+        (v) => v.id == 'streaming-assistant' && v.body == '正在分析分镜',
+      ),
+      isTrue,
+    );
+
+    firstGate.complete();
+    await runFuture;
+
+    expect(seenStatusLabels, contains('正在读取分镜结构'));
+    expect(sawActiveToolStep, isTrue);
+
+    expect(
+      bridge.messageViews.any((v) => v.id == 'streaming-assistant'),
+      isFalse,
+    );
+    expect(
+      bridge.messageViews.any(
+        (v) => v.role == AgentChatRole.assistant && v.body == '正在分析分镜。',
+      ),
+      isTrue,
+    );
+    expect(
+      bridge.messageViews.any(
+        (v) => v.role == AgentChatRole.assistant && v.body == '分析完成',
+      ),
+      isTrue,
+    );
   });
 }

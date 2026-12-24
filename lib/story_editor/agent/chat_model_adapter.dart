@@ -350,6 +350,7 @@ class ChatTurnRequest {
     this.temperature,
     this.maxTokens,
     this.cancelToken,
+    this.onPartialText,
   });
 
   final AiChatConfig config;
@@ -360,6 +361,9 @@ class ChatTurnRequest {
   final double? temperature;
   final int? maxTokens;
   final AiCancelToken? cancelToken;
+
+  /// 流式响应期间每当累计正文变化时回调最新完整正文（不含未落定的工具参数）。
+  final void Function(String cumulativeText)? onPartialText;
 }
 
 class ChatTurnResult {
@@ -1332,6 +1336,7 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
         model.sendStream(messages),
         cancelToken: cancelToken,
         apiKey: request.apiKey,
+        onPartialText: request.onPartialText,
       );
       return _TurnOutcome.success(
         ChatTurnResult(
@@ -1405,6 +1410,7 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
     Stream<ChatResult<ChatMessage>> stream, {
     required AiCancelToken? cancelToken,
     required String apiKey,
+    void Function(String cumulativeText)? onPartialText,
   }) {
     final completer = Completer<_StreamAggregate>();
     final aggregate = _StreamAggregate();
@@ -1433,7 +1439,21 @@ class DartanticChatModelAdapter implements ChatModelAdapter {
     }
 
     subscription = stream.listen(
-      aggregate.add,
+      (chunk) {
+        final previousText = aggregate.text;
+        aggregate.add(chunk);
+        final nextText = aggregate.text;
+        if (onPartialText != null &&
+            nextText != previousText &&
+            nextText.isNotEmpty &&
+            !(cancelToken?.isCancelled ?? false)) {
+          try {
+            onPartialText(nextText);
+          } catch (_) {
+            // 展示回调异常不得中断模型响应聚合。
+          }
+        }
+      },
       onError: (Object error, StackTrace stackTrace) {
         completeError(
           _mapException(

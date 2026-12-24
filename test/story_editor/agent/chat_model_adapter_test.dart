@@ -1231,5 +1231,31 @@ void main() {
       expect(capturedBodies[1].containsKey('reasoning_effort'), isFalse);
       expect(capturedBodies[2].containsKey('reasoning_effort'), isFalse);
     });
+
+    test('sendTurn 通过 onPartialText 逐段回调累计正文且回调异常不中断聚合', () async {
+      final server = await _startServer((request) async {
+        await _writeSse(
+          request.response,
+          _textStream(<String>['你好', '，方舟', '世界']),
+        );
+      });
+      final partials = <String>[];
+      final result = await adapter.sendTurn(
+        ChatTurnRequest(
+          config: _config(server, modelId: 'stream-model'),
+          apiKey: _apiKey,
+          messages: [AgentChatMessage.user('hi')],
+          onPartialText: (text) {
+            partials.add(text);
+            if (partials.length == 2) {
+              throw StateError('ui listener boom');
+            }
+          },
+        ),
+      );
+
+      expect(result.text, '你好，方舟世界');
+      expect(partials, <String>['你好', '你好，方舟', '你好，方舟世界']);
+    });
   });
 }

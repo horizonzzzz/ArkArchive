@@ -605,7 +605,13 @@ class EditorAgentBridge extends ChangeNotifier {
     }
     return switch (runState) {
       BuiltinAgentRunState.idle => '空闲',
-      BuiltinAgentRunState.running => '正在检查并修改工作副本',
+      BuiltinAgentRunState.running => switch (_controller) {
+        final c? when c.activeToolName != null && c.activeToolName!.isNotEmpty =>
+          '正在${_toolLabel(c.activeToolName!)}',
+        final c? when c.streamingAssistantText.trim().isNotEmpty =>
+          '正在生成回复',
+        _ => '正在检查并修改工作副本',
+      },
       BuiltinAgentRunState.awaitingImageConfirmation => '等待确认生图',
       BuiltinAgentRunState.awaitingAttachmentConfirmation => '等待确认附件用途',
       BuiltinAgentRunState.stopped => '已停止',
@@ -623,31 +629,33 @@ class EditorAgentBridge extends ChangeNotifier {
     if (controller == null) return const [];
     final views = <AgentChatMessageView>[];
     final messages = controller.messages;
+    final activeTool = controller.state == BuiltinAgentRunState.running &&
+            controller.activeToolName != null &&
+            controller.activeToolName!.isNotEmpty
+        ? controller.activeToolName!
+        : null;
     _ActivityDraft? draft;
 
     void flush({required bool isLast}) {
       final current = draft;
       draft = null;
-      if (current == null || current.steps.isEmpty) return;
-      final running =
-          isLast && controller.state == BuiltinAgentRunState.running;
+      if (current == null) return;
+      final running = isLast && activeTool != null;
       final steps = List<AgentActivityStep>.of(current.steps);
-      if (running && steps.isNotEmpty) {
-        final last = steps.last;
-        if (last.status == AgentActivityStepStatus.done) {
-          steps[steps.length - 1] = AgentActivityStep(
-            id: last.id,
-            label: last.label,
+      final shortLabels = List<String>.of(current.shortLabels);
+      if (running) {
+        steps.add(
+          AgentActivityStep(
+            id: 'active-tool',
+            label: _toolLabel(activeTool),
             status: AgentActivityStepStatus.running,
-            detailJson: last.detailJson,
-            durationMs: last.durationMs,
-            frameBytes: last.frameBytes,
-            frameTimecode: last.frameTimecode,
-          );
-        }
+          ),
+        );
+        shortLabels.add(_toolShort(activeTool));
       }
+      if (steps.isEmpty) return;
       final summary = _activitySummary(
-        shortLabels: current.shortLabels,
+        shortLabels: shortLabels,
         stepCount: steps.length,
         running: running,
       );
@@ -702,7 +710,21 @@ class EditorAgentBridge extends ChangeNotifier {
       draft!.steps.add(step.$1);
       draft!.shortLabels.add(step.$2);
     }
+    if (draft == null && activeTool != null) {
+      draft = _ActivityDraft(messages.length);
+    }
     flush(isLast: true);
+
+    if (controller.state == BuiltinAgentRunState.running &&
+        controller.streamingAssistantText.trim().isNotEmpty) {
+      views.add(
+        AgentChatMessageView(
+          id: 'streaming-assistant',
+          role: AgentChatRole.assistant,
+          body: controller.streamingAssistantText,
+        ),
+      );
+    }
 
     final proposal = controller.activeImageProposal;
     if (proposal != null) {

@@ -234,6 +234,11 @@ class BuiltinAgentController extends ChangeNotifier {
   EditorActiveContext? _lastActiveContext;
 
   List<AgentChatMessage> _messages = [];
+  static const Duration _streamNotifyInterval = Duration(milliseconds: 60);
+  String _streamingAssistantText = '';
+  String? _activeToolName;
+  Timer? _streamNotifyTimer;
+  DateTime? _lastStreamNotifyAt;
   String? _contextSummary;
   int _compressedMessageCount = 0;
   int? _lastPromptTokens;
@@ -298,6 +303,12 @@ class BuiltinAgentController extends ChangeNotifier {
   BuiltinAgentRunState get state => _state;
   EditorSession? get session => _session;
   List<AgentChatMessage> get messages => List.unmodifiable(_messages);
+
+  /// 当前流式生成中的临时助手正文，仅用于 UI 实时展示，不落盘也不进入模型上下文。
+  String get streamingAssistantText => _streamingAssistantText;
+
+  /// 当前正在执行的工具名，仅用于 UI 展示实时步骤阶段。
+  String? get activeToolName => _activeToolName;
   String? get lastError => _lastError;
   String? get lastNotice => _lastNotice;
   String? get lastPreviewError => _lastPreviewError;
@@ -351,6 +362,7 @@ class BuiltinAgentController extends ChangeNotifier {
   ///
   /// 恢复只用于展示与续聊，绝不自动重放任何未确认的写操作或生图请求。
   Future<void> restoreFromStore() async {
+    _clearTransientRunUi();
     final data = await sessionStore.read(workspace.projectId);
     _messages = [
       for (final raw in data.messages) AgentChatMessage.fromJson(raw),
@@ -747,15 +759,18 @@ class BuiltinAgentController extends ChangeNotifier {
         messages: _buildRequestMessages(settings),
         tools: exposed,
         cancelToken: _cancelToken,
+        onPartialText: (text) => _handlePartialText(generation, text),
       );
 
       ChatTurnResult result;
       try {
         result = await _sendTurnWithRetry(request, generation);
       } on _StopLoop {
+        _clearTransientRunUi();
         return;
       } on ChatModelException catch (error) {
         if (!_isActive(generation)) return;
+        _clearTransientRunUi();
         final hint = error.category == ChatModelErrorCategory.authFailed
             ? '鉴权失败，请检查 API Key 或服务地址；控制器不会重试或切换服务商。'
             : '模型调用失败（${error.category.name}）：${error.message}';
@@ -763,10 +778,13 @@ class BuiltinAgentController extends ChangeNotifier {
         return;
       } catch (error) {
         if (!_isActive(generation)) return;
+        _clearTransientRunUi();
         await _fail(generation, '模型调用异常：$error');
         return;
       }
       if (!_isActive(generation)) return;
+      _cancelStreamNotifyTimer();
+      _streamingAssistantText = '';
       _outerTurnCount++;
 
       final assistant = AgentChatMessage.assistant(
@@ -790,6 +808,7 @@ class BuiltinAgentController extends ChangeNotifier {
       }
       if (!_isActive(generation)) return;
       _recordCitations(result.text);
+      notifyListeners();
 
       if (result.toolCalls.isEmpty) {
         final delivery = await _finalCheckAndDeliver(generation, settings);
@@ -828,7 +847,13 @@ class BuiltinAgentController extends ChangeNotifier {
             '工具 ${call.name} 未在本轮暴露清单中，已拒绝执行。',
           );
         } else {
-          content = await _executeTool(call, generation, settings);
+          _activeToolName = call.name;
+          notifyListeners();
+          try {
+            content = await _executeTool(call, generation, settings);
+          } finally {
+            if (_activeToolName == call.name) _activeToolName = null;
+          }
         }
         if (!_isActive(generation)) return;
         final toolMessage = AgentChatMessage.tool(
@@ -841,6 +866,7 @@ class BuiltinAgentController extends ChangeNotifier {
         _messages.add(toolMessage);
         await _persistMessage(toolMessage);
         if (!_isActive(generation)) return;
+        notifyListeners();
 
         if (_pendingAttachmentUsageProposal != null) {
           for (final rest in result.toolCalls.skip(index + 1)) {
@@ -939,6 +965,10 @@ class BuiltinAgentController extends ChangeNotifier {
           rethrow;
         }
         retries++;
+        if (_streamingAssistantText.isNotEmpty) {
+          _clearTransientRunUi();
+          notifyListeners();
+        }
         final delay =
             retryDelay?.call(retries) ?? Duration(milliseconds: 300 * retries);
         if (delay > Duration.zero) {
@@ -951,6 +981,7 @@ class BuiltinAgentController extends ChangeNotifier {
 
   Future<void> _fail(int generation, String message) async {
     if (!_isActive(generation)) return;
+    _clearTransientRunUi();
     _lastError = message;
     _lastNotice = message;
     _state = BuiltinAgentRunState.failed;
@@ -2558,6 +2589,7 @@ class BuiltinAgentController extends ChangeNotifier {
     bool earlyStopped = false,
   }) async {
     if (!_isActive(generation)) return;
+    _clearTransientRunUi();
     final unresolved = _collectUnresolved(_lastReport);
     final delivery = BuiltinAgentDelivery(
       verdict: verdict,
@@ -2591,6 +2623,7 @@ class BuiltinAgentController extends ChangeNotifier {
   }
 
   Future<void> _completeWith(BuiltinAgentDelivery delivery) async {
+    _clearTransientRunUi();
     _lastDelivery = delivery;
     _recordTurnSummary(delivery.verdict, delivery.summary);
     _state = BuiltinAgentRunState.completed;
@@ -3234,6 +3267,7 @@ class BuiltinAgentController extends ChangeNotifier {
   void stop() {
     _runGeneration++;
     _stopRequested = true;
+    _clearTransientRunUi();
     _cancelToken?.cancel();
     _activePreviewToken?.cancel();
     previewService.cancelActive();
@@ -3281,6 +3315,7 @@ class BuiltinAgentController extends ChangeNotifier {
       _activeImageCancelToken?.cancel();
     }
     _messages = [];
+    _clearTransientRunUi();
     _lastDelivery = null;
     _contextSummary = null;
     _compressedMessageCount = 0;
@@ -3623,6 +3658,44 @@ class BuiltinAgentController extends ChangeNotifier {
       // 压缩快照落盘失败不阻断对话，下一轮仍可用内存摘要继续请求。
     }
     notifyListeners();
+  }
+
+  void _handlePartialText(int generation, String text) {
+    if (!_isActive(generation) || text == _streamingAssistantText) return;
+    _streamingAssistantText = text;
+    final now = DateTime.now();
+    final last = _lastStreamNotifyAt;
+    if (last == null || now.difference(last) >= _streamNotifyInterval) {
+      _streamNotifyTimer?.cancel();
+      _streamNotifyTimer = null;
+      _lastStreamNotifyAt = now;
+      notifyListeners();
+      return;
+    }
+    _streamNotifyTimer ??= Timer(_streamNotifyInterval, () {
+      _streamNotifyTimer = null;
+      if (!_isActive(generation)) return;
+      _lastStreamNotifyAt = DateTime.now();
+      notifyListeners();
+    });
+  }
+
+  void _cancelStreamNotifyTimer() {
+    _streamNotifyTimer?.cancel();
+    _streamNotifyTimer = null;
+    _lastStreamNotifyAt = null;
+  }
+
+  void _clearTransientRunUi() {
+    _cancelStreamNotifyTimer();
+    _streamingAssistantText = '';
+    _activeToolName = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelStreamNotifyTimer();
+    super.dispose();
   }
 
   // ---------------------------------------------------------------------------

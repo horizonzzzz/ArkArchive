@@ -2834,4 +2834,85 @@ void main() {
       'c7',
     ]);
   });
+
+  test('42. 单轮流式正文即时更新并在结束后清空落盘，多工具逐步通知 UI', () async {
+    final env = await _openEnv();
+    final events = <String>[];
+    final adapter = _FakeAdapter([
+      (request) async {
+        request.onPartialText?.call('先查目录');
+        request.onPartialText?.call('先查目录，再搜素材');
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        request.onPartialText?.call('先查目录，再搜素材。');
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        return _turn(
+          text: '先查目录，再搜素材。',
+          toolCalls: [
+            _call('step-1', 'story_read', {'view': 'outline'}),
+            _call('step-2', 'command_catalog', {'command': 'dialogue'}),
+          ],
+        );
+      },
+      (_) async => _turn(text: '已全部检查完毕'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.addListener(() {
+      final last = controller.messages.isEmpty ? null : controller.messages.last;
+      if (controller.streamingAssistantText.isNotEmpty) {
+        events.add('stream:${controller.streamingAssistantText}');
+      } else if (controller.activeToolName != null) {
+        events.add('tool_start:${controller.activeToolName}');
+      } else if (last != null) {
+        events.add('msg:${last.role.name}:${last.toolCallId ?? last.text}');
+      }
+    });
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('检查当前剧本');
+
+    expect(controller.streamingAssistantText, isEmpty);
+    expect(controller.activeToolName, isNull);
+    expect(events, contains('stream:先查目录'));
+    expect(events, contains('stream:先查目录，再搜素材。'));
+    expect(events, contains('msg:assistant:先查目录，再搜素材。'));
+    expect(events, contains('tool_start:story_read'));
+    expect(events, contains('msg:tool:step-1'));
+    expect(events, contains('tool_start:command_catalog'));
+    expect(events, contains('msg:tool:step-2'));
+    expect(events.indexOf('msg:tool:step-1'),
+        lessThan(events.indexOf('tool_start:command_catalog')));
+    expect(events.indexOf('tool_start:command_catalog'),
+        lessThan(events.indexOf('msg:tool:step-2')));
+  });
+
+  test('43. 重试与停止时清空未落定的流式临时正文', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      (request) async {
+        request.onPartialText?.call('半截内容');
+        throw const ChatModelException(
+          category: ChatModelErrorCategory.networkUnreachable,
+          message: 'timeout',
+          retryable: true,
+        );
+      },
+      (_) async => _turn(text: '重试成功'),
+    ]);
+    final controller = env.controller(adapter);
+    final seenEmptyAfterStream = <bool>[];
+    var sawStream = false;
+    controller.addListener(() {
+      if (controller.streamingAssistantText == '半截内容') {
+        sawStream = true;
+      } else if (sawStream && controller.streamingAssistantText.isEmpty) {
+        seenEmptyAfterStream.add(true);
+      }
+    });
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('测试重试清理');
+
+    expect(sawStream, isTrue);
+    expect(seenEmptyAfterStream, isNotEmpty);
+    expect(controller.streamingAssistantText, isEmpty);
+    expect(controller.messages.last.text, '重试成功');
+  });
 }

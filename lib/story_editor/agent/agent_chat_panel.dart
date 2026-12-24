@@ -453,9 +453,14 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     final newLast = widget.messages.isEmpty
         ? null
         : widget.messages.last.id;
+    final lastBodyChanged =
+        newLast != null &&
+        newLast == oldLast &&
+        widget.messages.last.body != oldWidget.messages.last.body;
     final hasNewMessage =
         widget.messages.length > oldWidget.messages.length ||
-        (newLast != null && newLast != oldLast);
+        (newLast != null && newLast != oldLast) ||
+        lastBodyChanged;
     if ((hasNewMessage || startedWorking) && (_stickToBottom || _justSent)) {
       _justSent = false;
       _scrollToBottomSoon();
