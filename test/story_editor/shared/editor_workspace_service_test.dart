@@ -74,7 +74,10 @@ void main() {
           'before': 'c3',
           'commands': [
             {'tag': 'dialog', 'args': <String, String>{}},
-            {'tag': 'stopmusic', 'args': {'fadetime': '0.2'}},
+            {
+              'tag': 'stopmusic',
+              'args': {'fadetime': '0.2'},
+            },
           ],
         },
       ];
@@ -228,55 +231,58 @@ void main() {
   });
 
   group('storyRead、assetImport、storyValidate 与交付合并', () {
-    test('storyRead 四视图（outline/detail/source/diff）与 activeContext 快照', () async {
-      final base = sampleProject();
-      final ws = await EditorWorkspaceService.open(
-        project: base,
-        sessionStore: MemoryAgentSessionStore(),
-      );
-      ws.activeContext = const EditorActiveContext(
-        sceneRef: 's1',
-        beatRef: 'b1',
-        commandRefs: ['c1'],
-        playheadTimeMs: 420,
-      );
+    test(
+      'storyRead 四视图（outline/detail/source/diff）与 activeContext 快照',
+      () async {
+        final base = sampleProject();
+        final ws = await EditorWorkspaceService.open(
+          project: base,
+          sessionStore: MemoryAgentSessionStore(),
+        );
+        ws.activeContext = const EditorActiveContext(
+          sceneRef: 's1',
+          beatRef: 'b1',
+          commandRefs: ['c1'],
+          playheadTimeMs: 420,
+        );
 
-      final outline = await ws.storyRead(view: 'outline');
-      expect(outline.items.length, 2);
-      expect(outline.activeContext?['beatRef'], 'b1');
-      expect(outline.activeContext?['playheadTimeMs'], 420);
+        final outline = await ws.storyRead(view: 'outline');
+        expect(outline.items.length, 2);
+        expect(outline.activeContext?['beatRef'], 'b1');
+        expect(outline.activeContext?['playheadTimeMs'], 420);
 
-      final detail = await ws.storyRead(view: 'detail', ref: 'b2');
-      expect(detail.items, isNotEmpty);
+        final detail = await ws.storyRead(view: 'detail', ref: 'b2');
+        expect(detail.items, isNotEmpty);
 
-      final source = await ws.storyRead(view: 'source');
-      expect(source.source, isNotNull);
-      expect(source.lineMap, isNotEmpty);
+        final source = await ws.storyRead(view: 'source');
+        expect(source.source, isNotNull);
+        expect(source.lineMap, isNotEmpty);
 
-      final w = ws.openSession(
-        ownerKind: EditorSessionOwnerKind.builtinAgent,
-        permission: const SessionPermission.readWrite(),
-      );
-      await ws.applyPatch(
-        sessionId: w.id,
-        leaseToken: w.leaseToken!,
-        baseRevision: 0,
-        operations: [
-          {
-            'op': 'update_args',
-            'commandRef': 'c1',
-            'args': {'text': '修改后的对白。'},
-          },
-        ],
-      );
-      final diff = await ws.storyRead(view: 'diff', compareRevision: 0);
-      expect(diff.compareRevision, 0);
-      expect(diff.items, isNotEmpty);
+        final w = ws.openSession(
+          ownerKind: EditorSessionOwnerKind.builtinAgent,
+          permission: const SessionPermission.readWrite(),
+        );
+        await ws.applyPatch(
+          sessionId: w.id,
+          leaseToken: w.leaseToken!,
+          baseRevision: 0,
+          operations: [
+            {
+              'op': 'update_args',
+              'commandRef': 'c1',
+              'args': {'text': '修改后的对白。'},
+            },
+          ],
+        );
+        final diff = await ws.storyRead(view: 'diff', compareRevision: 0);
+        expect(diff.compareRevision, 0);
+        expect(diff.items, isNotEmpty);
 
-      final validation = await ws.storyValidate();
-      expect(validation.revision, 1);
-      expect(validation.sizes['withinAssetLimit'], isTrue);
-    });
+        final validation = await ws.storyValidate();
+        expect(validation.revision, 1);
+        expect(validation.sizes['withinAssetLimit'], isTrue);
+      },
+    );
 
     test('assetImport 魔数与尺寸校验、暂存隔离及授权边界', () async {
       final base = sampleProject();
@@ -351,9 +357,8 @@ void main() {
         if (await tempDir.exists()) await tempDir.delete(recursive: true);
       });
       final store = FileAgentSessionStore(tempDir);
-      final original = sampleProject(title: '原始作品').copyWith(
-        derivedFrom: 'main_01_01',
-      );
+      final original = sampleProject(title: '原始作品')
+          .copyWith(derivedFrom: 'main_01_01');
       final repo = FakeWorkspaceRepository([original]);
 
       final ws = await EditorWorkspaceService.open(
@@ -464,12 +469,10 @@ void main() {
       addTearDown(() async {
         if (await tempDir.exists()) await tempDir.delete(recursive: true);
       });
-      await File(
-        '${tempDir.path}${Platform.pathSeparator}bg_dir.png',
-      ).writeAsBytes(pngBytes(16, 16));
-      await File(
-        '${tempDir.path}${Platform.pathSeparator}sfx.ogg',
-      ).writeAsBytes(Uint8List.fromList([1, 2, 3, 4]));
+      await File('${tempDir.path}${Platform.pathSeparator}bg_dir.png')
+          .writeAsBytes(pngBytes(16, 16));
+      await File('${tempDir.path}${Platform.pathSeparator}sfx.ogg')
+          .writeAsBytes(Uint8List.fromList([1, 2, 3, 4]));
 
       final png = EditorAsset.create(
         'bg_project.png',
@@ -510,10 +513,11 @@ void main() {
       );
       expect(all.totalCount, 5);
       expect(all.nextCursor, isNull);
-      expect(
-        all.items.take(3).map((item) => item.source),
-        ['project', 'staged', 'attachment'],
-      );
+      expect(all.items.take(3).map((item) => item.source), [
+        'project',
+        'staged',
+        'attachment',
+      ]);
       expect(
         all.items.skip(3).every((item) => item.source == 'importDir'),
         isTrue,
@@ -582,12 +586,7 @@ void main() {
             'size': {'x': 100, 'y': 100},
             'pos': {'x': 0, 'y': 0},
             'array': [
-              {
-                'image': 'char/0',
-                'body': 0,
-                'index': 0,
-                'alias': '',
-              },
+              {'image': 'char/0', 'body': 0, 'index': 0, 'alias': ''},
             ],
           },
         },
@@ -614,18 +613,15 @@ void main() {
 
       final all = await ws.assetSearch();
       expect(all.totalCount, 7);
-      expect(
-        all.items.map((item) => item.key),
-        [
-          png.key,
-          'bg_corridor',
-          'char_002_amiya',
-          'cg_test',
-          r'$bgm1',
-          r'$sfx1',
-          'bg_offline',
-        ],
-      );
+      expect(all.items.map((item) => item.key), [
+        png.key,
+        'bg_corridor',
+        'char_002_amiya',
+        'cg_test',
+        r'$bgm1',
+        r'$sfx1',
+        'bg_offline',
+      ]);
       expect(all.items[0].source, 'project');
       expect(all.items[1].status, 'online');
       expect(all.items[1].kind, 'image');
@@ -714,10 +710,7 @@ void main() {
         ],
       );
       repo.projects[base.id] = structural;
-      expect(
-        ws.syncExternalProject(structural, bumpRevision: false),
-        1,
-      );
+      expect(ws.syncExternalProject(structural, bumpRevision: false), 1);
       final detail = await ws.storyRead(view: 'detail', ref: 'b1');
       expect(detail.items, isNotEmpty);
 
@@ -738,10 +731,7 @@ void main() {
         sessionId: w.id,
         leaseToken: w.leaseToken!,
       );
-      expect(
-        merged.project.scenes[0].beats[0].commands[0].args['time'],
-        '3',
-      );
+      expect(merged.project.scenes[0].beats[0].commands[0].args['time'], '3');
     });
 
     test('diff 找不到快照时在错误消息中列出可用版本号', () async {
@@ -766,11 +756,7 @@ void main() {
         throwsA(
           isA<EditorToolError>()
               .having((e) => e.message, 'message', contains('版本 9'))
-              .having(
-                (e) => e.message,
-                'message',
-                contains('可用版本：0, 1'),
-              ),
+              .having((e) => e.message, 'message', contains('可用版本：0, 1')),
         ),
       );
     });
@@ -875,6 +861,33 @@ void main() {
   });
 
   group('补丁契约、官方资源校验、继承与素材详情', () {
+    test('本地素材校验只检查素材参数，并能定位原始指令', () async {
+      final project = EditorProject(
+        id: 'a' * 32,
+        title: '本地素材校验',
+        scenes: [
+          EditorScene('第一幕', [
+            StoryBeat('分镜', [
+              const EditCommand('dialogue', {'text': 'local_只是台词'}),
+              const EditCommand(
+                'background',
+                {},
+                '[Background(image="local_missing")]',
+              ),
+            ]),
+          ]),
+        ],
+      );
+      final ws = await EditorWorkspaceService.open(
+        project: project,
+        sessionStore: MemoryAgentSessionStore(),
+      );
+      final validation = await ws.storyValidate();
+      final missing = validation.missingAssets.single;
+      expect(missing['assetKey'], 'local_missing');
+      expect(missing['commandRef'], ws.refs.commandRefAt(0, 0, 1));
+    });
+
     test('storyValidate 校验官方立绘、背景与音频键并忽略占位键', () async {
       final catalog = MediaCatalog(
         variables: const {'bgm_main': 'sound_beta_2/music/bgm_main'},
@@ -919,8 +932,13 @@ void main() {
         catalog: catalog,
       );
       final result = await ws.storyValidate();
-      final keys = result.missingAssets.map((entry) => entry['assetKey']).toList();
-      expect(keys, containsAll(['阿米娅', r'$missing', 'bad_intro', 'bg_unknown']));
+      final keys = result.missingAssets
+          .map((entry) => entry['assetKey'])
+          .toList();
+      expect(
+        keys,
+        containsAll(['阿米娅', r'$missing', 'bad_intro', 'bg_unknown']),
+      );
       expect(keys, isNot(contains('char_002_amiya')));
       expect(keys, isNot(contains('char_empty')));
       expect(keys, isNot(contains('bg_corridor')));
@@ -990,10 +1008,7 @@ void main() {
       expect(preview['kind'], 'character');
       expect(preview['variantCount'], greaterThanOrEqualTo(2));
       expect(preview['variants'], isA<List>());
-      expect(
-        (preview['variants'] as List).first['key'],
-        'char_002_amiya',
-      );
+      expect((preview['variants'] as List).first['key'], 'char_002_amiya');
       expect(preview['appearances'], isA<List>());
       expect(preview['appearances'] as List, isNotEmpty);
       expect(preview['usageHint'], contains('charslot.name'));
@@ -1082,10 +1097,7 @@ void main() {
       final preview = await ws.assetPreview(assetKey: 'char_002_amiya_1');
       expect(preview['key'], 'char_002_amiya');
       expect(preview['variantCount'], 2);
-      expect(
-        (preview['variants'] as List).first['key'],
-        'char_002_amiya_1',
-      );
+      expect((preview['variants'] as List).first['key'], 'char_002_amiya_1');
       expect((preview['appearances'] as List).length, 2);
 
       final noIndexWs = await EditorWorkspaceService.open(
@@ -1093,13 +1105,12 @@ void main() {
         sessionStore: MemoryAgentSessionStore(),
         catalog: catalog,
       );
-      final direct = await noIndexWs.assetPreview(assetKey: 'char_002_amiya_1#2');
+      final direct = await noIndexWs.assetPreview(
+        assetKey: 'char_002_amiya_1#2',
+      );
       expect(direct['kind'], 'character');
       expect(direct['variantCount'], 2);
-      expect(
-        (direct['variants'] as List).first['key'],
-        'char_002_amiya_1',
-      );
+      expect((direct['variants'] as List).first['key'], 'char_002_amiya_1');
     });
 
     test('saveCompressionSnapshot 独立持久化，不覆写 messages 且后续追加不丢失', () async {

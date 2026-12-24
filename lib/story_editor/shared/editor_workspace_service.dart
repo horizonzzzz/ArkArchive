@@ -1461,9 +1461,11 @@ class EditorWorkspaceService {
         '' => const ['background', 'character', 'cg', 'music', 'sound'],
         'image' => const ['background', 'character', 'cg'],
         'audio' => const ['music', 'sound'],
-        'background' || 'character' || 'cg' || 'music' || 'sound' => [
-          normalizedType,
-        ],
+        'background' ||
+        'character' ||
+        'cg' ||
+        'music' ||
+        'sound' => [normalizedType],
         _ => const <String>[],
       };
       for (final category in categories) {
@@ -1501,8 +1503,8 @@ class EditorWorkspaceService {
             'cg' => item.scriptCount > 0,
             _ => false,
           };
-          final status = item.localAsset != null ||
-                  _project.assets.containsKey(item.key)
+          final status =
+              item.localAsset != null || _project.assets.containsKey(item.key)
               ? 'local'
               : _stagedAssets.containsKey(item.key)
               ? 'cached'
@@ -1571,15 +1573,16 @@ class EditorWorkspaceService {
   }) async {
     final catalog = _catalog;
     final trimmedKey = assetKey?.trim();
-    final requestedKey =
-        (trimmedKey == null || trimmedKey.isEmpty) ? null : trimmedKey;
+    final requestedKey = (trimmedKey == null || trimmedKey.isEmpty)
+        ? null
+        : trimmedKey;
     final trimmedKeyword = keyword?.trim();
-    final normalizedKeyword =
-        (trimmedKeyword == null || trimmedKeyword.isEmpty)
+    final normalizedKeyword = (trimmedKeyword == null || trimmedKeyword.isEmpty)
         ? null
         : trimmedKeyword;
-    final baseKey =
-        requestedKey == null ? null : catalog?.characterBase(requestedKey);
+    final baseKey = requestedKey == null
+        ? null
+        : catalog?.characterBase(requestedKey);
     final search = await assetSearch(
       sessionId: sessionId,
       keyword: baseKey ?? requestedKey ?? normalizedKeyword,
@@ -1625,9 +1628,7 @@ class EditorWorkspaceService {
     }
 
     final resolvedFromRequest =
-        requestedKey != null &&
-            catalog != null &&
-            catalog.characters.isNotEmpty
+        requestedKey != null && catalog != null && catalog.characters.isNotEmpty
         ? resolveCharacterVariants(catalog, requestedKey)
         : null;
 
@@ -1682,7 +1683,8 @@ class EditorWorkspaceService {
         ];
         preview['variantCount'] = resolved.variants.length;
       }
-      preview['usageHint'] = 'charslot.name 请直接使用 key 或 variants[*].key，不要填写中文显示名';
+      preview['usageHint'] =
+          'charslot.name 请直接使用 key 或 variants[*].key，不要填写中文显示名';
     }
     return preview;
   }
@@ -1878,14 +1880,18 @@ class EditorWorkspaceService {
     for (final (s, scene) in _project.scenes.indexed) {
       for (final (b, beat) in scene.beats.indexed) {
         for (final (c, command) in beat.commands.indexed) {
-          for (final entry in command.args.entries) {
-            final value = entry.value.trim();
+          final raw = command.parsedRaw;
+          final tag = raw?.tag ?? command.tag;
+          final args = raw?.args ?? command.args;
+          for (final field in editorFields[tag]?.$2 ?? const <EditorField>[]) {
+            if (!field.isAsset) continue;
+            final value = (args[field.key] ?? '').trim();
             if (!value.startsWith('local_')) continue;
             if (_project.assets.containsKey(value)) continue;
             missingAssets.add({
               'assetKey': value,
-              'arg': entry.key,
-              'tag': command.tag,
+              'arg': field.key,
+              'tag': tag,
               'sceneRef': _refs.sceneRefAt(s),
               'beatRef': _refs.beatRefAt(s, b),
               'commandRef': _refs.commandRefAt(s, b, c),
@@ -1898,15 +1904,11 @@ class EditorWorkspaceService {
                 value.isEmpty ||
                 value == 'char_empty' ||
                 value.startsWith('local_');
-            void addOfficialMissing(
-              String value,
-              String arg,
-              String message,
-            ) {
+            void addOfficialMissing(String value, String arg, String message) {
               missingAssets.add({
                 'assetKey': value,
                 'arg': arg,
-                'tag': command.tag,
+                'tag': tag,
                 'sceneRef': _refs.sceneRefAt(s),
                 'beatRef': _refs.beatRefAt(s, b),
                 'commandRef': _refs.commandRefAt(s, b, c),
@@ -1914,13 +1916,12 @@ class EditorWorkspaceService {
               });
             }
 
-            switch (command.tag) {
+            switch (tag) {
               case 'charslot' || 'character' || 'charactercutin':
                 if (catalog.characters.isNotEmpty) {
                   final checks = [
-                    ('name', command.args['name'] ?? ''),
-                    if (command.tag == 'character')
-                      ('name2', command.args['name2'] ?? ''),
+                    ('name', args['name'] ?? ''),
+                    if (tag == 'character') ('name2', args['name2'] ?? ''),
                   ];
                   for (final (arg, raw) in checks) {
                     final value = raw.trim();
@@ -1936,7 +1937,7 @@ class EditorWorkspaceService {
                 }
               case 'background':
                 if (catalog.backgroundPpu.isNotEmpty) {
-                  final value = (command.args['image'] ?? '').trim();
+                  final value = (args['image'] ?? '').trim();
                   if (!skipKey(value)) {
                     final lower = value.toLowerCase();
                     final known =
@@ -1955,7 +1956,7 @@ class EditorWorkspaceService {
               case 'playmusic' || 'playsound':
                 if (catalog.variables.isNotEmpty) {
                   for (final arg in const ['key', 'intro']) {
-                    final value = (command.args[arg] ?? '').trim();
+                    final value = (args[arg] ?? '').trim();
                     if (skipKey(value)) continue;
                     if (catalog.audio(value) == null) {
                       addOfficialMissing(

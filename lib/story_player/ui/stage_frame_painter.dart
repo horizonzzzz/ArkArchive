@@ -589,11 +589,7 @@ class StageFramePainter {
       }
     }
 
-    final spans = storyTextSpans(state.text, state.revealed, base);
-    final messagePainter = TextPainter(
-      text: TextSpan(children: spans),
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: StoryStageLayout.messageWidth);
+    final messagePainter = _layoutMessage(state, base, state.revealed);
     final messageTop = StoryStageLayout.messageTopForHeight(
       messagePainter.height,
     );
@@ -624,21 +620,7 @@ class StageFramePainter {
     final alpha = overlay.alpha.clamp(0.0, 1.0);
     if (alpha <= 0) return;
 
-    final spans = storyTextSpans(
-      overlay.text,
-      overlay.revealed,
-      base.copyWith(fontSize: overlay.size.clamp(8.0, 100.0)),
-    );
-    final align = switch (overlay.alignment) {
-      'center' => TextAlign.center,
-      'right' => TextAlign.right,
-      _ => TextAlign.left,
-    };
-    final painter = TextPainter(
-      text: TextSpan(children: spans),
-      textAlign: align,
-      textDirection: TextDirection.ltr,
-    )..layout(minWidth: overlay.width, maxWidth: overlay.width);
+    final painter = _layoutOverlay(overlay, base, overlay.revealed);
 
     canvas.save();
     if (alpha < 0.999) {
@@ -665,6 +647,88 @@ class StageFramePainter {
     }
     canvas.restore();
     painter.dispose();
+  }
+
+  static TextPainter _layoutMessage(
+    StageState state,
+    TextStyle base,
+    int revealed,
+  ) => TextPainter(
+    text: TextSpan(children: storyTextSpans(state.text, revealed, base)),
+    textDirection: TextDirection.ltr,
+  )..layout(maxWidth: StoryStageLayout.messageWidth);
+
+  static TextPainter _layoutOverlay(
+    OverlayText overlay,
+    TextStyle base,
+    int revealed,
+  ) => TextPainter(
+    text: TextSpan(
+      children: storyTextSpans(
+        overlay.text,
+        revealed,
+        base.copyWith(fontSize: overlay.size.clamp(8.0, 100.0)),
+      ),
+    ),
+    textAlign: switch (overlay.alignment) {
+      'center' => TextAlign.center,
+      'right' => TextAlign.right,
+      _ => TextAlign.left,
+    },
+    textDirection: TextDirection.ltr,
+  )..layout(minWidth: overlay.width, maxWidth: overlay.width);
+
+  /// 检查完整显示时的字幕与对白正文排版区域。旋转字幕留给截图复核。
+  static bool subtitleIntersectsDialogue(
+    StageState state, {
+    String fontFamily = StageBundleResources.defaultFontFamily,
+  }) {
+    final subtitle = state.subtitle;
+    if (!state.dialogueVisible ||
+        state.dialogueAlpha <= 0.1 ||
+        state.text.trim().isEmpty ||
+        subtitle == null ||
+        !subtitle.visible ||
+        subtitle.alpha <= 0.1 ||
+        subtitle.width <= 0 ||
+        subtitle.rotation != 0 ||
+        subtitle.text.trim().isEmpty) {
+      return false;
+    }
+    final base = storyDialogueStyle(fontFamily);
+    final body = _layoutMessage(state, base, state.text.length);
+    final overlay = _layoutOverlay(subtitle, base, subtitle.text.length);
+    try {
+      final bodyBounds = _lineBounds(
+        body,
+        StoryStageLayout.messageLeft,
+        StoryStageLayout.messageTopForHeight(body.height),
+      ).toList();
+      return _lineBounds(
+        overlay,
+        subtitle.x,
+        subtitle.y,
+      ).any((line) => bodyBounds.any(line.overlaps));
+    } finally {
+      body.dispose();
+      overlay.dispose();
+    }
+  }
+
+  static Iterable<Rect> _lineBounds(
+    TextPainter text,
+    double x,
+    double y,
+  ) sync* {
+    for (final line in text.computeLineMetrics()) {
+      if (line.width <= 0) continue;
+      yield Rect.fromLTWH(
+        x + line.left,
+        y + line.baseline - line.ascent,
+        line.width,
+        line.ascent + line.descent,
+      );
+    }
   }
 
   void _paintTimer(Canvas canvas, TimerSticker timer, TextStyle base) {

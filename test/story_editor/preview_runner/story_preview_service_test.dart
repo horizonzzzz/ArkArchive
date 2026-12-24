@@ -111,6 +111,211 @@ EditorProject frameProject() => EditorProject(
 );
 
 void main() {
+  EditorProject work(List<StoryBeat> beats) => EditorProject(
+    id: '0123456789abcdef0123456789abcdef',
+    title: '演出验收',
+    scenes: [EditorScene('第一幕', beats)],
+    updatedAt: DateTime.utc(2026, 1, 1),
+  );
+
+  test('位置分离的地点牌和画外对白可以同屏，正常继承与硬切只记录状态', () async {
+    final service = StoryPreviewService();
+    final report = await service.run(
+      PreviewRequest(
+        project: work([
+          StoryBeat('地点牌', [
+            EditCommand('background', {'image': 'bg_room'}),
+            EditCommand('subtitle', {
+              'text': '侦察站',
+              'x': '16',
+              'y': '24',
+              'width': '500',
+            }),
+            EditCommand('dialogue', {'name': '画外广播', 'text': '灯亮了。'}),
+          ]),
+          StoryBeat('转到户外', [
+            EditCommand('background', {'image': 'bg_yard', 'fadetime': '0'}),
+            EditCommand('dialogue', {'text': '风停了。'}),
+          ]),
+        ]),
+        beatRefByCoord: const {'0.0': 'b20', '0.1': 'b80'},
+      ),
+    );
+    expect(report.verdict, PreviewVerdict.passed);
+    expect(report.issues, isEmpty);
+    expect(report.beatSummaries.first.subtitleStops, 1);
+    expect(report.beatSummaries.first.speakers, {'画外广播'});
+    final evidence = service.evidenceRead(report.reportId, beatRef: 'b80');
+    final beat = evidence.beatSummaries.single;
+    expect(beat.entryState['backgrounds'], ['bg_room']);
+    expect(beat.exitState['backgrounds'], ['bg_yard']);
+    expect(beat.entryState['subtitleVisible'], isTrue);
+    expect(beat.narrationCount, 1);
+    expect(evidence.trace.every((entry) => entry.beatRef == 'b80'), isTrue);
+  });
+
+  test('正常长停留超出预算时标为未覆盖，不把后续未跑的检查和分支视为故障', () async {
+    final service = StoryPreviewService();
+    final report = await service.run(
+      PreviewRequest(
+        project: work([
+          StoryBeat('开场', [
+            EditCommand('delay', {'time': '2'}),
+            EditCommand('decision', {'options': '继续;稍等', 'values': '1;2'}),
+            EditCommand('dialogue', {'text': '画面切回室内。'}),
+          ]),
+        ]),
+        maxDurationMs: 100,
+        route: const PreviewRoute(byCommandIndex: {1: '2'}),
+        checks: const PreviewChecks(
+          durationRangeMs: PreviewDurationRangeCheck(minMs: 2000),
+        ),
+      ),
+    );
+    expect(report.status, PreviewStatus.truncated);
+    expect(report.verdict, PreviewVerdict.partial);
+    expect(report.conditions, isEmpty);
+    expect(report.toJson()['uncheckedConditions'], {
+      'durationRangeMs': {'minMs': 2000},
+    });
+    expect(report.blockingIssues, isEmpty);
+    expect(report.uncoveredDecisions.single.reached, isFalse);
+  });
+
+  test('有效的共用后续与禁用选项分开报告，兼容指令跳过只标部分验证', () async {
+    final service = StoryPreviewService();
+    final report = await service.run(
+      PreviewRequest(
+        project: work([
+          StoryBeat('选择与汇合', [
+            EditCommand('decision', {
+              'options': '点头;继续观察;&禁用',
+              'values': '1;2;3',
+            }),
+            EditCommand('predicate', {'references': '1;2'}),
+            EditCommand('dialogue', {'text': '门开了。'}),
+            EditCommand('legacy_test', const {}, '[legacy_test]'),
+          ]),
+        ]),
+      ),
+    );
+    expect(report.verdict, PreviewVerdict.partial);
+    expect(report.blockingIssues, isEmpty);
+    expect(report.coveredDecisions.single.chosenValue, '1');
+    expect(report.coveredDecisions.single.disabledValues, ['3']);
+    expect(report.uncoveredDecisions.single.uncoveredValues, ['2']);
+    expect(report.issues.single.code, PreviewIssueCodes.unsupportedCommand);
+    expect(report.dialogueIntervals.single.text, '门开了。');
+    final skipped = report.trace.singleWhere(
+      (entry) => entry.tag == 'legacy_test',
+    );
+    expect(skipped.reentryCount, 1);
+    expect(skipped.skippedReason, 'unsupported_tag');
+    expect(skipped.commandRef, report.issues.single.commandRef);
+  });
+
+  test('原文检查只对实际路线的对白比较脚本文本', () async {
+    final report = await StoryPreviewService().run(
+      PreviewRequest(
+        project: work([
+          StoryBeat('两种回应', [
+            EditCommand('decision', {'options': '点头;摆手', 'values': '1;2'}),
+            EditCommand('predicate', {'references': '1'}),
+            EditCommand('dialogue', {'text': '请进。'}),
+            EditCommand('predicate', {'references': '2'}),
+            EditCommand('dialogue', {'text': '请在原地稍等。'}),
+          ]),
+        ]),
+        checks: const PreviewChecks(verbatimDialogue: true),
+      ),
+    );
+    expect(report.verdict, PreviewVerdict.passed);
+    expect(report.dialogueIntervals.single.text, '请进。');
+    expect(report.conditions.single.passed, isTrue);
+    expect(report.uncoveredDecisions.single.uncoveredValues, ['2']);
+  });
+
+  test('非阻塞背景过渡等到目标时间再取帧', () async {
+    final service = StoryPreviewService(
+      renderer: _FakeRenderer(uniqueBytes: true),
+    );
+    final report = await service.run(
+      PreviewRequest(
+        project: work([
+          StoryBeat('淡入后停留', [
+            EditCommand('background', {
+              'image': 'bg_room',
+              'fadetime': '0.5',
+              'block': 'false',
+            }),
+            EditCommand('delay', {'time': '1'}),
+          ]),
+        ]),
+        samples: const [PreviewSample.atCommand(0, offset: 500)],
+        evidence: const {PreviewEvidenceKind.frames},
+      ),
+    );
+    final frame = report.frames.single;
+    expect(frame.actualMs, inInclusiveRange(500, 540));
+    expect(
+      frame.visibleObjects
+          .singleWhere((object) => object.kind == 'background')
+          .alpha,
+      closeTo(1, 0.02),
+    );
+  });
+
+  test('片尾音乐事件保持为证据，显式要求停止时才执行约束', () async {
+    final service = StoryPreviewService(catalog: _catalog());
+    final project = work([
+      StoryBeat('留画面', [
+        EditCommand('playmusic', {'key': r'$bgm1'}),
+        EditCommand('delay', {'time': '0.2'}),
+      ]),
+    ]);
+    final report = await service.run(PreviewRequest(project: project));
+    expect(report.verdict, PreviewVerdict.passed);
+    expect(report.musicAtEnd.values.single, containsPair('state', 'playing'));
+    final strict = await service.run(
+      PreviewRequest(
+        project: project,
+        checks: const PreviewChecks(audioStopped: true),
+      ),
+    );
+    expect(
+      strict.blockingIssues.single.code,
+      PreviewIssueCodes.audioNotStopped,
+    );
+  });
+
+  test('同一时刻的音轨命令各自保留来源，淡出检查绑定目标指令', () async {
+    final report = await StoryPreviewService(catalog: _catalog()).run(
+      PreviewRequest(
+        project: work([
+          StoryBeat('音乐淡出', [
+            EditCommand('playmusic', {'key': r'$bgm1'}),
+            EditCommand('stopmusic', {'fadetime': '0.5'}),
+            EditCommand('musicvolume', {'volume': '0.8', 'fadetime': '0.1'}),
+            EditCommand('delay', {'time': '0.2'}),
+          ]),
+        ]),
+        commandRefByIndex: const {0: 'c10', 1: 'c25', 2: 'c40', 3: 'c50'},
+        checks: const PreviewChecks(
+          musicFadeMs: [PreviewMusicFadeCheck(commandIndex: 1, targetMs: 500)],
+        ),
+      ),
+    );
+    expect(report.verdict, PreviewVerdict.passed);
+    expect(report.audioEvents.map((event) => event.commandRef), [
+      'c10',
+      'c25',
+      'c40',
+    ]);
+    expect(report.musicAtEnd['music'], containsPair('commandRef', 'c25'));
+    expect(report.musicAtEnd['music'], containsPair('state', 'fading'));
+    expect(report.conditions.single.measuredMs, 500);
+  });
+
   group('时间与硬条件检查', () {
     test('换景阻塞加 delay(0.5) 使 startGapMs 超时，修订 delay 后通过', () async {
       final service = StoryPreviewService(catalog: _catalog());
@@ -810,48 +1015,37 @@ void main() {
       expect(report.frames.single.pngBytes, isNotNull);
     });
 
-    test('检测字幕与对白同屏及说话人焦点不一致并输出 warning', () async {
+    test('合并同一字幕的正文相交提示，并保留焦点选择证据', () async {
       final project = EditorProject(
         id: 'p-stage-warn',
         title: '演出检查',
         scenes: [
-          EditorScene(
-            '第一幕',
-            [
-              StoryBeat(
-                '分镜 1',
-                [
-                  EditCommand('charslot', const {
-                    'slot': 'l',
-                    'name': 'char_002_amiya_1',
-                    'focus': 'l',
-                  }),
-                  EditCommand('charslot', const {
-                    'slot': 'r',
-                    'name': 'char_017_homura_3',
-                    'focus': 'l',
-                  }),
-                  EditCommand('subtitle', const {
-                    'text': '旁白仍在屏幕上',
-                    'x': '100',
-                    'y': '300',
-                    'width': '800',
-                  }),
-                  EditCommand('dialogue', const {
-                    'name': '煌',
-                    'text': '喂，轮到我说话了！',
-                  }),
-                  EditCommand('delay', const {'time': '0.5'}),
-                  EditCommand('subtitle', const {}),
-                  EditCommand('charslot', const {'slot': 'r', 'focus': 'r'}),
-                  EditCommand('dialogue', const {
-                    'name': '煌',
-                    'text': '这次高亮对了。',
-                  }),
-                ],
-              ),
-            ],
-          ),
+          EditorScene('第一幕', [
+            StoryBeat('分镜 1', [
+              EditCommand('charslot', const {
+                'slot': 'l',
+                'name': 'char_002_amiya_1',
+                'focus': 'l',
+              }),
+              EditCommand('charslot', const {
+                'slot': 'r',
+                'name': 'char_017_homura_3',
+                'focus': 'l',
+              }),
+              EditCommand('subtitle', const {
+                'text': '旁白仍在屏幕上',
+                'x': '382',
+                'y': '626',
+                'width': '800',
+              }),
+              EditCommand('dialogue', const {'name': '煌', 'text': '喂，轮到我说话了！'}),
+              EditCommand('dialogue', const {'name': '煌', 'text': '我还没说完。'}),
+              EditCommand('delay', const {'time': '0.5'}),
+              EditCommand('subtitle', const {}),
+              EditCommand('charslot', const {'slot': 'r', 'focus': 'r'}),
+              EditCommand('dialogue', const {'name': '煌', 'text': '这次高亮对了。'}),
+            ]),
+          ]),
         ],
         updatedAt: DateTime.utc(2026, 1, 1),
       );
@@ -871,18 +1065,26 @@ void main() {
       );
       expect(report.verdict, PreviewVerdict.passed);
       expect(
-        report.issues.any(
-          (i) =>
-              i.code == PreviewIssueCodes.subtitleOverlapsDialogue &&
-              i.severity == PreviewIssueSeverity.warning,
-        ),
-        isTrue,
+        report.issues
+            .singleWhere(
+              (i) => i.code == PreviewIssueCodes.subtitleOverlapsDialogue,
+            )
+            .toJson(),
+        containsPair('occurrences', 2),
       );
       expect(
         report.issues.where(
           (i) => i.code == PreviewIssueCodes.speakerFocusMismatch,
         ),
         hasLength(1),
+      );
+      expect(
+        report.issues
+            .singleWhere(
+              (i) => i.code == PreviewIssueCodes.speakerFocusMismatch,
+            )
+            .message,
+        contains('听者反应镜头可以保留'),
       );
       expect(report.fixedDelayMs, greaterThanOrEqualTo(490));
       expect(report.estimatedReadingSeconds, greaterThan(0));
@@ -897,35 +1099,26 @@ void main() {
         id: 'p-stage-clean',
         title: '干净切换',
         scenes: [
-          EditorScene(
-            '第一幕',
-            [
-              StoryBeat(
-                '分镜 1',
-                [
-                  EditCommand('subtitle', const {
-                    'text': '先显示旁白',
-                    'x': '100',
-                    'y': '300',
-                    'width': '800',
-                  }),
-                  EditCommand('delay', const {'time': '0.3'}),
-                  EditCommand('subtitle', const {}),
-                  EditCommand('dialogue', const {
-                    'name': '阿米娅',
-                    'text': '再说对白',
-                  }),
-                  EditCommand('dialog', const {}),
-                  EditCommand('subtitle', const {
-                    'text': '最后回旁白',
-                    'x': '100',
-                    'y': '300',
-                    'width': '800',
-                  }),
-                ],
-              ),
-            ],
-          ),
+          EditorScene('第一幕', [
+            StoryBeat('分镜 1', [
+              EditCommand('subtitle', const {
+                'text': '先显示旁白',
+                'x': '100',
+                'y': '300',
+                'width': '800',
+              }),
+              EditCommand('delay', const {'time': '0.3'}),
+              EditCommand('subtitle', const {}),
+              EditCommand('dialogue', const {'name': '阿米娅', 'text': '再说对白'}),
+              EditCommand('dialog', const {}),
+              EditCommand('subtitle', const {
+                'text': '最后回旁白',
+                'x': '100',
+                'y': '300',
+                'width': '800',
+              }),
+            ]),
+          ]),
         ],
         updatedAt: DateTime.utc(2026, 1, 1),
       );

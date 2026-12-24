@@ -19,6 +19,7 @@ class RecordedAudioEvent {
     this.fadeSeconds = 0,
     this.volume = 1,
     this.sourceKey = '',
+    this.sourceLine,
   });
 
   /// 引擎执行该指令时的逻辑时间（秒）。
@@ -35,6 +36,7 @@ class RecordedAudioEvent {
   final double fadeSeconds;
   final double volume;
   final String sourceKey;
+  final int? sourceLine;
 }
 
 /// 离线音频时间轴记录器：实现 [StoryAudio]，不实际出声，仅按引擎逻辑时钟
@@ -96,6 +98,7 @@ class AudioTimelineRecorder implements StoryAudio {
           fadeSeconds: fade,
           volume: volume,
           sourceKey: rawKey,
+          sourceLine: command.line,
         ),
       );
       return;
@@ -110,6 +113,7 @@ class AudioTimelineRecorder implements StoryAudio {
           channel: channel,
           isMusic: isMusic,
           fadeSeconds: fade,
+          sourceLine: command.line,
         ),
       );
       return;
@@ -126,6 +130,7 @@ class AudioTimelineRecorder implements StoryAudio {
         isMusic: isMusic,
         fadeSeconds: fade,
         volume: volume,
+        sourceLine: command.line,
       ),
     );
   }

@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 
-
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as image;
 
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/story_editor/agent/builtin_story_editing_prompt.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
@@ -54,7 +54,6 @@ class UserMessageAttachmentInput {
   final String? assetCategory;
   final String? targetBeatHint;
 }
-
 
 /// 展示层可用的用户附件元数据，不包含内部提示拼接文本。
 class AgentUserAttachmentSummary {
@@ -267,6 +266,7 @@ class BuiltinAgentController extends ChangeNotifier {
   bool _earlyStopped = false;
 
   PreviewReport? _lastReport;
+  final Map<String, PreviewReport> _previewByRoute = {};
   StoryValidateResult? _lastValidate;
   int? _lastValidateRevision;
   final Set<String> _scopeViolations = {};
@@ -299,8 +299,8 @@ class BuiltinAgentController extends ChangeNotifier {
   final Map<String, List<GeneratedImage>> _generatedImages = {};
   List<GeneratedImage> _lastGeneratedImages = const [];
   final Map<String, EditorActiveContext?> _turnModelContexts = {};
-  final Map<String, List<AgentUserAttachmentSummary>>
-      _turnAttachmentSummaries = {};
+  final Map<String, List<AgentUserAttachmentSummary>> _turnAttachmentSummaries =
+      {};
   final Map<String, List<UserMessageAttachmentInput>> _turnAttachmentInputs =
       {};
 
@@ -333,6 +333,7 @@ class BuiltinAgentController extends ChangeNotifier {
     if (turnId == null) return const [];
     return List.unmodifiable(_turnAttachmentSummaries[turnId] ?? const []);
   }
+
   AttachmentUsageProposal? get pendingAttachmentUsageProposal =>
       _pendingAttachmentUsageProposal;
   String? get currentTurnId => _currentTurnId;
@@ -466,9 +467,7 @@ class BuiltinAgentController extends ChangeNotifier {
 
     final settings = settingsProvider();
     if (attachments.length > budget.maxAttachmentsPerMessage) {
-      _rejectNotice(
-        '单条消息最多 ${budget.maxAttachmentsPerMessage} 个文件，请分批发送。',
-      );
+      _rejectNotice('单条消息最多 ${budget.maxAttachmentsPerMessage} 个文件，请分批发送。');
       return;
     }
     final context = activeContextProvider?.call() ?? workspace.activeContext;
@@ -501,12 +500,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _turnSummaryRecorded = false;
     _lastDelivery = null;
     _lastTurnSummary = null;
-    final userMessage = _buildUserMessage(
-      text,
-      attachments,
-      context,
-      settings,
-    );
+    final userMessage = _buildUserMessage(text, attachments, context, settings);
     _resetRunBudget();
     _registerAttachments(attachments);
     _session ??= workspace.openSession(
@@ -547,12 +541,11 @@ class BuiltinAgentController extends ChangeNotifier {
     final history = workspace.originalSentencesMessages;
     for (var i = 0; i < history.length; i++) {
       final message = history[i];
-      if (message['displayKind'] == AgentMessageDisplayKind.previewFeedback.name &&
+      if (message['displayKind'] ==
+              AgentMessageDisplayKind.previewFeedback.name &&
           message.containsKey('images')) {
-        history[i] = {
-          ...message,
-          'text': '${message['text']}$note',
-        }..remove('images');
+        history[i] = {...message, 'text': '${message['text']}$note'}
+          ..remove('images');
       }
     }
   }
@@ -575,6 +568,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _wroteThisRun = false;
     _earlyStopped = false;
     _lastReport = null;
+    _previewByRoute.clear();
     _lastValidate = null;
     _lastValidateRevision = null;
     _scopeViolations.clear();
@@ -659,8 +653,12 @@ class BuiltinAgentController extends ChangeNotifier {
     final buffer = StringBuffer();
     if (context != null) {
       buffer.writeln('[当前编辑器上下文]');
-      if (context.sceneRef != null) buffer.writeln('sceneRef: ${context.sceneRef}');
-      if (context.beatRef != null) buffer.writeln('beatRef: ${context.beatRef}');
+      if (context.sceneRef != null) {
+        buffer.writeln('sceneRef: ${context.sceneRef}');
+      }
+      if (context.beatRef != null) {
+        buffer.writeln('beatRef: ${context.beatRef}');
+      }
       if (context.commandRefs.isNotEmpty) {
         buffer.writeln('commandRefs: ${context.commandRefs.join(', ')}');
       }
@@ -687,9 +685,7 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     if (!_canSendImages(settings) &&
         attachments.any((item) => item.mimeType.startsWith('image/'))) {
-      buffer.writeln(
-        '当前模型不支持图片输入：未附带任何图片字节，画面待人工复核。',
-      );
+      buffer.writeln('当前模型不支持图片输入：未附带任何图片字节，画面待人工复核。');
     }
     return buffer.toString().trim();
   }
@@ -843,8 +839,7 @@ class BuiltinAgentController extends ChangeNotifier {
       );
       _messages.add(assistant);
       await _persistMessage(assistant);
-      if (result.usage.promptTokens != null &&
-          result.usage.promptTokens! > 0) {
+      if (result.usage.promptTokens != null && result.usage.promptTokens! > 0) {
         _lastPromptTokens = result.usage.promptTokens;
         _messagesCountAtLastUsage = _messages.length - 1;
         _lastContextModelId = settings.chat.modelId;
@@ -855,7 +850,7 @@ class BuiltinAgentController extends ChangeNotifier {
       notifyListeners();
 
       if (result.toolCalls.isEmpty) {
-        final delivery = await _finalCheckAndDeliver(generation, settings);
+        final delivery = await _finalCheckAndDeliver(generation);
         if (delivery == null) continue;
         return;
       }
@@ -964,8 +959,12 @@ class BuiltinAgentController extends ChangeNotifier {
       if (_pendingPreviewFeedback != null) {
         final report = _pendingPreviewFeedback!;
         _pendingPreviewFeedback = null;
-        await _deliverPreviewFeedback(report, settings, generation);
-        if (!_isActive(generation)) return;
+        if (!report.stale && report.revision == workspace.revision) {
+          // 同批工具可能最后读取的是缓存路线。帧引用应归到实际回传画面的报告。
+          _setActiveReport(report);
+          await _deliverPreviewFeedback(report, settings, generation);
+          if (!_isActive(generation)) return;
+        }
       }
       if (_earlyStopped) continue;
       // 继续下一轮模型调用，直到交付、暂停或用户停止。
@@ -1058,7 +1057,7 @@ class BuiltinAgentController extends ChangeNotifier {
     final specs = <AgentToolSpec>[
       _spec(
         'source_read',
-        '读取用户授权附件或原稿文本',
+        '读取文本附件或原稿。图片和音频仅返回元数据；图片内容由支持视觉的模型通过对话图片输入读取。',
         properties: const {
           'attachmentRef': {'type': 'string', 'description': '附件引用 ID'},
           'ref': {'type': 'string', 'description': '同 attachmentRef'},
@@ -1079,7 +1078,10 @@ class BuiltinAgentController extends ChangeNotifier {
           },
           'cursor': {'type': 'integer', 'description': '分页游标'},
           'limit': {'type': 'integer', 'description': '返回条数上限'},
-          'compareRevision': {'type': 'integer', 'description': 'diff 对比版本号，省略时默认与版本 0 对比'},
+          'compareRevision': {
+            'type': 'integer',
+            'description': 'diff 对比版本号，省略时默认与版本 0 对比',
+          },
         },
       ),
       _spec(
@@ -1093,13 +1095,12 @@ class BuiltinAgentController extends ChangeNotifier {
       ),
       _spec(
         'asset_search',
-        '搜索作品本地素材、已授权附件或官方素材目录（默认搜索官方素材目录；官方 online 资源可直接引用播放，无需额外授权或导入）',
+        '搜索作品素材、可用于作品的附件和官方目录（默认包含官方目录，online 为应用可在线加载的素材键）',
         properties: const {
           'keyword': {'type': 'string', 'description': '关键词'},
           'type': {
             'type': 'string',
-            'description':
-                '类型过滤，支持 background / character / cg / music / sound / image / audio',
+            'description': '类型过滤，支持 background / character / cg / music / sound / image / audio',
           },
           'includeMaterials': {
             'type': 'boolean',
@@ -1129,7 +1130,8 @@ class BuiltinAgentController extends ChangeNotifier {
           'route': {
             'type': 'object',
             'additionalProperties': {'type': 'string'},
-            'description': '可选分支路线，键为 decision 指令引用（如 c15），值为要选择的选项 value（如 "2"）',
+            'description':
+                '可选分支路线，键为 decision 指令引用（如 c15），值为要选择的选项 value（如 "2"）',
           },
         },
       ),
@@ -1142,6 +1144,7 @@ class BuiltinAgentController extends ChangeNotifier {
           'toMs': {'type': 'number', 'description': '结束毫秒'},
           'frameId': {'type': 'string', 'description': '帧 ID，如 f001'},
           'commandRef': {'type': 'string', 'description': '指令引用，如 c0'},
+          'beatRef': {'type': 'string', 'description': '分镜稳定引用，如 b2'},
         },
       ),
     ];
@@ -1184,7 +1187,7 @@ class BuiltinAgentController extends ChangeNotifier {
               'insert_commands 的 commands 推荐传 {tag, args} 结构化对象；字符串条目仅当能解析为已知可执行指令且无未知参数/空值时允许，否则直接报错拒绝；确需原样保存文本时必须显式传 {raw: "..."}。'
               'insert_commands 提供 after/before 指令锚点时可省略 beatRef。',
           required: const ['operations'],
-          properties: const {
+          properties: {
             'baseRevision': {
               'type': 'integer',
               'description': '当前作品版本号（乐观锁，从 story_read 获取）',
@@ -1245,8 +1248,7 @@ class BuiltinAgentController extends ChangeNotifier {
                   'beatTempRef': {'type': 'string'},
                   'title': {
                     'type': 'string',
-                    'description':
-                        '标题：用于 set_metadata（放在顶层字段，当前作品模型不支持 description）、insert_scene、insert_beat、rename',
+                    'description': '标题：用于 set_metadata（放在顶层字段，当前作品模型不支持 description）、insert_scene、insert_beat、rename',
                   },
                   'beatTitle': {
                     'type': 'string',
@@ -1259,8 +1261,7 @@ class BuiltinAgentController extends ChangeNotifier {
                   'tag': {'type': 'string'},
                   'commands': {
                     'type': 'array',
-                    'description':
-                        'insert_commands 指令列表；推荐传 {tag, args} 结构化对象；字符串条目仅当能解析为已知可执行指令且无未知参数/空值时允许，否则报错拒绝；确需原样保存文本时必须显式传 {raw: "..."}。',
+                    'description': 'insert_commands 指令列表；推荐传 {tag, args} 结构化对象；字符串条目仅当能解析为已知可执行指令且无未知参数/空值时允许，否则报错拒绝；确需原样保存文本时必须显式传 {raw: "..."}。',
                     'items': {
                       'anyOf': [
                         {'type': 'string'},
@@ -1342,8 +1343,7 @@ class BuiltinAgentController extends ChangeNotifier {
                   'oldKey': {'type': 'string'},
                   'assetRef': {
                     'type': 'string',
-                    'description':
-                        'attach_asset 引用的已导入/暂存素材键（与 base64 二选一）；name 缺少扩展名时自动按真实格式补齐',
+                    'description': 'attach_asset 引用的已导入/暂存素材键（与 base64 二选一）；name 缺少扩展名时自动按真实格式补齐',
                   },
                   'newKey': {'type': 'string'},
                   'newAssetRef': {'type': 'string'},
@@ -1354,7 +1354,8 @@ class BuiltinAgentController extends ChangeNotifier {
                   'scopeRef': {'type': 'string'},
                 },
                 'required': ['op'],
-                'additionalProperties': true,
+                'additionalProperties': false,
+                'allOf': _patchOperationRules(),
               },
             },
           },
@@ -1390,8 +1391,7 @@ class BuiltinAgentController extends ChangeNotifier {
               'quality': {'type': 'string', 'description': '可选质量参数，由服务商定义'},
               'references': {
                 'type': 'array',
-                'description':
-                    '可选参考图列表。每项为受控引用字符串或 {ref, role} 对象，仅限已登记附件 ID、已导入素材键或官方素材键，禁止任意路径或 URL',
+                'description': '可选参考图列表。每项为受控引用字符串或 {ref, role} 对象，仅限已登记附件 ID、已导入素材键或官方素材键，禁止任意路径或 URL',
                 'items': {
                   'anyOf': [
                     {'type': 'string'},
@@ -1452,23 +1452,23 @@ class BuiltinAgentController extends ChangeNotifier {
           );
           return jsonEncode(query.toJson());
         case 'asset_search':
-          final rawLimit = call.arguments['limit'];
-          final rawCursor = call.arguments['cursor'];
           final result = await workspace.assetSearch(
             sessionId: _session?.id,
             keyword: _str(call.arguments['keyword']),
             type: _str(call.arguments['type']),
             includeMaterials: call.arguments['includeMaterials'] != false,
-            limit: rawLimit is num ? rawLimit.toInt() : null,
-            cursor: rawCursor is num ? rawCursor.toInt() : null,
+            limit: _int(call.arguments['limit']),
+            cursor: _int(call.arguments['cursor']),
           );
-          return jsonEncode(result.toJson());
+          return jsonEncode({
+            ...result.toJson(),
+            'truncated': result.nextCursor != null,
+            'nextCursor': result.nextCursor,
+          });
         case 'asset_preview':
           return await _toolAssetPreview(call.arguments);
         case 'story_validate':
-          final result = await workspace.storyValidate(
-            sessionId: _session?.id,
-          );
+          final result = await workspace.storyValidate(sessionId: _session?.id);
           _lastValidate = result;
           _lastValidateRevision = workspace.revision;
           return jsonEncode(result.toJson());
@@ -1479,10 +1479,7 @@ class BuiltinAgentController extends ChangeNotifier {
         case 'asset_import':
           return await _toolAssetImport(call.arguments, generation);
         case 'attachment_usage_propose':
-          return await _toolAttachmentUsagePropose(
-            call.arguments,
-            generation,
-          );
+          return await _toolAttachmentUsagePropose(call.arguments, generation);
         case 'story_patch':
           return await _toolStoryPatch(call.arguments, generation);
         case 'image_propose':
@@ -1491,7 +1488,24 @@ class BuiltinAgentController extends ChangeNotifier {
           return _toolError('NOT_AUTHORIZED', '工具 ${call.name} 未授权。');
       }
     } on EditorToolError catch (error) {
-      return _toolError(error.code, error.message);
+      final index = error.failedOpIndex;
+      final ops = call.arguments['operations'];
+      final operation =
+          index != null && ops is List && index >= 0 && index < ops.length
+          ? ops[index]
+          : null;
+      final example =
+          call.name == 'story_patch' &&
+              error.code == EditorToolError.invalidOperation &&
+              operation is Map
+          ? _patchExample(operation['op'])
+          : null;
+      return jsonEncode({
+        'ok': false,
+        ...error.toJson(),
+        'revision': workspace.revision,
+        'exampleOperation': ?example,
+      });
     } on ImageGenException catch (error) {
       return _toolError(error.code, error.message);
     } catch (error) {
@@ -1502,27 +1516,28 @@ class BuiltinAgentController extends ChangeNotifier {
   Future<String> _toolSourceRead(Map<String, Object?> args) async {
     final ref = _str(args['attachmentRef']) ?? _str(args['ref']);
     if (ref == null || ref.trim().isEmpty) {
-      return _toolError('INVALID_OPERATION', 'source_read 需要 attachmentRef 或 ref。');
+      return _toolError(
+        'INVALID_OPERATION',
+        'source_read 需要 attachmentRef 或 ref。',
+      );
     }
     final attachment = _resolveAttachment(ref);
     if (attachment != null) {
-      String? text;
-      if (attachment.mimeType.startsWith('text/')) {
-        text = utf8.decode(attachment.bytes, allowMalformed: true);
-      } else {
-        try {
-          text = utf8.decode(attachment.bytes, allowMalformed: false);
-        } catch (_) {
-          text = null;
-        }
-      }
+      final isImage = attachment.mimeType.startsWith('image/');
+      final text = attachment.mimeType.startsWith('text/')
+          ? utf8.decode(attachment.bytes, allowMalformed: true)
+          : null;
       return jsonEncode({
         'ref': attachment.id,
         'name': attachment.name,
         'mediaType': attachment.mimeType,
         'sizeBytes': attachment.bytes.length,
         'text': text,
-        'note': text == null ? '二进制附件仅返回元数据' : '',
+        'note': isImage
+            ? '此工具只返回图片元数据。请读取对话中的图片输入。若看不到任务必需的画面，请说明缺项。'
+            : text == null
+            ? '二进制附件仅返回元数据'
+            : '',
       });
     }
     final result = await workspace.sourceRead(
@@ -1546,11 +1561,9 @@ class BuiltinAgentController extends ChangeNotifier {
       view: _str(args['view']) ?? 'outline',
       ref: _str(args['ref']),
       scope: _session?.scope,
-      cursor: args['cursor'] is int ? args['cursor'] as int : null,
-      limit: args['limit'] is int ? args['limit'] as int : null,
-      compareRevision: args['compareRevision'] is int
-          ? args['compareRevision'] as int
-          : null,
+      cursor: _int(args['cursor']),
+      limit: _int(args['limit']),
+      compareRevision: _int(args['compareRevision']),
     );
     return jsonEncode({
       'view': result.view,
@@ -1558,6 +1571,7 @@ class BuiltinAgentController extends ChangeNotifier {
       'items': result.items,
       if (result.source != null) 'source': result.source,
       'nextCursor': result.nextCursor,
+      'truncated': result.nextCursor != null,
       if (result.lineMap.isNotEmpty) 'lineMap': result.lineMap,
       'note': result.note,
     });
@@ -1581,28 +1595,48 @@ class BuiltinAgentController extends ChangeNotifier {
   ) async {
     final rawRoute = args['route'];
     final route = <String, String>{};
+    if (rawRoute != null && rawRoute is! Map) {
+      return _toolError('INVALID_OPERATION', 'route 应为指令引用到选项值的对象。');
+    }
     if (rawRoute is Map) {
       for (final entry in rawRoute.entries) {
-        final key = entry.key;
-        final value = entry.value;
-        if (key is String &&
-            value is String &&
-            key.trim().isNotEmpty &&
-            value.trim().isNotEmpty) {
-          route[key.trim()] = value.trim();
+        final key = _str(entry.key);
+        final value = _str(entry.value);
+        final location = key == null
+            ? null
+            : workspace.refs.commandLocation(key);
+        final command = location == null
+            ? null
+            : workspace
+                  .project
+                  .scenes[location.scene]
+                  .beats[location.beat]
+                  .commands[location.command];
+        if ((command?.parsedRaw?.tag ?? command?.tag) != 'decision' ||
+            value == null) {
+          return _toolError(
+            'INVALID_OPERATION',
+            '路线键必须是当前作品的 decision 指令引用，值须为非空选项字符串。请用 story_read 核对 $key。',
+          );
         }
+        route[key!] = value;
       }
     }
+    final cached = _currentPreviewForRoute(_routeKey(route));
     final report = await _runPreview(
-      wholeStory: true,
       generation: generation,
       route: route.isEmpty ? null : route,
     );
     if (report == null) {
       return _toolError('PREVIEW_FAILED', _lastPreviewError ?? '试播失败');
     }
-    _pendingPreviewFeedback = report;
-    return jsonEncode({'ok': true, 'preview': _previewSummary(report)});
+    final reused = identical(cached, report);
+    if (!reused) _pendingPreviewFeedback = report;
+    return jsonEncode({
+      'ok': true,
+      'preview': _previewSummary(report),
+      if (reused) 'note': '已复用当前版本和路线的试播证据。可调用 evidence_read 核对细节。',
+    });
   }
 
   String _toolEvidenceRead(Map<String, Object?> args) {
@@ -1615,10 +1649,9 @@ class BuiltinAgentController extends ChangeNotifier {
       fromMs: _num(args['fromMs']),
       toMs: _num(args['toMs']),
       frameId: _str(args['frameId']),
-      commandIndex: args['commandIndex'] is int
-          ? args['commandIndex'] as int
-          : null,
+      commandIndex: _int(args['commandIndex']),
       commandRef: _str(args['commandRef']),
+      beatRef: _str(args['beatRef']),
       includePng: false,
     );
     return jsonEncode(slice.toJson());
@@ -1629,10 +1662,7 @@ class BuiltinAgentController extends ChangeNotifier {
     int generation,
   ) async {
     if (!_isWriteLeaseValid()) {
-      return _toolError(
-        'NOT_AUTHORIZED',
-        '当前会话无写入许可、已停止或写租约已被接管。',
-      );
+      return _toolError('NOT_AUTHORIZED', '当前会话无写入许可、已停止或写租约已被接管。');
     }
     if (_str(args['directoryPath']) != null) {
       return _toolError('NOT_AUTHORIZED', '内置 Agent 不允许导入任意磁盘路径。');
@@ -1724,10 +1754,7 @@ class BuiltinAgentController extends ChangeNotifier {
   ) async {
     // 写前再次核对代际、写入许可与有效租约；即使版本号未变，被接管也拒绝。
     if (!_isActive(generation) || !_isWriteLeaseValid()) {
-      return _toolError(
-        'NOT_AUTHORIZED',
-        '当前会话无写入许可、已停止或写租约已被接管，拒绝写入。',
-      );
+      return _toolError('NOT_AUTHORIZED', '当前会话无写入许可、已停止或写租约已被接管，拒绝写入。');
     }
     final rawOps = args['operations'];
     if (rawOps is! List) {
@@ -1738,14 +1765,10 @@ class BuiltinAgentController extends ChangeNotifier {
       if (item is! Map) {
         return _toolError('INVALID_OPERATION', 'operations 中的每个操作必须是对象。');
       }
-      operations.add(
-        item.map((key, value) => MapEntry(key.toString(), value)),
-      );
+      operations.add(item.map((key, value) => MapEntry(key.toString(), value)));
     }
     final dryRun = args['dryRun'] == true;
-    final baseRevision = args['baseRevision'] is int
-        ? args['baseRevision'] as int
-        : workspace.revision;
+    final baseRevision = _int(args['baseRevision']) ?? workspace.revision;
     final requestId = _str(args['requestId']);
 
     if (!dryRun &&
@@ -1764,10 +1787,7 @@ class BuiltinAgentController extends ChangeNotifier {
     if (!dryRun && !_firstWriteSnapshotDone) {
       await onBeforeFirstWriteInSession?.call();
       if (!_isActive(generation) || !_isWriteLeaseValid()) {
-        return _toolError(
-          'NOT_AUTHORIZED',
-          '当前会话无写入许可、已停止或写租约已被接管，拒绝写入。',
-        );
+        return _toolError('NOT_AUTHORIZED', '当前会话无写入许可、已停止或写租约已被接管，拒绝写入。');
       }
       _firstWriteSnapshotDone = true;
     }
@@ -1814,8 +1834,10 @@ class BuiltinAgentController extends ChangeNotifier {
       for (final code in _activeIssueCodes) {
         _issueRevisionCounts[code] = (_issueRevisionCounts[code] ?? 0) + 1;
       }
-      final staleId = _lastReport?.reportId;
-      if (staleId != null) previewService.markReportStale(staleId);
+      for (final report in _previewByRoute.values) {
+        previewService.markReportStale(report.reportId);
+      }
+      _previewByRoute.clear();
 
       // 写后自动校验与试播：先把旧报告标记过期，再跑新一轮证据。
       final validation = await workspace.storyValidate(sessionId: session.id);
@@ -1830,18 +1852,12 @@ class BuiltinAgentController extends ChangeNotifier {
         'issues': validation.issues,
         'missingAssets': validation.missingAssets,
       };
-      final report = await _runPreview(
-        wholeStory: true,
-        generation: generation,
-      );
+      final report = await _runPreview(generation: generation);
       if (report != null) {
         _pendingPreviewFeedback = report;
         previewJson = _previewSummary(report);
       } else {
-        previewJson = {
-          'error': _lastPreviewError ?? '试播未完成',
-          'stale': true,
-        };
+        previewJson = {'error': _lastPreviewError ?? '试播未完成', 'stale': true};
       }
     }
 
@@ -1924,7 +1940,10 @@ class BuiltinAgentController extends ChangeNotifier {
     final rawCount = args['count'];
     if (rawCount != null &&
         (rawCount is! int || rawCount < 1 || rawCount > 4)) {
-      return _toolError('INVALID_OPERATION', 'image_propose 的 count 必须是 1 到 4 之间的整数。');
+      return _toolError(
+        'INVALID_OPERATION',
+        'image_propose 的 count 必须是 1 到 4 之间的整数。',
+      );
     }
     final count = rawCount is int ? rawCount : 1;
     try {
@@ -1988,10 +2007,7 @@ class BuiltinAgentController extends ChangeNotifier {
     }
   }
 
-  ImageReferenceInput? _resolveImageReference(
-    String ref,
-    Object? raw,
-  ) {
+  ImageReferenceInput? _resolveImageReference(String ref, Object? raw) {
     // 任意路径、URL 或协议前缀一律拒绝，只接受受控标识。
     if (ref.contains('://') ||
         ref.startsWith('/') ||
@@ -2053,11 +2069,16 @@ class BuiltinAgentController extends ChangeNotifier {
       settings.chat.effectiveSupportsVision;
 
   Future<PreviewReport?> _runPreview({
-    required bool wholeStory,
     required int generation,
     Map<String, String>? route,
   }) async {
     if (!_isActive(generation)) return null;
+    final routeKey = _routeKey(route);
+    final cached = _currentPreviewForRoute(routeKey);
+    if (cached != null) {
+      _setActiveReport(cached);
+      return cached;
+    }
     _activePreviewToken?.cancel();
     final token = PreviewCancellationToken();
     _activePreviewToken = token;
@@ -2065,7 +2086,8 @@ class BuiltinAgentController extends ChangeNotifier {
       final request = _buildPreviewRequest(route: route);
       final report = await previewService.run(request, cancelToken: token);
       if (!_isActive(generation)) return null;
-      _lastReport = report;
+      _previewByRoute[routeKey] = report;
+      _setActiveReport(report);
       _recordPreviewOutcome(report);
       return report;
     } catch (error) {
@@ -2076,6 +2098,42 @@ class BuiltinAgentController extends ChangeNotifier {
       if (identical(_activePreviewToken, token)) {
         _activePreviewToken = null;
       }
+    }
+  }
+
+  PreviewReport? _currentPreviewForRoute(String routeKey) {
+    final report = _previewByRoute[routeKey];
+    return report != null &&
+            !report.stale &&
+            report.revision == workspace.revision
+        ? report
+        : null;
+  }
+
+  String _routeKey(Map<String, String>? route) {
+    final entries = (route?.entries.toList() ?? <MapEntry<String, String>>[])
+      ..sort((a, b) => a.key.compareTo(b.key));
+    return jsonEncode(Map<String, String>.fromEntries(entries));
+  }
+
+  void _setActiveReport(PreviewReport report) {
+    if (identical(_lastReport, report)) return;
+    _lastReport = report;
+    _sentFrameIds.clear();
+    _citedFrameIds.clear();
+    for (final message in _messages.reversed) {
+      if (message.displayKind != AgentMessageDisplayKind.previewFeedback ||
+          message.turnId != _currentTurnId ||
+          !message.text.startsWith('自动试播结果（reportId=${report.reportId}，')) {
+        continue;
+      }
+      _sentFrameIds.addAll(
+        message.images.map((image) => image.frameId).whereType<String>(),
+      );
+      _citedFrameIds.addAll(
+        report.reviewedFrameIds.intersection(_sentFrameIds),
+      );
+      break;
     }
   }
 
@@ -2130,12 +2188,10 @@ class BuiltinAgentController extends ChangeNotifier {
         autoWaitSeconds: 0.02,
       ),
       samples: samples,
+      sampleRouteEnd: true,
       width: 960,
       height: 540,
-      evidence: const {
-        PreviewEvidenceKind.trace,
-        PreviewEvidenceKind.frames,
-      },
+      evidence: const {PreviewEvidenceKind.trace, PreviewEvidenceKind.frames},
       checks: checks,
       maxFrames: 6,
       commandRefByIndex: commandRefByIndex,
@@ -2148,6 +2204,9 @@ class BuiltinAgentController extends ChangeNotifier {
       'dialogue',
       'dialog',
       'subtitle',
+      'sticker',
+      'charslot',
+      'character',
       'background',
       'image',
       'show',
@@ -2157,58 +2216,70 @@ class BuiltinAgentController extends ChangeNotifier {
       'decision',
       'choice',
     };
-    const transitionTags = {
-      'background',
-      'image',
-      'cg',
-      'scene',
-      'title',
-    };
-    final candidates = <({int index, double offsetMs, String label})>[];
+    const transitionTags = {'background', 'image', 'cg', 'scene', 'title'};
+    final candidates =
+        <({int index, double offsetMs, String label, int priority})>[];
     var index = 0;
     for (var s = 0; s < project.scenes.length; s++) {
       final scene = project.scenes[s];
       for (var b = 0; b < scene.beats.length; b++) {
         final beat = scene.beats[b];
         for (var c = 0; c < beat.commands.length; c++) {
-          final command = beat.commands[c];
-          if (sampleTags.contains(command.tag)) {
-            if (command.tag == 'subtitle' &&
-                command.value('text').trim().isEmpty) {
+          final edit = beat.commands[c];
+          final raw = edit.parsedRaw;
+          final tag = raw?.tag ?? edit.tag;
+          String value(String key) => raw?.value(key) ?? edit.value(key);
+          if (sampleTags.contains(tag)) {
+            if ((tag == 'subtitle' || tag == 'sticker') &&
+                value('text').trim().isEmpty) {
               index++;
               continue;
             }
+            final priority = switch (tag) {
+              'subtitle' || 'sticker' => 5,
+              'decision' || 'choice' => 4,
+              'charslot' || 'character' when value('focus').isNotEmpty => 4,
+              _ when transitionTags.contains(tag) => 3,
+              'dialogue'
+                  when value('text').isNotEmpty ||
+                      raw?.text.isNotEmpty == true =>
+                2,
+              _ => 1,
+            };
             final ref = workspace.refs.commandRefAt(s, b, c);
             final baseLabel = ref ?? '第 ${index + 1} 条';
-            if (command.tag == 'subtitle' && c + 1 < beat.commands.length) {
+            if (tag == 'subtitle' && c + 1 < beat.commands.length) {
               final next = beat.commands[c + 1];
               final delaySec = next.tag == 'delay'
                   ? (double.tryParse(next.value('time')) ?? 0)
                   : 0.0;
               if (delaySec > 0) {
-                // 字幕命令执行后会立即返回，将停留中点采样挂在紧跟的 delay 上以捕获稳定显示帧。
+                // 有额外固定停留时，在 delay 内取样，避开字幕刚开始显示的时刻。
                 candidates.add((
                   index: index + 1,
-                  offsetMs: ((delaySec * 1000) / 2).round().clamp(120, 2000).toDouble(),
+                  offsetMs: ((delaySec * 1000) / 2).clamp(0, 2000).toDouble(),
                   label: '$baseLabel(字幕停留)',
+                  priority: priority,
                 ));
                 index++;
                 continue;
               }
             }
-            var offsetMs = 120.0;
-            if (transitionTags.contains(command.tag)) {
-              final fadeSec = double.tryParse(command.value('fadetime')) ??
-                  double.tryParse(command.value('duration')) ??
+            var offsetMs = 0.0;
+            if (transitionTags.contains(tag)) {
+              final fadeSec =
+                  double.tryParse(value('fadetime')) ??
+                  double.tryParse(value('duration')) ??
                   0.0;
-              if (fadeSec > 0) {
-                offsetMs = (fadeSec * 1000).round().clamp(120, 3000) + 50.0;
+              if (fadeSec.isFinite && fadeSec > 0) {
+                offsetMs = fadeSec * 1000;
               }
             }
             candidates.add((
               index: index,
               offsetMs: offsetMs,
               label: baseLabel,
+              priority: priority,
             ));
           }
           index++;
@@ -2216,18 +2287,23 @@ class BuiltinAgentController extends ChangeNotifier {
       }
     }
     if (candidates.isEmpty) return const [];
-    final picked = <({int index, double offsetMs, String label})>[];
-    if (candidates.length <= 4) {
-      picked.addAll(candidates);
-    } else {
-      final seen = <int>{};
-      for (var i = 0; i < 4; i++) {
-        final item = candidates[(i * (candidates.length - 1) / 3).round()];
-        if (seen.add(item.index)) picked.add(item);
-      }
+    final best = List.of(candidates)
+      ..sort((a, b) {
+        final score = b.priority.compareTo(a.priority);
+        return score == 0 ? a.index.compareTo(b.index) : score;
+      });
+    final picked = {
+      candidates.first.index: candidates.first,
+      candidates.last.index: candidates.last,
+    };
+    for (final item in best) {
+      if (picked.length >= 5) break;
+      picked.putIfAbsent(item.index, () => item);
     }
+    final ordered = picked.values.toList()
+      ..sort((a, b) => a.index.compareTo(b.index));
     return [
-      for (final item in picked)
+      for (final item in ordered)
         PreviewSample.atCommand(
           item.index,
           offset: item.offsetMs,
@@ -2242,23 +2318,22 @@ class BuiltinAgentController extends ChangeNotifier {
       report.blockingIssues.isEmpty &&
       report.conditions.every((condition) => condition.passed) &&
       !report.framesRenderedWithAssets &&
-      report.issues.isNotEmpty &&
-      report.issues.every(
+      !report.partialVerification &&
+      report.issues.any(
         (issue) => issue.code == PreviewIssueCodes.framesPendingReview,
       );
 
   void _recordPreviewOutcome(PreviewReport report) {
-    final texturelessFramesPending = _isTexturelessFramesOnly(report);
+    final hasBlockingIssues = report.blockingIssues.isNotEmpty;
     final failedConditions = report.conditions
         .where((condition) => !condition.passed)
         .map((condition) => '${condition.kind}:${condition.commandRef ?? ''}')
         .join(',');
     final signature =
         '${report.status.name}|${report.verdict.name}|'
-        '${report.issues.map((issue) => '${issue.severity.name}:${issue.code}:${issue.commandRef ?? ''}:${issue.beatRef ?? ''}').join(',')}'
+        '${report.blockingIssues.map((issue) => '${issue.code}:${issue.commandRef ?? ''}:${issue.beatRef ?? ''}').join(',')}'
         '|$failedConditions';
-    if (texturelessFramesPending) {
-      // 无纹理环境仅跳过截图渲染，不视为判定停滞，也不计入早停。
+    if (!hasBlockingIssues) {
       _unchangedVerdicts = 0;
     } else if (_previewRunCount > 0 && signature == _lastPreviewSignature) {
       _unchangedVerdicts++;
@@ -2267,10 +2342,8 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     _lastPreviewSignature = signature;
     _previewRunCount++;
-    _activeIssueCodes = {
-      for (final issue in report.blockingIssues) issue.code,
-    };
-    if (!texturelessFramesPending &&
+    _activeIssueCodes = {for (final issue in report.blockingIssues) issue.code};
+    if (hasBlockingIssues &&
         report.verdict != PreviewVerdict.passed &&
         _unchangedVerdicts >= budget.maxUnchangedVerdicts) {
       _earlyStopped = true;
@@ -2286,8 +2359,7 @@ class BuiltinAgentController extends ChangeNotifier {
       return null;
     }
     final details = <String>[
-      for (final issue in validation.issues)
-        '${issue['message'] ?? '静态校验错误'}',
+      for (final issue in validation.issues) '${issue['message'] ?? '静态校验错误'}',
       for (final issue in validation.missingAssets)
         issue['assetKey'] != null
             ? '缺失素材 ${issue['assetKey']}：${issue['message'] ?? ''}'
@@ -2302,51 +2374,135 @@ class BuiltinAgentController extends ChangeNotifier {
 
   Map<String, Object?> _previewSummary(PreviewReport report) {
     final validationWarning = _staticValidationWarning();
+    final (beats, omittedBeats) = _selectedBeatSummaries(report);
+    final issues = _visiblePreviewIssues(report);
     return {
       'validationWarning': ?validationWarning,
       'reportId': report.reportId,
-    'revision': report.revision,
-    'status': report.status.name,
-    'verdict': report.verdict.name,
-    'stale': report.stale,
-    'totalDurationMs': report.totalDurationMs,
-    'autoSweepMs': report.totalDurationMs,
-    'fixedDelayMs': report.fixedDelayMs,
-    'estimatedReadingSeconds': report.estimatedReadingSeconds,
-    'framesRenderedWithAssets': report.framesRenderedWithAssets,
-    'issues': [for (final issue in report.issues) issue.toJson()],
-    'uncoveredDecisions': [
-      for (final decision in report.uncoveredDecisions) decision.toJson(),
-    ],
-    'conditions': [
-      for (final condition in report.conditions) condition.toJson(),
-    ],
-    'frames': [
-      for (final frame in report.frames)
-        {
-          'frameId': frame.frameId,
-          'timecode': frame.timecode,
-          'actualMs': frame.actualMs,
-          'beatRef': frame.beatRef,
-          'beatLabel': frame.beatLabel,
-          'commandRef': frame.commandRef,
-          'label': frame.label,
-          'hasPng': frame.pngBytes != null && !frame.imageOmitted,
-        },
-    ],
-    'trace': [
-      for (final entry in _sliceTraceHeadTail(report.trace, head: 10, tail: 10))
-        {
-          'commandRef': entry.commandRef,
-          'tag': entry.tag,
-          'startMs': entry.startMs,
-          'endMs': entry.endMs,
-        },
-    ],
-    'traceTotal': report.trace.length,
-    'traceTruncated': report.trace.length > 20,
-    if (report.trace.length > 20) ..._traceTruncationMeta(report, head: 10, tail: 10),
+      'revision': report.revision,
+      'status': report.status.name,
+      'verdict': report.verdict.name,
+      'stale': report.stale,
+      'totalDurationMs': report.totalDurationMs,
+      'autoSweepMs': report.totalDurationMs,
+      'fixedDelayMs': report.fixedDelayMs,
+      'estimatedReadingSeconds': report.estimatedReadingSeconds,
+      'framesRenderedWithAssets': report.framesRenderedWithAssets,
+      'issues': [for (final issue in issues) issue.toJson()],
+      'issueTotal': report.issues.length,
+      'issuesOmitted': report.issues.length - issues.length,
+      'route': report.request.route.toJson(),
+      'coveredDecisions': [
+        for (final decision in report.coveredDecisions.take(12))
+          decision.toJson(),
+      ],
+      'coveredDecisionTotal': report.coveredDecisions.length,
+      'coveredBeatCount': report.coveredBeats.length,
+      'beatSummaries': [for (final beat in beats) beat.toJson()],
+      'beatSummariesOmitted': omittedBeats,
+      'musicAtEnd': report.musicAtEnd,
+      'partialVerification': report.partialVerification,
+      'skippedVideoCommands': report.skippedVideoCommands,
+      'nextCursor': null,
+      'truncated':
+          report.status == PreviewStatus.truncated ||
+          omittedBeats > 0 ||
+          report.trace.length > 20 ||
+          issues.length < report.issues.length ||
+          report.uncoveredDecisions.length > 12 ||
+          report.coveredDecisions.length > 12,
+      'note':
+          '仅覆盖报告中的路线，快扫和作品预计时长均无法验证成片时长。'
+          '演出 warning 按意图判断。可用 evidence_read 按 beatRef、commandRef 或时间查询细节。',
+      'uncoveredDecisions': [
+        for (final decision in report.uncoveredDecisions.take(12))
+          decision.toJson(),
+      ],
+      'uncoveredDecisionTotal': report.uncoveredDecisions.length,
+      'conditions': [
+        for (final condition in report.conditions) condition.toJson(),
+      ],
+      if (report.uncheckedConditions.isNotEmpty)
+        'uncheckedConditions': report.uncheckedConditions,
+      'frames': [
+        for (final frame in report.frames)
+          {
+            'frameId': frame.frameId,
+            'timecode': frame.timecode,
+            'actualMs': frame.actualMs,
+            'beatRef': frame.beatRef,
+            'beatLabel': frame.beatLabel,
+            'commandRef': frame.commandRef,
+            'label': frame.label,
+            'hasPng': frame.pngBytes != null && !frame.imageOmitted,
+          },
+      ],
+      'trace': [
+        for (final entry in _sliceTraceHeadTail(
+          report.trace,
+          head: 10,
+          tail: 10,
+        ))
+          {
+            'commandRef': entry.commandRef,
+            'tag': entry.tag,
+            'startMs': entry.startMs,
+            'endMs': entry.endMs,
+          },
+      ],
+      'traceTotal': report.trace.length,
+      'traceTruncated': report.trace.length > 20,
+      if (report.trace.length > 20)
+        ..._traceTruncationMeta(report, head: 10, tail: 10),
     };
+  }
+
+  List<PreviewIssue> _visiblePreviewIssues(PreviewReport report) {
+    final counts = <String, int>{};
+    final result = <PreviewIssue>[];
+    for (final issue in [
+      ...report.blockingIssues,
+      ...report.issues.where((issue) => !issue.isBlocking),
+    ]) {
+      final count = counts[issue.code] ?? 0;
+      if ((count >= 3 && !issue.isBlocking) || result.length >= 20) continue;
+      counts[issue.code] = count + 1;
+      result.add(issue);
+    }
+    return result;
+  }
+
+  (List<PreviewBeatSummary>, int) _selectedBeatSummaries(PreviewReport report) {
+    final beats = report.beatSummaries;
+    if (beats.length <= 8) return (beats, 0);
+    final selected = <int>{0, beats.length - 1};
+    final edited = <String>{};
+    for (final ref in _turnAffectedBeatRefs) {
+      final beat = workspace.refs.beatLocation(ref);
+      final command = workspace.refs.commandLocation(ref);
+      if (beat != null) {
+        edited.add(ref);
+      } else if (command != null) {
+        final beatRef = workspace.refs.beatRefAt(command.scene, command.beat);
+        if (beatRef != null) edited.add(beatRef);
+      }
+    }
+    for (final (index, beat) in beats.indexed) {
+      if (selected.length >= 7) break;
+      if (!edited.contains(beat.beatRef)) continue;
+      selected.add(index);
+    }
+    for (final index in selected.toList()) {
+      if (index > 0 && selected.length < 8) selected.add(index - 1);
+      if (index + 1 < beats.length && selected.length < 8) {
+        selected.add(index + 1);
+      }
+    }
+    final indexes = selected.toList()..sort();
+    return (
+      [for (final index in indexes) beats[index]],
+      beats.length - indexes.length,
+    );
   }
 
   List<PreviewCommandTrace> _sliceTraceHeadTail(
@@ -2355,10 +2511,7 @@ class BuiltinAgentController extends ChangeNotifier {
     required int tail,
   }) {
     if (trace.length <= head + tail) return trace;
-    return [
-      ...trace.take(head),
-      ...trace.skip(trace.length - tail),
-    ];
+    return [...trace.take(head), ...trace.skip(trace.length - tail)];
   }
 
   Map<String, Object?> _traceTruncationMeta(
@@ -2410,15 +2563,45 @@ class BuiltinAgentController extends ChangeNotifier {
         ..writeln()
         ..writeln(validationWarning);
     }
-    if (report.issues.isEmpty) {
+    if (report.blockingIssues.isEmpty) {
       buffer.writeln('未发现阻断问题。');
-    } else {
-      for (final issue in report.issues) {
+    }
+    if (report.issues.any((issue) => !issue.isBlocking)) {
+      buffer.writeln('演出提示可结合创作意图判断。有意安排可保留，验证缺口需说明。');
+    }
+    final issues = _visiblePreviewIssues(report);
+    for (final issue in issues) {
+      buffer.writeln(
+        '- [${issue.severity.name}] ${issue.code} ${issue.message}'
+        '${issue.commandRef != null ? ' @${issue.commandRef}' : ''}'
+        '${issue.occurrences > 1 ? ' 至 ${issue.lastCommandRef}，共 ${issue.occurrences} 次' : ''}',
+      );
+    }
+    if (issues.length < report.issues.length) {
+      buffer.writeln('另有 ${report.issues.length - issues.length} 条提示未展开。');
+    }
+    final (beats, omittedBeats) = _selectedBeatSummaries(report);
+    if (beats.isNotEmpty) {
+      buffer.writeln(
+        '本路线分镜摘要 ${jsonEncode(beats.map((beat) => beat.toJson()).toList())}',
+      );
+      if (omittedBeats > 0) {
         buffer.writeln(
-          '- [${issue.severity.name}] ${issue.code} ${issue.message}'
-          '${issue.commandRef != null ? ' @${issue.commandRef}' : ''}',
+          '另有 $omittedBeats 段未展开，可用 evidence_read(beatRef=...) 查询。',
         );
       }
+    }
+    if (report.coveredDecisions.isNotEmpty) {
+      final route = report.coveredDecisions
+          .take(12)
+          .map(
+            (decision) =>
+                '${decision.commandRef}=${decision.chosenValue ?? '未选择'}',
+          );
+      buffer.writeln('实际路线 ${route.join('、')}。');
+    }
+    if (report.musicAtEnd.isNotEmpty) {
+      buffer.writeln('试播终点音轨事件 ${jsonEncode(report.musicAtEnd)}。听感未验证。');
     }
     if (report.uncoveredDecisions.isNotEmpty) {
       final list = report.uncoveredDecisions
@@ -2440,6 +2623,9 @@ class BuiltinAgentController extends ChangeNotifier {
     final failed = report.conditions.where((condition) => !condition.passed);
     for (final condition in failed) {
       buffer.writeln('- 检查未通过 ${condition.kind}: ${condition.detail}');
+    }
+    if (report.uncheckedConditions.isNotEmpty) {
+      buffer.writeln('本次未执行的检查 ${report.uncheckedConditions.keys.join('、')}。');
     }
     final trace = report.trace;
     if (trace.isNotEmpty) {
@@ -2475,9 +2661,11 @@ class BuiltinAgentController extends ChangeNotifier {
     buffer.writeln(
       '自动扫过耗时 ${report.totalDurationMs.round()}ms'
       '（其中固定停留 ${report.fixedDelayMs.round()}ms）；'
-      '预计阅读时长约 ${report.estimatedReadingSeconds.round()}s。',
+      '全作品预计阅读时长约 ${report.estimatedReadingSeconds.round()}s，未验证成片时长。',
     );
-    final selected = frames.take(3).toList(growable: false);
+    final selected = frames.length <= 3
+        ? frames
+        : [...frames.take(2), frames.last];
     for (final frame in selected) {
       buffer.writeln(
         '帧 ${frame.frameId} 时间码 ${frame.timecode} '
@@ -2509,18 +2697,14 @@ class BuiltinAgentController extends ChangeNotifier {
     if (canVisual) {
       if (sentThisRound.isNotEmpty) {
         _sentFrameIds.addAll(sentThisRound);
-        buffer.writeln(
-          '已回传上述试播帧，请在回复中引用帧号（如 ${sentThisRound.first}）。',
-        );
+        buffer.writeln('已回传上述试播帧，请在回复中引用帧号（如 ${sentThisRound.first}）。');
       } else if (!report.framesRenderedWithAssets) {
         buffer.writeln('离屏试播未加载可见纹理，已跳过截图渲染（并非黑图故障），画面待人工复核。');
       } else {
         buffer.writeln('本次试播未产出可外发帧，画面待人工复核。');
       }
     } else {
-      buffer.writeln(
-        '当前模型不支持图片输入：未发送任何图片字节，画面待人工复核。',
-      );
+      buffer.writeln('当前模型不支持图片输入：未发送任何图片字节，画面待人工复核。');
     }
     final message = AgentChatMessage.user(
       buffer.toString().trim(),
@@ -2559,7 +2743,10 @@ class BuiltinAgentController extends ChangeNotifier {
   }
 
   bool _visualVerified() =>
-      _sentFrameIds.isNotEmpty && _citedFrameIds.isNotEmpty && _lastReport != null;
+      _sentFrameIds.isNotEmpty &&
+      _citedFrameIds.isNotEmpty &&
+      _lastReport?.stale == false &&
+      _lastReport?.revision == workspace.revision;
 
   List<String> _collectUnresolved(PreviewReport? report) {
     final unresolved = <String>[];
@@ -2597,6 +2784,9 @@ class BuiltinAgentController extends ChangeNotifier {
         if (!condition.passed) {
           unresolved.add('试播检查未通过 ${condition.kind}：${condition.detail}');
         }
+      }
+      if (report.uncheckedConditions.isNotEmpty) {
+        unresolved.add('未执行检查：${report.uncheckedConditions.keys.join('、')}');
       }
       if (report.verdict == PreviewVerdict.failed) {
         unresolved.add('试播判定失败');
@@ -2649,10 +2839,7 @@ class BuiltinAgentController extends ChangeNotifier {
     return detail.isEmpty ? base : '$base 未决问题：$detail';
   }
 
-  Future<BuiltinAgentDelivery?> _finalCheckAndDeliver(
-    int generation,
-    AiSettings settings,
-  ) async {
+  Future<BuiltinAgentDelivery?> _finalCheckAndDeliver(int generation) async {
     if (!_wroteThisRun) {
       final delivery = BuiltinAgentDelivery(
         verdict: PreviewVerdict.passed,
@@ -2680,7 +2867,7 @@ class BuiltinAgentController extends ChangeNotifier {
         !report.request.range.isWholeStory;
     if (needsFullPreview && _isActive(generation)) {
       // 未完成全片复核：自动补跑一次全片路线试播。
-      report = await _runPreview(wholeStory: true, generation: generation);
+      report = await _runPreview(generation: generation);
       if (!_isActive(generation)) return null;
     }
     if (_lastValidate == null || _lastValidateRevision != workspace.revision) {
@@ -2688,12 +2875,6 @@ class BuiltinAgentController extends ChangeNotifier {
       _lastValidateRevision = workspace.revision;
       if (!_isActive(generation)) return null;
     }
-    if (_earlyStopped ||
-        (_lastReport != null && _lastReport!.stale) ||
-        _unchangedVerdicts >= budget.maxUnchangedVerdicts) {
-      // 判定已稳定为未通过，不再提示模型重复宣称完成。
-    }
-
     final unresolved = _collectUnresolved(report);
     final onlyPartialPlaceholder = unresolved.every(
       (item) => item == '试播仅部分通过',
@@ -2702,13 +2883,14 @@ class BuiltinAgentController extends ChangeNotifier {
         report != null &&
         _isTexturelessFramesOnly(report) &&
         onlyPartialPlaceholder;
-    final nonVisionFramesOnly =
-        !_canSendImages(settings) &&
-        report != null &&
-        report.status == PreviewStatus.completed &&
-        report.blockingIssues.isEmpty &&
-        report.conditions.every((condition) => condition.passed) &&
-        onlyPartialPlaceholder;
+    final repairNeeded =
+        _scopeViolations.isNotEmpty ||
+        (_lastValidateRevision == workspace.revision &&
+            _lastValidate?.ok == false) ||
+        (report != null &&
+            !report.stale &&
+            (report.blockingIssues.isNotEmpty ||
+                report.conditions.any((condition) => !condition.passed)));
     final passed =
         unresolved.isEmpty &&
         report != null &&
@@ -2718,8 +2900,7 @@ class BuiltinAgentController extends ChangeNotifier {
         report.request.range.isWholeStory;
 
     if (!passed) {
-      if (!texturelessOnly &&
-          !nonVisionFramesOnly &&
+      if (repairNeeded &&
           !_earlyStopped &&
           _finalFeedbackCount == 0 &&
           _isActive(generation)) {
@@ -2727,7 +2908,8 @@ class BuiltinAgentController extends ChangeNotifier {
         final feedback = AgentChatMessage.user(
           '交付前终检未通过，严禁宣称已完成。未决问题：\n'
           '${unresolved.map((item) => '- $item').join('\n')}\n'
-          '请继续修订；若无法继续，请明确说明剩余问题与当前可恢复版本。',
+          '请在本轮范围内修订。已有问题若超出范围，说明其位置和影响并保留原样。'
+          '若无法继续，请明确说明剩余问题与当前可恢复版本。',
           displayKind: AgentMessageDisplayKind.systemNotice,
           turnId: _currentTurnId,
         );
@@ -2872,10 +3054,7 @@ class BuiltinAgentController extends ChangeNotifier {
     final proposal = _pendingProposal;
     if (proposal == null ||
         _state != BuiltinAgentRunState.awaitingImageConfirmation) {
-      return _imageFailure(
-        'NO_PENDING_PROPOSAL',
-        '没有正在等待确认的生图提议。',
-      );
+      return _imageFailure('NO_PENDING_PROPOSAL', '没有正在等待确认的生图提议。');
     }
     final settings = settingsProvider();
     final session = _session;
@@ -3269,8 +3448,7 @@ class BuiltinAgentController extends ChangeNotifier {
       switch (category) {
         ImageGenFailureCategory.unsupportedParam =>
           '调整提示词、尺寸、质量或参考图参数后再决定是否重试。',
-        ImageGenFailureCategory.contentPolicy =>
-          '调整提示词或参考图以规避内容策略限制，不要原样重试。',
+        ImageGenFailureCategory.contentPolicy => '调整提示词或参考图以规避内容策略限制，不要原样重试。',
         ImageGenFailureCategory.auth => '检查生图 API Key 或服务权限。',
         ImageGenFailureCategory.rateLimit => '服务商限流，稍后再试。',
         ImageGenFailureCategory.serverError => '服务商暂时不可用，稍后再试。',
@@ -3320,8 +3498,7 @@ class BuiltinAgentController extends ChangeNotifier {
     bool continueRun = false,
   }) async {
     final active = _activeImageProposal;
-    if (active == null ||
-        active.status != ImageProposalStatus.downloadFailed) {
+    if (active == null || active.status != ImageProposalStatus.downloadFailed) {
       final result = _imageFailure(
         'NO_RETRYABLE_DOWNLOAD',
         '当前没有可重试下载的生成图。',
@@ -3493,7 +3670,6 @@ class BuiltinAgentController extends ChangeNotifier {
     notifyListeners();
   }
 
-
   /// 清空对话记录与轮次摘要，不撤销作品已保存的修改。
   Future<void> clearConversation() async {
     final active =
@@ -3649,34 +3825,16 @@ class BuiltinAgentController extends ChangeNotifier {
     final session = _session;
     final activeConstraints = [
       for (final constraint in workspace.constraints)
-        if (constraint.active)
-          '${constraint.kind.name}: ${constraint.text}',
+        if (constraint.active) '${constraint.kind.name}: ${constraint.text}',
     ];
     final sentences = [
       for (final entry in workspace.originalSentences)
         '${entry.id}: ${entry.text}',
     ];
-    final buffer = StringBuffer()
-      ..writeln('你是「方舟档案室」内置剧情编辑助手。')
-      ..writeln('只可调用本轮提供的工具；未暴露工具一律拒绝。')
-      ..writeln('不得编造校验或试播结果；写入后必须依据自动试播证据修订。')
-      ..writeln(
-        'charslot.name 必须使用 asset_search 返回的官方立绘资源键（如 char_002_amiya_1）或本地素材键 local_*，不要填写中文角色名。',
-      )
-      ..writeln('不确定字段结构、跨幕重排或大批量修改时先用 dryRun: true；禁止用 dryRun: false 试探字段名。')
-      ..writeln(
-        '当试播返回 FRAMES_PENDING_REVIEW 且无纹理时，说明当前环境仅校验结构与时序、跳过截图渲染，不要为消除该提示而补充立绘/背景或重复试播，也不应因此中止其他任务（如生图或清理草稿）。',
-      )
-      ..writeln(
-        '用途隔离仅约束用户上传的本地附件；asset_search 返回的官方目录资源（status=online）可直接写入脚本并由播放器在线加载，无需额外授权或导入。',
-      )
+    final buffer = StringBuffer(builtinStoryEditingPrompt)
       ..writeln('当前作品版本：${workspace.revision}')
-      ..writeln(
-        '当前会话：${session?.id ?? '未绑定'}，可写：${session?.canWrite == true}',
-      )
-      ..writeln(
-        '视觉能力：${settings.chat.effectiveSupportsVision ? '可用' : '不可用'}',
-      );
+      ..writeln('当前会话：${session?.id ?? '未绑定'}，可写：${session?.canWrite == true}')
+      ..writeln('视觉能力：${settings.chat.effectiveSupportsVision ? '可用' : '不可用'}');
     if (sentences.isNotEmpty) {
       buffer.writeln('[原句索引（压缩历史时必须保留）]');
       for (final item in sentences) {
@@ -3759,9 +3917,7 @@ class BuiltinAgentController extends ChangeNotifier {
         _lastCompressedCountAtUsage == _compressedMessageCount &&
         _messagesCountAtLastUsage <= _messages.length) {
       return lastPrompt +
-          _estimateMessagesTokens(
-            _messages.sublist(_messagesCountAtLastUsage),
-          );
+          _estimateMessagesTokens(_messages.sublist(_messagesCountAtLastUsage));
     }
     return _estimateMessagesTokens(requestMessages);
   }
@@ -3815,11 +3971,9 @@ class BuiltinAgentController extends ChangeNotifier {
     ];
     final activeConstraints = [
       for (final constraint in workspace.constraints)
-        if (constraint.active)
-          '${constraint.kind.name}: ${constraint.text}',
+        if (constraint.active) '${constraint.kind.name}: ${constraint.text}',
     ];
-    final buffer = StringBuffer()
-      ..writeln('【历史压缩摘要】已压缩 $cut 条早期消息。');
+    final buffer = StringBuffer()..writeln('【历史压缩摘要】已压缩 $cut 条早期消息。');
     final previous = _contextSummary?.trim();
     if (previous != null && previous.isNotEmpty) {
       final body = previous
@@ -3907,6 +4061,193 @@ class BuiltinAgentController extends ChangeNotifier {
 
   double? _num(Object? value) =>
       value is num ? value.toDouble() : double.tryParse('${value ?? ''}');
+
+  int? _int(Object? value) =>
+      value is num && value.isFinite && value == value.truncate()
+      ? value.toInt()
+      : null;
+
+  static List<Map<String, Object?>> _patchOperationRules() {
+    const position = ['before', 'after', 'index'];
+    const temp = ['tempRef', 'refKey'];
+    const target = ['ref', 'commandRef'];
+    return [
+      _patchRule(
+        'set_metadata',
+        ['title', 'args'],
+        oneOfFields: ['title', 'args'],
+      ),
+      _patchRule('insert_scene', [
+        'title',
+        'beatTitle',
+        'beatTempRef',
+        ...position,
+        ...temp,
+      ]),
+      _patchRule(
+        'insert_beat',
+        ['sceneRef', 'title', 'beatTitle', ...position, ...temp],
+        required: ['sceneRef'],
+      ),
+      _patchRule(
+        'insert_commands',
+        ['beatRef', 'commands', 'tempRef', 'tempRefs', ...position],
+        required: ['commands'],
+        oneOfFields: ['beatRef', 'before', 'after'],
+      ),
+      _patchRule('update_args', [
+        ...target,
+        'args',
+        'unset',
+      ], oneOfFields: target),
+      _patchRule(
+        'replace_command',
+        [...target, 'name', 'tag', 'args'],
+        oneOfFields: target,
+        anotherGroup: ['name', 'tag'],
+      ),
+      _patchRule(
+        'replace_raw',
+        [...target, 'raw'],
+        required: ['raw'],
+        oneOfFields: target,
+      ),
+      for (final op in ['move', 'duplicate'])
+        _patchRule(
+          op,
+          ['ref', 'parent', 'sceneRef', 'beatRef', ...position, ...temp],
+          required: ['ref'],
+        ),
+      _patchRule('remove', ['ref'], required: ['ref']),
+      _patchRule(
+        'set_marker',
+        ['ref', 'marker', 'color', 'note'],
+        required: ['ref'],
+      ),
+      _patchRule(
+        'import_script',
+        ['script', 'title', 'splitMode', 'split', 'tempRef', 'tempRefs'],
+        required: ['script'],
+      ),
+      _patchRule(
+        'insert_dialogues',
+        ['beatRef', 'lines', 'text', 'speaker', 'mode', ...position],
+        required: ['beatRef'],
+        oneOfFields: ['lines', 'text'],
+      ),
+      _patchRule(
+        'attach_asset',
+        ['name', 'key', 'assetRef', 'base64', 'data'],
+        required: ['name'],
+        oneOfFields: ['key', 'assetRef', 'base64', 'data'],
+      ),
+      _patchRule(
+        'replace_asset',
+        [
+          'key',
+          'oldKey',
+          'newKey',
+          'newAssetRef',
+          'assetRef',
+          'base64',
+          'data',
+          'name',
+          'type',
+          'modifySource',
+          'scopeRef',
+          'sceneRef',
+          'beatRef',
+        ],
+        oneOfFields: ['key', 'oldKey'],
+        anotherGroup: ['newKey', 'newAssetRef', 'assetRef', 'base64', 'data'],
+      ),
+      _patchRule('rename_asset', ['key', 'name'], required: ['key', 'name']),
+      _patchRule(
+        'rename',
+        ['ref', 'sceneRef', 'beatRef', 'title'],
+        required: ['title'],
+        oneOfFields: ['ref', 'sceneRef', 'beatRef'],
+      ),
+    ];
+  }
+
+  static Map<String, Object?> _patchRule(
+    String op,
+    List<String> fields, {
+    List<String> required = const [],
+    List<String> oneOfFields = const [],
+    List<String> anotherGroup = const [],
+  }) => {
+    'if': {
+      'properties': {
+        'op': {'const': op},
+      },
+    },
+    'then': {
+      'properties': {'op': true, for (final field in fields) field: true},
+      'additionalProperties': false,
+      if (required.isNotEmpty) 'required': required,
+      if (oneOfFields.isNotEmpty || anotherGroup.isNotEmpty)
+        'allOf': [
+          for (final alternatives in [oneOfFields, anotherGroup])
+            if (alternatives.isNotEmpty)
+              {
+                'anyOf': [
+                  for (final field in alternatives)
+                    {
+                      'required': [field],
+                    },
+                ],
+              },
+        ],
+    },
+  };
+
+  Map<String, Object?>? _patchExample(Object? op) => switch (op) {
+    'set_metadata' => {'op': op, 'title': '作品名'},
+    'insert_commands' => {
+      'op': op,
+      'beatRef': 'b2',
+      'commands': [
+        {
+          'tag': 'dialogue',
+          'args': {'text': '台词'},
+        },
+      ],
+    },
+    'insert_beat' => {'op': op, 'sceneRef': 's1', 'title': '分镜名'},
+    'insert_scene' => {'op': op, 'title': '幕名'},
+    'update_args' => {
+      'op': op,
+      'commandRef': 'c3',
+      'args': {'text': '新台词'},
+    },
+    'replace_command' => {
+      'op': op,
+      'commandRef': 'c3',
+      'tag': 'dialogue',
+      'args': {'text': '新台词'},
+    },
+    'replace_raw' => {'op': op, 'commandRef': 'c3', 'raw': '[Dialog]'},
+    'move' || 'duplicate' => {'op': op, 'ref': 'c3', 'after': 'c4'},
+    'remove' => {'op': op, 'ref': 'c3'},
+    'set_marker' => {'op': op, 'ref': 'b2', 'color': 'cyan'},
+    'import_script' => {'op': op, 'script': '[name="旁白"] 远处亮起了灯。'},
+    'insert_dialogues' => {
+      'op': op,
+      'beatRef': 'b2',
+      'lines': ['一行台词'],
+    },
+    'attach_asset' => {'op': op, 'name': '背景.png', 'assetRef': 'local_素材键'},
+    'replace_asset' => {
+      'op': op,
+      'oldKey': 'local_原素材键',
+      'newAssetRef': 'local_新素材键',
+    },
+    'rename_asset' => {'op': op, 'key': 'local_素材键', 'name': '新的素材名.png'},
+    'rename' => {'op': op, 'ref': 'b2', 'title': '分镜名'},
+    _ => null,
+  };
 
   String _toolError(String code, String message) =>
       jsonEncode({'ok': false, 'code': code, 'message': message});
