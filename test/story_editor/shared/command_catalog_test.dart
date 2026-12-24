@@ -36,6 +36,14 @@ void main() {
       expect(time.unit, '秒');
       expect(time.omittedBehavior, contains('秒'));
 
+      final playsound = catalog.command('playsound')!;
+      final volume = playsound.arguments.firstWhere(
+        (arg) => arg.key == 'volume',
+      );
+      expect(volume.runtimeDefault, '1');
+      expect(volume.unit, '0–1');
+      expect(volume.omittedBehavior, '省略时运行默认 1（0–1）');
+
       final stopMusic = catalog.command('stopmusic')!;
       final fadetime = stopMusic.arguments.firstWhere(
         (arg) => arg.key == 'fadetime',
@@ -54,14 +62,27 @@ void main() {
       final isblock = charslot.arguments.firstWhere(
         (arg) => arg.key == 'isblock',
       );
-      expect(isblock.runtimeDefault, 'true');
+      expect(isblock.runtimeDefault, 'false');
+      expect(isblock.runtimeNote, contains('false'));
       expect(isblock.runtimeNote, contains('block'));
+      expect(charslot.runtimeSummary, contains('isblock 省略时按 false'));
+      expect(charslot.runtimeSummary, isNot(contains('回退到 block')));
 
       final background = catalog.command('background')!;
       final image = background.arguments.firstWhere(
         (arg) => arg.key == 'image',
       );
       expect(image.assetType, FieldType.background);
+
+      final charslotName = charslot.arguments.firstWhere(
+        (arg) => arg.key == 'name',
+      );
+      expect(charslotName.runtimeNote, contains('char_002_amiya_1'));
+      expect(charslotName.runtimeNote, contains('local_*'));
+      expect(charslotName.runtimeNote, contains('不要填写中文角色名'));
+      final example = charslot.examples.single;
+      expect(example, contains('name="char_002_amiya_1"'));
+      expect(example, isNot(contains('阿米娅')));
       expect(background.inheritsState, contains('background'));
     });
 

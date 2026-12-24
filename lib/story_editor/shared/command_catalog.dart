@@ -371,7 +371,7 @@ class CommandCatalog {
     'character':
         '旧版双人立绘指令：name 为空串按 charslot 处理；fadetime 默认 0.15 秒，过渡在继续前完成，没有 block 开关。',
     'charslot':
-        '按 slot 更新单个立绘位；action 的位移 / 跳跃 / 震动默认等待动作完成（isblock 省略时回退到 block，再回退到 true），duration 省略为 0 即瞬变。',
+        '按 slot 更新单个立绘位；isblock 省略时按 false，动作在后台推进、不等待完成，只有显式 isblock=true 且 end 不为 false 才等待；duration 省略为 0 即瞬变。',
     'charactercutin':
         '弹出独立特写窗口；name 留空关闭窗口，窗口参数按 widgetid 复用。省略 block 时不等展开动画结束。',
     'subtitle': '在舞台坐标叠加无框文字；text 留空清除全部舞台文字，其他样式参数同时失效。',
@@ -453,7 +453,7 @@ class CommandCatalog {
     'camerashake': {'duration': '-1'},
     'focusout': {'fadetime': '0.5'},
     'blocker': {'fadetime': '0', 'a': '1'},
-    'charslot': {'isblock': 'true'},
+    'charslot': {'isblock': 'false'},
     'delay': {'time': '1'},
     'playmusic': {'volume': '1', 'crossfade': '0'},
     'stopmusic': {'fadetime': '0'},
@@ -468,8 +468,11 @@ class CommandCatalog {
   /// 检查器初值与运行默认值不同、或省略行为需要单独解释的参数。
   static const _argNotes = <String, String>{
     'block': '省略按 false：指令在后台推进，不等待演出结束；只有显式 block=true 才阻塞。',
-    'isblock': '省略时先回退到 block，两者都省略按 true：立绘动作默认等待完成。',
-    'charslot.isblock': '与旧版 block 参数兼容，同时出现时以 isblock 为准。',
+    'isblock': '省略按 false：立绘动作在后台推进，不等待完成；只有显式 isblock=true 才等待。',
+    'charslot.isblock':
+        '省略按 false 且不会回退到 block；charslot 不读取 block 参数。显式 isblock=true 时若 end=false 仍不等待。',
+    'charslot.name':
+        '须填写 asset_search 返回的官方立绘键（如 char_002_amiya_1、char_002_amiya_1#1）或本地素材键 local_*，不要填写中文角色名。',
     'charslot.afrom': '必须与 ato 同时填写，只写一个不会生效。',
     'charslot.ato': '必须与 afrom 同时填写，只写一个不会生效。',
     'charslot.bstart': '顶部黑化起点，-1 关闭该效果。',
@@ -577,7 +580,7 @@ class CommandCatalog {
       case FieldType.number:
         return runtime.isEmpty
             ? '省略时不改变当前状态'
-            : '省略时运行默认 $runtime${_unitByKey[field.key] ?? ''}';
+            : _defaultNumberText(runtime, _unitByKey[field.key] ?? '');
       case FieldType.choice:
         final label = field.options[runtime];
         return runtime.isEmpty
@@ -595,13 +598,20 @@ class CommandCatalog {
     }
   }
 
+  static String _defaultNumberText(String runtime, String unit) {
+    if (unit.isEmpty) return '省略时运行默认 $runtime';
+    // 范围类单位（如 0–1）加括号，避免拼成 10–1 这类歧义文本。
+    if (unit.contains('–')) return '省略时运行默认 $runtime（$unit）';
+    return '省略时运行默认 $runtime$unit';
+  }
+
   static const _examples = <String, List<String>>{
     'dialogue': ['[dialogue name="阿米娅" text="你终于到了。"]'],
     'dialog': ['[dialog]'],
     'background': ['[background image="bg_corridor" fadetime=0.4 block=true]'],
     'image': ['[image image="cg_001" fadetime=0.3 block=true]'],
     'charslot': [
-      '[charslot slot=l name="阿米娅" action=move posfrom="0.2,0.5" posto="0.3,0.5" duration=0.4 isblock=true]',
+      '[charslot slot=l name="char_002_amiya_1" action=move posfrom="0.2,0.5" posto="0.3,0.5" duration=0.4 isblock=true]',
     ],
     'subtitle': ['[subtitle text="三天后" x=240 y=300 size=36 alignment=center]'],
     'playmusic': ['[playmusic key="bgm_main" volume=0.8 crossfade=0.5]'],
