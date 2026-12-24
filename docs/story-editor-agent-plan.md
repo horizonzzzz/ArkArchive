@@ -795,3 +795,69 @@ V1 的「独立工作副本 → 最后点合并回原作品」把代码工具的
   2. 离屏试播当前在无纹理环境下已安全跳过截图（不再发全黑假帧）；若后续需要模型复核真实画面，需为 `EditorAgentBridge` 注入带真实 `MediaCatalog` 与纹理加载能力的 `PreviewFrameRenderer`。
   3. 日志中 `messages[2]` 的 `asset_search` 返回 `[]` 因前 31 条消息已被压缩而无法确认原始入参，若 8s 超时放宽后仍复现，可结合 `materialsDiagnostic` 继续排查。
   4. `deliverySummary.manualReviewNote` 目前同时拼接了 `delivery.summary` 末尾的「画面待人工复核」与「视觉检查尚未人工复核，请播放确认。」，后续可顺手去重措辞。
+
+### 9.13 空剧情调试修复 Checkpoint（2026-12-24）
+
+基于以空剧情项目为基底的内置 Agent 实机调试日志（`1320449af2764e3c0229aafe7d8614aa`），针对立绘未显示、早停与补丁契约问题完成以下提交，并合并至 `feat/story-editor-agent` 分支。若前文关于 `charslot.isblock` 默认语义、`story_patch.dryRun` 返回值或早停未补齐工具响应的描述与本节冲突，以本节为准。
+
+#### 合并交付清单
+
+| 提交 | 主要文件 | 变更摘要 |
+| --- | --- | --- |
+| `912e7c8` | `lib/story_editor/shared/command_catalog.dart`、`test/story_editor/shared/command_catalog_test.dart` | `charslot` 示例改为官方立绘键 `char_002_amiya_1` 并注明 `charslot.name` 不应填中文角色名；按播放器源码修正 `charslot.isblock` 省略默认为 `false`（不回退到 `block`）；改进范围单位默认值文案。 |
+| `d5aaf59` | `lib/story_editor/shared/editor_patch.dart`、`lib/story_editor/shared/editor_workspace_service.dart` 及对应测试 | `changes[].affectedRefs` 改为快照拷贝；`set_metadata` 支持 `args.title` 回退并校验标题；`insert_beat` 支持 `beatTitle` 回退；新增 `rename` 操作支持幕/分镜重命名；`set_marker` 拒绝非法颜色；`storyValidate` 增加官方立绘/背景/音频键校验并修正音乐继承读取 `playmusic.key`；新增 `assetPreview` 接口。 |
+| `f598989` | `lib/story_editor/agent/builtin_agent_controller.dart`、`test/story_editor/agent/builtin_agent_controller_test.dart` | 无纹理 `FRAMES_PENDING_REVIEW` 且无其他阻塞问题时重置早停计数；早停 `break` 前为同轮未执行工具补齐 `PAUSED_FOR_EARLY_STOP` 响应并落盘；`story_patch(dryRun: true)` 返回 `ok: true`；补全 `rename`/`title`/`beatTitle`/预设色 `enum` schema 与系统提示词约束；`compressHistory` 切点前移保留完整工具调用组；`_deliverTerminal` 提前停止或未通过时落盘包含可恢复版本号的助手说明。 |
+| `7c42689` | `lib/story_editor/agent/builtin_agent_controller.dart`、`lib/story_editor/shared/editor_workspace_service.dart` 及 3 个测试文件 | 在控制器接线 `asset_preview` 工具，完善多形象差分返回与回归验收用例。 |
+
+#### 验证边界
+
+- 涉及的共享与控制器测试在后续 Checkpoint `73febdd`（见 9.14 节）已统一回归通过；`command_catalog.dart` 对 `charslot.name` 复用 `runtimeNote` 作为 `omittedBehavior` 的现状保留未改。
+
+### 9.14 Token 压缩、上下文配置与补丁/试播收敛 Checkpoint（2026-12-24）
+
+基于第二次空剧情项目调试会话（`9bef6ec86b0df6fae3d329e1731e4b1a`，`revision 9`）复盘，将历史压缩从硬编码条数阈值改为按模型 Token 阈值压缩且保留完整原文日志，并同步收敛补丁校验、终检文案、采样帧标签与分支试播能力。若前文第 9.9 节关于 `_maybeCompressHistory` 使用 `messages.length > 40` 或直接改写 `messages` 的描述与本节冲突，以本节为准。
+
+#### 已确认决策（2026-12-24）
+
+1. 会话日志 `messages` 始终保留完整原文；压缩摘要仅用于构造模型请求并独立持久化。
+2. 模仿 CC Switch 形式，在对话模型配置中支持按模型设置上下文上限（`contextWindowTokens`），默认 **`256K`（`256000`）**，触发压缩比例默认 **`85%`（`0.85`，即 `217600`）**。
+3. 不在系统提示词中强制要求模型修改作品标题（保留 `set_metadata` / `rename` 能力，由用户按需在指令中说明）。
+
+#### 合并交付清单
+
+| 提交 | 主要文件 | 变更摘要 |
+| --- | --- | --- |
+| `4f31d7f` | `ai_settings.dart`、`ai_settings_panel.dart`、`agent_session_store.dart`、`editor_patch.dart`、`editor_workspace_service.dart` 及 5 个测试文件 | `AiModelProfile` 新增 `contextWindowTokens`（默认 `256000`）与 `compressTriggerTokens`（默认 `217600`）；设置面板使用 `AkTag`/`AkChip`/`AkInput`/`AkButton` 提供 `默认 / 32K / 64K / 128K / 200K / 256K / 1M` 预设与自定义输入；`AgentSessionStore` 新增向后兼容的 `contextSummary` 与 `compressedMessageCount` 快照字段；`EditorWorkspaceService` 在 `open()` 恢复 `messages` 与压缩快照并提供 `saveCompressionSnapshot`；`editor_patch.dart` 支持 `insert_commands` 从 `after`/`before` 锚点推断 `beatRef`（拒绝跨分镜锚点），并拒绝降解为 `rawOnly` 的字符串指令（保留显式 `{raw: "..."}`）。 |
+| `a4cfb61` | `lib/story_editor/agent/builtin_agent_controller.dart`、`test/story_editor/agent/builtin_agent_controller_test.dart` | 移除 `_messages.length > 40`，改为按 `compressTriggerTokens` 触发（优先使用服务端 `promptTokens` 加增量估算，缺失时本地估算）；`compressHistory` 不再改动 `_messages` 或 `data.messages`，仅增量生成摘要并保存快照，`restoreFromStore()` 同步工作区镜像、`clearConversation()` 同步清空快照；收紧 `story_patch.commands` schema；`_failedDeliverySummary` 统一 `partial` 文案为「试播部分通过」；`_defaultSamples` 改用稳定 `commandRef`；`story_preview` 新增可选 `route`（稳定 `commandRef` 反查为扁平下标 `byCommandIndex`）并上报 `uncoveredDecisions`。 |
+| `73febdd` | `lib/story_editor/agent/builtin_agent_controller.dart` | 修正 `_defaultSamples` 无映射时的回退标签为 `'第 ${unique[i] + 1} 条'`。 |
+
+#### 验收结果与剩余待办
+
+- **静态分析**：`flutter analyze`（`4f31d7f`、`a4cfb61`、`73febdd` 涉及的 12 个改动文件）→ **`No issues found!`**
+- **自动化测试**：`flutter test test/story_editor/agent test/story_editor/shared test/story_editor/mcp` → **`269/269 All tests passed!`**
+- **未验证 / 后续跟进**：
+  1. 增量压缩摘要仅保留旧摘要正文前 600 字并截断单条历史片段（仅影响模型请求视图，原文 `messages` 完整保留）。
+  2. 尚未在 Windows 桌面端重新建新空剧情复测 `上下文上限` 配置持久化、压缩快照分离、`story_preview(route=...)` 分支覆盖及 `unknownBilling` 清理入口。
+
+### 9.15 工作态动效、流式正文与逐条刷新 Checkpoint（2026-12-24）
+
+针对实机反馈中「发送消息后界面静态缺少工作反馈」和「模型多轮操作/回复卡住很久后整批突然出现」两个问题，按顺序完成 `ak-ui`（`system` 强度）工作态动效与进阶流式逐条刷新改造，提交并推送至 `feat/story-editor-agent` 分支。
+
+#### 问题根因（针对「卡住后整批爆出」）
+
+1. **主因**：`BuiltinAgentController._driveLoop` 在 `_messages.add(assistant)` 与 `_messages.add(toolMessage)` 及 `_persistMessage(...)` 之后均未调用 `notifyListeners()`，`workspace.recordMessage(...)` 也不通知 UI，导致中间只读探测、搜素材、`dryRun` 预演全部积攒，直到 `onPatchCommitted`、`_deliverPreviewFeedback`、暂停确认、压缩、终检或出错时才整批刷出。
+2. **叠加因素**：`DartanticChatModelAdapter._executeTurn` 将 SSE 流完全聚合后才返回整轮 `ChatTurnResult`，未向上回调生成中的正文；同轮多个工具串行执行且执行前无实时阶段广播。
+
+#### 交付清单
+
+| 提交 | 主要文件 | 变更摘要 |
+| --- | --- | --- |
+| `5d6680e` | `ak_feedback.dart`、`agent_chat_panel.dart`、`editor_agent_bridge.dart`、`story_editor_page_widgets.dart`、`agent_chat_panel_test.dart` | 新增可复用原语 `AkPulseDot`（`1400ms` 脉冲信号灯）与 `AkScanBar`（`1500ms` 直角扫描光轨），均遵循 `MediaQuery.disableAnimationsOf(context)`；`EditorAgentBridge` 新增 `isWorking` 区分后台运行与等待用户确认暂停态；`AgentChatPanel` 新增可选 `isWorking` 与底部 `_AgentWorkingBanner`（左侧 3px `accent` 信号条 + `AkSpinner` + 状态文案 + 3 格步进方块 + 排除出 `liveRegion` 的 `AkTypography.tabular` 耗时读数 + 贴底 2px `AkScanBar`）；头部状态灯与运行中活动条/步骤圆点接入 `AkPulseDot`。 |
+| `7e0e23d` | `chat_model_adapter.dart`、`builtin_agent_controller.dart`、`editor_agent_bridge.dart`、`agent_chat_panel.dart` 及 3 个测试文件 | `ChatTurnRequest` 新增可选 `onPartialText(String cumulativeText)` 回调（传累计正文避免工具调用末尾重复拼接，捕获回调异常不中断聚合）；`BuiltinAgentController` 新增瞬态 `streamingAssistantText` 与 `activeToolName`（不落盘、不入上下文），首字立即通知、后续按 `60ms` 节流，并在重试/停止/出错/交付/清空/恢复/`dispose` 清理定时器，在 `assistant` 落盘后、工具执行前与 `tool` 落盘后逐条 `notifyListeners()`；`EditorAgentBridge` 实时切换 `statusLabel`（如「正在读取分镜结构」/「正在生成回复」）、渲染临时气泡 `'streaming-assistant'`，并按真实 `activeToolName` 追加 `running` 步骤（不再误标已完成步骤）；`AgentChatPanel` 在最后一条消息 `id` 不变但正文增长且列表贴底时自动滚动跟进。 |
+
+#### 验收结果与剩余待办
+
+- **`5d6680e` 验证**：`flutter analyze`（5 个改动文件）→ **`No issues found!`**；`flutter test test/story_editor/agent` → **`198/198 All tests passed!`**
+- **`7e0e23d` 验证**：`flutter analyze`（7 个改动文件）→ **`No issues found!`**；`flutter test test/story_editor/agent` 初轮 198 通过 / 2 失败（两条均为新增测试的缺省 `modelId` 与节流等待位置），修正后重跑 `chat_model_adapter_test.dart` 与 `builtin_agent_controller_test.dart` → **`72/72 All tests passed!`**（其余文件未再改动）。
+- **UI 组件规范**：新增原语与面板改动均基于 `Ak*` 组件与设计 Token，无禁用 Material 交互控件。
+- **未验证项**：实际桌面端接真实 LLM 服务时的流式逐字手感、滚动稳定性、动效视觉节奏与跨工具阶段切换体验待手动确认；未运行 `test/story_editor/agent` 之外的全量测试与跨平台打包构建。
