@@ -13,6 +13,9 @@ class MaterialMetadata {
     this.label = '',
     this.category = '',
     this.aliases = const [],
+    this.summary = '',
+    this.tags = const [],
+    this.expressions = const {},
     this.stories = const [],
     this.scriptCount = 0,
   });
@@ -22,12 +25,20 @@ class MaterialMetadata {
         label: json['label'] as String? ?? '',
         category: json['category'] as String? ?? '',
         aliases: List.unmodifiable(json['aliases'] as List? ?? const []),
+        summary: json['summary'] as String? ?? '',
+        tags: List.unmodifiable(json['tags'] as List? ?? const []),
+        expressions: Map.unmodifiable(
+          (json['expressions'] as Map? ?? const {}).map(
+            (k, v) => MapEntry(k.toString(), v.toString()),
+          ),
+        ),
         stories: List.unmodifiable(json['stories'] as List? ?? const []),
         scriptCount: json['scriptCount'] as int? ?? 0,
       );
   final String? personId;
-  final String label, category;
-  final List<String> aliases, stories;
+  final String label, category, summary;
+  final List<String> aliases, tags, stories;
+  final Map<String, String> expressions;
   final int scriptCount;
 
   String get source => stories.isEmpty
@@ -105,14 +116,17 @@ class EditorMaterialDetails {
     required this.label,
     required this.category,
     this.subtitle = '',
+    this.summary = '',
+    this.expressionLabel = '',
     this.aliases = const [],
+    this.tags = const [],
     this.stories = const [],
     this.personId,
     this.scriptCount = 0,
   });
-  final String rawKey, label, category, subtitle;
+  final String rawKey, label, category, subtitle, summary, expressionLabel;
   final String? personId;
-  final List<String> aliases, stories;
+  final List<String> aliases, tags, stories;
   final int scriptCount;
 }
 
@@ -222,11 +236,16 @@ class EditorMaterialIndex {
     final expression = suffix.startsWith('#')
         ? '表情 ${suffix.substring(1)}'
         : suffix;
-    final readable =
-        character || type == FieldType.background || type == FieldType.cg;
+    final expressionLabel = character
+        ? _lookupExpressionLabel(meta.expressions, suffix)
+        : '';
+    final isCg = type == FieldType.cg;
+    final readable = character || type == FieldType.background || isCg;
+    // CG 画面多含特定剧情角色与情节，AI 泛化命名在卡片标题上观感突兀；
+    // 人工界面保留顶部 CG 分类筛选，仅卡片标题保持原键可读名，完整 AI 元数据仍供 Agent 与搜索使用。
     final name =
         person?.name ??
-        (meta.label.isNotEmpty
+        (!isCg && meta.label.isNotEmpty
             ? meta.label
             : readable
             ? readableKey(
@@ -237,6 +256,8 @@ class EditorMaterialIndex {
       rawKey: key,
       label: expression.isEmpty ? name : '$name · $expression',
       subtitle: meta.source,
+      summary: meta.summary,
+      expressionLabel: expressionLabel,
       category: person?.isOperator == true
           ? '干员'
           : person != null && (person.kind == 'npc' || person.kind == 'enemy')
@@ -246,6 +267,7 @@ class EditorMaterialIndex {
           : meta.category,
       aliases: [
         base,
+        if (isCg && meta.label.isNotEmpty) meta.label,
         ...meta.aliases,
         if (person != null) ...[
           person.id,
@@ -255,10 +277,30 @@ class EditorMaterialIndex {
           ...person.forms.map((f) => f.name),
         ],
       ],
+      tags: meta.tags,
       stories: meta.stories,
       scriptCount: meta.scriptCount,
       personId: person?.id,
     );
+  }
+
+  static String _lookupExpressionLabel(
+    Map<String, String> expressions,
+    String suffix,
+  ) {
+    if (expressions.isEmpty) return '';
+    if (suffix.isEmpty) return expressions['#1'] ?? '';
+    final direct = expressions[suffix];
+    if (direct != null) return direct;
+    // 兼容 `#N$1` 与 `$N` 写法。
+    final bodyOne = RegExp(r'^(#\d+)\$1$').firstMatch(suffix);
+    if (bodyOne != null) return expressions[bodyOne[1]!] ?? '';
+    final bareBody = RegExp(r'^\$(\d+)$').firstMatch(suffix);
+    if (bareBody != null) {
+      final b = bareBody[1]!;
+      return expressions[b == '1' ? '#1' : '#1\$$b'] ?? '';
+    }
+    return '';
   }
 
   List<EditorMaterialItem> buildCharacterGroups(
@@ -353,7 +395,13 @@ class EditorMaterialIndex {
               if (d.subtitle.isNotEmpty) d.subtitle,
               if (e.value.isNotEmpty) e.value,
             ].join(' · '),
-            terms: [...d.aliases, ...d.stories, e.value],
+            terms: [
+              ...d.aliases,
+              ...d.tags,
+              if (d.summary.isNotEmpty) d.summary,
+              ...d.stories,
+              e.value,
+            ],
             scriptCount: d.scriptCount,
             // 纯色/光效背景多用于黑场、白闪等转场，单独保留在分类栏，不挤占「常用」前排。
             common:
@@ -396,6 +444,11 @@ class EditorMaterialIndex {
         '城邦·街景',
         '自然·野外',
         '废墟·战场',
+        '人物特写',
+        '群像互动',
+        '场景风光',
+        '战斗动作',
+        '物件意象',
         '纯色·光效',
       ])
         if (present.remove(name)) name,

@@ -1,9 +1,13 @@
 part of 'editor_material_index.dart';
 
 class EditorVariant {
-  EditorVariant(this.key, this.label, this.subtitle)
-    : _keys = {key.toLowerCase()};
-  final String key, label, subtitle;
+  EditorVariant(
+    this.key,
+    this.label,
+    this.subtitle, {
+    this.expressionLabel = '',
+  }) : _keys = {key.toLowerCase()};
+  final String key, label, subtitle, expressionLabel;
   final Set<String> _keys;
   bool containsKey(String current) =>
       _keys.contains(current.trim().toLowerCase());
@@ -111,19 +115,23 @@ EditorMaterialItem _groupItem(
     },
     bases: {for (final a in group.art) a.key.toLowerCase()},
     // 只在显示卡片计数或进入二级视图时解析图片，搜索不展开整份差分表。
-    loadAppearances: () => _appearances(group.art, p, catalog),
+    loadAppearances: () => _appearances(group.art, p, index, catalog),
   );
 }
 
 List<EditorAppearance> _appearances(
   List<_Art> art,
   CharacterSummary? person,
+  EditorMaterialIndex index,
   MediaCatalog catalog,
 ) {
   final result = <EditorAppearance>[];
   final seen = <Map<_Signature, EditorVariant>>[];
   for (final a in art) {
-    final byImage = _variants(catalog, a.key);
+    final expressions =
+        index.data.characterArt[a.key.toLowerCase()]?.expressions ??
+        const <String, String>{};
+    final byImage = _variants(catalog, a.key, expressions: expressions);
     if (byImage.isEmpty) continue;
     // 只有整套图片完全相同才折叠形象。保留的条目同时接受旧键与旧别名。
     final match = seen.indexWhere(
@@ -164,10 +172,95 @@ List<EditorAppearance> _appearances(
   return result;
 }
 
-Map<_Signature, EditorVariant> _variants(MediaCatalog catalog, String base) {
+/// 将上游 PRTS 差分英文/拼音别名统一映射为中文表情标签（仅在视觉打标表未覆盖时兜底）。
+const Map<String, String> _expressionAliasZh = {
+  'normal': '平静',
+  'smile': '微笑',
+  'smile2': '微笑',
+  'angry': '愤怒',
+  'angry2': '愤怒',
+  'angry serious': '严肃愤怒',
+  'thinking': '思考',
+  'thinking2': '思考',
+  'confused': '疑惑',
+  'surprised': '惊讶',
+  'surprise': '惊讶',
+  'surprised2': '惊讶',
+  'shocked': '震惊',
+  'amazed': '惊愕',
+  'shy': '害羞',
+  'shy2': '害羞',
+  'serious': '严肃',
+  'severe': '冷峻',
+  'sad': '忧伤',
+  'shadow': '阴沉',
+  'laugh': '大笑',
+  'frown': '皱眉',
+  'close eyes': '闭眼',
+  'open mouth': '张口',
+  'happy': '开心',
+  'dissatisfied': '不满',
+  'painful': '痛苦',
+  'excited': '兴奋',
+  'impatient': '不耐烦',
+  'cool': '冷酷',
+  'complex': '复杂',
+  'worried': '担忧',
+  'panic': '慌张',
+  'huangzhang': '慌张',
+  'awkward': '尴尬',
+  'vigilant': '警惕',
+  'satisfied': '满意',
+  'moved': '感动',
+  'drunk': '微醺',
+  'threaten': '威吓',
+  'vacant': '呆滞',
+  'mighty smile': '得意笑',
+  'weak close mouth': '虚弱',
+  'weak open mouth': '虚弱开口',
+  'coverfaced': '蒙面',
+  'jiaoxiao': '狡黠笑',
+  'fahenxiao': '冷笑',
+  'modest': '谦逊',
+  'qaq': '委屈',
+  'two-eyes-opened': '睁眼',
+  'aggrieved fake': '假装委屈',
+  'aggrieved true': '委屈',
+  'cloak stunned': '愕然',
+  'cloak inattentive': '走神',
+  'aviod': '回避',
+};
+
+String _translateExpressionAlias(String alias) {
+  final normalized = alias
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[_-]+'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ');
+  if (normalized.isEmpty) return '';
+  final direct = _expressionAliasZh[normalized];
+  if (direct != null) return direct;
+  // 去掉常见形态前缀/后缀（如 `d normal`、`memory smile`、`angry nh`、`normal nohelmet`）。
+  final stripped = normalized
+      .replaceFirst(RegExp(r'^(?:d|memory)\s+'), '')
+      .replaceFirst(RegExp(r'\s+(?:nh|nohelmet|helmet)$'), '')
+      .trim();
+  return _expressionAliasZh[stripped] ?? '';
+}
+
+Map<_Signature, EditorVariant> _variants(
+  MediaCatalog catalog,
+  String base, {
+  Map<String, String> expressions = const {},
+}) {
   final variants = <_Signature, EditorVariant>{};
   final rows = catalog.characters[base]['array'] as List;
-  void add(String key, String label, String suffix) {
+  void add(
+    String key,
+    String label,
+    String suffix, {
+    String expressionLabel = '',
+  }) {
     final art = catalog.character(key);
     if (art == null) return;
     final signature = (art.body, art.face, art.faceRect);
@@ -175,6 +268,7 @@ Map<_Signature, EditorVariant> _variants(MediaCatalog catalog, String base) {
       key,
       label,
       suffix,
+      expressionLabel: expressionLabel,
     ))._keys.add(key.toLowerCase());
   }
 
@@ -182,24 +276,37 @@ Map<_Signature, EditorVariant> _variants(MediaCatalog catalog, String base) {
     if (raw is! Map) continue;
     final number = (raw['index'] as int? ?? i) + 1;
     final body = (raw['body'] as int? ?? 0) + 1;
-    final alias = raw['alias'] as String? ?? '';
-    final label = '表情 $number${alias.isEmpty ? '' : ' · $alias'}';
+    final alias = (raw['alias'] as String? ?? '').trim();
     final suffix = '#$number${body > 1 ? '\$$body' : ''}';
-    if (i == 0) add(base, label, '默认 · $suffix');
-    add('$base$suffix', label, suffix);
-    if (alias.isNotEmpty) add('$base@$alias', label, '@$alias');
+    final indexedExpr = expressions[suffix] ?? '';
+    final expr = indexedExpr.isNotEmpty
+        ? indexedExpr
+        : _translateExpressionAlias(alias);
+    final label = expr.isNotEmpty
+        ? '表情 $number · $expr'
+        : '表情 $number${alias.isEmpty ? '' : ' · $alias'}';
+    if (i == 0) add(base, label, '默认 · $suffix', expressionLabel: expr);
+    add('$base$suffix', label, suffix, expressionLabel: expr);
+    if (alias.isNotEmpty) {
+      add('$base@$alias', label, '@$alias', expressionLabel: expr);
+    }
     if (body == 1 && raw.containsKey('body')) {
-      add('$base#$number\$1', label, suffix);
+      add('$base#$number\$1', label, suffix, expressionLabel: expr);
     }
     if (number == 1 && raw.containsKey('body')) {
-      add('$base\$$body', label, suffix);
+      add('$base\$$body', label, suffix, expressionLabel: expr);
     }
     // 旧表以 name 后缀分组，#N 表示全局序号，#N$M 表示体内序号。
     if (!raw.containsKey('body')) {
       final legacy = RegExp(r'^(\d+)\$(\d+)$')
           .firstMatch(raw['name'] as String? ?? '');
       if (legacy != null) {
-        add('$base#${legacy[1]}\$${legacy[2]}', label, suffix);
+        add(
+          '$base#${legacy[1]}\$${legacy[2]}',
+          label,
+          suffix,
+          expressionLabel: expr,
+        );
       }
     }
   }
@@ -209,8 +316,9 @@ Map<_Signature, EditorVariant> _variants(MediaCatalog catalog, String base) {
 /// 解析当前立绘键在对应形象下的去重差分序列及当前索引（内存零阻塞计算）。
 ({List<EditorVariant> variants, int index})? resolveCharacterVariants(
   MediaCatalog catalog,
-  String currentKey,
-) {
+  String currentKey, {
+  EditorMaterialIndex? index,
+}) {
   final trimmed = currentKey.trim();
   if (trimmed.isEmpty ||
       trimmed.toLowerCase() == 'char_empty' ||
@@ -231,9 +339,16 @@ Map<_Signature, EditorVariant> _variants(MediaCatalog catalog, String base) {
   if (raw is! Map || raw['array'] is! List || (raw['array'] as List).isEmpty) {
     return null;
   }
-  final variants = _variants(catalog, matchedKey).values.toList();
+  final expressions =
+      index?.data.characterArt[matchedKey.toLowerCase()]?.expressions ??
+      const <String, String>{};
+  final variants = _variants(
+    catalog,
+    matchedKey,
+    expressions: expressions,
+  ).values.toList();
   if (variants.isEmpty) return null;
-  final index = variants.indexWhere((v) => v.containsKey(trimmed));
-  if (index < 0) return null;
-  return (variants: variants, index: index);
+  final currentIndex = variants.indexWhere((v) => v.containsKey(trimmed));
+  if (currentIndex < 0) return null;
+  return (variants: variants, index: currentIndex);
 }

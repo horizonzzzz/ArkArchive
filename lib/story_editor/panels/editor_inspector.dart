@@ -2081,10 +2081,17 @@ class _EditorInspectorState extends State<EditorInspector> {
           field.type == FieldType.character &&
               _mediaCatalog != null &&
               value.isNotEmpty
-          ? resolveCharacterVariants(_mediaCatalog!, value)
+          ? resolveCharacterVariants(
+              _mediaCatalog!,
+              value,
+              index: _materialIndex,
+            )
           : null;
       final showVariantStepper =
           variantInfo != null && variantInfo.variants.length > 1;
+      final currentExprLabel = showVariantStepper
+          ? variantInfo.variants[variantInfo.index].expressionLabel
+          : '';
       final mediaField = Container(
         key: key,
         padding: const EdgeInsets.all(8),
@@ -2172,7 +2179,25 @@ class _EditorInspectorState extends State<EditorInspector> {
                           },
                           icon: Icons.chevron_right,
                         ),
-                        const Spacer(),
+                        Expanded(
+                          child: currentExprLabel.isNotEmpty
+                              ? Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                  ),
+                                  child: Text(
+                                    currentExprLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: AkTypography.sans,
+                                      fontSize: AkTypography.overline,
+                                      color: c.fgSecondary,
+                                    ),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
                         AkIconButton(
                           tooltip: '复制原始键',
                           size: AkControlSize.xs,

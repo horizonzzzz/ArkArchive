@@ -1,14 +1,16 @@
 # 素材语义索引
 
-本文件说明 `tool/data/editor_audio.json` 的维护口径。该表由离线构建脚本写入 `assets/editor/material_index.json` 的 `audio` 节点，供素材选择器的中文标签、分类、别名搜索与检查器语义回显使用。
+本文件说明 `tool/data/` 下素材语义表的维护口径与离线构建流程，供素材选择器中文检索、分类浏览、检查器语义回显以及剧情助手工具调用使用。所有语义表最终由 `tool/editor_materials/build.dart` 编译写入 `assets/editor/material_index.json`（保持 `schema: 1` 向后兼容）。
 
-## 数据来源与规模
+## 一、音频语义表（`tool/data/editor_audio.json`）
+
+### 数据来源与规模
 
 - 键来自 `tool/editor_materials/script_scanner.dart` 扫描官方剧情脚本得到的音频键集合，形式保留脚本原样，例如 `$m_bat_game02_loop`、`$d_gen_dooropen` 的 `$` 前缀是脚本变量语法的一部分，不能剥离。
 - 当前覆盖 619 条：高频 BGM 前 300 条，加上按键名可客观判别含义的通用音效 319 条（`d_*`、`p_*`、`b_*`、`e_*`、`sound_beta_*` 等）。
 - 构建时 `parseCuratedAudio` 会校验每条键都存在于已知音频集合中，并拒绝空键、大小写重复键、非法字段和非空约束以下的对象。
 
-## 命名原则
+### 命名原则
 
 音频语义表的目标是让检索与分类可用，不是给曲目起名。
 
@@ -18,10 +20,40 @@
 - `aliases` 收录可搜的中文同义词与官方出处篇章名。出处直接取自 `material_index.json` 中该键的 `stories` 前若干项，属于已存在的事实数据，不作为曲名使用。
 - 键名语义不足以判断时，宁可只给分类与出处，也不编造中文别名。
 
-## 维护流程
+## 二、背景、CG 与高频立绘表情语义表
 
-1. 在 `tool/data/editor_audio.json` 增删条目，键必须是索引中真实存在的音频键。
-2. 重新构建索引：
+### 数据文件与字段契约
+
+1. **`tool/data/editor_scenes.json`**（写入 `material_index.json` 的 `backgrounds` 与 `cgs` 节点）：
+   - `label`：4–12 字中文场景/画面名（人工已审定的名称如 `bg_corridor`「罗德岛走廊」、`bg_lungmen_n`「龙门夜景街角」默认保留不被自动覆盖）。
+   - `category`：固定受控分类。背景取「室内·建筑」「城邦·街景」「自然·野外」「废墟·战场」「纯色·光效」「其他」；CG 取「人物特写」「群像互动」「战斗动作」「场景风光」「物件意象」「纯色·光效」「其他」。
+   - `aliases`：检索同义词或短语数组。
+   - `summary`：一句话客观画面描述，交代主体、构图、光线色调与氛围，不编造画面外剧情设定。
+   - `tags`：结构化短标签数组（涵盖时段、天气光效、空间地点、色调氛围及 CG 主体构图）。
+   - **展示边界**：人工素材选择器中，背景与立绘展示上述中文语义名与分类；CG 保留顶部受控分类筛选栏，但每张 CG 卡片标题保持原键可读名、不展示 AI 泛化标题，完整元数据仍保留在 `material_index.json` 与后台检索词中，供剧情助手（Agent）查询与关键词搜索使用。
+2. **`tool/data/editor_expressions.json`**（写入 `material_index.json` 的 `characterArt[baseKey].expressions`）：
+   - 结构为 `baseKey（小写） -> 规范差分后缀（#N 或 #N$B） -> 2–6 字中文表情/神态标签`。
+   - 覆盖高频多差分立绘（出场数达到阈值或排名前列的人物形象）；构建时由 `parseCuratedExpressions` 校验键合法性与基础键存在性。
+
+### 离线视觉打标与增量补标流程
+
+当游戏版本更新新增背景、CG 或高频角色立绘时，可用纯 Dart 离线打标工具 `tool/editor_materials/tagger.dart` 增量补标（仅此工具调用外部视觉模型，API 配置保存在不入库的 `.temp/material_tagger.json`）：
+
+1. 小样试跑与人工抽图复核（输出到 `.temp/material_tagger_pilot/`，不改 `tool/data/`）：
+
+   ```bash
+   dart run tool/editor_materials/tagger.dart --pilot --grid-size 9
+   ```
+
+2. 增量写入 `tool/data/`（自带 JSONL 断点续跑，默认跳过已有 `summary` + `tags` 或已有表情映射的条目，并保留已有手工 `label`）：
+
+   ```bash
+   dart run tool/editor_materials/tagger.dart --apply --grid-size 9
+   ```
+
+## 三、重建索引与校验
+
+1. 离线重建索引：
 
    ```bash
    dart run tool/editor_materials/build.dart --offline \
@@ -29,6 +61,15 @@
      --stories-cache .cache/character-archive/stories
    ```
 
-   `--cache` 与 `--stories-cache` 指向本地已有缓存，离线模式不会访问网络。
+   `--cache` 与 `--stories-cache` 指向本地已有缓存，离线模式不会访问网络，也不会调用大模型。
 
-3. 校验：`flutter test --no-pub test/tool/editor_materials_tool_test.dart` 会核对仓内语义表与重建后的索引逐条一致，并要求 BGM 覆盖不少于 300 条。
+2. 运行测试校验：
+
+   ```bash
+   flutter test --no-pub \
+     test/tool/editor_materials_tool_test.dart \
+     test/tool/editor_materials_tagger_test.dart \
+     test/story_editor/story_editor_material_index_test.dart \
+     test/story_editor/editor_material_labels_test.dart
+   ```
+

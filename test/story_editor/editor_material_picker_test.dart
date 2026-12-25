@@ -406,18 +406,18 @@ void main() {
       expect(find.text('形象 1 (3)'), findsOneWidget);
       expect(find.text('形象 2 (2)'), findsOneWidget);
       // 精确搜索形象基础键时，进入该形象而非频次最高的形象。
-      expect(find.text('表情 3 · serious'), findsNothing);
+      expect(find.text('表情 3 · 严肃'), findsNothing);
       await tester.tap(find.text('形象 1 (3)'));
       await tester.pumpAndSettle();
       expect(find.text('表情 1'), findsOneWidget);
       expect(find.text('默认 · #1'), findsOneWidget);
       expect(find.text('表情 2'), findsOneWidget);
-      expect(find.text('表情 3 · serious'), findsOneWidget);
+      expect(find.text('表情 3 · 严肃'), findsOneWidget);
 
       // 切换第二形象并验证差分刷新。
       await tester.tap(find.text('形象 2 (2)'));
       await tester.pumpAndSettle();
-      expect(find.text('表情 3 · serious'), findsNothing);
+      expect(find.text('表情 3 · 严肃'), findsNothing);
       expect(find.text('表情 2'), findsOneWidget);
 
       // 返回一级列表，保留之前的搜索词 'avg_003_kalts_2'，并释放 body 池。
@@ -587,8 +587,9 @@ void main() {
       resources: resources,
     );
 
-    // 在线 cgImages 尚未返回时，已立即展示 index.data.cgs.keys。
-    expect(find.text('静谧星海'), findsOneWidget);
+    // 在线 cgImages 尚未返回时，已立即展示 index.data.cgs.keys；CG 人工卡片不展示 AI 泛化标题。
+    expect(find.text('静谧星海'), findsNothing);
+    expect(find.text('cg static 01'), findsOneWidget);
     expect(find.text('cg_static_01'), findsOneWidget);
     expect(find.text('当前处于离线模式：仅可预览和试听已缓存素材'), findsNothing);
 
@@ -598,7 +599,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('当前处于离线模式：仅可预览和试听已缓存素材'), findsOneWidget);
-    expect(find.text('静谧星海'), findsOneWidget);
+    expect(find.text('cg static 01'), findsOneWidget);
 
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();

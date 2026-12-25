@@ -758,5 +758,94 @@ void main() {
       expect(mediaCatalog.audio(r'$d_gen_walk_n'), isNotNull);
       expect(mediaCatalog.backgroundPpu['bg_corridor'], isA<num>());
     });
+
+    test('parseCuratedScenes 与 parseCuratedExpressions 支持 summary/tags/expressions 并写入索引', () {
+      final scenes = parseCuratedScenes(
+        {
+          'backgrounds': {
+            'bg_rooftop': {
+              'label': '雨夜天台',
+              'category': '城邦·街景',
+              'aliases': ['楼顶'],
+              'summary': '雨夜高楼天台，霓虹微光，氛围压抑。',
+              'tags': ['夜晚', '雨天', '天台', '夜晚'],
+            },
+          },
+          'cgs': {
+            'cg_core': {
+              'label': '发光晶体核心',
+              'category': '物件意象',
+              'summary': '暗室中蓝白发光源石晶体特写。',
+              'tags': ['暗光', '晶体', '特写'],
+            },
+          },
+        },
+        knownBackgrounds: const {'bg_rooftop'},
+        knownCgs: const {'cg_core'},
+      );
+      expect(scenes.backgrounds['bg_rooftop']!.summary, '雨夜高楼天台，霓虹微光，氛围压抑。');
+      expect(scenes.backgrounds['bg_rooftop']!.tags, ['夜晚', '雨天', '天台']);
+      expect(scenes.cgs['cg_core']!.summary, '暗室中蓝白发光源石晶体特写。');
+
+      final expressions = parseCuratedExpressions(
+        {
+          'avg_003_kalts_1': {
+            '#1': '平静',
+            '#2': '闭眼',
+            '#3\$2': '严肃开口',
+          },
+        },
+        knownCharacterArt: const {'avg_003_kalts_1'},
+      );
+      expect(expressions.entries['avg_003_kalts_1'], {
+        '#1': '平静',
+        '#2': '闭眼',
+        '#3\$2': '严肃开口',
+      });
+
+      expect(
+        () => parseCuratedExpressions(
+          {'unknown_char': {'#1': '平静'}},
+          knownCharacterArt: const {'avg_003_kalts_1'},
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => parseCuratedExpressions(
+          {'avg_003_kalts_1': {'bad_key': '平静'}},
+          knownCharacterArt: const {'avg_003_kalts_1'},
+        ),
+        throwsFormatException,
+      );
+
+      final archive = _sampleArchive();
+      final charactersTable = {
+        'avg_003_kalts_1': _overlayCharEntry('avg_003_kalts_1'),
+      };
+      final mapping = mapCharacterArt(
+        charactersTable: charactersTable,
+        archive: archive,
+        overrides: const {},
+      );
+      final scanner = ScriptMaterialScanner(charactersTable: charactersTable);
+      final index = buildMaterialIndex(
+        characterArchiveVersion: archive.version,
+        mapping: mapping,
+        scanner: scanner,
+        backgroundPpu: const {'bg_rooftop': 80.0},
+        exploreCgKeys: const {'cg_core'},
+        scenes: scenes,
+        expressionsData: expressions,
+      );
+      final bgMeta = (index['backgrounds'] as Map)['bg_rooftop'] as Map;
+      expect(bgMeta['summary'], '雨夜高楼天台，霓虹微光，氛围压抑。');
+      expect(bgMeta['tags'], ['夜晚', '雨天', '天台']);
+      final charMeta = (index['characterArt'] as Map)['avg_003_kalts_1'] as Map;
+      expect(charMeta['expressions'], {
+        '#1': '平静',
+        '#2': '闭眼',
+        '#3\$2': '严肃开口',
+      });
+    });
   });
 }
