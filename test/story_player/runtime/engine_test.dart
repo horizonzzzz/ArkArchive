@@ -426,6 +426,30 @@ void main() {
     expect(engine.executedCommandIndices.length, traceLength);
   });
 
+  test('死循环中止后跳过节点可恢复后续对白', () async {
+    final engine = StoryEngine(
+      StoryScript.parse('''
+[label(name="loop")]
+[warp(name="loop")]
+[skipnode]
+[name="甲"]恢复后的对白
+'''),
+      typingInterval: Duration.zero,
+    );
+    addTearDown(engine.dispose);
+
+    await engine.start();
+    expect(engine.advanceLoopAborted, isTrue);
+    expect(engine.state.dialogueVisible, isFalse);
+    expect(engine.canSkipNode, isTrue);
+
+    await engine.skipNode();
+    await pumpEventQueue();
+    expect(engine.advanceLoopAborted, isFalse);
+    expect(engine.state.dialogueVisible, isTrue);
+    expect(engine.state.text, '恢复后的对白');
+  });
+
   test('seek 可回退到已读停顿点并重建历史', () async {
     final engine = StoryEngine(
       StoryScript.parse('[name="甲"]第一句\n[name="乙"]第二句\n[name="丙"]第三句'),

@@ -1909,6 +1909,7 @@ class StoryEngine extends ChangeNotifier {
     clearOverlays();
     // 跳过节点中断正在播放的剧情视频（参考端 pendingWait.interrupt）。
     unawaited(video.stop());
+    _advanceLoopAborted = false;
     running = false;
     _waitingInput = false;
     _autoClickAt = -1;
@@ -1925,6 +1926,7 @@ class StoryEngine extends ChangeNotifier {
       await start();
       return;
     }
+    _advanceLoopAborted = false;
     _rebuilding = true;
     running = true;
     try {

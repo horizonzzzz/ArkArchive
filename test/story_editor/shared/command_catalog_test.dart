@@ -32,9 +32,37 @@ void main() {
     test('区分检查器初值与运行默认值并提供参数约束', () {
       final delay = catalog.command('delay')!;
       final time = delay.arguments.firstWhere((arg) => arg.key == 'time');
-      expect(time.runtimeDefault, '1');
+      expect(time.runtimeDefault, '0');
+      expect(time.omittedBehavior, contains('不等待'));
       expect(time.unit, '秒');
       expect(time.omittedBehavior, contains('秒'));
+
+      void expectArgDefault(
+        String commandName,
+        String key,
+        String runtimeDefault, {
+        String? noteContains,
+      }) {
+        final definition = catalog.command(commandName)!;
+        final arg = definition.arguments.firstWhere((item) => item.key == key);
+        expect(arg.runtimeDefault, runtimeDefault, reason: '$commandName.$key');
+        if (noteContains != null) {
+          expect(arg.runtimeNote, contains(noteContains));
+        }
+      }
+
+      expectArgDefault('playmusic', 'crossfade', '0.4');
+      expectArgDefault('backgroundtween', 'duration', '0');
+      expectArgDefault('imagetween', 'duration', '0');
+      expectArgDefault('focusout', 'duration', '0', noteContains: '省略为 0');
+      expect(
+        catalog
+            .command('focusout')!
+            .arguments
+            .any((arg) => arg.key == 'fadetime'),
+        isFalse,
+      );
+      expectArgDefault('cameraeffect', 'keep', 'false', noteContains: '默认 false');
 
       final playsound = catalog.command('playsound')!;
       final volume = playsound.arguments.firstWhere(

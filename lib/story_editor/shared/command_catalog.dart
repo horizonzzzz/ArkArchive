@@ -386,7 +386,7 @@ class CommandCatalog {
         '弹出独立特写窗口；name 留空关闭窗口，窗口参数按 widgetid 复用。省略 block 时不等展开动画结束。',
     'subtitle': '在舞台坐标叠加无框文字；text 留空清除全部舞台文字，其他样式参数同时失效。',
     'playmusic':
-        '在 music 通道起播，intro 先播前奏；delay 参数（检查器未展示）延后起播且不阻塞剧情，volume 默认 1，crossfade 默认 0。',
+        '在 music 通道起播，intro 先播前奏；delay 参数（检查器未展示）延后起播且不阻塞剧情，volume 默认 1，crossfade 默认 0.4 秒。',
     'stopmusic':
         '只对 music 通道启动淡出并在 fadetime 秒后释放资源，不阻塞后续指令；fadetime 省略为 0 即立即停止。',
     'musicvolume':
@@ -396,7 +396,7 @@ class CommandCatalog {
     'stopsound':
         'channel 留空停止 music 以外的全部音效通道；fadetime 省略为 0 即立即停止。',
     'soundvolume': '对指定音效通道做音量过渡；volume 省略回到 1，fadetime 省略为 0。',
-    'delay': '阻塞命令队列，按 time 秒（随倍速缩放）等待后继续；time 省略为 1 秒。',
+    'delay': '阻塞命令队列，按 time 秒（随倍速缩放）等待后继续；time 省略为 0 秒即不等待。',
     'decision': '暂停推进并弹出选项按钮，选项值写回分支状态，由后续 predicate 决定是否执行。',
     'predicate':
         '开启条件块：只执行匹配当前选项值的内容；references 留空表示所有分支在此汇合。',
@@ -407,13 +407,13 @@ class CommandCatalog {
     'curtain':
         '从指定方向推入宽幅遮挡幕布；direction 留空清除全部幕布，fadetime 默认 0.4 秒，block 省略时不等待。',
     'backgroundtween':
-        '对背景做位移 / 缩放动画；loop 为 true 时循环播放且 block 不再等待，duration 默认 1 秒。',
+        '对背景做位移 / 缩放动画；loop 为 true 时循环播放且 block 不再等待，duration 默认 0 秒即瞬变。',
     'imagetween': '对插图做位移 / 缩放动画，语义与 backgroundtween 相同。',
     'cameraeffect':
-        '叠加灰度或反色滤镜；keep 默认 true 会持续到后续分镜，需要恢复时再发一条 keep=false 或 effect=None。',
+        '叠加灰度或反色滤镜；keep 默认 false 只在本次过渡后恢复原样，写 keep=true 才会持续影响后续分镜。',
     'camerashake':
         '启动画面震动；首次开启时 block 省略按 true 等待本次震动结束，duration 为负表示持续震动，需 stop=true 结束。',
-    'focusout': '对背景 / 立绘 / 插图做模糊过渡；to 为 0 时恢复清晰，fadetime 默认 0.5 秒。',
+    'focusout': '对背景 / 立绘 / 插图做模糊过渡；to 为 0 时恢复清晰，duration 默认 0 秒即瞬变。',
     'focusparam': '设置失焦时的模糊与附加滤镜样式，影响之后所有 focusout。',
     'bgeffect': '持续播放粒子或氛围特效，name 留空清除对应图层。',
     'effect': '触发一次闪光、斩击等瞬间特效，播完即结束。',
@@ -459,20 +459,20 @@ class CommandCatalog {
     'character': {'fadetime': '0.15'},
     'charactercutin': {'fadetime': '0.4'},
     'curtain': {'fadetime': '0.4'},
-    'cameraeffect': {'fadetime': '0.4'},
+    'cameraeffect': {'fadetime': '0.4', 'keep': 'false'},
     'camerashake': {'duration': '-1'},
-    'focusout': {'fadetime': '0.5'},
+    'focusout': {'duration': '0'},
     'blocker': {'fadetime': '0', 'a': '1'},
     'charslot': {'isblock': 'false'},
-    'delay': {'time': '1'},
-    'playmusic': {'volume': '1', 'crossfade': '0'},
+    'delay': {'time': '0'},
+    'playmusic': {'volume': '1', 'crossfade': '0.4'},
     'stopmusic': {'fadetime': '0'},
     'musicvolume': {'volume': '1', 'fadetime': '0'},
     'playsound': {'volume': '1'},
     'stopsound': {'fadetime': '0'},
     'soundvolume': {'volume': '1', 'fadetime': '0'},
-    'backgroundtween': {'duration': '1'},
-    'imagetween': {'duration': '1'},
+    'backgroundtween': {'duration': '0'},
+    'imagetween': {'duration': '0'},
   };
 
   /// 检查器初值与运行默认值不同、或省略行为需要单独解释的参数。
@@ -500,12 +500,13 @@ class CommandCatalog {
     'warp.name': '必须指向已存在的 label，否则校验报错。',
     'musicvolume.volume': '只改当前曲目音量，省略回到 1；不会重新起播。',
     'stopmusic.fadetime': '省略为 0 立即停止；大于 0 会在后台淡出且不阻塞剧情。',
-    'delay.time': '按秒等待并阻塞推进，随播放倍速缩放；省略为 1 秒。',
+    'delay.time': '按秒等待并阻塞推进，随播放倍速缩放；省略为 0 秒即不等待。',
     'camerashake.duration': '负值表示持续震动，必须再发 stop=true 结束；省略为 -1。',
     'camerashake.stop': '写 true 立即停止并清空震动状态。',
-    'cameraeffect.keep': '默认 true 会持续影响后续分镜；不需要时显式 keep=false。',
+    'cameraeffect.keep': '默认 false 只在本次过渡后恢复原样；需要持续影响后续分镜时显式 keep=true。',
     'playmusic.delay': '检查器未展示该参数：起播延后但不阻塞剧情。',
-    'playmusic.crossfade': '与上一首曲目交叉淡化；省略为 0 即直接切换。',
+    'playmusic.crossfade': '与上一首曲目交叉淡化；省略为 0.4 秒。',
+    'focusout.duration': '引擎读取 duration；省略为 0 秒即瞬变，检查器初值 0.5 仅作编辑预填。',
     'dialog': '无参数指令；写任何参数都不会改变行为。',
   };
 

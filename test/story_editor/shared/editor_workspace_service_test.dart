@@ -902,6 +902,42 @@ void main() {
       );
     });
 
+    test('重开工作区忽略存量会话中的旧 workingProjectJson', () async {
+      final manual = sampleProject(title: '手动修改后的标题').copyWith(
+        scenes: [
+          EditorScene('手动幕', [
+            StoryBeat('手动分镜', [
+              const EditCommand('dialogue', {
+                'name': '阿米娅',
+                'text': '以手改内容为准。',
+              }),
+            ]),
+          ]),
+        ],
+      );
+      final stale = sampleProject(title: '旧工作副本标题');
+      final store = MemoryAgentSessionStore();
+      await store.write(
+        manual.id,
+        AgentProjectSessionData(
+          projectId: manual.id,
+          workingProjectJson: stale.toJson(),
+        ),
+      );
+
+      final reopened = await EditorWorkspaceService.open(
+        project: manual,
+        sessionStore: store,
+      );
+      expect(reopened.project.title, '手动修改后的标题');
+      expect(reopened.project.scenes.single.title, '手动幕');
+      expect(
+        reopened.project.scenes.single.beats.single.commands.single.args['text'],
+        '以手改内容为准。',
+      );
+      expect(reopened.refs.matches(reopened.project), isTrue);
+    });
+
     test('diff 找不到快照时在错误消息中列出可用版本号', () async {
       final ws = await EditorWorkspaceService.open(
         project: sampleProject(),

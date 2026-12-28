@@ -17,6 +17,18 @@ MediaCatalog _catalog() => MediaCatalog(
   backgroundPpu: const {},
 );
 
+EditorProject _singleBeatProject(
+  String title,
+  List<EditCommand> commands,
+) => EditorProject(
+  id: '0123456789abcdef0123456789abcdef',
+  title: title,
+  scenes: [
+    EditorScene('第一幕', [StoryBeat('主体', commands)]),
+  ],
+  updatedAt: DateTime.utc(2026, 1, 1),
+);
+
 EditorProject _timingProject({required String delay}) => EditorProject(
   id: '0123456789abcdef0123456789abcdef',
   title: '时间检查',
@@ -582,7 +594,7 @@ void main() {
         ),
         isTrue,
       );
-      expect(report.trace.length, lessThan(100));
+      expect(report.trace.length, lessThanOrEqualTo(20));
       expect(report.trace.length, lessThanOrEqualTo(20000));
     });
 
@@ -620,9 +632,87 @@ void main() {
         ),
         isTrue,
       );
-      expect(report.trace.length, lessThan(100));
+      expect(report.trace.length, lessThanOrEqualTo(30));
     });
 
+
+    test('超长合法线性剧本触达 trace 上限只报截断警告，不误报 PLAYBACK_LOOP', () async {
+      final service = StoryPreviewService(catalog: _catalog());
+      final project = _singleBeatProject(
+        '线性长剧本',
+        List.generate(20050, (_) => const EditCommand('dialog', {})),
+      );
+      final report = await service.run(
+        PreviewRequest(project: project, playback: _playback),
+      );
+      expect(
+        report.issues.any((i) => i.code == PreviewIssueCodes.playbackLoop),
+        isFalse,
+      );
+      final truncated = report.issues.where(
+        (i) => i.code == PreviewIssueCodes.truncatedLimit,
+      );
+      expect(truncated, hasLength(1));
+      expect(truncated.single.severity, PreviewIssueSeverity.warning);
+      expect(report.status, PreviewStatus.truncated);
+      expect(report.verdict, isNot(PreviewVerdict.failed));
+      expect(report.trace.length, lessThanOrEqualTo(20000));
+    });
+
+    test('大循环体 label+warp 触达 trace 上限后仍报告阻断级 PLAYBACK_LOOP', () async {
+      final service = StoryPreviewService(catalog: _catalog());
+      final project = _singleBeatProject('大循环体', [
+        const EditCommand('label', {'name': 'loop'}),
+        ...List.generate(3000, (_) => const EditCommand('dialog', {})),
+        const EditCommand('warp', {'name': 'loop'}),
+      ]);
+      final report = await service.run(
+        PreviewRequest(
+          project: project,
+          playback: _playback,
+          maxDurationMs: 600000,
+        ),
+      );
+      expect(report.status, PreviewStatus.truncated);
+      expect(report.verdict, PreviewVerdict.failed);
+      expect(
+        report.issues.any(
+          (i) =>
+              i.code == PreviewIssueCodes.playbackLoop &&
+              i.severity == PreviewIssueSeverity.blocking,
+        ),
+        isTrue,
+      );
+      expect(
+        report.issues.any(
+          (i) =>
+              i.code == PreviewIssueCodes.truncatedLimit &&
+              i.severity == PreviewIssueSeverity.blocking,
+        ),
+        isTrue,
+      );
+      expect(report.trace.length, 20000);
+    });
+
+    test('分段试播范围起点恰落入 trace 熔断边界不触发空断言崩溃', () async {
+      final service = StoryPreviewService(catalog: _catalog());
+      final project = _singleBeatProject('分段熔断边界', [
+        ...List.generate(19999, (_) => const EditCommand('dialog', {})),
+        const EditCommand('dialogue', {'name': '阿米娅', 'text': '边界对白'}),
+      ]);
+      final report = await service.run(
+        PreviewRequest(
+          project: project,
+          playback: _playback,
+          range: const PreviewRange(fromCommand: 19999, toCommand: 19999),
+        ),
+      );
+      expect(
+        report.issues.any((i) => i.code == PreviewIssueCodes.runFailed),
+        isFalse,
+      );
+      expect(report.status, PreviewStatus.truncated);
+    });
     test('[Video] 命中时完成但标为部分验证并给出警告', () async {
       final service = StoryPreviewService(catalog: _catalog());
       final project = EditorProject(

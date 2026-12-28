@@ -1691,26 +1691,30 @@ class StoryPreviewService {
     );
     final observer = _RecordingObserver(
       onStart: (index, command, timeMs) {
-        if (stopRecordingAfterLimit) return;
         if (command.tag == 'decision') {
           warpReentriesSinceDecision.clear();
         }
+        final recording = !stopRecordingAfterLimit;
+        PreviewCommandTrace? entry;
         final beat = beatByCommand[index] ?? (0, 0);
         final beatRef = beatRefFor(beat.$1, beat.$2);
-        final entry = PreviewCommandTrace(
-          commandIndex: index,
-          commandRefOverride: commandRefFor(index),
-          tag: command.tag,
-          sceneIndex: beat.$1,
-          beatIndex: beat.$2,
-          beatRef: beatRef,
-          beatLabel: beatLabelFor(beat.$1, beat.$2),
-          startMs: timeMs,
-          reentryCount: (activeEntries[index]?.reentryCount ?? 0) + 1,
-          dialogueClearedBefore: !engine.state.dialogueVisible,
-        );
-        trace.add(entry);
-        activeEntries[index] = entry;
+        if (recording) {
+          entry = PreviewCommandTrace(
+            commandIndex: index,
+            commandRefOverride: commandRefFor(index),
+            tag: command.tag,
+            sceneIndex: beat.$1,
+            beatIndex: beat.$2,
+            beatRef: beatRef,
+            beatLabel: beatLabelFor(beat.$1, beat.$2),
+            startMs: timeMs,
+            reentryCount: (activeEntries[index]?.reentryCount ?? 0) + 1,
+            dialogueClearedBefore: !engine.state.dialogueVisible,
+          );
+          trace.add(entry);
+          activeEntries[index] = entry;
+        }
+        // 达到 trace 上限后仍保留 warp 重入计数，用于识别大循环体死循环。
         if (command.tag == 'warp') {
           final reentries = (warpReentriesSinceDecision[index] ?? 0) + 1;
           warpReentriesSinceDecision[index] = reentries;
@@ -1720,6 +1724,7 @@ class StoryPreviewService {
             return;
           }
         }
+        if (!recording || entry == null) return;
         if (trace.length >= maxTraceEntries) {
           traceLimitReached = true;
           stopRecordingAfterLimit = true;
@@ -1770,7 +1775,8 @@ class StoryPreviewService {
           ..blocking = blocking || (timeMs - entry.startMs > 0.5)
           ..dialogueVisibleAtEnd = engine.state.dialogueVisible;
         if (index >= startCommand && index < endCommand) {
-          final beat = activeBeat!;
+          final beat = activeBeat;
+          if (beat == null) return;
           beat.lastCommandRef = entry.commandRef;
           beat.endMs = timeMs;
           if (entry.tag == 'delay') beat.fixedDelayMs += entry.durationMs;
@@ -1821,7 +1827,8 @@ class StoryPreviewService {
         if (text.trim().isNotEmpty &&
             index >= startCommand &&
             index < endCommand) {
-          final beat = activeBeat!;
+          final beat = activeBeat;
+          if (beat == null) return;
           beat.dialogueCount++;
           if (speaker.trim().isEmpty) {
             beat.narrationCount++;
@@ -2231,11 +2238,13 @@ class StoryPreviewService {
           status = PreviewStatus.cancelled;
           break;
         }
-        if (warpLoopDetected || traceLimitReached || engine.advanceLoopAborted) {
+        if (traceLimitReached ||
+            warpLoopDetected ||
+            engine.advanceLoopAborted) {
           if (engine.advanceLoopAborted) warpLoopDetected = true;
           truncated = true;
           status = PreviewStatus.truncated;
-          break;
+          if (warpLoopDetected) break;
         }
         if (!engine.running && engine.state.choices.isNotEmpty) {
           final decisionIndex = engine.cursor - 1;
@@ -2341,7 +2350,8 @@ class StoryPreviewService {
           .skip(lastDecisionIndex + 1)
           .where((entry) => entry.tag == 'warp' && entry.reentryCount > 1)
           .lastOrNull;
-      final playbackLoop = warpLoopDetected || loopWarp != null;
+      final playbackLoop =
+          warpLoopDetected || engine.advanceLoopAborted || loopWarp != null;
       issues.add(
         PreviewIssue(
           code: PreviewIssueCodes.truncatedLimit,
