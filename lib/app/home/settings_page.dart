@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
@@ -9,11 +7,8 @@ import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings_panel.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
-import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
-import 'package:arknights_story_player/story_editor/shared/editor_refs.dart';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/backup/backup_config.dart';
@@ -26,7 +21,7 @@ import 'package:arknights_story_player/app/update/app_update.dart';
 enum _UpdatePhase { idle, checking, latest, available, failed }
 
 /// 创作设置的二级子页面。
-enum _EditorSubpage { chat, image, mcp }
+enum _EditorSubpage { chat, image }
 
 /// 单个更新资产的下载状态。
 class _AssetDownload {
@@ -81,9 +76,6 @@ class SettingsPage extends StatefulWidget {
     this.aiSettingsRepository,
     this.chatModelAdapter,
     this.imageGenService,
-    this.mcpIpcHost,
-    this.onMcpEnabledChanged,
-    this.mcpExecutablePath,
   });
   final bool concurrencyBusy;
   final bool active;
@@ -137,11 +129,6 @@ class SettingsPage extends StatefulWidget {
   final AiSettingsRepository? aiSettingsRepository;
   final ChatModelAdapter? chatModelAdapter;
   final ImageGenService? imageGenService;
-  final McpIpcHost? mcpIpcHost;
-  final ValueChanged<bool>? onMcpEnabledChanged;
-
-  /// 桌面端测试或自定义覆盖用的 MCP 可执行文件绝对路径。
-  final String? mcpExecutablePath;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -184,7 +171,6 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     _doctorNameFocus.addListener(_onDoctorNameFocusChanged);
     if (widget.androidAbi == null) unawaited(_detectAndroidAbi());
-    widget.mcpIpcHost?.addListener(_onMcpHostChanged);
     unawaited(_loadAiSettings());
   }
 
@@ -285,10 +271,6 @@ class _SettingsPageState extends State<SettingsPage> {
         );
       }
     }
-    if (oldWidget.mcpIpcHost != widget.mcpIpcHost) {
-      oldWidget.mcpIpcHost?.removeListener(_onMcpHostChanged);
-      widget.mcpIpcHost?.addListener(_onMcpHostChanged);
-    }
     if (oldWidget.aiSettingsRepository != widget.aiSettingsRepository) {
       unawaited(_loadAiSettings());
     }
@@ -296,14 +278,10 @@ class _SettingsPageState extends State<SettingsPage> {
       _category = null;
       _editorSubpage = null;
     }
-    if (!widget.isDesktop && _editorSubpage == _EditorSubpage.mcp) {
-      _editorSubpage = null;
-    }
   }
 
   @override
   void dispose() {
-    widget.mcpIpcHost?.removeListener(_onMcpHostChanged);
     _doctorNameFocus.removeListener(_onDoctorNameFocusChanged);
     _doctorNameFocus.dispose();
     _doctorNameCtrl.dispose();
@@ -333,14 +311,11 @@ class _SettingsPageState extends State<SettingsPage> {
         final wide = constraints.maxWidth >= 880;
         final activeEditorSubpage =
             _category == 1 && widget.aiSettingsRepository != null
-            ? (_editorSubpage == _EditorSubpage.mcp && !widget.isDesktop
-                  ? null
-                  : _editorSubpage)
+            ? _editorSubpage
             : null;
         final headerTitle = switch (activeEditorSubpage) {
           _EditorSubpage.chat => '对话模型',
           _EditorSubpage.image => '图片生成',
-          _EditorSubpage.mcp => '外部 Agent（MCP）',
           null => _category == null ? '系统设置' : categories[_category!].$2,
         };
         final headerSubtitle = activeEditorSubpage == null ? '' : '创作设置';
@@ -410,7 +385,7 @@ class _SettingsPageState extends State<SettingsPage> {
               Expanded(
                 child: SingleChildScrollView(
                   key: PageStorageKey(
-                    'settings-${_category ?? 'root'}-${activeEditorSubpage?.name ?? 'main'}',
+                    'settings-${_category ?? 'root'}${activeEditorSubpage == null ? '' : '-${activeEditorSubpage.name}'}',
                   ),
                   padding: EdgeInsets.fromLTRB(
                     20,
@@ -459,9 +434,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  void _onMcpHostChanged() {
-    if (mounted) setState(() {});
-  }
 
   void _showAiNotice(String text, AkNoticeTone tone) {
     if (!mounted) return;
@@ -510,7 +482,6 @@ class _SettingsPageState extends State<SettingsPage> {
       if (repo == null) return;
       try {
         final current = repo.current;
-        if (current.mcp != next.mcp) await repo.saveMcpConfig(next.mcp);
         // 供应商列表的增删改由专属回调即时落盘，这里只同步启用开关，避免覆盖并发保存。
         if (current.chat.enabled != next.chat.enabled) {
           await repo.saveChatConfig(
@@ -1154,9 +1125,6 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
     try {
-      if (repo.current.mcp != settings.mcp) {
-        await repo.saveMcpConfig(settings.mcp);
-      }
       final chatKey = suppliedChatKey.isNotEmpty
           ? suppliedChatKey
           : (await repo.readChatApiKey()).trim();
@@ -1269,9 +1237,6 @@ class _SettingsPageState extends State<SettingsPage> {
     if (repo == null) return;
     final suppliedKey = imageApiKey?.trim() ?? '';
     try {
-      if (repo.current.mcp != settings.mcp) {
-        await repo.saveMcpConfig(settings.mcp);
-      }
       await repo.saveImageConfig(
         settings.image,
         newApiKey: suppliedKey.isEmpty ? null : suppliedKey,
@@ -1351,195 +1316,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  McpPanelStatus _mcpPanelStatus(McpIpcHost? host) {
-    if (!_aiSettings.mcp.enabled) return McpPanelStatus.notEnabled;
-    if (host != null && host.activeSessions.isNotEmpty) {
-      return McpPanelStatus.projectAuthorized;
-    }
-    if (host != null && host.clients.any((client) => client.isActive)) {
-      return McpPanelStatus.clientConnected;
-    }
-    return McpPanelStatus.enabled;
-  }
-
-  String _resolveMcpExecutablePath() {
-    final override = widget.mcpExecutablePath;
-    if (override != null && override.trim().isNotEmpty) return override;
-    final exe = Platform.resolvedExecutable;
-    final dir = File(exe).parent.path;
-    final sep = Platform.pathSeparator;
-    if (Platform.isWindows) return '$dir${sep}arkarchive-mcp.exe';
-    if (Platform.isLinux && exe.contains('/tmp/.mount_')) {
-      return '/opt/arknights-story-player/arkarchive-mcp';
-    }
-    return '$dir${sep}arkarchive-mcp';
-  }
-
-  McpConfigView? _mcpConfigView(McpIpcHost? host) {
-    if (!widget.isDesktop) return null;
-    final executable = _resolveMcpExecutablePath();
-    final socket = host?.socketPath ?? '';
-    final token = host?.auth.pairingToken;
-    final config = <String, Object?>{
-      'mcpServers': {
-        'arkarchive': {
-          'command': executable,
-          'args': <String>[],
-          'env': <String, Object?>{
-            if (socket.isNotEmpty) 'ARKARCHIVE_MCP_SOCKET': socket,
-            if (token != null && token.isNotEmpty)
-              'ARKARCHIVE_MCP_TOKEN': token,
-          },
-        },
-      },
-    };
-    return McpConfigView(
-      executablePath: executable,
-      stdioConfigJson: const JsonEncoder.withIndent('  ').convert(config),
-      pairingTokenLabel: token,
-    );
-  }
-
-  List<McpClientView> _mcpClientViews(McpIpcHost? host) {
-    if (host == null) return const [];
-    return host.clients
-        .where((client) => client.isActive)
-        .map((client) {
-          final time = client.connectedAt.toLocal();
-          final label =
-              '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
-          return McpClientView(
-            id: client.clientId,
-            name: client.clientName,
-            connectedAtLabel: label,
-          );
-        })
-        .toList(growable: false);
-  }
-
-  List<McpSessionView> _mcpSessionViews(McpIpcHost? host) {
-    if (host == null) return const [];
-    final clientNames = {
-      for (final client in host.clients) client.clientId: client.clientName,
-    };
-    return host.activeSessions
-        .map((grant) {
-          return McpSessionView(
-            id: grant.sessionId,
-            clientName: clientNames[grant.clientId] ?? '外部客户端',
-            permissionLevel: grant.writable
-                ? SessionPermissionLevel.readWrite
-                : SessionPermissionLevel.readOnly,
-            scopeLabel: grant.readScope.wholeProject ? '全部作品' : '限定范围',
-            importDirCount: grant.allowedImportDirs.length,
-            allowImageReturn: grant.allowImageReturn,
-          );
-        })
-        .toList(growable: false);
-  }
-
-  Future<void> _handleMcpEnabledChanged(bool enabled) async {
-    final repo = widget.aiSettingsRepository;
-    if (repo != null) {
-      try {
-        await repo.saveMcpConfig(repo.current.mcp.copyWith(enabled: enabled));
-      } catch (_) {
-        // 保存失败仍允许本次启停，后续操作会再次持久化。
-      }
-    }
-    if (!mounted) return;
-    setState(() {
-      _aiSettings = _aiSettings.copyWith(
-        mcp: _aiSettings.mcp.copyWith(enabled: enabled),
-      );
-    });
-    final callback = widget.onMcpEnabledChanged;
-    if (callback != null) {
-      callback(enabled);
-      return;
-    }
-    final host = widget.mcpIpcHost;
-    if (host == null) return;
-    try {
-      if (enabled) {
-        await host.start();
-      } else {
-        await host.stop();
-      }
-    } catch (error) {
-      _showAiNotice(
-        'MCP 服务${enabled ? '启动' : '停止'}失败：${_redactSensitive(error.toString())}',
-        AkNoticeTone.danger,
-      );
-    }
-    if (mounted) setState(() {});
-  }
-
-  void _handleCopyMcpConfig(String json) {
-    unawaited(
-      Clipboard.setData(ClipboardData(text: json)).then(
-        (_) => _showAiNotice('MCP 配置已复制到剪贴板。', AkNoticeTone.success),
-        onError: (Object _) =>
-            _showAiNotice('复制 MCP 配置失败。', AkNoticeTone.danger),
-      ),
-    );
-  }
-
-  void _handleRefreshMcpToken() {
-    final host = widget.mcpIpcHost;
-    if (host == null) return;
-    try {
-      host.rotatePairingToken();
-      setState(() {});
-      _showAiNotice('已刷新短期配对令牌。', AkNoticeTone.info);
-    } catch (error) {
-      _showAiNotice(
-        '刷新配对令牌失败：${_redactSensitive(error.toString())}',
-        AkNoticeTone.danger,
-      );
-    }
-  }
-
-  Future<void> _handleTakeOverMcpSession(String sessionId) async {
-    final host = widget.mcpIpcHost;
-    if (host == null) return;
-    final session = host.auth.session(sessionId);
-    if (session == null) return;
-    try {
-      await host.takeoverProject(session.projectId);
-      if (!mounted) return;
-      setState(() {});
-      _showAiNotice('已撤销该会话的写入权限并停止接管。', AkNoticeTone.success);
-    } catch (error) {
-      _showAiNotice(
-        '停止接管失败：${_redactSensitive(error.toString())}',
-        AkNoticeTone.danger,
-      );
-    }
-  }
-
-  Future<void> _handleRevokeMcpSession(String sessionId) async {
-    final host = widget.mcpIpcHost;
-    if (host == null) return;
-    try {
-      await host.revokeSession(sessionId);
-      if (!mounted) return;
-      setState(() {});
-      _showAiNotice('已撤销该 MCP 会话。', AkNoticeTone.success);
-    } catch (error) {
-      _showAiNotice(
-        '撤销会话失败：${_redactSensitive(error.toString())}',
-        AkNoticeTone.danger,
-      );
-    }
-  }
-
-  void _handleMcpSessionImageReturnChanged(String sessionId, bool allow) {
-    final host = widget.mcpIpcHost;
-    if (host == null) return;
-    host.setSessionAllowImageReturn(sessionId, allow);
-    setState(() {});
-  }
 
   Widget _section(List<Widget> children) => AkPanel(
     child: Column(
@@ -1890,7 +1666,7 @@ class _SettingsPageState extends State<SettingsPage> {
             title: 'AI 与扩展',
             titleTrailing: const AkHelpTip(
               title: '剧情助手',
-              message: '配置内置剧情助手的对话模型、图片生成服务与桌面端外部 Agent（MCP）。',
+              message: '配置内置剧情助手的对话模型与图片生成服务。',
             ),
             padding: EdgeInsets.zero,
             child: Column(
@@ -1928,25 +1704,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   onTap: () => _openEditorSubpage(_EditorSubpage.image),
                 ),
-                if (widget.isDesktop) ...[
-                  const AkDivider(),
-                  AkListItem(
-                    key: const ValueKey('editor-subpage-mcp'),
-                    leading: Icon(
-                      Icons.cable_outlined,
-                      size: 19,
-                      color: c.fgMuted,
-                    ),
-                    title: const Text('外部 Agent（MCP）'),
-                    subtitle: Text(_mcpPanelStatus(widget.mcpIpcHost).label),
-                    trailing: Icon(
-                      Icons.chevron_right,
-                      size: 18,
-                      color: c.fgMuted,
-                    ),
-                    onTap: () => _openEditorSubpage(_EditorSubpage.mcp),
-                  ),
-                ],
               ],
             ),
           ),
@@ -2006,7 +1763,6 @@ class _SettingsPageState extends State<SettingsPage> {
     final section = switch (subpage) {
       _EditorSubpage.chat => AiSettingsSection.chat,
       _EditorSubpage.image => AiSettingsSection.image,
-      _EditorSubpage.mcp => AiSettingsSection.mcp,
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2038,19 +1794,6 @@ class _SettingsPageState extends State<SettingsPage> {
           onTestAndSave: _handleAiTestAndSave,
           onGenerateTestImage: _handleAiGenerateTestImage,
           isDesktop: widget.isDesktop,
-          mcpStatus: _mcpPanelStatus(widget.mcpIpcHost),
-          mcpConfig: _mcpConfigView(widget.mcpIpcHost),
-          mcpClients: _mcpClientViews(widget.mcpIpcHost),
-          mcpSessions: _mcpSessionViews(widget.mcpIpcHost),
-          onMcpEnabledChanged: (enabled) =>
-              unawaited(_handleMcpEnabledChanged(enabled)),
-          onCopyMcpConfig: _handleCopyMcpConfig,
-          onRefreshPairingToken: _handleRefreshMcpToken,
-          onStopAndTakeOverSession: (sessionId) =>
-              unawaited(_handleTakeOverMcpSession(sessionId)),
-          onRevokeSession: (sessionId) =>
-              unawaited(_handleRevokeMcpSession(sessionId)),
-          onMcpSessionImageReturnChanged: _handleMcpSessionImageReturnChanged,
         ),
       ],
     );

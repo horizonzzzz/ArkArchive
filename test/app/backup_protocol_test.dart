@@ -521,7 +521,6 @@ void main() {
           baseUrl: 'https://img.example.com/v1',
           modelId: 'img-1',
         ),
-        mcp: McpServerConfig(enabled: true, allowImageReturn: true),
         configVersion: 3,
       );
       final snapshot = AiSettingsSnapshot(

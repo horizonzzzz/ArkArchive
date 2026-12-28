@@ -14,7 +14,6 @@ import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
-import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/story_preview_service.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
@@ -161,7 +160,6 @@ class StoryEditorPage extends StatefulWidget {
     this.chatModelAdapter,
     this.imageGenService,
     this.agentSessionStore,
-    this.mcpIpcHost,
     this.previewService,
   });
   final EditorStorage storage;
@@ -182,7 +180,6 @@ class StoryEditorPage extends StatefulWidget {
   final ChatModelAdapter? chatModelAdapter;
   final ImageGenService? imageGenService;
   final AgentSessionStore? agentSessionStore;
-  final McpIpcHost? mcpIpcHost;
   final StoryPreviewService? previewService;
 
   @override
@@ -390,7 +387,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   @override
   void didUpdateWidget(StoryEditorPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _agentBridge?.setPageState(active: widget.active, mounted: mounted);
     if (oldWidget.active && !widget.active) {
       unawaited(_agentBridge?.unbind());
       _agentPanelOpen = false;
@@ -722,7 +718,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _agentBridge = null;
     if (agentBridge != null) {
       agentBridge.removeListener(_onAgentBridgeChanged);
-      agentBridge.setPageState(active: false, mounted: false);
       agentBridge.dispose();
     }
     _videoExportController?.removeListener(_onVideoExportBackgroundChanged);
@@ -2812,8 +2807,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             absorbing: _isProjectMutating(_project?.id),
             child: Column(
             children: [
-              if (_agentBridge?.mcpSessionStatus != null)
-                _agentMcpBanner(_agentBridge!.mcpSessionStatus!),
               _toolbar(wide: wide, compact: !wide && !landscape),
               if (wide) _breadcrumbBar(),
               if (_busy)

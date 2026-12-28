@@ -1714,81 +1714,26 @@ class AiImageConfig {
   );
 }
 
-/// 编辑器 MCP 服务透出配置。
-class McpServerConfig {
-  const McpServerConfig({
-    this.enabled = false,
-    this.allowImageReturn = false,
-    this.followFocus = true,
-  });
-
-  final bool enabled;
-  final bool allowImageReturn;
-  final bool followFocus;
-
-  McpServerConfig copyWith({
-    bool? enabled,
-    bool? allowImageReturn,
-    bool? followFocus,
-  }) => McpServerConfig(
-    enabled: enabled ?? this.enabled,
-    allowImageReturn: allowImageReturn ?? this.allowImageReturn,
-    followFocus: followFocus ?? this.followFocus,
-  );
-
-  Map<String, Object?> toJson() => {
-    'enabled': enabled,
-    'allowImageReturn': allowImageReturn,
-    'followFocus': followFocus,
-  };
-
-  factory McpServerConfig.fromJson(Object? raw) {
-    if (raw is! Map) return const McpServerConfig();
-    return McpServerConfig(
-      enabled: raw['enabled'] is bool ? raw['enabled'] as bool : false,
-      allowImageReturn: raw['allowImageReturn'] is bool
-          ? raw['allowImageReturn'] as bool
-          : false,
-      followFocus: raw['followFocus'] is bool
-          ? raw['followFocus'] as bool
-          : true,
-    );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      other is McpServerConfig &&
-      other.enabled == enabled &&
-      other.allowImageReturn == allowImageReturn &&
-      other.followFocus == followFocus;
-
-  @override
-  int get hashCode => Object.hash(enabled, allowImageReturn, followFocus);
-}
 
 /// 编辑器 AI 完整设置（不含任何 API Key）。
 class AiSettings {
   const AiSettings({
     this.chat = const AiChatConfig(),
     this.image = const AiImageConfig(),
-    this.mcp = const McpServerConfig(),
     this.configVersion = 0,
   });
 
   final AiChatConfig chat;
   final AiImageConfig image;
-  final McpServerConfig mcp;
   final int configVersion;
 
   AiSettings copyWith({
     AiChatConfig? chat,
     AiImageConfig? image,
-    McpServerConfig? mcp,
     int? configVersion,
   }) => AiSettings(
     chat: chat ?? this.chat,
     image: image ?? this.image,
-    mcp: mcp ?? this.mcp,
     configVersion: configVersion ?? this.configVersion,
   );
 
@@ -1796,7 +1741,6 @@ class AiSettings {
     'configVersion': configVersion,
     'chat': chat.toJson(),
     'image': image.toJson(),
-    'mcp': mcp.toJson(),
   };
 
   factory AiSettings.fromJson(Object? raw) {
@@ -1804,7 +1748,6 @@ class AiSettings {
     return AiSettings(
       chat: AiChatConfig.fromJson(raw['chat']),
       image: AiImageConfig.fromJson(raw['image']),
-      mcp: McpServerConfig.fromJson(raw['mcp']),
       configVersion: raw['configVersion'] is int
           ? raw['configVersion'] as int
           : 0,
@@ -1816,11 +1759,10 @@ class AiSettings {
       other is AiSettings &&
       other.chat == chat &&
       other.image == image &&
-      other.mcp == mcp &&
       other.configVersion == configVersion;
 
   @override
-  int get hashCode => Object.hash(chat, image, mcp, configVersion);
+  int get hashCode => Object.hash(chat, image, configVersion);
 }
 
 const Object _unset = Object();
@@ -2267,14 +2209,6 @@ class AiSettingsRepository {
     await _writeSettings(updated);
   });
 
-  Future<void> saveMcpConfig(McpServerConfig next) => _runSerialized(() async {
-    final currentSettings = await _readPersistedSettings();
-    final updated = currentSettings.copyWith(
-      mcp: next,
-      configVersion: currentSettings.configVersion + 1,
-    );
-    await _writeSettings(updated);
-  });
 
   /// 导出当前持久化 AI 配置与全部非空 API Key，供备份快照使用。
   Future<
@@ -2430,7 +2364,6 @@ class AiSettingsRepository {
         providers: List<AiChatProviderProfile>.unmodifiable(mergedProviders),
       ),
       image: nextImage,
-      mcp: settings.mcp,
       configVersion: nextVersion,
     );
     await _writeSettings(updated);

@@ -9,8 +9,6 @@ import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/builtin_agent_controller.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
-import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
-import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_file_picker.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
@@ -25,42 +23,10 @@ import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart'
 /// 助手面板单层头部状态灯。
 enum AgentPanelHeaderStatus { idle, running, awaitingConfirm, error }
 
-/// 外部 MCP 会话当前占用作品的只读快照，用于编辑器顶部横幅。
-class EditorExternalSessionInfo {
-  const EditorExternalSessionInfo({
-    required this.sessionId,
-    required this.clientId,
-    required this.clientName,
-    required this.canWrite,
-    required this.writeScope,
-  });
 
-  final String sessionId;
-  final String clientId;
-  final String clientName;
-  final bool canWrite;
-  final EditorScope writeScope;
-
-  String get permissionLabel => canWrite ? '可写' : '只读';
-
-  String get writeScopeLabel {
-    if (!canWrite) return '仅只读';
-    if (writeScope.wholeProject) return '全作品';
-    final parts = <String>[
-      if (writeScope.sceneRefs.isNotEmpty)
-        '幕 ${(writeScope.sceneRefs.toList()..sort()).join('、')}',
-      if (writeScope.beatRefs.isNotEmpty)
-        '分镜 ${(writeScope.beatRefs.toList()..sort()).join('、')}',
-    ];
-    return parts.isEmpty ? '未指定范围' : parts.join('；');
-  }
-
-  String get lastActionLabel => canWrite ? '外部写入会话进行中' : '外部只读会话进行中';
-}
-
-/// 把编辑器、内置 Agent 控制器与桌面 MCP 宿主桥接给 `AgentChatPanel` 的控制器。
+/// 把编辑器与内置 Agent 控制器桥接给 `AgentChatPanel` 的控制器。
 ///
-/// 页面只保留布局与弹层，会话生命周期、补丁工作副本动作和 MCP 状态都集中在这里。
+/// 页面只保留布局与弹层，会话生命周期和补丁工作副本动作集中在这里。
 class EditorAgentBridge extends ChangeNotifier {
   EditorAgentBridge({
     required EditorStorage storage,
@@ -78,7 +44,6 @@ class EditorAgentBridge extends ChangeNotifier {
     ChatModelAdapter? chatModelAdapter,
     ImageGenService? imageGenService,
     AgentSessionStore? agentSessionStore,
-    McpIpcHost? mcpIpcHost,
     StoryPreviewService? previewService,
     EditorPreviewResources? previewResources,
     Future<EditorMaterialIndex> Function()? materialIndexProvider,
@@ -121,13 +86,10 @@ class EditorAgentBridge extends ChangeNotifier {
        _ownsSettingsRepository = aiSettingsRepository == null,
        _modelAdapter = chatModelAdapter ?? const DartanticChatModelAdapter(),
        _imageGenService = imageGenService ?? ImageGenService(),
-       _sessionStore = agentSessionStore ?? MemoryAgentSessionStore(),
-       _mcpIpcHost = mcpIpcHost {
-    _mcpIpcHost?.addListener(_onHostChanged);
+       _sessionStore = agentSessionStore ?? MemoryAgentSessionStore() {
     if (_ownsSettingsRepository) {
       unawaited(_loadSettingsSafely());
     }
-    _focusTargets.add(this);
   }
 
   final EditorStorage _storage;
@@ -144,7 +106,6 @@ class EditorAgentBridge extends ChangeNotifier {
   final ChatModelAdapter _modelAdapter;
   final ImageGenService _imageGenService;
   final AgentSessionStore _sessionStore;
-  final McpIpcHost? _mcpIpcHost;
   final StoryPreviewService? _previewService;
   final EditorPreviewResources? _previewResources;
   StageBundleResources? _bundleResources;
@@ -167,31 +128,6 @@ class EditorAgentBridge extends ChangeNotifier {
 
   /// 打开 AI 设置页的可选回调；未注入时底栏隐藏「管理模型配置」入口。
   final VoidCallback? onOpenAiSettings;
-  static final List<EditorAgentBridge> _focusTargets = [];
-
-  /// 交给 `McpIpcHost(focusHandler: ...)` 的全局温和定位入口。
-  static Future<Map<String, Object?>> focusHandler({
-    required String sessionId,
-    required String projectId,
-    String? sceneRef,
-    String? beatRef,
-    String? commandRef,
-  }) async {
-    for (final bridge in List<EditorAgentBridge>.of(_focusTargets)) {
-      final result = await bridge.handleStoryFocus(
-        sessionId: sessionId,
-        projectId: projectId,
-        sceneRef: sceneRef,
-        beatRef: beatRef,
-        commandRef: commandRef,
-      );
-      if (result['reason'] != 'project_not_open') return result;
-    }
-    return const <String, Object?>{
-      'focused': false,
-      'reason': 'project_not_open',
-    };
-  }
 
   EditorWorkspaceService? _workspace;
   BuiltinAgentController? _controller;
@@ -199,9 +135,6 @@ class EditorAgentBridge extends ChangeNotifier {
   int _bindGeneration = 0;
   bool _disposed = false;
   bool _busy = false;
-  bool _pageActive = true;
-  bool _pageMounted = true;
-  bool _followEnabled = true;
   String? _lastActionMessage;
   bool _lastActionIsError = false;
   String? _lastErrorText;
@@ -387,15 +320,6 @@ class EditorAgentBridge extends ChangeNotifier {
     await refreshAiSettings();
   }
 
-  void setPageState({
-    required bool active,
-    required bool mounted,
-    bool followEnabled = true,
-  }) {
-    _pageActive = active;
-    _pageMounted = mounted;
-    _followEnabled = followEnabled;
-  }
 
   Future<EditorMaterialIndex?> _loadMaterialIndexSafely() async {
     final provider = _materialIndexProvider;
@@ -816,10 +740,6 @@ class EditorAgentBridge extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _onHostChanged() {
-    if (_disposed) return;
-    notifyListeners();
-  }
 
   void _attachWritableSession(EditorWorkspaceService workspace) {
     final writer = workspace.currentWriter;
@@ -1799,176 +1719,6 @@ class EditorAgentBridge extends ChangeNotifier {
     _setNotice('已放弃工作副本，原作品未受影响');
   }
 
-  // ---------------------------------------------------------------------------
-  // MCP 外部会话联动
-  // ---------------------------------------------------------------------------
-
-  List<McpSessionGrant> _activeExternalSessions() {
-    final host = _mcpIpcHost;
-    final projectId = _workspace?.projectId ?? _originalProject?.id;
-    if (host == null || projectId == null) return const [];
-    final sessions = <McpSessionGrant>[];
-    for (final client in host.auth.clients) {
-      if (!client.isActive || !client.isAuthorized) continue;
-      for (final session in host.auth.sessionsForClient(client.clientId)) {
-        if (session.projectId != projectId || !session.active) continue;
-        if (session.writeRevoked) continue;
-        sessions.add(session);
-      }
-    }
-    sessions.sort((a, b) {
-      if (a.writable == b.writable) {
-        return b.createdAt.compareTo(a.createdAt);
-      }
-      return a.writable ? -1 : 1;
-    });
-    return sessions;
-  }
-
-  EditorExternalSessionInfo? get mcpSessionStatus {
-    final host = _mcpIpcHost;
-    final sessions = _activeExternalSessions();
-    if (host == null || sessions.isEmpty) return null;
-    final session = sessions.first;
-    final client = host.auth.client(session.clientId);
-    final canWrite = session.writable;
-    final scope = canWrite ? session.writeScope : session.readScope;
-    return EditorExternalSessionInfo(
-      sessionId: session.sessionId,
-      clientId: session.clientId,
-      clientName: client?.clientName ?? session.clientId,
-      canWrite: canWrite,
-      writeScope: scope,
-    );
-  }
-
-  Future<void> takeOverExternalSessions() async {
-    final host = _mcpIpcHost;
-    final projectId = _workspace?.projectId ?? _originalProject?.id;
-    if (host == null || projectId == null) return;
-    await host.takeoverProject(projectId);
-    final workspace = _workspace;
-    if (workspace != null) {
-      final writer = workspace.currentWriter;
-      if (writer != null && writer.ownerKind == EditorSessionOwnerKind.mcp) {
-        try {
-          workspace.takeover(ownerKind: EditorSessionOwnerKind.manual);
-        } on EditorToolError catch (_) {}
-      }
-      if (_activeWriterSession() == null) {
-        _attachWritableSession(workspace);
-      }
-    }
-    _setNotice('已停止外部 MCP 写入并接管作品');
-    notifyListeners();
-  }
-
-  // ---------------------------------------------------------------------------
-  // story_focus：只读温和定位
-  // ---------------------------------------------------------------------------
-
-  Future<Map<String, Object?>> handleStoryFocus({
-    required String sessionId,
-    required String projectId,
-    String? sceneRef,
-    String? beatRef,
-    String? commandRef,
-  }) async {
-    final workspace = _workspace;
-    if (!_pageMounted || !_pageActive) {
-      return const <String, Object?>{
-        'focused': false,
-        'reason': 'editor_inactive',
-      };
-    }
-    if (!_followEnabled) {
-      return const <String, Object?>{
-        'focused': false,
-        'reason': 'follow_disabled',
-      };
-    }
-    if (workspace == null || workspace.projectId != projectId) {
-      return const <String, Object?>{
-        'focused': false,
-        'reason': 'project_not_open',
-      };
-    }
-    final refs = workspace.refs;
-    final sceneIndex = sceneRef == null
-        ? null
-        : refs.sceneIndex(sceneRef);
-    final beatLocation = beatRef == null ? null : refs.beatLocation(beatRef);
-    final commandLocation = commandRef == null
-        ? null
-        : refs.commandLocation(commandRef);
-    if (sceneRef != null && sceneIndex == null) {
-      return const <String, Object?>{
-        'focused': false,
-        'reason': 'invalid_scene_ref',
-      };
-    }
-    if (beatRef != null && beatLocation == null) {
-      return const <String, Object?>{
-        'focused': false,
-        'reason': 'invalid_beat_ref',
-      };
-    }
-    if (commandRef != null && commandLocation == null) {
-      return const <String, Object?>{
-        'focused': false,
-        'reason': 'invalid_command_ref',
-      };
-    }
-    final targetScene =
-        beatLocation?.scene ??
-        commandLocation?.scene ??
-        sceneIndex;
-    if (targetScene == null) {
-      return const <String, Object?>{
-        'focused': false,
-        'reason': 'no_target',
-      };
-    }
-    final targetBeat =
-        commandLocation?.beat ?? beatLocation?.beat;
-    final targetCommand = commandLocation?.command;
-    await _onStoryFocus(
-      sceneIndex: targetScene,
-      beatIndex: targetBeat,
-      commandIndex: targetCommand,
-    );
-    return <String, Object?>{
-      'focused': true,
-      'sceneIndex': targetScene,
-      'beatIndex': ?targetBeat,
-      'commandIndex': ?targetCommand,
-    };
-  }
-
-  Future<void> Function({
-    required int sceneIndex,
-    int? beatIndex,
-    int? commandIndex,
-  })?
-  storyFocusCallback;
-
-  Future<void> _onStoryFocus({
-    required int sceneIndex,
-    int? beatIndex,
-    int? commandIndex,
-  }) async {
-    final callback = storyFocusCallback;
-    if (callback == null) return;
-    try {
-      await callback(
-        sceneIndex: sceneIndex,
-        beatIndex: beatIndex,
-        commandIndex: commandIndex,
-      );
-    } catch (_) {
-      // 温和定位失败只降级，不影响外部调用流程。
-    }
-  }
 
   void _setNotice(String message, {bool isError = false}) {
     _lastActionMessage = message;
@@ -1990,8 +1740,6 @@ class EditorAgentBridge extends ChangeNotifier {
     _cancelBindTimeout();
     _bundleResources?.dispose();
     _bundleResources = null;
-    _focusTargets.remove(this);
-    _mcpIpcHost?.removeListener(_onHostChanged);
     final controller = _controller;
     _controller = null;
     if (controller != null) {

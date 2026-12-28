@@ -826,8 +826,8 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
                 padding: EdgeInsets.zero,
                 title: '配置',
                 subtitle: _localSummary == null
-                    ? '应用偏好、创作助手多供应商与生图配置（含 API Key）、MCP 开关；请仅在可信的私密 HTTPS WebDAV/S3 服务中开启'
-                    : '当前本地：AI 供应商 ${_localSummary!.aiProviderCount} 个、密钥 ${_localSummary!.aiKeyCount} 个${_localSummary!.hasImageAiConfig ? '、已配置生图' : ''}；含应用偏好与 MCP 开关，请仅在可信的私密 HTTPS 服务中开启',
+                    ? '应用偏好、创作助手多供应商与生图配置（含 API Key）；请仅在可信的私密 HTTPS WebDAV/S3 服务中开启'
+                    : '当前本地：AI 供应商 ${_localSummary!.aiProviderCount} 个、密钥 ${_localSummary!.aiKeyCount} 个${_localSummary!.hasImageAiConfig ? '、已配置生图' : ''}；含应用偏好，请仅在可信的私密 HTTPS 服务中开启',
                 value: _config.scope.includeConfig,
                 onChanged: busy
                     ? null

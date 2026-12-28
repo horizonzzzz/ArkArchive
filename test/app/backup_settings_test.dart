@@ -343,7 +343,6 @@ void main() {
       newApiKey: 'sk-widget-secret',
       setActive: true,
     );
-    await aiRepo.saveMcpConfig(const McpServerConfig(enabled: true));
     final remote = _MemoryRemoteClient();
     final service = BackupService(
       store: store,

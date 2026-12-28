@@ -17,7 +17,7 @@ class BackupScope {
     this.includeStoryData = true,
   });
 
-  /// 应用偏好、创作 Agent / AI 模型配置（含 API Key）与 MCP 开关。
+  /// 应用偏好与创作 Agent / AI 模型配置（含 API Key）。
   final bool includeConfig;
 
   /// 本地草稿结构、编辑定位与随稿素材（不含对话历史）。

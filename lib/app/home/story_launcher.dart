@@ -46,10 +46,7 @@ import 'package:arknights_story_player/story_editor/project/editor_project.dart'
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
-import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
-import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
-import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
 import 'package:arknights_story_player/story_editor/shared/agent_session_store.dart';
 import 'package:arknights_story_player/story_player/data/asset_package.dart';
 import 'package:arknights_story_player/story_player/data/cache_control.dart';
@@ -128,7 +125,6 @@ class _StoryLauncherState extends State<StoryLauncher> {
   late final _agentSessionStore = _LazyFileAgentSessionStore(
     directoryProvider: _editorStorage.directoryPath,
   );
-  McpIpcHost? _mcpIpcHost;
   late final CollectionsStore _collections = CollectionsStore(
     _repository.store,
   );
@@ -230,14 +226,6 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _collections.addListener(_onCollectionsChanged);
     _searchFocus.addListener(_onSearchFocusChanged);
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
-    if (_repository.store.isDesktop) {
-      _mcpIpcHost = McpIpcHost(
-        auth: McpSessionAuth(),
-        focusHandler: EditorAgentBridge.focusHandler,
-        isFocusFollowEnabled: () =>
-            _aiSettingsRepository.current.mcp.followFocus,
-      );
-    }
     _initialize();
   }
 
@@ -432,37 +420,18 @@ class _StoryLauncherState extends State<StoryLauncher> {
     }
   }
 
-  Future<void> _handleMcpEnabledChanged(bool enabled) async {
-    final host = _mcpIpcHost;
-    if (host == null || !_repository.store.isDesktop) return;
-    try {
-      if (enabled) {
-        await host.start();
-      } else {
-        await host.stop();
-      }
-    } catch (_) {
-      // 启停失败由设置页提示，这里保持启动页可用。
-    }
-  }
-
-  Future<void> _initializeAiAndMcp() async {
+  Future<void> _initializeAi() async {
     try {
       await _aiSettingsRepository.loadSettings();
-      if (mounted &&
-          _repository.store.isDesktop &&
-          _aiSettingsRepository.current.mcp.enabled) {
-        await _mcpIpcHost?.start();
-      }
     } catch (_) {
-      // AI 设置或 MCP 服务初始化失败不阻塞应用首屏。
+      // AI 设置初始化失败不阻塞应用首屏。
     }
   }
 
   Future<void> _initialize() async {
     unawaited(_loadAppVersion());
     await _repository.store.loadSettings();
-    unawaited(_initializeAiAndMcp());
+    unawaited(_initializeAi());
     await _collections.load();
     _exportDirectory = await _repository.store.exportDirectory();
     if (mounted) {
@@ -744,11 +713,6 @@ class _StoryLauncherState extends State<StoryLauncher> {
   }
 
   void _handleBackupRestored(RestoreResult result) {
-    if (result.restoredAiSettings) {
-      unawaited(
-        _handleMcpEnabledChanged(_aiSettingsRepository.current.mcp.enabled),
-      );
-    }
     if (result.restoredSettings) {
       widget.onThemeChanged?.call(
         _repository.store.playbackSettings.lightTheme,
@@ -2482,10 +2446,6 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     aiSettingsRepository: _aiSettingsRepository,
                                     chatModelAdapter: _chatModelAdapter,
                                     imageGenService: _imageGenService,
-                                    mcpIpcHost: _mcpIpcHost,
-                                    onMcpEnabledChanged: (enabled) => unawaited(
-                                      _handleMcpEnabledChanged(enabled),
-                                    ),
                                     directoryBusy:
                                         _movingDirectory ||
                                         _hasActiveJobs ||
@@ -2514,7 +2474,6 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                         chatModelAdapter: _chatModelAdapter,
                                         imageGenService: _imageGenService,
                                         agentSessionStore: _agentSessionStore,
-                                        mcpIpcHost: _mcpIpcHost,
                                       ),
                                     )
                                   else
@@ -3759,10 +3718,6 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _search.dispose();
     _updateClient.close();
     _ownedAssets?.close();
-    if (_mcpIpcHost != null) {
-      unawaited(_mcpIpcHost!.stop());
-      _mcpIpcHost!.dispose();
-    }
     super.dispose();
   }
 }

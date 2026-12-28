@@ -7,10 +7,6 @@ import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
-import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
-import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
-import 'package:arknights_story_player/story_editor/shared/agent_session_store.dart';
-import 'package:arknights_story_player/story_editor/shared/editor_workspace_service.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -18,7 +14,6 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../helpers/memory_cache.dart';
-import '../shared/test_helpers.dart';
 
 AssetStore _newStore() {
   final store = AssetStore(cache: MemoryCache());
@@ -40,8 +35,6 @@ Widget _settingsApp({
   AiSettingsRepository? aiSettingsRepository,
   ChatModelAdapter? chatModelAdapter,
   ImageGenService? imageGenService,
-  McpIpcHost? mcpIpcHost,
-  String? mcpExecutablePath,
 }) {
   return MaterialApp(
     theme: buildAppTheme(light: false),
@@ -59,8 +52,6 @@ Widget _settingsApp({
         aiSettingsRepository: aiSettingsRepository,
         chatModelAdapter: chatModelAdapter,
         imageGenService: imageGenService,
-        mcpIpcHost: mcpIpcHost,
-        mcpExecutablePath: mcpExecutablePath,
       ),
     ),
   );
@@ -153,32 +144,6 @@ class _FakeChatModelAdapter implements ChatModelAdapter {
       );
 }
 
-/// 测试环境不依赖平台 Unix socket，仅替代生命周期方法以验证设置页联动。
-class _LocalMcpIpcHost extends McpIpcHost {
-  _LocalMcpIpcHost({
-    super.auth,
-    super.workspace,
-    super.socketPath,
-    super.endpointFilePath,
-  });
-
-  bool _localRunning = false;
-
-  @override
-  bool get isRunning => _localRunning;
-
-  @override
-  Future<void> start() async {
-    _localRunning = true;
-    notifyListeners();
-  }
-
-  @override
-  Future<void> stop() async {
-    _localRunning = false;
-    notifyListeners();
-  }
-}
 
 void main() {
   test('AssetStore.clearCache 保留 AI 设置记录', () async {
@@ -218,7 +183,7 @@ void main() {
     expect(settings.chat.modelId, 'gpt-test');
   });
 
-  testWidgets('创作设置展示 AI 二级入口，移动端隐藏 MCP', (tester) async {
+  testWidgets('创作设置展示 AI 二级入口', (tester) async {
     _setLargeSurface(tester);
     final store = _newStore();
     final repo = await _newRepository(store);
@@ -232,7 +197,6 @@ void main() {
 
     expect(find.byKey(const ValueKey('editor-subpage-chat')), findsOneWidget);
     expect(find.byKey(const ValueKey('editor-subpage-image')), findsOneWidget);
-    expect(find.byKey(const ValueKey('editor-subpage-mcp')), findsOneWidget);
 
     // 验证二级下钻与返回。
     await tester.tap(find.byKey(const ValueKey('editor-subpage-chat')));
@@ -248,7 +212,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('editor-subpage-chat')), findsOneWidget);
     expect(find.byKey(const ValueKey('editor-subpage-image')), findsOneWidget);
-    expect(find.byKey(const ValueKey('editor-subpage-mcp')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -643,139 +606,6 @@ void main() {
     );
   });
 
-  testWidgets('桌面端 MCP 开关、令牌刷新、会话撤销与停止接管联动宿主', (tester) async {
-    _setLargeSurface(tester);
-    final store = _newStore();
-    final repo = await _newRepository(store);
-    final tmp = Directory.systemTemp.createTempSync('ark_app_settings_mcp_');
-    addTearDown(() {
-      if (tmp.existsSync()) tmp.deleteSync(recursive: true);
-    });
-    final project = sampleProject(title: '设置页 MCP 测试');
-    final workspace = await EditorWorkspaceService.open(
-      project: project,
-      sessionStore: MemoryAgentSessionStore(),
-      repository: FakeWorkspaceRepository([project]),
-    );
-    final host = _LocalMcpIpcHost(
-      auth: McpSessionAuth(),
-      workspace: workspace,
-      socketPath: '${tmp.path}/arkarchive-mcp.sock',
-      endpointFilePath: '${tmp.path}/arkarchive-mcp.endpoint.json',
-    );
-    addTearDown(() async {
-      if (host.isRunning) await host.stop();
-      host.dispose();
-    });
-
-    await tester.pumpWidget(
-      _settingsApp(
-        isDesktop: true,
-        aiSettingsRepository: repo,
-        mcpIpcHost: host,
-        mcpExecutablePath: r'C:\fake\arkarchive-mcp.exe',
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('创作设置'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('editor-subpage-mcp')));
-    await tester.pumpAndSettle();
-
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('ai-settings-mcp-status')),
-        matching: find.text('未启用'),
-      ),
-      findsOneWidget,
-    );
-
-    await _tapKey(tester, 'ai-settings-mcp-enabled');
-    expect(repo.current.mcp.enabled, isTrue);
-    expect(host.isRunning, isTrue);
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('ai-settings-mcp-status')),
-        matching: find.text('已启用'),
-      ),
-      findsOneWidget,
-    );
-
-    final oldToken = host.auth.pairingToken;
-    expect(oldToken, isNotNull);
-    await _tapKey(tester, 'ai-settings-mcp-refresh-token');
-    final newToken = host.auth.pairingToken;
-    expect(newToken, isNotNull);
-    expect(newToken, isNot(oldToken));
-
-    final client = host.auth.registerClient(clientName: '外部 Agent');
-    final grant = host.auth.authorizeProject(
-      McpProjectGrant(
-        clientId: client.clientId,
-        sourceRef: 'settings-test-source',
-        projectId: workspace.projectId,
-        canWrite: true,
-      ),
-    );
-    final firstSession = host.auth.createSession(
-      clientId: client.clientId,
-      projectGrant: grant,
-      workspaceSessionId: 'settings-test-workspace-session',
-    );
-    host.setSessionAllowImageReturn(firstSession.sessionId, true);
-    await tester.pumpAndSettle();
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('ai-settings-mcp-status')),
-        matching: find.text('作品已授权'),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(Key('mcp-session-${firstSession.sessionId}')),
-      findsOneWidget,
-    );
-
-    await _tapKey(tester, 'mcp-session-image-return-${firstSession.sessionId}');
-    expect(firstSession.allowImageReturn, isFalse);
-
-    await _tapKey(tester, 'mcp-session-revoke-${firstSession.sessionId}');
-    expect(firstSession.revoked, isTrue);
-    expect(host.activeSessions, isEmpty);
-    expect(
-      find.byKey(Key('mcp-session-${firstSession.sessionId}')),
-      findsNothing,
-    );
-
-    final secondGrant = host.auth.authorizeProject(
-      McpProjectGrant(
-        clientId: client.clientId,
-        sourceRef: 'settings-test-source-2',
-        projectId: workspace.projectId,
-        canWrite: true,
-      ),
-    );
-    final secondSession = host.auth.createSession(
-      clientId: client.clientId,
-      projectGrant: secondGrant,
-      workspaceSessionId: 'settings-test-workspace-session-2',
-    );
-    host.setSessionAllowImageReturn(secondSession.sessionId, true);
-    await tester.pumpAndSettle();
-    expect(secondSession.writable, isTrue);
-
-    await _tapKey(tester, 'mcp-session-takeover-${secondSession.sessionId}');
-    expect(secondSession.writable, isFalse);
-    expect(
-      host.activeSessions.any((s) => s.sessionId == secondSession.sessionId),
-      isTrue,
-    );
-
-    await _tapKey(tester, 'ai-settings-mcp-enabled');
-    expect(repo.current.mcp.enabled, isFalse);
-    expect(host.isRunning, isFalse);
-    expect(tester.takeException(), isNull);
-  });
 
   test('设置页与启动页未引入禁用 Material 交互控件', () {
     final forbidden = RegExp(

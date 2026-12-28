@@ -7,7 +7,6 @@ import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart'
     show CapabilityProbeResult, DiscoveredModelInfo, sanitizeAiText;
 import 'package:arknights_story_player/story_editor/agent/provider_presets.dart';
-import 'package:arknights_story_player/story_editor/shared/editor_refs.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 拉取对话服务 `/models` 列表时的回调；返回 null 表示请求未成功且调用方已提示原因。
@@ -36,68 +35,9 @@ typedef AiTestAndSaveCallback =
 typedef AiGenerateTestImageCallback =
     FutureOr<void> Function(AiSettings settings, {String? imageApiKey});
 
-/// MCP 面板状态。
-enum McpPanelStatus {
-  notEnabled,
-  enabled,
-  clientConnected,
-  projectAuthorized;
-
-  String get label => switch (this) {
-    notEnabled => '未启用',
-    enabled => '已启用',
-    clientConnected => '客户端已连接',
-    projectAuthorized => '作品已授权',
-  };
-}
-
-/// 已连接的 MCP 客户端展示模型。
-class McpClientView {
-  const McpClientView({
-    required this.id,
-    required this.name,
-    this.connectedAtLabel,
-  });
-
-  final String id;
-  final String name;
-  final String? connectedAtLabel;
-}
-
-/// 已授权的 MCP 会话展示模型。
-class McpSessionView {
-  const McpSessionView({
-    required this.id,
-    required this.clientName,
-    required this.permissionLevel,
-    required this.scopeLabel,
-    this.importDirCount = 0,
-    this.allowImageReturn = false,
-  });
-
-  final String id;
-  final String clientName;
-  final SessionPermissionLevel permissionLevel;
-  final String scopeLabel;
-  final int importDirCount;
-  final bool allowImageReturn;
-}
-
-/// MCP 配置展示模型：稳定绝对路径与可复制的 stdio JSON。
-class McpConfigView {
-  const McpConfigView({
-    required this.executablePath,
-    required this.stdioConfigJson,
-    this.pairingTokenLabel,
-  });
-
-  final String executablePath;
-  final String stdioConfigJson;
-  final String? pairingTokenLabel;
-}
 
 /// 控制 [AiSettingsPanel] 展示全部区块还是单一二级配置页。
-enum AiSettingsSection { all, chat, image, mcp }
+enum AiSettingsSection { all, chat, image }
 
 /// 创作设置中嵌入的 AI 设置面板。
 class AiSettingsPanel extends StatefulWidget {
@@ -120,16 +60,6 @@ class AiSettingsPanel extends StatefulWidget {
     this.generateTestImagePrompt,
     this.onGenerateTestImage,
     this.isDesktop = false,
-    this.mcpStatus = McpPanelStatus.notEnabled,
-    this.mcpConfig,
-    this.mcpClients = const [],
-    this.mcpSessions = const [],
-    this.onMcpEnabledChanged,
-    this.onCopyMcpConfig,
-    this.onRefreshPairingToken,
-    this.onStopAndTakeOverSession,
-    this.onRevokeSession,
-    this.onMcpSessionImageReturnChanged,
     this.providerKeyStatuses = const <String, bool>{},
     this.onSaveChatProvider,
     this.onDeleteChatProvider,
@@ -155,17 +85,6 @@ class AiSettingsPanel extends StatefulWidget {
   final String? generateTestImagePrompt;
   final AiGenerateTestImageCallback? onGenerateTestImage;
   final bool isDesktop;
-  final McpPanelStatus mcpStatus;
-  final McpConfigView? mcpConfig;
-  final List<McpClientView> mcpClients;
-  final List<McpSessionView> mcpSessions;
-  final ValueChanged<bool>? onMcpEnabledChanged;
-  final ValueChanged<String>? onCopyMcpConfig;
-  final VoidCallback? onRefreshPairingToken;
-  final ValueChanged<String>? onStopAndTakeOverSession;
-  final ValueChanged<String>? onRevokeSession;
-  final void Function(String sessionId, bool allowImageReturn)?
-  onMcpSessionImageReturnChanged;
   final Map<String, bool> providerKeyStatuses;
   final AiSaveChatProviderCallback? onSaveChatProvider;
   final AiDeleteChatProviderCallback? onDeleteChatProvider;
@@ -294,9 +213,6 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     _emit(_settings.copyWith(image: nextImage));
   }
 
-  void _updateMcp(McpServerConfig Function(McpServerConfig) update) {
-    _emit(_settings.copyWith(mcp: update(_settings.mcp)));
-  }
 
   Map<String, bool> get _keyStatuses => <String, bool>{
     ...widget.providerKeyStatuses,
@@ -1117,19 +1033,12 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     return switch (widget.section) {
       AiSettingsSection.chat => _buildChatSection(context, c),
       AiSettingsSection.image => _buildImageSection(context, c),
-      AiSettingsSection.mcp => widget.isDesktop
-          ? _buildMcpSection(context, c)
-          : const SizedBox.shrink(),
       AiSettingsSection.all => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _buildChatSection(context, c),
           const SizedBox(height: AkSpacing.s4),
           _buildImageSection(context, c),
-          if (widget.isDesktop) ...[
-            const SizedBox(height: AkSpacing.s4),
-            _buildMcpSection(context, c),
-          ],
         ],
       ),
     };
@@ -1472,277 +1381,6 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     );
   }
 
-  Widget _buildMcpSection(BuildContext context, AkSemantic c) {
-    final mcp = _settings.mcp;
-    final config = widget.mcpConfig;
-    final statusTone = switch (widget.mcpStatus) {
-      McpPanelStatus.notEnabled => AkTagTone.subtle,
-      McpPanelStatus.enabled => AkTagTone.accentSoft,
-      McpPanelStatus.clientConnected => AkTagTone.accent,
-      McpPanelStatus.projectAuthorized => AkTagTone.successSoft,
-    };
-    return _sectionShell(
-      title: '外部 Agent（MCP）',
-      subtitle: '允许桌面端外部 Agent 客户端通过本地 stdio 连接并访问工作副本。',
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: _labelWithHelp(
-                c,
-                '启用外部 Agent（MCP）',
-                help: '允许桌面端外部 Agent 客户端通过本地 stdio 连接并访问工作副本。',
-                fontSize: 13,
-              ),
-            ),
-            AkTag(
-              widget.mcpStatus.label,
-              key: const Key('ai-settings-mcp-status'),
-              tone: statusTone,
-            ),
-            const SizedBox(width: AkSpacing.s2),
-            AkSwitch(
-              key: const Key('ai-settings-mcp-enabled'),
-              value: mcp.enabled,
-              semanticLabel: '启用外部 Agent（MCP）',
-              onChanged: (value) {
-                _updateMcp((s) => s.copyWith(enabled: value));
-                widget.onMcpEnabledChanged?.call(value);
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: AkSpacing.s3),
-        if (config == null)
-          const AkNotice(
-            text: '当前平台尚未生成 MCP 配置。',
-            tone: AkNoticeTone.info,
-            icon: Icons.info_outline,
-          )
-        else ...[
-          Wrap(
-            spacing: AkSpacing.s2,
-            runSpacing: AkSpacing.s1,
-            children: [
-              AkButton(
-                key: const Key('ai-settings-mcp-copy-config'),
-                label: '复制配置',
-                icon: Icons.copy_outlined,
-                size: AkControlSize.sm,
-                variant: AkButtonVariant.primary,
-                onPressed: widget.onCopyMcpConfig == null
-                    ? null
-                    : () => widget.onCopyMcpConfig!(config.stdioConfigJson),
-              ),
-              AkButton(
-                key: const Key('ai-settings-mcp-refresh-token'),
-                label: '刷新配对令牌',
-                icon: Icons.refresh,
-                size: AkControlSize.sm,
-                variant: AkButtonVariant.outline,
-                onPressed: widget.onRefreshPairingToken,
-              ),
-            ],
-          ),
-          const SizedBox(height: AkSpacing.s2),
-          AkAccordion(
-            key: const Key('ai-settings-mcp-config-accordion'),
-            title: '连接配置详情',
-            subtitle: '可执行文件路径、stdio JSON 与短期配对令牌',
-            children: [
-              Text(
-                '可执行文件路径（稳定绝对路径）',
-                style: TextStyle(color: c.fgSecondary, fontSize: 12),
-              ),
-              const SizedBox(height: AkSpacing.s1),
-              SelectableText(
-                config.executablePath,
-                key: const Key('ai-settings-mcp-executable'),
-                style: TextStyle(color: c.fg, fontSize: 12),
-              ),
-              const SizedBox(height: AkSpacing.s2),
-              Text(
-                'stdio JSON 配置预览',
-                style: TextStyle(color: c.fgSecondary, fontSize: 12),
-              ),
-              const SizedBox(height: AkSpacing.s1),
-              Container(
-                padding: const EdgeInsets.all(AkSpacing.s2),
-                decoration: BoxDecoration(
-                  color: c.bgSurface2,
-                  border: Border.all(color: c.borderSubtle),
-                ),
-                child: SelectableText(
-                  config.stdioConfigJson,
-                  key: const Key('ai-settings-mcp-config-json'),
-                  style: TextStyle(color: c.fg, fontSize: 12, height: 1.4),
-                ),
-              ),
-              if (config.pairingTokenLabel != null) ...[
-                const SizedBox(height: AkSpacing.s2),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: AkTag(
-                    '配对令牌：${config.pairingTokenLabel}',
-                    tone: AkTagTone.subtle,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ],
-        const SizedBox(height: AkSpacing.s3),
-        Text(
-          '已连接客户端（${widget.mcpClients.length}）',
-          style: TextStyle(
-            color: c.fg,
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: AkSpacing.s1),
-        if (widget.mcpClients.isEmpty)
-          Text(
-            '暂无已连接客户端。',
-            style: TextStyle(color: c.fgSecondary, fontSize: 12),
-          )
-        else
-          for (final client in widget.mcpClients)
-            Padding(
-              padding: const EdgeInsets.only(bottom: AkSpacing.s1),
-              child: Row(
-                children: [
-                  Icon(Icons.cable_outlined, size: 15, color: c.fgMuted),
-                  const SizedBox(width: AkSpacing.s1),
-                  Expanded(
-                    child: Text(
-                      '${client.name}'
-                      '${client.connectedAtLabel != null ? ' · 连接于 ${client.connectedAtLabel}' : ''}',
-                      key: Key('mcp-client-${client.id}'),
-                      style: TextStyle(color: c.fg, fontSize: 12),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        const SizedBox(height: AkSpacing.s3),
-        Text(
-          '已授权会话（${widget.mcpSessions.length}）',
-          style: TextStyle(
-            color: c.fg,
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: AkSpacing.s1),
-        if (widget.mcpSessions.isEmpty)
-          Text(
-            '暂无已授权会话。',
-            style: TextStyle(color: c.fgSecondary, fontSize: 12),
-          )
-        else
-          for (final session in widget.mcpSessions)
-            _buildMcpSession(context, c, session),
-      ],
-    );
-  }
-
-  Widget _buildMcpSession(
-    BuildContext context,
-    AkSemantic c,
-    McpSessionView session,
-  ) {
-    final readOnly = session.permissionLevel == SessionPermissionLevel.readOnly;
-    return Container(
-      key: Key('mcp-session-${session.id}'),
-      margin: const EdgeInsets.only(bottom: AkSpacing.s2),
-      padding: const EdgeInsets.all(AkSpacing.s2),
-      decoration: BoxDecoration(
-        color: c.bgSurface2,
-        border: Border.all(color: c.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Wrap(
-            spacing: AkSpacing.s1,
-            runSpacing: AkSpacing.s1,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                session.clientName,
-                style: TextStyle(
-                  color: c.fg,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              AkTag(
-                readOnly ? '只读' : '可写',
-                tone: readOnly ? AkTagTone.subtle : AkTagTone.warningSoft,
-              ),
-              AkTag(session.scopeLabel, tone: AkTagTone.outline),
-            ],
-          ),
-          const SizedBox(height: AkSpacing.s1),
-          Text(
-            '导入目录数：${session.importDirCount}',
-            style: TextStyle(color: c.fgSecondary, fontSize: 12),
-          ),
-          const SizedBox(height: AkSpacing.s1),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '允许图片返回',
-                  style: TextStyle(color: c.fg, fontSize: 12),
-                ),
-              ),
-              AkSwitch(
-                key: Key('mcp-session-image-return-${session.id}'),
-                value: session.allowImageReturn,
-                compact: true,
-                semanticLabel: '允许会话 ${session.clientName} 返回图片',
-                onChanged: widget.onMcpSessionImageReturnChanged == null
-                    ? null
-                    : (value) => widget.onMcpSessionImageReturnChanged!(
-                        session.id,
-                        value,
-                      ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AkSpacing.s2),
-          Wrap(
-            spacing: AkSpacing.s2,
-            runSpacing: AkSpacing.s1,
-            children: [
-              AkButton(
-                key: Key('mcp-session-takeover-${session.id}'),
-                label: '停止并接管',
-                icon: Icons.pan_tool_outlined,
-                size: AkControlSize.sm,
-                variant: AkButtonVariant.outline,
-                onPressed: widget.onStopAndTakeOverSession == null
-                    ? null
-                    : () => widget.onStopAndTakeOverSession!(session.id),
-              ),
-              AkButton(
-                key: Key('mcp-session-revoke-${session.id}'),
-                label: '撤销会话',
-                icon: Icons.link_off,
-                size: AkControlSize.sm,
-                variant: AkButtonVariant.danger,
-                onPressed: widget.onRevokeSession == null
-                    ? null
-                    : () => widget.onRevokeSession!(session.id),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class _ImageModelPickerDialog extends StatefulWidget {

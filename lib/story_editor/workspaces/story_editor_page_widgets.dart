@@ -2106,7 +2106,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       chatModelAdapter: widget.chatModelAdapter,
       imageGenService: widget.imageGenService,
       agentSessionStore: widget.agentSessionStore,
-      mcpIpcHost: widget.mcpIpcHost,
       previewService: widget.previewService,
       previewResources: _resources,
       materialIndexProvider: () => _resources.materialIndex,
@@ -2126,8 +2125,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
         if (mounted) _message(message);
       },
     );
-    bridge.setPageState(active: widget.active, mounted: mounted);
-    bridge.storyFocusCallback = _agentHandleStoryFocus;
     bridge.addListener(_onAgentBridgeChanged);
     _agentBridge = bridge;
     return bridge;
@@ -2422,21 +2419,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     );
   }
 
-  Future<void> _agentHandleStoryFocus({
-    required int sceneIndex,
-    int? beatIndex,
-    int? commandIndex,
-  }) async {
-    if (!mounted || _project == null) return;
-    if (_agentPanelOpen) {
-      _closeAgentPanel();
-    }
-    _navigateTo(
-      sceneIndex,
-      beatIndex ?? 0,
-      commandIndex: commandIndex ?? -1,
-    );
-  }
 
   void _onAgentProjectMerged(EditorProject merged) {
     if (!mounted) return;
@@ -2546,31 +2528,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     _message('待处理问题：${issues.first}');
   }
 
-  Widget _agentMcpBanner(EditorExternalSessionInfo external) {
-    return AkNotice(
-      key: const Key('editor-mcp-banner'),
-      tone: AkNoticeTone.warning,
-      icon: Icons.hub_outlined,
-      text:
-          '外部 MCP「${external.clientName}」正在访问当前作品'
-          '（${external.permissionLabel} · 范围：${external.writeScopeLabel} · ${external.lastActionLabel}）',
-      trailing: AkButton(
-        key: const Key('editor-mcp-takeover'),
-        size: AkControlSize.sm,
-        variant: AkButtonVariant.outline,
-        label: '停止并接管',
-        onPressed: _takeOverMcp,
-      ),
-    );
-  }
-
-  Future<void> _takeOverMcp() async {
-    final bridge = _ensureAgentBridge();
-    if (bridge.workspace == null && _project != null) {
-      await bridge.bindProject(_project!);
-    }
-    await bridge.takeOverExternalSessions();
-  }
 
   String _undoTooltip() {
     if (_undo.isEmpty) return '撤销';

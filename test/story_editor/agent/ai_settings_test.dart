@@ -397,11 +397,7 @@ void main() {
       expect(autoAgain.effectiveSendResponseFormat, isFalse);
     });
 
-    test('McpServerConfig、AiModelProfile 与 AiSettings 往返序列化', () {
-      const mcpDefaults = McpServerConfig();
-      expect(mcpDefaults.enabled, isFalse);
-      expect(mcpDefaults.allowImageReturn, isFalse);
-      expect(mcpDefaults.followFocus, isTrue);
+    test('AiModelProfile 与 AiSettings 往返序列化', () {
 
       const profileDefaults = AiModelProfile(modelId: 'gpt-4.1');
       expect(profileDefaults.supportsVision, isTrue);
@@ -453,11 +449,6 @@ void main() {
           modelId: 'gpt-image-1',
           status: ImageServiceStatus.configured,
         ),
-        mcp: const McpServerConfig(
-          enabled: true,
-          allowImageReturn: true,
-          followFocus: false,
-        ),
         configVersion: 7,
       );
       final restored = AiSettings.fromJson(settings.toJson());
@@ -468,6 +459,7 @@ void main() {
         'configVersion': 2,
         'privacy': {'allowImageEgress': false, 'firstSendNoticeAccepted': true},
         'chat': {'enabled': true, 'baseUrl': 'https://api.example.com/v1'},
+        'mcp': {'enabled': true},
       });
       expect(legacy.configVersion, 2);
       expect(legacy.chat.modelProfiles, isEmpty);
@@ -906,14 +898,8 @@ void main() {
         ),
         newApiKey: 'image-key',
       );
-      await repo.saveMcpConfig(
-        const McpServerConfig(enabled: true, followFocus: false),
-      );
 
       var settings = await repo.loadSettings();
-      expect(settings.mcp.enabled, isTrue);
-      expect(settings.mcp.followFocus, isFalse);
-
       await repo.clearChatConfig();
       settings = await repo.loadSettings();
       expect(settings.chat, const AiChatConfig());

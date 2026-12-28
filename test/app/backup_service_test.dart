@@ -799,13 +799,6 @@ void main() {
         ),
         newApiKey: 'img-secret-key',
       );
-      await aiRepo.saveMcpConfig(
-        const McpServerConfig(
-          enabled: true,
-          allowImageReturn: true,
-          followFocus: false,
-        ),
-      );
       final service = BackupService(
         store: store,
         editorStorage: editor,
@@ -844,7 +837,6 @@ void main() {
       expect(snapshot.providerApiKeys['p1'], 'sk-secret-p1');
       expect(snapshot.providerApiKeys['p2'], 'sk-secret-p2');
       expect(snapshot.imageApiKey, 'img-secret-key');
-      expect(snapshot.settings.mcp.enabled, isTrue);
       expect(snapshot.settings.chat.providers.first.compat.customHeaders, {
         'X-Test': 'remote',
       });
@@ -914,7 +906,6 @@ void main() {
           modelId: 'img-remote',
         ),
       );
-      await aiA.saveMcpConfig(const McpServerConfig(enabled: true));
 
       final serviceA = BackupService(
         store: storeA,
@@ -970,7 +961,6 @@ void main() {
         ),
         newApiKey: 'local-img-key',
       );
-      await aiB.saveMcpConfig(const McpServerConfig(enabled: false));
 
       final serviceB = BackupService(
         store: storeB,
@@ -1008,7 +998,6 @@ void main() {
       expect(await aiB.readProviderApiKey('p4'), 'local-p4-key');
       expect(settings.image.modelId, 'img-remote');
       expect(await aiB.readImageApiKey(), 'local-img-key');
-      expect(settings.mcp.enabled, isTrue);
 
       // 本地持久化设置文件不能出现任何密钥明文。
       final rawRecord = await storeB.readLocalRecord(aiSettingsRecordUri);
@@ -1042,7 +1031,6 @@ void main() {
       expect(await aiB.readProviderApiKey('p3'), isEmpty);
       expect(await aiB.readProviderApiKey('p4'), isEmpty);
       expect(await aiB.readImageApiKey(), isEmpty);
-      expect(afterOverwrite.mcp.enabled, isTrue);
     });
 
     test('远端 AI 设置对象被篡改时阶段一失败且不污染本地配置与密钥', () async {
@@ -1062,7 +1050,6 @@ void main() {
         ),
       );
       await aiA.saveChatProvider(p1, newApiKey: 'remote-key', setActive: true);
-      await aiA.saveMcpConfig(const McpServerConfig(enabled: true));
       final serviceA = BackupService(
         store: storeA,
         editorStorage: _MemoryEditorStorage(),
@@ -1095,7 +1082,6 @@ void main() {
         ),
       );
       await aiB.saveChatProvider(localP1, newApiKey: 'local-key');
-      await aiB.saveMcpConfig(const McpServerConfig(enabled: false));
       final localBefore = await aiB.load();
       final serviceB = BackupService(
         store: storeB,
@@ -1122,7 +1108,6 @@ void main() {
       final localAfter = await aiB.load();
       expect(localAfter.chat.enabled, localBefore.chat.enabled);
       expect(localAfter.chat.activeProviderId, localBefore.chat.activeProviderId);
-      expect(localAfter.mcp.enabled, isFalse);
       expect(await aiB.readProviderApiKey('p1'), 'local-key');
       expect(await aiB.readImageApiKey(), isEmpty);
     });
@@ -1167,7 +1152,6 @@ void main() {
         ),
       );
       await aiB.saveChatProvider(p1, newApiKey: 'local-key');
-      await aiB.saveMcpConfig(const McpServerConfig(enabled: false));
       final serviceB = BackupService(
         store: storeB,
         editorStorage: _MemoryEditorStorage(),
@@ -1187,7 +1171,6 @@ void main() {
       expect(restoreLegacy.restoredSettings, isTrue);
       expect(restoreLegacy.restoredAiSettings, isFalse);
       expect(await aiB.readProviderApiKey('p1'), 'local-key');
-      expect((await aiB.load()).mcp.enabled, isFalse);
 
       // 远端清单含 AI 设置，但恢复端未注入仓库时跳过 AI 恢复。
       final serviceBWithAi = BackupService(

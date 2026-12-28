@@ -11,8 +11,6 @@ import 'package:arknights_story_player/story_editor/agent/agent_chat_panel.dart'
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
-import 'package:arknights_story_player/story_editor/mcp/mcp_ipc_host.dart';
-import 'package:arknights_story_player/story_editor/mcp/mcp_session_auth.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
@@ -137,7 +135,6 @@ Future<void> _pumpEditor(
   StoryPreviewService? previewService,
   ImageGenService? imageGen,
   AgentSessionStore? sessions,
-  McpIpcHost? mcpHost,
   EditorProject? incoming,
   Size size = const Size(1280, 800),
   bool active = true,
@@ -155,7 +152,6 @@ Future<void> _pumpEditor(
           previewService: previewService,
           imageGenService: imageGen,
           agentSessionStore: sessions,
-          mcpIpcHost: mcpHost,
           incoming: incoming,
           active: active,
         ),
@@ -281,7 +277,6 @@ void main() {
     expect(bridge.activeContext!.sceneRef, 's1');
     expect(bridge.activeContext!.commandRefs, ['c1']);
     expect(bridge.activeContext!.playheadTimeMs, 250);
-    expect(bridge.mcpSessionStatus, isNull);
 
     await bridge.sendMessage('把等待时间改成 3 秒', const []);
     expect(adapter.requests, hasLength(2));
@@ -408,88 +403,6 @@ void main() {
     expect(bridge2.lastActionIsError, isFalse);
   });
 
-  testWidgets('MCP 横幅、停止并接管与 story_focus 温和定位', (tester) async {
-    final storage = EditorStorageFake();
-    final project = sampleProject(title: 'MCP 作品');
-    storage.projects[project.id] = project;
-    final store = AssetStore(cache: MemoryCache());
-    addTearDown(store.close);
-    final auth = McpSessionAuth(requirePairingToken: false);
-    final client = auth.registerClient(clientName: '外部编剧助手');
-    final grant = auth.authorizeProject(
-      McpProjectGrant(
-        clientId: client.clientId,
-        sourceRef: 'source-main',
-        projectId: project.id,
-        canWrite: true,
-        writeScope: const EditorScope.limited(sceneRefs: {'s1'}),
-      ),
-    );
-    final session = auth.createSession(
-      clientId: client.clientId,
-      projectGrant: grant,
-      workspaceSessionId: 'ws-session',
-    );
-    final host = McpIpcHost(
-      auth: auth,
-      focusHandler: EditorAgentBridge.focusHandler,
-    );
-    addTearDown(host.dispose);
-
-    await _pumpEditor(
-      tester,
-      storage: storage,
-      store: store,
-      mcpHost: host,
-      sessions: MemoryAgentSessionStore(),
-      incoming: project,
-    );
-
-    expect(find.byKey(const Key('editor-mcp-banner')), findsOneWidget);
-    expect(find.textContaining('外部编剧助手'), findsOneWidget);
-    expect(find.textContaining('幕 s1'), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('editor-mcp-takeover')));
-    await tester.pumpAndSettle();
-    expect(grant.writable, isFalse);
-    expect(grant.writeRevoked, isTrue);
-    expect(session.writeRevoked, isTrue);
-    expect(find.byKey(const Key('editor-mcp-banner')), findsNothing);
-    expect(find.textContaining('可写'), findsNothing);
-
-    // 页面活跃但目标作品未打开：不抢焦点。
-    final wrongProject = await EditorAgentBridge.focusHandler(
-      sessionId: session.sessionId,
-      projectId: 'd' * 32,
-      sceneRef: 's1',
-    );
-    expect(wrongProject['focused'], isFalse);
-    expect(wrongProject['reason'], 'project_not_open');
-
-    // 页面非活跃：返回未聚焦，不切作品。
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: StoryEditorPage(
-            storage: storage,
-            store: store,
-            mcpIpcHost: host,
-            agentSessionStore: MemoryAgentSessionStore(),
-            incoming: project,
-            active: false,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final inactive = await EditorAgentBridge.focusHandler(
-      sessionId: session.sessionId,
-      projectId: project.id,
-      sceneRef: 's1',
-    );
-    expect(inactive['focused'], isFalse);
-    expect(inactive['reason'], 'editor_inactive');
-  });
 
   testWidgets('宽屏并排显示剧情助手与工作区，窄屏全宽切换并可关闭', (tester) async {
     final storage = EditorStorageFake();
