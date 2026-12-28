@@ -309,6 +309,7 @@ class AgentEvalConfig {
         'AGENT_EVAL_CASE_TIMEOUT_SECONDS',
         [fileJson['caseTimeoutSeconds']],
         defaultValue: 300,
+        min: 0,
       ),
       cases: List<String>.unmodifiable(cases),
       outputDir: readString(

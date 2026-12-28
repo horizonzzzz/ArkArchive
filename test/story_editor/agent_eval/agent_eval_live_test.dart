@@ -71,6 +71,6 @@ void main() {
       print(buffer.toString());
     },
     skip: enabled ? false : '未设置 AGENT_EVAL_ENABLE=1，日常 flutter test 默认跳过真实联网评估。',
-    timeout: const Timeout(Duration(minutes: 90)),
+    timeout: Timeout.none,
   );
 }

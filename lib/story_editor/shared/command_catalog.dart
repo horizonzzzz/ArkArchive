@@ -53,17 +53,17 @@ class CommandArgument {
     'key': key,
     'label': label,
     'type': type.name,
-    'inspectorInitial': inspectorInitial,
-    'options': options,
-    'runtimeDefault': runtimeDefault,
-    'omittedBehavior': omittedBehavior,
-    'runtimeNote': runtimeNote,
-    'unit': unit,
-    'min': min,
-    'max': max,
-    'pairsWith': pairsWith,
-    'excludes': excludes,
-    'assetType': assetType?.name,
+    if (inspectorInitial.isNotEmpty) 'inspectorInitial': inspectorInitial,
+    if (options.isNotEmpty) 'options': options,
+    if (runtimeDefault.isNotEmpty) 'runtimeDefault': runtimeDefault,
+    if (omittedBehavior.isNotEmpty) 'omittedBehavior': omittedBehavior,
+    if (runtimeNote.isNotEmpty) 'runtimeNote': runtimeNote,
+    if (unit.isNotEmpty) 'unit': unit,
+    if (min != null) 'min': min,
+    if (max != null) 'max': max,
+    if (pairsWith.isNotEmpty) 'pairsWith': pairsWith,
+    if (excludes.isNotEmpty) 'excludes': excludes,
+    if (assetType != null) 'assetType': assetType!.name,
   };
 }
 
@@ -121,14 +121,14 @@ class CommandDefinition {
     'category': category,
     'support': support.name,
     'supportNote': supportNote,
-    'pinyin': pinyin,
     'playable': playable,
     'exportable': exportable,
     'editable': isEditable,
-    'runtimeSummary': runtimeSummary,
-    'inheritsState': inheritsState,
-    'clearsDialogue': clearsDialogue,
-    'arguments': [for (final argument in arguments) argument.toJson()],
+    if (runtimeSummary.isNotEmpty) 'runtimeSummary': runtimeSummary,
+    if (inheritsState.isNotEmpty) 'inheritsState': inheritsState,
+    if (clearsDialogue) 'clearsDialogue': clearsDialogue,
+    if (arguments.isNotEmpty)
+      'arguments': [for (final argument in arguments) argument.toJson()],
     if (examples.isNotEmpty) 'examples': examples,
   };
 }
@@ -238,7 +238,8 @@ class CommandCatalog {
   /// 查询指令与配方。
   ///
   /// [commandName] 与 [commandNames] 会合并去重并优先于其他筛选；未知名称会进入 [CommandQueryResult.unknownCommands]。
-  /// [compact] 为 null 时，无任何过滤条件返回紧凑索引，有过滤条件返回完整定义。
+  /// [compact] 为 null 时，仅精确指定 [commandName] 或 [commandNames] 返回完整定义，
+  /// 无过滤或按 [keyword]/[category] 检索默认返回紧凑索引以控制上下文体积。
   CommandQueryResult query({
     String? keyword,
     String? category,
@@ -259,9 +260,7 @@ class CommandCatalog {
           if (raw.trim().isNotEmpty) raw.trim().toLowerCase(),
     };
     final hasNameFilter = requestedNames.isNotEmpty;
-    final effectiveCompact =
-        compact ??
-        (term.isEmpty && categoryTerm.isEmpty && !hasNameFilter);
+    final effectiveCompact = compact ?? !hasNameFilter;
     if (hasNameFilter) {
       final matched = <CommandDefinition>[];
       for (final name in requestedNames) {
@@ -293,7 +292,7 @@ class CommandCatalog {
       recipes: !hasNameFilter ? _recipes : const [],
       unknownCommands: unknown,
       note: effectiveCompact
-          ? '当前为紧凑索引；传 commands、command、keyword 或 category 可获取完整参数语义与示例。\n$unknownCommandNote'
+          ? '当前为紧凑索引；传 commands（推荐批量）或 command 可获取精确指令的完整参数语义与示例。\n$unknownCommandNote'
           : unknownCommandNote,
       compact: effectiveCompact,
     );
@@ -382,7 +381,7 @@ class CommandCatalog {
     'character':
         '旧版双人立绘指令：name 为空串按 charslot 处理；fadetime 默认 0.15 秒，过渡在继续前完成，没有 block 开关。',
     'charslot':
-        '按 slot 更新单个立绘位；isblock 省略时按 false，动作在后台推进、不等待完成，只有显式 isblock=true 且 end 不为 false 才等待；duration 省略为 0 即瞬变。',
+        '按 slot 更新单个立绘位；省略 slot（如 [charslot(duration=0.3)]）会淡出并清除全部立绘；清空单个槽位可传 name="char_empty"（如 [charslot(slot="l", name="char_empty")]）。isblock 省略时按 false，动作在后台推进、不等待完成，只有显式 isblock=true 且 end 不为 false 才等待；duration 省略为 0 即瞬变。',
     'charactercutin':
         '弹出独立特写窗口；name 留空关闭窗口，窗口参数按 widgetid 复用。省略 block 时不等展开动画结束。',
     'subtitle': '在舞台坐标叠加无框文字；text 留空清除全部舞台文字，其他样式参数同时失效。',

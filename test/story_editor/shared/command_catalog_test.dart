@@ -66,6 +66,8 @@ void main() {
       expect(isblock.runtimeNote, contains('false'));
       expect(isblock.runtimeNote, contains('block'));
       expect(charslot.runtimeSummary, contains('isblock 省略时按 false'));
+      expect(charslot.runtimeSummary, contains('省略 slot'));
+      expect(charslot.runtimeSummary, contains('char_empty'));
       expect(charslot.runtimeSummary, isNot(contains('回退到 block')));
 
       final background = catalog.command('background')!;
@@ -127,7 +129,7 @@ void main() {
       expect(unknown.unknownCommands, ['mystery_tag']);
     });
 
-    test('无过滤查询默认返回紧凑索引，过滤或显式关闭时返回完整定义', () {
+    test('无过滤与模糊查询默认返回紧凑索引，精确指定指令或显式关闭时返回完整定义', () {
       final compact = catalog.query();
       expect(compact.compact, isTrue);
       expect(compact.note, contains('紧凑索引'));
@@ -167,7 +169,12 @@ void main() {
         (command) => command['name'] == 'background',
       );
       expect(fullBackground['arguments'], isA<List>());
-      expect((fullBackground['arguments'] as List).first, contains('key'));
+      final firstArg = (fullBackground['arguments'] as List).first as Map;
+      expect(firstArg, contains('key'));
+      // 完整定义应省略 null 与空串/空集合等冗余字段以压缩上下文体积。
+      expect(firstArg.containsKey('min'), isFalse);
+      expect(firstArg.containsKey('excludes'), isFalse);
+      expect(fullBackground.containsKey('pinyin'), isFalse);
       expect(fullBackground['examples'], isA<List>());
 
       final byCommand = catalog.query(commandName: 'background');
@@ -177,8 +184,13 @@ void main() {
         ((byCommandJson['commands'] as List).single as Map)['examples'],
         isA<List>(),
       );
-      expect(catalog.query(keyword: '淡出').compact, isFalse);
-      expect(catalog.query(category: '音频').compact, isFalse);
+      // keyword 与 category 模糊检索默认返回紧凑索引，大幅缩减单次响应体积。
+      final byKeyword = catalog.query(keyword: '淡出');
+      expect(byKeyword.compact, isTrue);
+      final byCategory = catalog.query(category: '画面');
+      expect(byCategory.compact, isTrue);
+      final byCategoryBytes = utf8.encode(jsonEncode(byCategory.toJson())).length;
+      expect(byCategoryBytes, lessThan(8 * 1024));
     });
 
     test('批量 commandNames 查询支持混合已知与未知指令并合并 commandName', () {

@@ -134,6 +134,7 @@ void main() {
         'AGENT_EVAL_CHAT_API_KEY': 'env-super-secret-xyz',
         'AGENT_EVAL_SUPPORTS_VISION': 'true',
         'AGENT_EVAL_IMAGE_MODE': 'mock',
+        'AGENT_EVAL_CASE_TIMEOUT_SECONDS': '0',
         'AGENT_EVAL_CASES': 'adapt_existing_story,image_gen_creation',
       },
     );
@@ -145,6 +146,7 @@ void main() {
     expect(loaded.contextWindowTokens, 128000);
     expect(loaded.imageMode, EvalImageMode.mock);
     expect(loaded.maxModelRequestsPerTurn, 12);
+    expect(loaded.caseTimeoutSeconds, 0);
     expect(loaded.cases, ['adapt_existing_story', 'image_gen_creation']);
 
     final raw =

@@ -56,7 +56,7 @@
 | `AGENT_EVAL_IMAGE_ALLOW_LAN_HTTP` | 是否允许局域网明文 HTTP 生图服务 | `false` |
 | `AGENT_EVAL_MAX_REQUESTS_PER_TURN` | 单轮对话最大模型请求数（硬熔断） | `20` |
 | `AGENT_EVAL_MAX_REQUESTS_PER_CASE` | 单用例最大模型请求总数（硬熔断） | `45` |
-| `AGENT_EVAL_CASE_TIMEOUT_SECONDS` | 单用例超时秒数 | `300` |
+| `AGENT_EVAL_CASE_TIMEOUT_SECONDS` | 单用例超时秒数（`0` 表示不限制超时） | `300` |
 | `AGENT_EVAL_CASES` | 逗号分隔的场景 ID 过滤列表，空表示全部 | 全部 5 个场景 |
 | `AGENT_EVAL_OUTPUT_DIR` | 报告与产物输出根目录 | `.temp/agent_eval` |
 | `AGENT_EVAL_ASSET_CACHE_DIR` | 官方背景/立绘在线缓存目录 | `.temp/agent_eval_cache` |

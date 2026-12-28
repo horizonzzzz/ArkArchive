@@ -554,9 +554,12 @@ class AgentEvalRunner {
     );
 
     final stopwatch = Stopwatch()..start();
-    final caseDeadline = DateTime.now().add(
-      Duration(seconds: config.caseTimeoutSeconds),
-    );
+    final DateTime? caseDeadline = config.caseTimeoutSeconds > 0
+        ? DateTime.now().add(Duration(seconds: config.caseTimeoutSeconds))
+        : null;
+    final timeoutLabel = config.caseTimeoutSeconds > 0
+        ? '${config.caseTimeoutSeconds}s'
+        : '不限';
     var timedOut = false;
     var stuckConfirmation = false;
     var uncaughtError = false;
@@ -575,7 +578,7 @@ class AgentEvalRunner {
     try {
       _log(
         '[eval][${scenario.id}] 开始（共 ${scenario.turns.length} 轮，'
-        '超时 ${config.caseTimeoutSeconds}s，'
+        '超时 $timeoutLabel，'
         '预算 ${config.maxModelRequestsPerTurn}/${config.maxModelRequestsPerCase}）',
       );
       await bridge.bindProject(scenario.initialProject);
@@ -584,7 +587,7 @@ class AgentEvalRunner {
       }
 
       for (var i = 0; i < scenario.turns.length; i++) {
-        if (DateTime.now().isAfter(caseDeadline)) {
+        if (caseDeadline != null && DateTime.now().isAfter(caseDeadline)) {
           timedOut = true;
           errorMessage = '用例总超时（${config.caseTimeoutSeconds}s）';
           break;
@@ -1014,7 +1017,7 @@ class AgentEvalRunner {
     required EditorAgentBridge bridge,
     required Future<void> sendFuture,
     required EvalConfirmPolicy policy,
-    required DateTime deadline,
+    required DateTime? deadline,
     required bool Function() isBudgetExceeded,
     required List<EvalConfirmEvent> confirmEvents,
     required Set<String> handledAttachmentProposals,
@@ -1026,7 +1029,7 @@ class AgentEvalRunner {
 
     // 等待 `sendFuture` 结束，或遇到超时。
     while (!sendCompleted) {
-      if (DateTime.now().isAfter(deadline)) {
+      if (deadline != null && DateTime.now().isAfter(deadline)) {
         return (
           timedOut: true,
           stuckConfirmation: false,
@@ -1047,7 +1050,7 @@ class AgentEvalRunner {
         bridge.stop();
         return (timedOut: false, stuckConfirmation: false, reason: null);
       }
-      if (DateTime.now().isAfter(deadline)) {
+      if (deadline != null && DateTime.now().isAfter(deadline)) {
         return (
           timedOut: true,
           stuckConfirmation: false,
@@ -1467,7 +1470,9 @@ class AgentEvalRunner {
       ..writeln(
         '- 请求预算：单轮 `${config.maxModelRequestsPerTurn}` / 单用例 `${config.maxModelRequestsPerCase}`',
       )
-      ..writeln('- 用例超时：`${config.caseTimeoutSeconds}s`')
+      ..writeln(
+        '- 用例超时：`${config.caseTimeoutSeconds > 0 ? '${config.caseTimeoutSeconds}s' : '不限'}`',
+      )
       ..writeln()
       ..writeln('## 用例总表')
       ..writeln()

@@ -1248,7 +1248,7 @@ class BuiltinAgentController extends ChangeNotifier {
     final specs = <AgentToolSpec>[
       _spec(
         'source_read',
-        '读取文本附件或原稿。图片和音频仅返回元数据；图片内容由支持视觉的模型通过对话图片输入读取。',
+        '读取文本附件或原稿正文。图片附件已直接随对话消息提供，无需对图片附件调用此工具（图片和音频仅返回元数据）。',
         properties: const {
           'attachmentRef': {'type': 'string', 'description': '附件引用 ID'},
           'ref': {'type': 'string', 'description': '同 attachmentRef'},
@@ -1277,7 +1277,7 @@ class BuiltinAgentController extends ChangeNotifier {
       ),
       _spec(
         'command_catalog',
-        '查询受支持指令目录、参数键名与示例。常用指令：dialogue(args: name, text)、delay(args: time)、background(args: image)、character(args: name)。无过滤参数时返回紧凑索引，传入 commands / command / keyword / category 可获取完整参数语义与示例，多条指令优先用 commands 一次批量查齐。',
+        '查询受支持指令目录、参数键名与示例。常用指令：dialogue(args: name, text)、delay(args: time)、background(args: image)、charslot(args: slot, name, focus)。无过滤或按 category / keyword 检索时返回紧凑索引；传 commands（推荐批量）或 command 获取精确指令的完整参数语义与示例。',
         properties: const {
           'keyword': {'type': 'string', 'description': '关键词模糊检索'},
           'category': {'type': 'string', 'description': '分类过滤'},
