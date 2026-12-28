@@ -1679,8 +1679,9 @@ class StoryPreviewService {
     const maxTraceEntries = 20000;
     const maxWarpReentriesWithoutDecision = 8;
     final warpReentriesSinceDecision = <int, int>{};
-    var previewLoopDetected = false;
-    var stopRecordingAfterLoop = false;
+    var warpLoopDetected = false;
+    var traceLimitReached = false;
+    var stopRecordingAfterLimit = false;
     final audioRecorder = AudioTimelineRecorder(
       catalog: effectiveCatalog,
       nowSeconds: () => engine.playbackMicros / 1000000.0,
@@ -1690,7 +1691,7 @@ class StoryPreviewService {
     );
     final observer = _RecordingObserver(
       onStart: (index, command, timeMs) {
-        if (stopRecordingAfterLoop) return;
+        if (stopRecordingAfterLimit) return;
         if (command.tag == 'decision') {
           warpReentriesSinceDecision.clear();
         }
@@ -1710,19 +1711,19 @@ class StoryPreviewService {
         );
         trace.add(entry);
         activeEntries[index] = entry;
-        if (trace.length >= maxTraceEntries) {
-          previewLoopDetected = true;
-          stopRecordingAfterLoop = true;
-          return;
-        }
         if (command.tag == 'warp') {
           final reentries = (warpReentriesSinceDecision[index] ?? 0) + 1;
           warpReentriesSinceDecision[index] = reentries;
           if (reentries > maxWarpReentriesWithoutDecision) {
-            previewLoopDetected = true;
-            stopRecordingAfterLoop = true;
+            warpLoopDetected = true;
+            stopRecordingAfterLimit = true;
             return;
           }
+        }
+        if (trace.length >= maxTraceEntries) {
+          traceLimitReached = true;
+          stopRecordingAfterLimit = true;
+          return;
         }
         if (index >= startCommand && index < endCommand) {
           coveredBeats.add(beatRef);
@@ -2230,8 +2231,8 @@ class StoryPreviewService {
           status = PreviewStatus.cancelled;
           break;
         }
-        if (previewLoopDetected || engine.advanceLoopAborted) {
-          previewLoopDetected = true;
+        if (warpLoopDetected || traceLimitReached || engine.advanceLoopAborted) {
+          if (engine.advanceLoopAborted) warpLoopDetected = true;
           truncated = true;
           status = PreviewStatus.truncated;
           break;
@@ -2340,7 +2341,7 @@ class StoryPreviewService {
           .skip(lastDecisionIndex + 1)
           .where((entry) => entry.tag == 'warp' && entry.reentryCount > 1)
           .lastOrNull;
-      final playbackLoop = previewLoopDetected || loopWarp != null;
+      final playbackLoop = warpLoopDetected || loopWarp != null;
       issues.add(
         PreviewIssue(
           code: PreviewIssueCodes.truncatedLimit,

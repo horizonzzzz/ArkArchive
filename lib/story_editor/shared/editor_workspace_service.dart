@@ -496,7 +496,7 @@ class EditorWorkspaceService {
       baseFingerprint: baseFingerprint,
       baseUpdatedAt: baseUpdatedAt,
       snapshots: {
-        0: (project: project, refs: EditorRefTable.fromProject(project)),
+        0: (project: project, refs: refs.clone()),
         if (revision > 0) revision: (project: project, refs: refs.clone()),
       },
       requestRecords: data.requestRecords,
