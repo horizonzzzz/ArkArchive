@@ -429,6 +429,8 @@ Map<String, dynamic> buildMaterialIndex({
     final expressions = expressionsData.entries[baseKey];
     characterArt[baseKey] = <String, dynamic>{
       if (attr.personId != null) 'personId': attr.personId,
+      if (attr.sharedPersonIds.isNotEmpty)
+        'sharedPersonIds': attr.sharedPersonIds,
       'kind': attr.kind,
       if (usage != null && usage.scriptCount > 0)
         'scriptCount': usage.scriptCount,
@@ -613,6 +615,74 @@ List<Map<String, dynamic>> findIdenticalSignaturePairs({
     (a, b) => (a['personId'] as String).compareTo(b['personId'] as String),
   );
   return duplicates;
+}
+
+/// 诊断扫描尚未归属到干员、但在单人站台时说话人高比例命中干员的 `avg_npc_*` 键。
+///
+/// 仅输出候选清单供人工复核，不自动写入归属表。
+List<Map<String, dynamic>> findUnboundOperatorAvgCandidates({
+  required CharacterMappingResult mapping,
+  required CharacterArchiveSnapshot archive,
+  required ScriptMaterialScanner scanner,
+  double minRatio = 0.6,
+  int minMatchedLines = 5,
+}) {
+  final operatorByName = <String, String>{};
+  final operatorAmbiguous = <String>{};
+  for (final person in archive.people) {
+    if (person.kind != 'operator') continue;
+    for (final rawName in [person.name, ...person.aliases]) {
+      final key = rawName.trim().toLowerCase();
+      if (key.isEmpty) continue;
+      final existing = operatorByName[key];
+      if (existing != null && existing != person.id) {
+        operatorAmbiguous.add(key);
+      } else {
+        operatorByName[key] = person.id;
+      }
+    }
+  }
+  for (final key in operatorAmbiguous) {
+    operatorByName.remove(key);
+  }
+
+  final candidates = <Map<String, dynamic>>[];
+  for (final entry in scanner.npcArtSpeakerCounts.entries) {
+    final baseKey = entry.key;
+    final attr = mapping.attributions[baseKey];
+    if (attr == null || attr.personId != null) continue;
+    final counts = entry.value;
+    var totalLines = 0;
+    final matchedByOp = <String, int>{};
+    for (final speakerEntry in counts.entries) {
+      totalLines += speakerEntry.value;
+      final opId = operatorByName[speakerEntry.key.trim().toLowerCase()];
+      if (opId != null) {
+        matchedByOp.update(opId, (v) => v + speakerEntry.value, ifAbsent: () => speakerEntry.value);
+      }
+    }
+    if (totalLines <= 0 || matchedByOp.isEmpty) continue;
+    final ranked = matchedByOp.entries.toList()
+      ..sort((a, b) {
+        final byCount = b.value.compareTo(a.value);
+        return byCount != 0 ? byCount : a.key.compareTo(b.key);
+      });
+    final best = ranked.first;
+    final ratio = best.value / totalLines;
+    if (best.value >= minMatchedLines && ratio >= minRatio) {
+      final person = archive.peopleById[best.key];
+      candidates.add({
+        'baseKey': baseKey,
+        'candidatePersonId': best.key,
+        'candidateName': person?.name ?? best.key,
+        'matchedLines': best.value,
+        'totalLines': totalLines,
+        'ratio': double.parse(ratio.toStringAsFixed(4)),
+      });
+    }
+  }
+  candidates.sort((a, b) => (a['baseKey'] as String).compareTo(b['baseKey'] as String));
+  return candidates;
 }
 
 /// 上游资源表、explore CG 列表、剧情目录与脚本缓存读取器。
@@ -986,6 +1056,7 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
   final archive = await loadCharacterArchive(Directory(options.charactersDir));
 
   final overridesFile = File('${options.dataDir}/editor_art_overrides.json');
+  final sharedArtFile = File('${options.dataDir}/editor_art_shared.json');
   final scenesFile = File('${options.dataDir}/editor_scenes.json');
   final audioFile = File('${options.dataDir}/editor_audio.json');
   final expressionsFile = File('${options.dataDir}/editor_expressions.json');
@@ -999,6 +1070,9 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
     throw FileSystemException('缺少人工音频语义表', audioFile.path);
   }
   final overridesBytes = await overridesFile.readAsBytes();
+  final sharedArtBytes = await sharedArtFile.exists()
+      ? await sharedArtFile.readAsBytes()
+      : null;
   final scenesBytes = await scenesFile.readAsBytes();
   final audioBytes = await audioFile.readAsBytes();
   final expressionsBytes = await expressionsFile.exists()
@@ -1007,6 +1081,11 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
   loader.sources['editor_art_overrides.json'] = {
     'sha256': sha256.convert(overridesBytes).toString(),
   };
+  if (sharedArtBytes != null) {
+    loader.sources['editor_art_shared.json'] = {
+      'sha256': sha256.convert(sharedArtBytes).toString(),
+    };
+  }
   loader.sources['editor_scenes.json'] = {
     'sha256': sha256.convert(scenesBytes).toString(),
   };
@@ -1023,6 +1102,12 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
     jsonDecode(utf8.decode(overridesBytes)),
     archive.peopleById.keys.toSet(),
   );
+  final sharedOverrides = sharedArtBytes == null
+      ? const <String, List<String>>{}
+      : parseSharedArtMap(
+          jsonDecode(utf8.decode(sharedArtBytes)),
+          archive.peopleById.keys.toSet(),
+        );
 
   final variablesTable = await loader.loadJsonTable(
     'story_variables.json',
@@ -1043,6 +1128,7 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
     charactersTable: charactersTable,
     archive: archive,
     overrides: overrides,
+    sharedOverrides: sharedOverrides,
   );
 
   final stories = parseStoryReviewTable(storyReviewTable);
@@ -1145,6 +1231,11 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
     charactersTable: charactersTable,
     mapping: mapping,
   );
+  final unboundOperatorAvgCandidates = findUnboundOperatorAvgCandidates(
+    mapping: mapping,
+    archive: archive,
+    scanner: scanner,
+  );
 
   final characterArtMap = index['characterArt'] as Map<String, dynamic>;
   final backgroundsMap = index['backgrounds'] as Map<String, dynamic>;
@@ -1191,6 +1282,7 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
     'scriptOnlyCharacters': scriptOnlyCharacters,
     'scriptOnlyBackgrounds': scriptOnlyBackgrounds,
     'identicalSignaturePairs': identicalSignaturePairs,
+    'unboundOperatorAvgCandidates': unboundOperatorAvgCandidates,
     'sources': loader.sources,
   };
 

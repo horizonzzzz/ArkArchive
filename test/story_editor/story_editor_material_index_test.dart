@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
+import 'package:arknights_story_player/app/character/character_archive_paths.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
@@ -386,5 +387,59 @@ void main() {
       fallbackGroup.appearances.single.variants[1].expressionLabel,
       '害羞',
     );
+  });
+
+  test('sharedPersonIds 可被检索且保留原主归属与卡片标题', () {
+    final sharedPeople = CharacterIndex.fromJson({
+      'schema': 1,
+      'coverage': <String, dynamic>{'complete': true},
+      'version': 'test',
+      'people': [
+        <String, dynamic>{
+          'id': 'npc:alpha',
+          'kind': 'npc',
+          'name': '苦根',
+          'aliases': ['艾尔'],
+          'detailFile': characterDetailFilename('npc:alpha'),
+        },
+        <String, dynamic>{
+          'id': 'npc:beta',
+          'kind': 'npc',
+          'name': '奥克芬',
+          'detailFile': characterDetailFilename('npc:beta'),
+        },
+      ],
+      'stories': <String, dynamic>{},
+    });
+    final sharedData = EditorMaterialIndexData.fromJson({
+      'schema': 1,
+      'characterArt': {
+        'avg_npc_012': {
+          'kind': 'npc',
+          'scriptCount': 20,
+          'sharedPersonIds': ['npc:alpha', 'npc:beta'],
+        },
+      },
+    });
+    final sharedIndex = EditorMaterialIndex(
+      data: sharedData,
+      characters: sharedPeople,
+    );
+    final described = sharedIndex.describe(
+      type: FieldType.character,
+      key: 'avg_npc_012',
+    );
+    expect(described.personId, isNull);
+    expect(described.label, 'avg npc 012');
+    expect(described.sharedPersonIds, ['npc:alpha', 'npc:beta']);
+    expect(described.aliases, containsAll(['苦根', '艾尔', '奥克芬']));
+
+    final group = sharedIndex
+        .buildCharacterGroups(_catalog(characters: {'avg_npc_012': _art('g')}), {})
+        .single;
+    expect(group.matches('苦根'), isTrue);
+    expect(group.matches('奥克芬'), isTrue);
+    expect(group.matches('艾尔'), isTrue);
+    expect(group.subtitle, contains('共用：苦根、奥克芬'));
   });
 }

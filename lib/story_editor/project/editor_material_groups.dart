@@ -97,6 +97,22 @@ EditorMaterialItem _groupItem(
 ) {
   final d = group.details;
   final p = index._people[d.personId];
+  final sharedNames = [
+    for (final id in d.sharedPersonIds)
+      if (index._people[id] != null) index._people[id]!.name,
+  ];
+  final sharedHint = sharedNames.isEmpty
+      ? ''
+      : '共用：${sharedNames.take(2).join('、')}${sharedNames.length > 2 ? ' 等 ${sharedNames.length} 人' : ''}';
+  final baseSubtitle = p == null
+      ? d.subtitle
+      : p.faction.isEmpty
+      ? d.category
+      : p.faction;
+  final subtitle = [
+    if (baseSubtitle.isNotEmpty) baseSubtitle,
+    if (sharedHint.isNotEmpty) sharedHint,
+  ].join(' · ');
   return EditorMaterialItem(
     key: group.key,
     label: d.label,
@@ -104,11 +120,7 @@ EditorMaterialItem _groupItem(
     common: common,
     scriptCount: group.count,
     named: group.named,
-    subtitle: p == null
-        ? d.subtitle
-        : p.faction.isEmpty
-        ? d.category
-        : p.faction,
+    subtitle: subtitle,
     terms: {
       ...d.aliases,
       for (final a in group.art) ...[a.key, ...a.details.stories],

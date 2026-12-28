@@ -847,5 +847,91 @@ void main() {
         '#3\$2': '严肃开口',
       });
     });
+
+    test('sharedPersonIds 自动汇总冲突键、显式 null 通用键与人工共用表', () {
+      final archive = _sampleArchive();
+      final charactersTable = {
+        'avg_npc_177': _singleCharEntry('avg_npc_177'),
+        'avg_npc_426_1': _singleCharEntry('avg_npc_426_1'),
+      };
+      final sharedOverrides = parseSharedArtMap(
+        {
+          'avg_npc_426_1': ['npc:shared_b', 'npc:unique_a'],
+        },
+        archive.peopleById.keys.toSet(),
+      );
+      final mapping = mapCharacterArt(
+        charactersTable: charactersTable,
+        archive: archive,
+        overrides: const {},
+        sharedOverrides: sharedOverrides,
+      );
+      // 冲突键保留 personId 为 null，并将全部候选人物写入 sharedPersonIds。
+      expect(mapping.attributions['avg_npc_177']?.personId, isNull);
+      expect(
+        mapping.attributions['avg_npc_177']?.sharedPersonIds,
+        ['npc:shared_b', 'npc:unique_a'],
+      );
+      // 已有唯一归属的键剔除自身 personId，仅保留其余共用人物。
+      expect(mapping.attributions['avg_npc_426_1']?.personId, 'npc:unique_a');
+      expect(
+        mapping.attributions['avg_npc_426_1']?.sharedPersonIds,
+        ['npc:shared_b'],
+      );
+      // null 覆盖但存在 artCandidates 的通用剪影同样保留检索关联。
+      final nullMapping = mapCharacterArt(
+        charactersTable: charactersTable,
+        archive: archive,
+        overrides: const {'avg_npc_426_1': null},
+      );
+      expect(nullMapping.attributions['avg_npc_426_1']?.personId, isNull);
+      expect(
+        nullMapping.attributions['avg_npc_426_1']?.sharedPersonIds,
+        ['npc:unique_a'],
+      );
+      expect(
+        () => parseSharedArtMap(
+          {'avg_npc_426_1': ['npc:missing']},
+          archive.peopleById.keys.toSet(),
+        ),
+        throwsFormatException,
+      );
+    });
+
+    test('findUnboundOperatorAvgCandidates 提示未绑定干员的 avg_npc_* 候选', () {
+      final archive = _sampleArchive();
+      final charactersTable = {
+        'avg_npc_999': _singleCharEntry('avg_npc_999'),
+      };
+      final scanner = ScriptMaterialScanner(charactersTable: charactersTable)
+        ..scanStory(
+          storyPath: 'obt/main/sample',
+          chapterTitle: '示例章节',
+          source: '''
+[charslot(slot="m",name="avg_npc_999")]
+[name="阿米娅"]第一句
+[name="阿米娅"]第二句
+[name="阿米娅"]第三句
+[name="阿米娅"]第四句
+[name="阿米娅"]第五句
+[charslot(slot="m",name="avg_npc_999")]
+[name="博士"]旁白
+''',
+        );
+      final mapping = mapCharacterArt(
+        charactersTable: charactersTable,
+        archive: archive,
+        overrides: const {},
+      );
+      final candidates = findUnboundOperatorAvgCandidates(
+        mapping: mapping,
+        archive: archive,
+        scanner: scanner,
+      );
+      expect(candidates, hasLength(1));
+      expect(candidates.single['baseKey'], 'avg_npc_999');
+      expect(candidates.single['candidatePersonId'], 'op:char_002_amiya');
+      expect(candidates.single['matchedLines'], 5);
+    });
   });
 }

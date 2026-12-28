@@ -34,6 +34,10 @@
 2. **`tool/data/editor_expressions.json`**（写入 `material_index.json` 的 `characterArt[baseKey].expressions`）：
    - 结构为 `baseKey（小写） -> 规范差分后缀（#N 或 #N$B） -> 2–6 字中文表情/神态标签`。
    - 覆盖高频多差分立绘（出场数达到阈值或排名前列的人物形象）；构建时由 `parseCuratedExpressions` 校验键合法性与基础键存在性。
+3. **多角色共用立绘检索（`sharedPersonIds` 与 `tool/data/editor_art_shared.json`）**：
+   - `characterArt[baseKey].sharedPersonIds`（可选数组，保持 `schema: 1` 向后兼容）仅补充检索关联人物 ID，不改变 `personId` 主归属与卡片标题。
+   - 构建器自动汇总两类共用关系：`artCandidates` 冲突键（`ambiguousArtKeys`）和显式 `null` 忽略键下仍出现的 `artCandidates`（如通用干员剪影 `char_013_riop`、`char_016_medic`），再合并可选人工表 `tool/data/editor_art_shared.json` 中的补充关联（自动剔除与 `personId` 重复的 ID）。
+   - 构建报告 `build/editor_materials/report.json` 同时输出 `unboundOperatorAvgCandidates`，提示尚未绑定到干员、但在单人站台时说话人高比例命中干员的 `avg_npc_*` / `avgnew_npc_*` 键，供人工复核录入 `tool/data/editor_art_overrides.json`。
 
 ### 离线视觉打标与增量补标流程
 

@@ -89,6 +89,10 @@ class ScriptMaterialScanner {
   final Map<String, MaterialUsageStats> cgs = SplayTreeMap();
   final Map<String, MaterialUsageStats> audio = SplayTreeMap();
 
+  /// 单人站台时 `avg_npc_*` / `avgnew_npc_*` 立绘键与说话人频次统计，
+  /// 用于在构建报告中自动提示尚未绑定的干员剧情立绘候选。
+  final Map<String, Map<String, int>> npcArtSpeakerCounts = SplayTreeMap();
+
   final Set<String> _scannedStories = {};
 
   int get scannedStoryCount => _scannedStories.length;
@@ -176,6 +180,7 @@ class ScriptMaterialScanner {
     final seenBackgrounds = <String>{};
     final seenCgs = <String>{};
     final seenAudio = <String>{};
+    String? singleStageNpcKey;
 
     void addCharacter(String rawName) {
       final trimmed = rawName.trim();
@@ -225,8 +230,28 @@ class ScriptMaterialScanner {
       } else if (tag == 'charslot' ||
           tag == 'character' ||
           tag == 'charactercutin') {
-        addCharacter(c.value('name'));
-        addCharacter(c.value('name2'));
+        final name = c.value('name');
+        final name2 = c.value('name2');
+        addCharacter(name);
+        addCharacter(name2);
+        if (tag == 'character' || tag == 'charslot') {
+          singleStageNpcKey = _resolveSingleStageNpcKey(
+            tag: tag,
+            name: name,
+            name2: name2,
+            focus: c.value('focus'),
+          );
+        }
+      } else if (tag == 'dialogue') {
+        final speaker = c.value('name').trim();
+        final npcKey = singleStageNpcKey;
+        if (npcKey != null && speaker.isNotEmpty) {
+          final counts = npcArtSpeakerCounts.putIfAbsent(
+            npcKey,
+            SplayTreeMap.new,
+          );
+          counts.update(speaker, (v) => v + 1, ifAbsent: () => 1);
+        }
       } else if (tag == 'interlude') {
         final type = c.number('type').toInt();
         final name = c.value('name');
@@ -263,5 +288,43 @@ class ScriptMaterialScanner {
     for (final key in seenAudio) {
       audio.putIfAbsent(key, MaterialUsageStats.new).record(chapterTitle);
     }
+  }
+
+  static String? _resolveSingleStageNpcKey({
+    required String tag,
+    required String name,
+    required String name2,
+    required String focus,
+  }) {
+    String? baseOf(String raw) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty || trimmed.toLowerCase() == 'char_empty') return null;
+      final base = characterBase(trimmed);
+      if (base == null || base.isEmpty || base == 'char_empty') return null;
+      return base;
+    }
+
+    final first = baseOf(name);
+    final second = baseOf(name2);
+    String? active;
+    if (tag == 'charslot') {
+      if (first != null && second == null) active = first;
+    } else if (first != null && second == null) {
+      active = first;
+    } else if (first == null && second != null) {
+      active = second;
+    } else if (first != null && second != null) {
+      final f = focus.trim();
+      if (f == '1') {
+        active = first;
+      } else if (f == '2') {
+        active = second;
+      }
+    }
+    if (active == null) return null;
+    if (!active.startsWith('avg_npc_') && !active.startsWith('avgnew_npc_')) {
+      return null;
+    }
+    return active;
   }
 }

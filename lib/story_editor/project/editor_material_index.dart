@@ -10,6 +10,7 @@ part 'editor_material_groups.dart';
 class MaterialMetadata {
   const MaterialMetadata({
     this.personId,
+    this.sharedPersonIds = const [],
     this.label = '',
     this.category = '',
     this.aliases = const [],
@@ -22,6 +23,11 @@ class MaterialMetadata {
   factory MaterialMetadata.fromJson(Map<String, dynamic> json) =>
       MaterialMetadata(
         personId: json['personId'] as String?,
+        sharedPersonIds: List.unmodifiable(
+          (json['sharedPersonIds'] as List? ?? const []).map(
+            (e) => e.toString(),
+          ),
+        ),
         label: json['label'] as String? ?? '',
         category: json['category'] as String? ?? '',
         aliases: List.unmodifiable(json['aliases'] as List? ?? const []),
@@ -36,6 +42,7 @@ class MaterialMetadata {
         scriptCount: json['scriptCount'] as int? ?? 0,
       );
   final String? personId;
+  final List<String> sharedPersonIds;
   final String label, category, summary;
   final List<String> aliases, tags, stories;
   final Map<String, String> expressions;
@@ -122,10 +129,12 @@ class EditorMaterialDetails {
     this.tags = const [],
     this.stories = const [],
     this.personId,
+    this.sharedPersonIds = const [],
     this.scriptCount = 0,
   });
   final String rawKey, label, category, subtitle, summary, expressionLabel;
   final String? personId;
+  final List<String> sharedPersonIds;
   final List<String> aliases, tags, stories;
   final int scriptCount;
 }
@@ -237,6 +246,12 @@ class EditorMaterialIndex {
         } ??
         const MaterialMetadata();
     final person = character ? _person(base) : null;
+    final sharedPeople = character
+        ? [
+            for (final id in meta.sharedPersonIds)
+              if (_people[id] != null) _people[id]!,
+          ]
+        : const <CharacterSummary>[];
     final suffix = character ? key.trim().substring(base.length) : '';
     final expression = suffix.startsWith('#')
         ? '表情 ${suffix.substring(1)}'
@@ -281,11 +296,19 @@ class EditorMaterialIndex {
           ...person.aliases,
           ...person.forms.map((f) => f.name),
         ],
+        for (final shared in sharedPeople) ...[
+          shared.id,
+          shared.name,
+          shared.appellation,
+          ...shared.aliases,
+          ...shared.forms.map((f) => f.name),
+        ],
       ],
       tags: meta.tags,
       stories: meta.stories,
       scriptCount: meta.scriptCount,
       personId: person?.id,
+      sharedPersonIds: [for (final shared in sharedPeople) shared.id],
     );
   }
 

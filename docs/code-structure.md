@@ -31,7 +31,7 @@
 
 ## 素材索引构建
 
-- `tool/editor_materials/` 扫描剧情、关联人物并导出复核表。`tool/data/editor_art_overrides.json` 和 `tool/data/editor_scenes.json` 保存人工复核结果。
+- `tool/editor_materials/` 扫描剧情、关联人物并导出复核表。`tool/data/editor_art_overrides.json`、`tool/data/editor_art_shared.json` 和 `tool/data/editor_scenes.json` 保存人工复核结果。
 - `assets/editor/` 保存随包的 `material_index.json` 和 `media_catalog.json`。构建、验收和更新流程由 `tool/editor_materials/` 维护。
 
 ## 测试导航

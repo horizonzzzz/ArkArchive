@@ -8,6 +8,7 @@ class ArchivePersonRecord {
     required this.id,
     required this.kind,
     required this.name,
+    this.aliases = const [],
     required this.formIds,
     required this.artCandidateUrls,
   });
@@ -15,6 +16,7 @@ class ArchivePersonRecord {
   final String id;
   final String kind;
   final String name;
+  final List<String> aliases;
   final List<String> formIds;
   final List<String> artCandidateUrls;
 }
@@ -42,6 +44,7 @@ class CharacterArtAttribution {
     required this.kind,
     required this.source,
     this.personId,
+    this.sharedPersonIds = const [],
   });
 
   final String baseKey;
@@ -49,6 +52,7 @@ class CharacterArtAttribution {
   final String kind;
   final String source;
   final String? personId;
+  final List<String> sharedPersonIds;
 }
 
 /// 全量立绘归属结果与诊断统计。
@@ -150,11 +154,18 @@ Future<CharacterArchiveSnapshot> loadCharacterArchive(
       }
     }
 
+    final rawAliases = raw['aliases'];
+    final aliases = rawAliases is List
+        ? List<String>.unmodifiable(
+            rawAliases.whereType<String>().map((s) => s.trim()).where((s) => s.isNotEmpty),
+          )
+        : const <String>[];
     people.add(
       ArchivePersonRecord(
         id: id,
         kind: kind,
         name: name,
+        aliases: aliases,
         formIds: List.unmodifiable(formIds),
         artCandidateUrls: List.unmodifiable(artUrls),
       ),
@@ -206,6 +217,55 @@ Map<String, String?> parseArtOverrides(
   return result;
 }
 
+/// 校验并规范化多人共用立绘关联表 `tool/data/editor_art_shared.json`。
+///
+/// 仅补充检索关联人物 ID，不改变 `personId` 主归属与卡片标题。
+Map<String, List<String>> parseSharedArtMap(
+  Object? raw,
+  Set<String> validPersonIds,
+) {
+  if (raw is! Map<String, dynamic>) {
+    throw const FormatException('editor_art_shared.json 必须是 JSON 对象');
+  }
+  final result = SplayTreeMap<String, List<String>>();
+  for (final entry in raw.entries) {
+    final normalizedKey = entry.key.trim().toLowerCase();
+    if (normalizedKey.isEmpty) {
+      throw const FormatException('editor_art_shared.json 包含空键');
+    }
+    if (result.containsKey(normalizedKey)) {
+      throw FormatException(
+        'editor_art_shared.json 存在大小写重复键：${entry.key}',
+      );
+    }
+    final value = entry.value;
+    if (value is! List) {
+      throw FormatException(
+        'editor_art_shared.json 的值必须是 personId 数组：${entry.key}',
+      );
+    }
+    final ids = SplayTreeSet<String>();
+    for (final item in value) {
+      if (item is! String || item.trim().isEmpty) {
+        throw FormatException(
+          'editor_art_shared.json 包含无效 personId：${entry.key}',
+        );
+      }
+      final personId = item.trim();
+      if (!validPersonIds.contains(personId)) {
+        throw FormatException(
+          'editor_art_shared.json 指向不存在的人物：${entry.key} -> $personId',
+        );
+      }
+      ids.add(personId);
+    }
+    if (ids.isNotEmpty) {
+      result[normalizedKey] = List.unmodifiable(ids);
+    }
+  }
+  return result;
+}
+
 /// 从 PRTS `Avg_*.png` URL 中提取基础立绘键（小写、去除差分后缀）。
 String? extractAvgBaseKeyFromUrl(String url) {
   final uri = Uri.tryParse(url);
@@ -236,6 +296,7 @@ CharacterMappingResult mapCharacterArt({
   required Map<String, dynamic> charactersTable,
   required CharacterArchiveSnapshot archive,
   required Map<String, String?> overrides,
+  Map<String, List<String>> sharedOverrides = const {},
 }) {
   final rawKeyByBase = SplayTreeMap<String, String>();
   for (final rawKey in charactersTable.keys) {
@@ -323,12 +384,28 @@ CharacterMappingResult mapCharacterArt({
         ? archive.peopleById[personId]!.kind
         : _fallbackKind(baseKey);
 
+    // 汇总多角色共用关联 ID（不影响 personId 主归属与卡片标题）：
+    // 1. 冲突的 artCandidates（ambiguousArtKeys）
+    // 2. 显式设为 null 的通用剪影键下仍出现的 artCandidates
+    // 3. 人工补充的 sharedOverrides（如同一立绘键被剧本中多角色共用）
+    final shared = SplayTreeSet<String>();
+    final artCandidates = artToPeople[baseKey];
+    if (ambiguousArtKeys.containsKey(baseKey) && artCandidates != null) {
+      shared.addAll(artCandidates);
+    } else if (source == 'override_unattributed' && artCandidates != null) {
+      shared.addAll(artCandidates);
+    }
+    final extraShared = sharedOverrides[baseKey];
+    if (extraShared != null) shared.addAll(extraShared);
+    if (personId != null) shared.remove(personId);
+
     attributions[baseKey] = CharacterArtAttribution(
       baseKey: baseKey,
       rawKey: rawKey,
       kind: kind,
       source: source,
       personId: personId,
+      sharedPersonIds: shared.isEmpty ? const [] : List.unmodifiable(shared),
     );
 
     final matched = personId != null;
