@@ -223,6 +223,11 @@ class AssetCandidate {
     this.mime = '',
     this.uri,
     this.note = '',
+    this.category = '',
+    this.semanticLabel = '',
+    this.summary = '',
+    this.tags = const [],
+    this.scriptCount,
   });
 
   final String key, name, kind, source, status;
@@ -230,6 +235,9 @@ class AssetCandidate {
   final String mime;
   final String? uri;
   final String note;
+  final String category, semanticLabel, summary;
+  final List<String> tags;
+  final int? scriptCount;
 
   Map<String, Object?> toJson() => {
     'key': key,
@@ -243,6 +251,12 @@ class AssetCandidate {
     'mime': mime,
     if (uri != null) 'uri': uri,
     if (note.isNotEmpty) 'note': note,
+    if (category.isNotEmpty) 'category': category,
+    if (semanticLabel.isNotEmpty && semanticLabel != name)
+      'semanticLabel': semanticLabel,
+    if (summary.isNotEmpty) 'summary': summary,
+    if (tags.isNotEmpty) 'tags': tags,
+    if (scriptCount != null) 'scriptCount': scriptCount,
   };
 }
 
@@ -252,17 +266,20 @@ class AssetSearchResult {
     this.note = '',
     this.totalCount,
     this.nextCursor,
+    this.categories = const {},
   });
 
   final List<AssetCandidate> items;
   final String note;
   final int? totalCount, nextCursor;
+  final Map<String, int> categories;
 
   Map<String, Object?> toJson() => {
     'items': [for (final item in items) item.toJson()],
     if (note.isNotEmpty) 'note': note,
     if (totalCount != null) 'totalCount': totalCount,
     if (nextCursor != null) 'nextCursor': nextCursor,
+    if (categories.isNotEmpty) 'categories': categories,
   };
 }
 
@@ -1337,6 +1354,7 @@ class EditorWorkspaceService {
     String? sessionId,
     String? keyword,
     String? type,
+    String? category,
     bool includeMaterials = true,
     int? limit,
     int? cursor,
@@ -1600,6 +1618,11 @@ class EditorWorkspaceService {
               mime: item.localAsset?.mime ?? '',
               uri: audioUri?.toString(),
               note: item.subtitle,
+              category: item.category,
+              semanticLabel: item.semanticLabel,
+              summary: item.summary,
+              tags: item.tags,
+              scriptCount: item.scriptCount > 0 ? item.scriptCount : null,
             ),
           );
         }
@@ -1642,22 +1665,53 @@ class EditorWorkspaceService {
         return byPriority != 0 ? byPriority : a.compareTo(b);
       });
     final all = [for (final index in order) items[index]];
+    final categoryCounts = <String, int>{};
+    for (final item in all) {
+      if (item.category.isEmpty) continue;
+      categoryCounts[item.category] = (categoryCounts[item.category] ?? 0) + 1;
+    }
+    final sortedCategories = categoryCounts.entries.toList()
+      ..sort((a, b) {
+        final byCount = b.value.compareTo(a.value);
+        return byCount != 0 ? byCount : a.key.compareTo(b.key);
+      });
+    final categories = Map<String, int>.unmodifiable(
+      Map.fromEntries(sortedCategories),
+    );
+    final normalizedCategory = (category ?? '').trim().toLowerCase();
+    var filtered = all;
+    if (normalizedCategory.isNotEmpty) {
+      final exact = all
+          .where((item) => item.category.toLowerCase() == normalizedCategory)
+          .toList();
+      filtered = exact.isNotEmpty
+          ? exact
+          : all
+                .where(
+                  (item) =>
+                      item.category.toLowerCase().contains(normalizedCategory),
+                )
+                .toList();
+    }
     final offset = (cursor ?? 0).clamp(0, 1 << 30);
     final effectiveLimit = (limit ?? 20).clamp(1, 50);
-    final end = min(offset + effectiveLimit, all.length);
-    final page = offset >= all.length
+    final end = min(offset + effectiveLimit, filtered.length);
+    final page = offset >= filtered.length
         ? const <AssetCandidate>[]
-        : all.sublist(offset, end);
-    final note = all.isEmpty && !includeMaterials
+        : filtered.sublist(offset, end);
+    final note = filtered.isEmpty && !includeMaterials
         ? '当前未检索官方素材目录（includeMaterials=false），作品本地素材库暂无匹配素材；如需使用官方背景、立绘、CG、BGM 或音效，请传 includeMaterials=true（官方 online 资源可直接引用播放）。'
-        : all.isEmpty && query.isNotEmpty
+        : filtered.isEmpty && normalizedCategory.isNotEmpty && all.isNotEmpty
+        ? '分类「${category!.trim()}」下暂无匹配素材，可用分类分布见 categories 字段。'
+        : filtered.isEmpty && query.isNotEmpty
         ? '未命中关键词「${keyword!.trim()}」，可改用上位场景词或地点名重试，或不传 keyword 分页浏览。'
         : 'status=online 表示官方目录可用资源，可直接写入脚本并由播放器在线加载，无需额外授权或导入；仅 status=unavailable 不可写入。';
     return AssetSearchResult(
       items: page,
-      totalCount: all.length,
-      nextCursor: end < all.length ? end : null,
+      totalCount: filtered.length,
+      nextCursor: end < filtered.length ? end : null,
       note: note,
+      categories: categories,
     );
   }
 
@@ -1726,7 +1780,11 @@ class EditorWorkspaceService {
 
     final resolvedFromRequest =
         requestedKey != null && catalog != null && catalog.characters.isNotEmpty
-        ? resolveCharacterVariants(catalog, requestedKey)
+        ? resolveCharacterVariants(
+            catalog,
+            requestedKey,
+            index: _materialIndex,
+          )
         : null;
 
     if (hit == null && resolvedFromRequest == null) {
@@ -1768,7 +1826,12 @@ class EditorWorkspaceService {
         }
       }
       final resolved =
-          resolvedFromRequest ?? resolveCharacterVariants(catalog, lookupKey);
+          resolvedFromRequest ??
+          resolveCharacterVariants(
+            catalog,
+            lookupKey,
+            index: _materialIndex,
+          );
       if (resolved != null) {
         preview['variants'] = [
           for (final variant in resolved.variants.take(24))
@@ -1776,6 +1839,8 @@ class EditorWorkspaceService {
               'key': variant.key,
               'label': variant.label,
               'subtitle': variant.subtitle,
+              if (variant.expressionLabel.isNotEmpty)
+                'expression': variant.expressionLabel,
             },
         ];
         preview['variantCount'] = resolved.variants.length;

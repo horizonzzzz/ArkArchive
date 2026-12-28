@@ -644,10 +644,9 @@ void main() {
       expect(characters.items.last.key, 'char_002_amiya');
 
       final cg = await ws.assetSearch(type: 'cg');
-      expect(
-        cg.items.firstWhere((item) => item.source == 'official').name,
-        '测试 CG',
-      );
+      final cgItem = cg.items.firstWhere((item) => item.source == 'official');
+      expect(cgItem.name, 'cg test');
+      expect(cgItem.semanticLabel, '测试 CG');
 
       final music = await ws.assetSearch(type: 'music');
       expect(music.items.single.key, r'$bgm1');
@@ -679,6 +678,88 @@ void main() {
       );
       expect(secondPage.items.length, 3);
       expect(secondPage.nextCursor, isNull);
+    });
+
+    test('assetSearch 透传离线语义元数据并支持分类分布与筛选', () async {
+      final index = EditorMaterialIndex(
+        data: const EditorMaterialIndexData(
+          backgrounds: {
+            'bg_room_study': MaterialMetadata(
+              category: '室内·建筑',
+              summary: '一间木制书房',
+              tags: ['室内', '书房'],
+              scriptCount: 12,
+            ),
+            'bg_room_hall': MaterialMetadata(
+              category: '室内·建筑',
+              summary: '大厅',
+              tags: ['大厅'],
+              scriptCount: 4,
+            ),
+            'bg_forest_camp': MaterialMetadata(
+              category: '自然·野外',
+              summary: '森林营地',
+              tags: ['野外'],
+              scriptCount: 30,
+            ),
+          },
+          cgs: {
+            'cg_amiya': MaterialMetadata(
+              label: '阿米娅的微笑',
+              category: '人物特写',
+              summary: '阿米娅在甲板微笑',
+              tags: ['阿米娅', '微笑'],
+              scriptCount: 7,
+            ),
+          },
+        ),
+      );
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+        materialIndex: index,
+        catalog: MediaCatalog(
+          variables: {},
+          characters: {},
+          backgroundPpu: {},
+        ),
+      );
+
+      final all = await ws.assetSearch();
+      expect(all.categories['室内·建筑'], 2);
+      expect(all.categories['自然·野外'], 1);
+      expect(all.categories['人物特写'], 1);
+
+      final study = all.items.firstWhere(
+        (item) => item.key == 'bg_room_study',
+      );
+      expect(study.category, '室内·建筑');
+      expect(study.summary, '一间木制书房');
+      expect(study.tags, ['室内', '书房']);
+      expect(study.scriptCount, 12);
+
+      final cg = all.items.firstWhere((item) => item.key == 'cg_amiya');
+      expect(cg.category, '人物特写');
+      expect(cg.semanticLabel, '阿米娅的微笑');
+      expect(cg.name, isNot('阿米娅的微笑'));
+      expect(cg.summary, '阿米娅在甲板微笑');
+      expect(cg.tags, ['阿米娅', '微笑']);
+      expect(cg.scriptCount, 7);
+
+      final exact = await ws.assetSearch(category: '自然·野外');
+      expect(exact.items.map((item) => item.key), ['bg_forest_camp']);
+      expect(exact.categories.keys, contains('室内·建筑'));
+
+      final partial = await ws.assetSearch(category: '室内');
+      expect(partial.totalCount, 2);
+      expect(partial.items.map((item) => item.key).toSet(), {
+        'bg_room_study',
+        'bg_room_hall',
+      });
+
+      final byKeyword = await ws.assetSearch(keyword: '书房');
+      expect(byKeyword.items.single.key, 'bg_room_study');
+      expect(byKeyword.categories, {'室内·建筑': 1});
     });
 
     test('syncExternalProject 同步外部编辑并保持合并校验一致', () async {
@@ -998,7 +1079,14 @@ void main() {
         project: sampleProject(),
         sessionStore: MemoryAgentSessionStore(),
         materialIndex: EditorMaterialIndex(
-          data: const EditorMaterialIndexData(),
+          data: const EditorMaterialIndexData(
+            characterArt: {
+              'char_002_amiya': MaterialMetadata(
+                label: '阿米娅',
+                expressions: {'#1': '默认', '#2': '微笑'},
+              ),
+            },
+          ),
         ),
         catalog: catalog,
       );
@@ -1008,7 +1096,15 @@ void main() {
       expect(preview['kind'], 'character');
       expect(preview['variantCount'], greaterThanOrEqualTo(2));
       expect(preview['variants'], isA<List>());
-      expect((preview['variants'] as List).first['key'], 'char_002_amiya');
+      final variants = preview['variants'] as List;
+      expect(variants.first['key'], 'char_002_amiya');
+      expect(variants.first['expression'], '默认');
+      expect(variants.first['label'], contains('默认'));
+      final smiling = variants.firstWhere(
+        (variant) => variant['key'] == 'char_002_amiya#2',
+      );
+      expect(smiling['expression'], '微笑');
+      expect(smiling['label'], contains('微笑'));
       expect(preview['appearances'], isA<List>());
       expect(preview['appearances'] as List, isNotEmpty);
       expect(preview['usageHint'], contains('charslot.name'));

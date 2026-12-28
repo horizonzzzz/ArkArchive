@@ -1284,6 +1284,7 @@ class McpIpcHost extends ChangeNotifier {
       sessionId: grant.workspaceSessionId,
       keyword: _stringParam(params, 'keyword'),
       type: _stringParam(params, 'type'),
+      category: _stringParam(params, 'category'),
       includeMaterials: _boolParam(params, 'includeMaterials') ?? false,
     );
     final items = <Map<String, Object?>>[];
@@ -1312,6 +1313,7 @@ class McpIpcHost extends ChangeNotifier {
       structured: <String, Object?>{
         'items': items,
         'note': result.note,
+        if (result.categories.isNotEmpty) 'categories': result.categories,
       },
     );
   }

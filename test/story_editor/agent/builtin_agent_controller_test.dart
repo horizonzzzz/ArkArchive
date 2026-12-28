@@ -3262,7 +3262,7 @@ void main() {
     expect(feedback.text, contains('预计阅读时长'));
   });
 
-  test('47. 同轮多次试播仅向模型发送最新一次 previewFeedback 图片，保留用户附件图与内存历史缩略图', () async {
+  test('47. 同轮多次试播仅向模型保留最新 2 条 previewFeedback 图片，保留用户附件图与内存历史缩略图', () async {
     final env = await _openEnv(delay: '0.1');
     final userImageBytes = base64Decode(_tinyPngBase64);
     final adapter = _FakeAdapter([
@@ -3302,17 +3302,30 @@ void main() {
         .where((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
         .toList();
     expect(reqPreviews, hasLength(3));
-    for (var i = 0; i < reqPreviews.length - 1; i++) {
-      expect(reqPreviews[i].images, isEmpty, reason: '更早的同轮试播 feedback 必须剥离图片');
-      expect(reqPreviews[i].text, contains('更早版本的试播帧图片已省略'));
-    }
-    expect(reqPreviews.last.images, isNotEmpty, reason: '最新试播 feedback 必须保留图片');
-
+    expect(reqPreviews[0].images, isEmpty, reason: '第 3 新的同轮试播 feedback 必须剥离图片');
+    expect(reqPreviews[0].text, contains('更早版本的试播帧图片已省略'));
+    expect(
+      reqPreviews[1].images,
+      isNotEmpty,
+      reason: '最新 2 条 previewFeedback 应保留图片',
+    );
+    expect(
+      reqPreviews[2].images,
+      isNotEmpty,
+      reason: '最新 2 条 previewFeedback 应保留图片',
+    );
     // 检查不会重复追加省略说明。
     final prevPreviews = adapter.requests[2].messages
         .where((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
         .toList();
     expect(prevPreviews, hasLength(2));
+    expect(prevPreviews.every((preview) => preview.images.isNotEmpty), isTrue);
+    expect(
+      prevPreviews.every(
+        (preview) => !preview.text.contains('更早版本的试播帧图片已省略'),
+      ),
+      isTrue,
+    );
     final note = '更早版本的试播帧图片已省略';
     expect(
       note.allMatches(reqPreviews.first.text),
@@ -3488,7 +3501,7 @@ void main() {
     expect(queuedController.state, BuiltinAgentRunState.idle);
   });
 
-  test('50. asset_preview(assetKeys) 视觉模式下在 tool 消息后回传轻量缩略图，失败降级且非视觉模式不外发', () async {
+  test('50. asset_preview(assetKeys) 视觉模式下拼为单张 Contact Sheet，失败降级且非视觉模式不外发', () async {
     final wideImage = img.Image(width: 960, height: 540);
     img.fill(wideImage, color: img.ColorRgb8(40, 120, 200));
     final widePng = Uint8List.fromList(img.encodePng(wideImage));
@@ -3536,6 +3549,11 @@ void main() {
               'char_002_amiya',
               'bgm_1',
               'bg_room',
+              'extra_1',
+              'extra_2',
+              'extra_3',
+              'extra_4',
+              'extra_5',
             ],
           }),
         ],
@@ -3561,26 +3579,58 @@ void main() {
     );
     final previewProps = previewSpec.inputSchema['properties'] as Map;
     expect((previewProps['assetKeys'] as Map)['type'], 'array');
+    expect((previewProps['force'] as Map)['type'], 'boolean');
 
     final toolMsg = _toolMessages(controller).singleWhere(
       (m) => m.toolCallId == 'ap-batch',
     );
     final decoded = jsonDecode(toolMsg.text) as Map<String, Object?>;
     expect(decoded['ok'], isTrue);
-    // 去重后上限 4 个键（bg_cave_2, cg_fail, char_002_amiya, bgm_1），bg_room 被截断。
+    // 去重后上限 9 个键，extra_5 被截断。
     final items = (decoded['items'] as List).cast<Map<String, Object?>>();
     expect(items.map((e) => e['requestedKey']).toList(), [
       'bg_cave_2',
       'cg_fail',
       'char_002_amiya',
       'bgm_1',
+      'bg_room',
+      'extra_1',
+      'extra_2',
+      'extra_3',
+      'extra_4',
     ]);
-    // 音频不请求缩略图，cg_fail 失败优雅降级，剩余 2 张成功入队。
-    expect(loadedKeys, containsAll(['bg_cave_2', 'cg_fail', 'char_002_amiya']));
+    expect(decoded['note'], contains('9'));
+    // 音频不请求缩略图，cg_fail 失败优雅降级，剩余 3 张成功拼为 2×2 Contact Sheet。
+    expect(
+      loadedKeys,
+      containsAll(['bg_cave_2', 'cg_fail', 'char_002_amiya', 'bg_room']),
+    );
     expect(loadedKeys, isNot(contains('bgm_1')));
-    expect(decoded['visualThumbnailsQueued'], 2);
+    expect(loadedKeys, isNot(contains('extra_1')));
+    expect(loadedKeys, hasLength(4));
+    expect(decoded['visualThumbnailsQueued'], 3);
+    expect(decoded['gridMode'], 'contact_sheet');
+    final visualGrid =
+        (decoded['visualGrid'] as List).cast<Map<String, Object?>>();
+    expect(visualGrid.map((e) => e['gridIndex']).toList(), [1, 2, 3]);
+    expect(visualGrid.map((e) => e['key']).toList(), [
+      'bg_cave_2',
+      'char_002_amiya',
+      'bg_room',
+    ]);
+    final gridByKey = {
+      for (final entry in visualGrid) entry['key'] as String: entry['gridIndex'],
+    };
+    final itemByKey = {
+      for (final item in items) item['requestedKey'] as String: item,
+    };
+    expect(itemByKey['bg_cave_2']!['gridIndex'], gridByKey['bg_cave_2']);
+    expect(itemByKey['char_002_amiya']!['gridIndex'], gridByKey['char_002_amiya']);
+    expect(itemByKey['bg_room']!['gridIndex'], gridByKey['bg_room']);
+    expect(itemByKey['cg_fail']!.containsKey('gridIndex'), isFalse);
+    expect(itemByKey['bgm_1']!.containsKey('gridIndex'), isFalse);
 
-    // 验证第二次模型请求消息顺序：assistant(toolCalls) -> tool -> user(previewFeedback images)
+    // 验证第二次模型请求消息顺序：assistant(toolCalls) -> tool -> user(previewFeedback 单张拼图)
     final reqMessages = adapter.requests[1].messages;
     final assistantIndex = reqMessages.indexWhere(
       (m) =>
@@ -3599,15 +3649,19 @@ void main() {
     expect(assistantIndex, greaterThanOrEqualTo(0));
     expect(toolIndex, assistantIndex + 1);
     expect(previewIndex, toolIndex + 1);
-    final thumbImages = reqMessages[previewIndex].images;
-    expect(thumbImages, hasLength(2));
-    for (final imgAtt in thumbImages) {
-      expect(imgAtt.mimeType, 'image/jpeg');
-      final decodedJpg = img.decodeJpg(imgAtt.bytes);
-      expect(decodedJpg, isNotNull);
-      expect(decodedJpg!.width, 480);
-      expect(decodedJpg.height, 270);
-    }
+    final sheetAttachments = reqMessages[previewIndex].images;
+    expect(sheetAttachments, hasLength(1));
+    expect(sheetAttachments.single.mimeType, 'image/jpeg');
+    final decodedSheet = img.decodeJpg(sheetAttachments.single.bytes);
+    expect(decodedSheet, isNotNull);
+    // 3 张成功图使用 2×2 网格：宽 2*320 + 3*6 = 658，高 2*180 + 3*6 = 378。
+    expect(decodedSheet!.width, 658);
+    expect(decodedSheet.height, 378);
+    final feedbackText = reqMessages[previewIndex].text;
+    expect(feedbackText, contains('共 3 项'));
+    expect(feedbackText, contains('[1] bg_cave_2'));
+    expect(feedbackText, contains('[2] char_002_amiya'));
+    expect(feedbackText, contains('[3] bg_room'));
 
     // 非视觉模式：绝不加载也不外发图片。
     final textOnlyLoaded = <String>[];
@@ -3645,5 +3699,230 @@ void main() {
     );
     final novisionJson = jsonDecode(novisionTool.text) as Map<String, Object?>;
     expect(novisionJson['visualThumbnailsQueued'], 0);
+  });
+
+  test('51. asset_preview 单图返回 single 轻缩略图，同轮防重查且 force 允许强制重拉', () async {
+    final wideImage = img.Image(width: 960, height: 540);
+    img.fill(wideImage, color: img.ColorRgb8(40, 120, 200));
+    final widePng = Uint8List.fromList(img.encodePng(wideImage));
+    final catalog = MediaCatalog(
+      variables: const {},
+      characters: const {},
+      backgroundPpu: const {'bg_room': 100},
+    );
+    final materialIndex = EditorMaterialIndex(
+      data: const EditorMaterialIndexData(
+        backgrounds: {
+          'bg_room': MaterialMetadata(label: '房间', scriptCount: 3),
+        },
+      ),
+    );
+    final loadedKeys = <String>[];
+    final env = await _openEnv(catalog: catalog, materialIndex: materialIndex);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('ap-1', 'asset_preview', {
+            'assetKeys': ['bg_room'],
+          }),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('ap-2', 'asset_preview', {
+            'assetKeys': ['bg_room'],
+          }),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('ap-3', 'asset_preview', {
+            'assetKeys': ['bg_room'],
+            'force': true,
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '单图与防重查均验证完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(visionOk: true),
+      assetThumbnailLoader: (key) async {
+        loadedKeys.add(key);
+        return widePng;
+      },
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('单图预览与防重查');
+
+    // ap-2 命中同轮防重查不加载，ap-3 传 force=true 重新加载。
+    expect(loadedKeys, ['bg_room', 'bg_room']);
+    final toolMsgs = _toolMessages(controller);
+    final first = jsonDecode(
+      toolMsgs.singleWhere((m) => m.toolCallId == 'ap-1').text,
+    ) as Map<String, Object?>;
+    expect(first['gridMode'], 'single');
+    expect(first['visualThumbnailsQueued'], 1);
+    final firstGrid =
+        (first['visualGrid'] as List).cast<Map<String, Object?>>();
+    expect(firstGrid.single['gridIndex'], 1);
+    expect(firstGrid.single['key'], 'bg_room');
+
+    final second = jsonDecode(
+      toolMsgs.singleWhere((m) => m.toolCallId == 'ap-2').text,
+    ) as Map<String, Object?>;
+    expect(second['visualThumbnailsQueued'], 0);
+    expect(second['alreadyPreviewedInTurn'], isTrue);
+    final secondItem = (second['items'] as List).cast<Map<String, Object?>>().single;
+    expect(secondItem['alreadyPreviewedInTurn'], isTrue);
+    expect(second['note'], contains('force=true'));
+
+    final third = jsonDecode(
+      toolMsgs.singleWhere((m) => m.toolCallId == 'ap-3').text,
+    ) as Map<String, Object?>;
+    expect(third['visualThumbnailsQueued'], 1);
+    expect(third['gridMode'], 'single');
+
+    // 第二次请求只带 ap-1 视觉图；ap-2 不重复追加 previewFeedback。
+    final reqAfterAp2 = adapter.requests[2].messages
+        .where((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
+        .toList();
+    expect(reqAfterAp2, hasLength(1));
+    expect(reqAfterAp2.single.images, hasLength(1));
+
+    // 第三次请求同时保留 ap-1 与 ap-3 两条视觉反馈，单图宽 ≤ 480px。
+    final reqAfterAp3 = adapter.requests[3].messages
+        .where((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
+        .toList();
+    expect(reqAfterAp3, hasLength(2));
+    for (final feedback in reqAfterAp3) {
+      expect(feedback.images, hasLength(1));
+      final thumb = img.decodeJpg(feedback.images.single.bytes);
+      expect(thumb, isNotNull);
+      expect(thumb!.width, 480);
+      expect(thumb.height, 270);
+    }
+  });
+
+  test('52. asset_preview 9 张候选合并为 3×3 Contact Sheet', () async {
+    final wideImage = img.Image(width: 960, height: 540);
+    img.fill(wideImage, color: img.ColorRgb8(40, 120, 200));
+    final widePng = Uint8List.fromList(img.encodePng(wideImage));
+    final backgrounds = <String, MaterialMetadata>{
+      for (var i = 1; i <= 9; i++)
+        'bg_$i': MaterialMetadata(label: '图$i', scriptCount: 1),
+    };
+    final catalog = MediaCatalog(
+      variables: const {},
+      characters: const {},
+      backgroundPpu: {
+        for (var i = 1; i <= 9; i++) 'bg_$i': 100,
+      },
+    );
+    final materialIndex = EditorMaterialIndex(
+      data: EditorMaterialIndexData(backgrounds: backgrounds),
+    );
+    final env = await _openEnv(catalog: catalog, materialIndex: materialIndex);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('ap-nine', 'asset_preview', {
+            'assetKeys': [for (var i = 1; i <= 9; i++) 'bg_$i'],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '九宫格已查看'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(visionOk: true),
+      assetThumbnailLoader: (_) async => widePng,
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('九宫格对比');
+
+    final toolMsg = _toolMessages(controller).singleWhere(
+      (m) => m.toolCallId == 'ap-nine',
+    );
+    final decoded = jsonDecode(toolMsg.text) as Map<String, Object?>;
+    expect(decoded['visualThumbnailsQueued'], 9);
+    expect(decoded['gridMode'], 'contact_sheet');
+    final visualGrid =
+        (decoded['visualGrid'] as List).cast<Map<String, Object?>>();
+    expect(visualGrid.map((e) => e['gridIndex']).toList(), [
+      for (var i = 1; i <= 9; i++) i,
+    ]);
+    expect(visualGrid.map((e) => e['key']).toList(), [
+      for (var i = 1; i <= 9; i++) 'bg_$i',
+    ]);
+
+    final previewMessages = adapter.requests[1].messages
+        .where((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
+        .toList();
+    expect(previewMessages, hasLength(1));
+    expect(previewMessages.single.images, hasLength(1));
+    final sheet = img.decodeJpg(previewMessages.single.images.single.bytes);
+    expect(sheet, isNotNull);
+    // 9 张图使用 3×3 网格：宽 3*320 + 4*6 = 984，高 3*180 + 4*6 = 564。
+    expect(sheet!.width, 984);
+    expect(sheet.height, 564);
+    expect(previewMessages.single.text, contains('[9] bg_9'));
+  });
+
+  test('53. asset_search 工具透传 category 过滤并返回受控分类分布与语义元数据', () async {
+    final catalog = MediaCatalog(
+      variables: const {},
+      characters: const {},
+      backgroundPpu: const {'bg_room': 100, 'bg_street': 100},
+    );
+    final materialIndex = EditorMaterialIndex(
+      data: const EditorMaterialIndexData(
+        backgrounds: {
+          'bg_room': MaterialMetadata(
+            label: '罗德岛病房',
+            category: '室内·建筑',
+            summary: '柔和灯光的医疗病房',
+            tags: ['室内', '温暖'],
+            scriptCount: 12,
+          ),
+          'bg_street': MaterialMetadata(
+            label: '雨夜街角',
+            category: '城邦·街景',
+            summary: '霓虹映照的潮湿街道',
+            tags: ['夜晚', '雨'],
+            scriptCount: 8,
+          ),
+        },
+      ),
+    );
+    final env = await _openEnv(catalog: catalog, materialIndex: materialIndex);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('as-cat', 'asset_search', {
+            'type': 'background',
+            'category': '室内',
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已选定 bg_room'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(visionOk: true),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('找一个室内病房背景');
+
+    final toolMsg = _toolMessages(controller).singleWhere(
+      (m) => m.toolCallId == 'as-cat',
+    );
+    final payload = jsonDecode(toolMsg.text) as Map<String, Object?>;
+    final items = (payload['items'] as List).cast<Map<String, Object?>>();
+    expect(items.map((e) => e['key']).toList(), ['bg_room']);
+    expect(items.single['category'], '室内·建筑');
+    expect(items.single['summary'], '柔和灯光的医疗病房');
+    expect(items.single['tags'], ['室内', '温暖']);
+    expect(payload['categories'], {'室内·建筑': 1, '城邦·街景': 1});
   });
 }

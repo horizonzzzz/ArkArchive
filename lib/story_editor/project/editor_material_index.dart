@@ -140,12 +140,17 @@ class EditorMaterialItem {
     this.common = false,
     this.scriptCount = 0,
     this.named = false,
+    this.summary = '',
+    this.tags = const [],
+    this.semanticLabel = '',
     this._subtitle = '',
     this._loadAppearances,
     this._bases = const {},
   }) : searchText = [key, label, ...terms].join('\n').toLowerCase();
   final String key, label, category, searchText, _subtitle;
   final int scriptCount;
+  final String summary, semanticLabel;
+  final List<String> tags;
   final bool named, common;
   final EditorAsset? localAsset;
   final Set<String> _bases;
@@ -403,6 +408,11 @@ class EditorMaterialIndex {
               e.value,
             ],
             scriptCount: d.scriptCount,
+            summary: d.summary,
+            tags: d.tags,
+            semanticLabel: type == FieldType.cg
+                ? data.cgs[e.key]?.label ?? ''
+                : '',
             // 纯色/光效背景多用于黑场、白闪等转场，单独保留在分类栏，不挤占「常用」前排。
             common:
                 minimum != null &&

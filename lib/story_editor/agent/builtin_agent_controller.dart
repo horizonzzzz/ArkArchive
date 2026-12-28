@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as image;
 
@@ -29,6 +30,132 @@ Uint8List? _encodeAssetThumbnailJpeg(Uint8List bytes) {
         ? image.copyResize(decoded, width: 480)
         : decoded;
     return image.encodeJpg(resized, quality: 72);
+  } catch (_) {
+    return null;
+  }
+}
+
+const int maxRetainedPreviewImageMessages = 2;
+
+class _AssetPreviewVisualEntry {
+  const _AssetPreviewVisualEntry({
+    required this.gridIndex,
+    required this.key,
+    required this.label,
+  });
+
+  final int gridIndex;
+  final String key;
+  final String label;
+
+  Map<String, Object?> toJson() => {
+    'gridIndex': gridIndex,
+    'key': key,
+    'label': label,
+  };
+}
+
+class _PendingAssetPreviewVisual {
+  const _PendingAssetPreviewVisual({
+    required this.image,
+    required this.gridMode,
+    required this.entries,
+  });
+
+  final AgentImageAttachment image;
+  final String gridMode;
+  final List<_AssetPreviewVisualEntry> entries;
+}
+
+class _AssetPreviewQueueResult {
+  const _AssetPreviewQueueResult({
+    this.queued = 0,
+    this.gridMode = '',
+    this.grid = const [],
+  });
+
+  static const empty = _AssetPreviewQueueResult();
+
+  final int queued;
+  final String gridMode;
+  final List<_AssetPreviewVisualEntry> grid;
+}
+
+class _LoadedAssetPreviewThumb {
+  const _LoadedAssetPreviewThumb({
+    required this.key,
+    required this.label,
+    required this.bytes,
+  });
+
+  final String key;
+  final String label;
+  final Uint8List bytes;
+}
+
+Uint8List? _buildAssetContactSheetJpeg(List<Uint8List> encodedImages) {
+  try {
+    final decodedImages = <image.Image>[];
+    for (final bytes in encodedImages) {
+      final decoded = image.decodeImage(bytes);
+      if (decoded != null) decodedImages.add(decoded);
+    }
+    if (decodedImages.isEmpty) return null;
+    const cellWidth = 320;
+    const cellHeight = 180;
+    const gap = 6;
+    final count = decodedImages.length;
+    final cols = count <= 4 ? 2 : 3;
+    final rows = (count / cols).ceil();
+    final width = cols * cellWidth + (cols + 1) * gap;
+    final height = rows * cellHeight + (rows + 1) * gap;
+    final sheet = image.Image(width: width, height: height);
+    image.fill(sheet, color: image.ColorRgb8(24, 28, 34));
+    for (var i = 0; i < count; i++) {
+      final col = i % cols;
+      final row = i ~/ cols;
+      final x = gap + col * (cellWidth + gap);
+      final y = gap + row * (cellHeight + gap);
+      final src = decodedImages[i];
+      final scale = math.min(
+        cellWidth / src.width,
+        cellHeight / src.height,
+      );
+      final targetW = math.max(1, (src.width * scale).round());
+      final targetH = math.max(1, (src.height * scale).round());
+      final fitted = image.copyResize(
+        src,
+        width: targetW,
+        height: targetH,
+        interpolation: image.Interpolation.average,
+      );
+      image.compositeImage(
+        sheet,
+        fitted,
+        dstX: x + (cellWidth - targetW) ~/ 2,
+        dstY: y + (cellHeight - targetH) ~/ 2,
+      );
+
+      final tag = '${i + 1}';
+      final badgeW = tag.length == 1 ? 36 : 48;
+      image.fillRect(
+        sheet,
+        x1: x + 4,
+        y1: y + 4,
+        x2: x + 4 + badgeW,
+        y2: y + 36,
+        color: image.ColorRgba8(18, 22, 28, 220),
+      );
+      image.drawString(
+        sheet,
+        tag,
+        font: image.arial24,
+        x: x + 12,
+        y: y + 8,
+        color: image.ColorRgb8(255, 224, 96),
+      );
+    }
+    return Uint8List.fromList(image.encodeJpg(sheet, quality: 78));
   } catch (_) {
     return null;
   }
@@ -288,10 +415,11 @@ class BuiltinAgentController extends ChangeNotifier {
   int? _lastValidateRevision;
   final Set<String> _scopeViolations = {};
   PreviewReport? _pendingPreviewFeedback;
-  final List<AgentImageAttachment> _pendingAssetPreviewImages =
-      <AgentImageAttachment>[];
-  static const int _maxAssetPreviewThumbnails = 4;
-  static const Duration _assetPreviewThumbnailTimeout = Duration(seconds: 6);
+  final List<_PendingAssetPreviewVisual> _pendingAssetPreviewVisuals =
+      <_PendingAssetPreviewVisual>[];
+  final Set<String> _previewedAssetKeysInTurn = <String>{};
+  static const int _maxAssetPreviewThumbnails = 9;
+  static const Duration _assetPreviewThumbnailTimeout = Duration(seconds: 10);
 
   int _previewRunCount = 0;
   String? _lastPreviewSignature;
@@ -449,7 +577,8 @@ class BuiltinAgentController extends ChangeNotifier {
     _lastGeneratedImages = const [];
     _generatedImages.clear();
     _attachmentsById.clear();
-    _pendingAssetPreviewImages.clear();
+    _pendingAssetPreviewVisuals.clear();
+    _previewedAssetKeysInTurn.clear();
     _turnModelContexts.clear();
     _turnAttachmentSummaries.clear();
     _turnAttachmentInputs.clear();
@@ -609,7 +738,8 @@ class BuiltinAgentController extends ChangeNotifier {
     _activeImageCancelToken?.cancel();
     _activeImageCancelToken = null;
     _pendingAttachmentUsageProposal = null;
-    _pendingAssetPreviewImages.clear();
+    _pendingAssetPreviewVisuals.clear();
+    _previewedAssetKeysInTurn.clear();
   }
 
   AgentChatMessage _buildUserMessage(
@@ -979,22 +1109,35 @@ class BuiltinAgentController extends ChangeNotifier {
         notifyListeners();
         return;
       }
-      if (_pendingAssetPreviewImages.isNotEmpty) {
-        final previewImages = List<AgentImageAttachment>.of(
-          _pendingAssetPreviewImages,
+      if (_pendingAssetPreviewVisuals.isNotEmpty) {
+        final pendingVisuals = List<_PendingAssetPreviewVisual>.of(
+          _pendingAssetPreviewVisuals,
         );
-        _pendingAssetPreviewImages.clear();
+        _pendingAssetPreviewVisuals.clear();
         if (_canSendImages(settings)) {
-          final labels = previewImages
-              .map((item) => item.label)
-              .whereType<String>()
-              .where((label) => label.isNotEmpty)
-              .join('、');
+          final images = [for (final visual in pendingVisuals) visual.image];
+          final entries = [
+            for (final visual in pendingVisuals) ...visual.entries,
+          ];
+          String formatEntry(_AssetPreviewVisualEntry entry) {
+            final label = entry.label.trim();
+            final display = label.isEmpty || label == entry.key
+                ? entry.key
+                : '${entry.key}（$label）';
+            return '[${entry.gridIndex}] $display';
+          }
+
+          final mapping = pendingVisuals.length == 1
+              ? pendingVisuals.single.entries.map(formatEntry).join(' · ')
+              : [
+                  for (final (index, visual) in pendingVisuals.indexed)
+                    '图${index + 1}：${visual.entries.map(formatEntry).join(' · ')}',
+                ].join('；');
           // 放在全部 tool 响应之后，严格维持 assistant(toolCalls) -> tool... -> user(images) 协议顺序；
           // 标记为 previewFeedback 以便后续新试播或下一轮对话自动剥离旧缩略图。
           final previewMessage = AgentChatMessage.user(
-            '素材视觉预览缩略图：$labels（仅作选图参考，请结合画面选定素材键；后续新试播或下一轮对话会自动剥离这些缩略图）。',
-            images: previewImages,
+            '素材视觉对比拼图（共 ${entries.length} 项，按左上角编号对应）：$mapping（仅作选图参考，请结合画面选定素材键；后续新试播或下一轮对话会自动剥离这些缩略图）。',
+            images: images,
             displayKind: AgentMessageDisplayKind.previewFeedback,
             turnId: _currentTurnId,
           );
@@ -1148,12 +1291,16 @@ class BuiltinAgentController extends ChangeNotifier {
       ),
       _spec(
         'asset_search',
-        '搜索作品素材、可用于作品的附件和官方目录（默认包含官方目录，online 为应用可在线加载的素材键）',
+        '搜索作品素材、可用于作品的附件和官方目录（默认包含官方目录，online 为应用可在线加载的素材键）；返回受控 category、summary、tags、scriptCount 与分类分布 categories',
         properties: const {
           'keyword': {'type': 'string', 'description': '关键词'},
           'type': {
             'type': 'string',
             'description': '类型过滤，支持 background / character / cg / music / sound / image / audio',
+          },
+          'category': {
+            'type': 'string',
+            'description': '受控分类筛选（如「室内·建筑」「人物特写」）；可先查看返回中的 categories 分布再筛选',
           },
           'includeMaterials': {
             'type': 'boolean',
@@ -1165,13 +1312,17 @@ class BuiltinAgentController extends ChangeNotifier {
       ),
       _spec(
         'asset_preview',
-        '查看单个或最多 4 个素材详情；人物立绘同时返回可用形象、差分键与用法提示。视觉模式下会回传候选背景、CG 或立绘的轻量缩略图便于选图（默认搜索官方素材目录）',
+        '查看单个或最多 9 个素材详情；人物立绘同时返回可用形象、差分键与中文表情标签。视觉模式下会把候选背景、CG 或立绘拼成 1 张带 [1]..[N] 编号的 Contact Sheet 对照图（单图则返回轻量缩略图）；同一轮已预览过的素材默认跳过重复拉图',
         properties: const {
           'assetKey': {'type': 'string', 'description': '素材键'},
           'assetKeys': {
             'type': 'array',
             'items': {'type': 'string'},
-            'description': '批量素材键列表，去重后最多一次预览 4 个；视觉模式下会自动回传轻量缩略图便于选图',
+            'description': '批量素材键列表，去重后最多一次预览 9 个；多图自动拼为 1 张带 [1]..[N] 编号的对照拼图',
+          },
+          'force': {
+            'type': 'boolean',
+            'description': '默认 false；仅当确需重新拉取本轮已看过的素材图时传 true',
           },
           'keyword': {'type': 'string', 'description': '素材名称关键词'},
           'includeMaterials': {
@@ -1522,6 +1673,7 @@ class BuiltinAgentController extends ChangeNotifier {
             sessionId: _session?.id,
             keyword: _str(call.arguments['keyword']),
             type: _str(call.arguments['type']),
+            category: _str(call.arguments['category']),
             includeMaterials: call.arguments['includeMaterials'] != false,
             limit: _int(call.arguments['limit']),
             cursor: _int(call.arguments['cursor']),
@@ -1651,33 +1803,31 @@ class BuiltinAgentController extends ChangeNotifier {
         normalized == 'character';
   }
 
-  Future<int> _queueAssetPreviewThumbnails(
-    List<String> keys,
+  Future<_AssetPreviewQueueResult> _queueAssetPreviewThumbnails(
+    List<({String key, String label})> candidates,
     int generation,
   ) async {
-    final remainingSlots =
-        _maxAssetPreviewThumbnails - _pendingAssetPreviewImages.length;
-    if (keys.isEmpty || remainingSlots <= 0 || !_isActive(generation)) {
-      return 0;
+    if (candidates.isEmpty || !_isActive(generation)) {
+      return _AssetPreviewQueueResult.empty;
     }
-    final uniqueKeys = <String>[];
-    for (final raw in keys) {
-      final trimmed = raw.trim();
-      if (trimmed.isEmpty || uniqueKeys.contains(trimmed)) continue;
-      if (_pendingAssetPreviewImages.any((img) => img.label == trimmed)) {
-        continue;
-      }
-      uniqueKeys.add(trimmed);
-      if (uniqueKeys.length >= remainingSlots) break;
+    final unique = <String, ({String key, String label})>{};
+    for (final candidate in candidates) {
+      final trimmed = candidate.key.trim();
+      if (trimmed.isEmpty) continue;
+      unique.putIfAbsent(
+        trimmed.toLowerCase(),
+        () => (key: trimmed, label: candidate.label),
+      );
     }
-    if (uniqueKeys.isEmpty) return 0;
+    if (unique.isEmpty) return _AssetPreviewQueueResult.empty;
 
     final deadline = DateTime.now().add(_assetPreviewThumbnailTimeout);
-    final loaded = await Future.wait<AgentImageAttachment?>(
-      uniqueKeys.map((key) async {
+    final loaded = await Future.wait<_LoadedAssetPreviewThumb?>(
+      unique.values.map((candidate) async {
         try {
           final localAsset =
-              workspace.project.assets[key] ?? workspace.stagedAssets[key];
+              workspace.project.assets[candidate.key] ??
+              workspace.stagedAssets[candidate.key];
           Uint8List? rawBytes;
           if (localAsset != null) {
             if (!localAsset.isImage || localAsset.bytes.isEmpty) return null;
@@ -1685,15 +1835,17 @@ class BuiltinAgentController extends ChangeNotifier {
           } else if (assetThumbnailLoader != null) {
             final remaining = deadline.difference(DateTime.now());
             if (remaining <= Duration.zero) return null;
-            rawBytes = await assetThumbnailLoader!(key).timeout(remaining);
+            rawBytes = await assetThumbnailLoader!(
+              candidate.key,
+            ).timeout(remaining);
           }
           if (rawBytes == null || rawBytes.isEmpty) return null;
           final jpeg = await compute(_encodeAssetThumbnailJpeg, rawBytes);
           if (jpeg == null || jpeg.isEmpty) return null;
-          return AgentImageAttachment(
+          return _LoadedAssetPreviewThumb(
+            key: candidate.key,
+            label: candidate.label,
             bytes: jpeg,
-            mimeType: 'image/jpeg',
-            label: key,
           );
         } catch (_) {
           // 单张缩略图加载超时、失败或解码失败时降级为纯文本元数据。
@@ -1701,17 +1853,61 @@ class BuiltinAgentController extends ChangeNotifier {
         }
       }),
     );
-    if (!_isActive(generation)) return 0;
-    var queued = 0;
-    for (final item in loaded) {
-      if (item == null) continue;
-      if (_pendingAssetPreviewImages.length >= _maxAssetPreviewThumbnails) {
-        break;
+    if (!_isActive(generation)) return _AssetPreviewQueueResult.empty;
+    final thumbs = <_LoadedAssetPreviewThumb>[
+      for (final item in loaded) ?item,
+    ];
+    if (thumbs.isEmpty) return _AssetPreviewQueueResult.empty;
+
+    AgentImageAttachment image;
+    String gridMode;
+    if (thumbs.length == 1) {
+      final single = thumbs.single;
+      gridMode = 'single';
+      image = AgentImageAttachment(
+        bytes: single.bytes,
+        mimeType: 'image/jpeg',
+        label: single.key,
+      );
+    } else {
+      final sheetBytes = await compute(
+        _buildAssetContactSheetJpeg,
+        [for (final thumb in thumbs) thumb.bytes],
+      );
+      if (!_isActive(generation)) return _AssetPreviewQueueResult.empty;
+      if (sheetBytes == null || sheetBytes.isEmpty) {
+        return _AssetPreviewQueueResult.empty;
       }
-      _pendingAssetPreviewImages.add(item);
-      queued++;
+      gridMode = 'contact_sheet';
+      image = AgentImageAttachment(
+        bytes: sheetBytes,
+        mimeType: 'image/jpeg',
+        label: 'contact_sheet',
+      );
     }
-    return queued;
+    final grid = <_AssetPreviewVisualEntry>[
+      for (final (index, thumb) in thumbs.indexed)
+        _AssetPreviewVisualEntry(
+          gridIndex: index + 1,
+          key: thumb.key,
+          label: thumb.label,
+        ),
+    ];
+    _pendingAssetPreviewVisuals.add(
+      _PendingAssetPreviewVisual(
+        image: image,
+        gridMode: gridMode,
+        entries: grid,
+      ),
+    );
+    for (final thumb in thumbs) {
+      _previewedAssetKeysInTurn.add(thumb.key.toLowerCase());
+    }
+    return _AssetPreviewQueueResult(
+      queued: thumbs.length,
+      gridMode: gridMode,
+      grid: grid,
+    );
   }
 
   Future<String> _toolAssetPreview(
@@ -1720,14 +1916,18 @@ class BuiltinAgentController extends ChangeNotifier {
     AiSettings settings,
   ) async {
     final includeMaterials = args['includeMaterials'] != false;
+    final force = args['force'] == true;
     final canVisual = _canSendImages(settings);
     final rawKeys = args['assetKeys'];
     final batchKeys = <String>[];
+    final seenBatchKeys = <String>{};
     var truncated = false;
     if (rawKeys is List) {
       for (final item in rawKeys) {
         final trimmed = _str(item);
-        if (trimmed == null || batchKeys.contains(trimmed)) continue;
+        if (trimmed == null || !seenBatchKeys.add(trimmed.toLowerCase())) {
+          continue;
+        }
         if (batchKeys.length >= _maxAssetPreviewThumbnails) {
           truncated = true;
           break;
@@ -1737,28 +1937,72 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     if (batchKeys.isNotEmpty) {
       final items = <Map<String, Object?>>[];
-      final imageCandidateKeys = <String>[];
+      final imageCandidates =
+          <({String key, String label, Map<String, Object?> item})>[];
+      var alreadyPreviewedCount = 0;
       for (final key in batchKeys) {
         final preview = await workspace.assetPreview(
           sessionId: _session?.id,
           assetKey: key,
           includeMaterials: includeMaterials,
         );
-        items.add({'requestedKey': key, ...preview});
-        if (canVisual &&
-            preview.containsKey('key') &&
-            _isImageAssetKind(preview['kind'])) {
-          imageCandidateKeys.add(key);
+        final item = <String, Object?>{'requestedKey': key, ...preview};
+        items.add(item);
+        if (!canVisual ||
+            !preview.containsKey('key') ||
+            !_isImageAssetKind(preview['kind'])) {
+          continue;
+        }
+        final normalizedKey = key.toLowerCase();
+        if (!force && _previewedAssetKeysInTurn.contains(normalizedKey)) {
+          item['alreadyPreviewedInTurn'] = true;
+          alreadyPreviewedCount++;
+          continue;
+        }
+        imageCandidates.add((
+          key: key,
+          label:
+              _str(preview['semanticLabel']) ?? _str(preview['name']) ?? key,
+          item: item,
+        ));
+      }
+      final queue = canVisual && imageCandidates.isNotEmpty
+          ? await _queueAssetPreviewThumbnails(
+              [
+                for (final candidate in imageCandidates)
+                  (key: candidate.key, label: candidate.label),
+              ],
+              generation,
+            )
+          : _AssetPreviewQueueResult.empty;
+      if (queue.grid.isNotEmpty) {
+        final gridIndexByKey = {
+          for (final entry in queue.grid)
+            entry.key.toLowerCase(): entry.gridIndex,
+        };
+        for (final candidate in imageCandidates) {
+          final gridIndex = gridIndexByKey[candidate.key.toLowerCase()];
+          if (gridIndex != null) {
+            candidate.item['gridIndex'] = gridIndex;
+          }
         }
       }
-      final queued = canVisual
-          ? await _queueAssetPreviewThumbnails(imageCandidateKeys, generation)
-          : 0;
+      final allImageKeysAlreadyPreviewed =
+          canVisual && imageCandidates.isEmpty && alreadyPreviewedCount > 0;
+      final notes = <String>[
+        if (truncated) '每次最多预览 9 个素材键，超出部分已忽略。',
+        if (allImageKeysAlreadyPreviewed)
+          '本轮已预览过这些素材，无需重复拉图；确需重看可传 force=true。',
+      ];
       return jsonEncode({
         'ok': true,
         'items': items,
-        'visualThumbnailsQueued': queued,
-        if (truncated) 'note': '每次最多预览 4 个素材键，超出部分已忽略。',
+        'visualThumbnailsQueued': queue.queued,
+        if (queue.queued > 0) 'gridMode': queue.gridMode,
+        if (queue.queued > 0)
+          'visualGrid': [for (final entry in queue.grid) entry.toJson()],
+        if (allImageKeysAlreadyPreviewed) 'alreadyPreviewedInTurn': true,
+        if (notes.isNotEmpty) 'note': notes.join(' '),
       });
     }
 
@@ -1771,27 +2015,84 @@ class BuiltinAgentController extends ChangeNotifier {
       includeMaterials: includeMaterials,
     );
     var queued = 0;
+    var gridMode = '';
+    var grid = const <_AssetPreviewVisualEntry>[];
+    var alreadyPreviewed = false;
     if (canVisual) {
-      final candidateKeys = <String>[];
+      final candidates = <({String key, String label})>[];
       if (result.containsKey('key') && _isImageAssetKind(result['kind'])) {
-        candidateKeys.add(key ?? '${result['key']}');
+        final resolvedKey = key ?? '${result['key']}';
+        if (!force &&
+            _previewedAssetKeysInTurn.contains(resolvedKey.toLowerCase())) {
+          result['alreadyPreviewedInTurn'] = true;
+          alreadyPreviewed = true;
+        } else {
+          candidates.add((
+            key: resolvedKey,
+            label:
+                _str(result['semanticLabel']) ??
+                _str(result['name']) ??
+                resolvedKey,
+          ));
+        }
       } else if (key == null && result['items'] is List) {
+        var already = 0;
         for (final item in result['items'] as List) {
-          if (item is Map && _isImageAssetKind(item['kind'])) {
-            final itemKey = _str(item['key']);
-            if (itemKey != null && !candidateKeys.contains(itemKey)) {
-              candidateKeys.add(itemKey);
-              if (candidateKeys.length >= _maxAssetPreviewThumbnails) break;
-            }
+          if (item is! Map || !_isImageAssetKind(item['kind'])) continue;
+          final itemKey = _str(item['key']);
+          if (itemKey == null) continue;
+          if (!force &&
+              _previewedAssetKeysInTurn.contains(itemKey.toLowerCase())) {
+            item['alreadyPreviewedInTurn'] = true;
+            already++;
+            continue;
           }
+          if (candidates.any(
+            (candidate) => candidate.key.toLowerCase() == itemKey.toLowerCase(),
+          )) {
+            continue;
+          }
+          candidates.add((
+            key: itemKey,
+            label:
+                _str(item['semanticLabel']) ?? _str(item['name']) ?? itemKey,
+          ));
+          if (candidates.length >= _maxAssetPreviewThumbnails) break;
+        }
+        if (candidates.isEmpty && already > 0) {
+          alreadyPreviewed = true;
+          result['alreadyPreviewedInTurn'] = true;
         }
       }
-      queued = await _queueAssetPreviewThumbnails(candidateKeys, generation);
+      if (candidates.isNotEmpty) {
+        final queue = await _queueAssetPreviewThumbnails(
+          candidates,
+          generation,
+        );
+        queued = queue.queued;
+        gridMode = queue.gridMode;
+        grid = queue.grid;
+      }
     }
     if (queued > 0) {
-      return jsonEncode({...result, 'visualThumbnailsQueued': queued});
+      return jsonEncode({
+        ...result,
+        'visualThumbnailsQueued': queued,
+        'gridMode': gridMode,
+        'visualGrid': [for (final entry in grid) entry.toJson()],
+      });
     }
-    return jsonEncode(result);
+    if (alreadyPreviewed) {
+      final existingNote = _str(result['note']);
+      const hint = '本轮已预览过该素材，无需重复拉图；确需重看可传 force=true。';
+      return jsonEncode({
+        ...result,
+        'visualThumbnailsQueued': 0,
+        'alreadyPreviewedInTurn': true,
+        'note': existingNote == null ? hint : '$existingNote $hint',
+      });
+    }
+    return jsonEncode({...result, 'visualThumbnailsQueued': 0});
   }
 
   Future<String> _toolStoryPreview(
@@ -3870,7 +4171,8 @@ class BuiltinAgentController extends ChangeNotifier {
     _lastImageGenResult = null;
     _lastGeneratedImages = const [];
     _generatedImages.clear();
-    _pendingAssetPreviewImages.clear();
+    _pendingAssetPreviewVisuals.clear();
+    _previewedAssetKeysInTurn.clear();
     _state = BuiltinAgentRunState.stopped;
     _pendingAttachmentUsageProposal = null;
     final stopSummary = _lastNotice ?? '已停止当前运行。';
@@ -3917,13 +4219,13 @@ class BuiltinAgentController extends ChangeNotifier {
     _lastGeneratedImages = const [];
     _generatedImages.clear();
     _attachmentsById.clear();
-    _pendingAssetPreviewImages.clear();
+    _pendingAssetPreviewVisuals.clear();
+    _previewedAssetKeysInTurn.clear();
     _turnModelContexts.clear();
     _turnAttachmentSummaries.clear();
     _turnAttachmentInputs.clear();
     _pendingAttachmentUsageProposal = null;
     _pendingPreviewFeedback = null;
-    _pendingAssetPreviewImages.clear();
     _turnSummaries.clear();
     _lastTurnSummary = null;
     _currentTurnId = null;
@@ -3968,16 +4270,20 @@ class BuiltinAgentController extends ChangeNotifier {
       source.addAll(_messages.sublist(safeCompressedCount));
     }
     // 同轮多次自动试播只向模型发送最新一次 previewFeedback 的图片，避免历史帧叠加放大请求体积。
+    // 保留最近几条带图 previewFeedback 以支持多批视觉对比，更早的图片省略但保留帧号与文字摘要。
     const omittedPreviewImageNote =
         '\n（更早版本的试播帧图片已省略，保留帧号与文字摘要，最新画面见后续试播反馈。）';
-    var latestPreviewImageIndex = -1;
+    final retainedPreviewImageIndices = <int>{};
     if (canVisual) {
-      for (var i = source.length - 1; i >= 0; i--) {
+      for (var i = source.length - 1;
+          i >= 0 &&
+              retainedPreviewImageIndices.length <
+                  maxRetainedPreviewImageMessages;
+          i--) {
         final candidate = source[i];
         if (candidate.displayKind == AgentMessageDisplayKind.previewFeedback &&
             candidate.images.isNotEmpty) {
-          latestPreviewImageIndex = i;
-          break;
+          retainedPreviewImageIndices.add(i);
         }
       }
     }
@@ -4015,7 +4321,7 @@ class BuiltinAgentController extends ChangeNotifier {
         continue;
       }
       if (outgoing.displayKind == AgentMessageDisplayKind.previewFeedback &&
-          i != latestPreviewImageIndex) {
+          !retainedPreviewImageIndices.contains(i)) {
         final nextText = outgoing.text.contains(omittedPreviewImageNote)
             ? outgoing.text
             : '${outgoing.text}$omittedPreviewImageNote';
