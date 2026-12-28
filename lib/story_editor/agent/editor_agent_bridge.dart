@@ -1090,8 +1090,9 @@ class EditorAgentBridge extends ChangeNotifier {
   bool _isVisibleAssistant(AgentChatMessage message) {
     if (message.role != AgentMessageRole.assistant) return false;
     if (message.text.trim().isEmpty) return false;
-    if (message.displayKind == AgentMessageDisplayKind.assistantText)
+    if (message.displayKind == AgentMessageDisplayKind.assistantText) {
       return true;
+    }
     return message.displayKind == null;
   }
 

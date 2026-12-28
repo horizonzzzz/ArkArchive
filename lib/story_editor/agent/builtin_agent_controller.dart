@@ -4233,6 +4233,17 @@ class BuiltinAgentController extends ChangeNotifier {
     _lastImageGenResult = null;
     _generatedImages.remove(active.proposalId);
     await _removePendingCandidateSafely(active.proposalId);
+    final alreadyClosed =
+        active.status == ImageProposalStatus.cancelled ||
+        active.status == ImageProposalStatus.rejected ||
+        active.status == ImageProposalStatus.expired;
+    if (alreadyClosed) {
+      if (!_activateNextQueuedProposal()) {
+        _state = BuiltinAgentRunState.idle;
+        notifyListeners();
+      }
+      return;
+    }
     final message = AgentChatMessage.user(
       '用户已放弃/跳过本次生图结果（proposalId=${active.proposalId}）'
       '${trimmed.isEmpty ? '' : '（原因：$trimmed）'}。'

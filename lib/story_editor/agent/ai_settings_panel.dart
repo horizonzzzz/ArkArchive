@@ -1260,6 +1260,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                     ? '已保存密钥，输入新密钥可替换'
                     : '输入图片服务 API Key（独立于对话密钥，需单独填写）',
                 obscureText: true,
+                onChanged: (_) => setState(() {}),
               ),
             ),
             const SizedBox(width: AkSpacing.s2),

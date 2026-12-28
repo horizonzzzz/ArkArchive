@@ -61,8 +61,8 @@ class BackupScope {
       includeStoryData = legacyProgress || legacyCollections;
     }
     return BackupScope(
-      // 旧版 includeSettings 曾包含 API Key，不能静默迁移为明文开启配置备份，
-      // 缺少新字段时保持关闭，让老用户升级后明确勾选一次。
+      // 旧版 includeSettings 仅含应用偏好而不含 API Key；新版 includeConfig
+      // 会明文同步 AI 密钥，因此缺少新字段时默认关闭，由老用户升级后手动勾选确认。
       includeConfig: raw['includeConfig'] is bool
           ? raw['includeConfig'] as bool
           : false,

@@ -304,8 +304,14 @@ class _SpriteMattingDialogState extends State<SpriteMattingDialog> {
           label: '采用去底结果',
           variant: AkButtonVariant.primary,
           icon: Icons.check,
-          onPressed: () =>
-              Navigator.of(context).pop(SpriteMattingResult.matting(_result)),
+          onPressed: () {
+            if (_recomputeTimer != null) {
+              _recomputeTimer?.cancel();
+              _recomputeTimer = null;
+              _result = _computeMatting();
+            }
+            Navigator.of(context).pop(SpriteMattingResult.matting(_result));
+          },
         ),
       ],
     );
@@ -392,12 +398,14 @@ class _MattingPreviewPainter extends CustomPainter {
     switch (mode) {
       case _PreviewMode.original:
         final img = original;
-        if (img != null)
+        if (img != null) {
           canvas.drawImageRect(img, _fullRect(img), imageRect, paint);
+        }
       case _PreviewMode.result:
         final img = result;
-        if (img != null)
+        if (img != null) {
           canvas.drawImageRect(img, _fullRect(img), imageRect, paint);
+        }
       case _PreviewMode.compare:
         final mid = imageRect.center.dx;
         final leftClip = Rect.fromLTRB(

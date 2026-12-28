@@ -473,8 +473,9 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
 
   String? _currentSummaryKey() {
     final turn = widget.turnSummary;
-    if (turn != null)
+    if (turn != null) {
       return 'turn:${turn.turnId}:${turn.patchCount}:${turn.summary}';
+    }
     final legacy = widget.deliverySummary;
     if (legacy != null) {
       return 'delivery:${legacy.versionLabel}:${legacy.statusLabel}:${legacy.manualReviewNote ?? ''}';
@@ -999,8 +1000,9 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       children.add(_AgentActivityGroupView(group: msg.activityGroup!));
     }
     if (msg.body.isNotEmpty) {
-      if (children.isNotEmpty)
+      if (children.isNotEmpty) {
         children.add(const SizedBox(height: AkSpacing.s2));
+      }
       if (msg.role == AgentChatRole.assistant) {
         children.add(
           AgentMarkdown(
@@ -1031,8 +1033,9 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     if (msg.toolSummary != null &&
         msg.toolSummary!.isNotEmpty &&
         msg.activityGroup == null) {
-      if (children.isNotEmpty)
+      if (children.isNotEmpty) {
         children.add(const SizedBox(height: AkSpacing.s1));
+      }
       children.add(
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1062,13 +1065,15 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     if (msg.previewTimecode != null ||
         msg.previewFrameNote != null ||
         msg.previewFrameBytes != null) {
-      if (children.isNotEmpty)
+      if (children.isNotEmpty) {
         children.add(const SizedBox(height: AkSpacing.s2));
+      }
       children.add(_buildPreviewBox(context, msg));
     }
     if (msg.attachmentUsageProposal != null) {
-      if (children.isNotEmpty)
+      if (children.isNotEmpty) {
         children.add(const SizedBox(height: AkSpacing.s2));
+      }
       final p = msg.attachmentUsageProposal!;
       children.add(
         AttachmentUsageProposalCard(
@@ -1087,8 +1092,9 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       );
     }
     if (msg.proposal != null) {
-      if (children.isNotEmpty)
+      if (children.isNotEmpty) {
         children.add(const SizedBox(height: AkSpacing.s2));
+      }
       children.add(
         ImageProposalCard(
           proposal: msg.proposal!,
