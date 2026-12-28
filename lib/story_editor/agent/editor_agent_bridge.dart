@@ -23,7 +23,6 @@ import 'package:arknights_story_player/story_player/ui/stage_frame_painter.dart'
 /// 助手面板单层头部状态灯。
 enum AgentPanelHeaderStatus { idle, running, awaitingConfirm, error }
 
-
 /// 把编辑器与内置 Agent 控制器桥接给 `AgentChatPanel` 的控制器。
 ///
 /// 页面只保留布局与弹层，会话生命周期和补丁工作副本动作集中在这里。
@@ -34,8 +33,7 @@ class EditorAgentBridge extends ChangeNotifier {
     required EditorActiveContext Function() activeContextProvider,
     required void Function(EditorProject project) onProjectMerged,
     required void Function(EditorProject project) onProjectSavedAsNew,
-    required Future<void> Function(EditorProject workingCopy)
-    onPlayWorkingCopy,
+    required Future<void> Function(EditorProject workingCopy) onPlayWorkingCopy,
     required void Function(EditorProject original, EditorProject workingCopy)
     onCompareBeforeAfter,
     required void Function(List<String> issues) onLocateIssue,
@@ -84,7 +82,10 @@ class EditorAgentBridge extends ChangeNotifier {
        _onTurnFinished = onTurnFinished,
        _settingsRepository =
            aiSettingsRepository ??
-           AiSettingsRepository(store: store, secretStore: MemoryAiSecretStore()),
+           AiSettingsRepository(
+             store: store,
+             secretStore: MemoryAiSecretStore(),
+           ),
        _ownsSettingsRepository = aiSettingsRepository == null,
        _modelAdapter = chatModelAdapter ?? const DartanticChatModelAdapter(),
        _imageGenService = imageGenService ?? ImageGenService(),
@@ -136,6 +137,9 @@ class EditorAgentBridge extends ChangeNotifier {
   BuiltinAgentController? _controller;
   EditorProject? _originalProject;
   int _bindGeneration = 0;
+  String? _bindingProjectId;
+  EditorProject? _pendingManualProject;
+  int _manualSyncEpoch = 0;
   bool _disposed = false;
   bool _busy = false;
   String? _lastActionMessage;
@@ -195,8 +199,7 @@ class EditorAgentBridge extends ChangeNotifier {
 
   /// 底栏快捷模型切换候选：按 sortOrder 稳定排序并展开各供应商已配置模型。
   List<AgentModelSwitchOption> get modelSwitchOptions {
-    final indexed = _settingsRepository.current.chat.effectiveProviders
-        .indexed
+    final indexed = _settingsRepository.current.chat.effectiveProviders.indexed
         .toList();
     indexed.sort((a, b) {
       final byOrder = a.$2.sortOrder.compareTo(b.$2.sortOrder);
@@ -322,7 +325,6 @@ class EditorAgentBridge extends ChangeNotifier {
   Future<void>? loadSettingsIfNeeded() async {
     await refreshAiSettings();
   }
-
 
   Future<EditorMaterialIndex?> _loadMaterialIndexSafely() async {
     final provider = _materialIndexProvider;
@@ -458,9 +460,7 @@ class EditorAgentBridge extends ChangeNotifier {
       effectAssets: prepared.engine.effectAssets,
       characterArtSize: (key) {
         final art = prepared.catalog.character(key);
-        return art == null
-            ? null
-            : ui.Offset(art.size.width, art.size.height);
+        return art == null ? null : ui.Offset(art.size.width, art.size.height);
       },
       imageNaturalWidth: (key) => prepared
           .textures[prepared.catalog.image(key, cg: true)]
@@ -509,36 +509,34 @@ class EditorAgentBridge extends ChangeNotifier {
       }
     });
     _bindTimeoutTimer = timer;
-    Future.wait<Object?>([
-      _loadMaterialIndexSafely(),
-      _loadCatalogSafely(),
-    ]).then(
-      (result) {
-        if (identical(_bindTimeoutTimer, timer)) {
-          _bindTimeoutTimer = null;
-        }
-        timer.cancel();
-        if (!completer.isCompleted) {
-          final notes = <String>[
-            if (_materialIndexProvider != null && result[0] == null)
-              '官方素材索引不可用',
-            if (_catalogProvider != null && result[1] == null) '素材目录不可用',
-          ];
-          if (notes.isNotEmpty) _materialsDiagnostic = notes.join('；');
-          completer.complete(result);
-        }
-      },
-      onError: (error) {
-        if (identical(_bindTimeoutTimer, timer)) {
-          _bindTimeoutTimer = null;
-        }
-        timer.cancel();
-        _materialsDiagnostic = '素材索引与目录加载失败：$error';
-        if (!completer.isCompleted) {
-          completer.complete(const <Object?>[null, null]);
-        }
-      },
-    );
+    Future.wait<Object?>([_loadMaterialIndexSafely(), _loadCatalogSafely()])
+        .then(
+          (result) {
+            if (identical(_bindTimeoutTimer, timer)) {
+              _bindTimeoutTimer = null;
+            }
+            timer.cancel();
+            if (!completer.isCompleted) {
+              final notes = <String>[
+                if (_materialIndexProvider != null && result[0] == null)
+                  '官方素材索引不可用',
+                if (_catalogProvider != null && result[1] == null) '素材目录不可用',
+              ];
+              if (notes.isNotEmpty) _materialsDiagnostic = notes.join('；');
+              completer.complete(result);
+            }
+          },
+          onError: (error) {
+            if (identical(_bindTimeoutTimer, timer)) {
+              _bindTimeoutTimer = null;
+            }
+            timer.cancel();
+            _materialsDiagnostic = '素材索引与目录加载失败：$error';
+            if (!completer.isCompleted) {
+              completer.complete(const <Object?>[null, null]);
+            }
+          },
+        );
     return completer.future;
   }
 
@@ -605,7 +603,9 @@ class EditorAgentBridge extends ChangeNotifier {
     _materialsTimedOut = false;
     _materialsDiagnostic = null;
     _originalProject = project;
-    _draftAttachments.clear();
+    _bindingProjectId = project.id;
+    _pendingManualProject = null;
+    final bindStartEpoch = _manualSyncEpoch;
     _highlightedBeatRefs.clear();
     _hasRollbackSnapshot = false;
     await _detachController();
@@ -619,7 +619,21 @@ class EditorAgentBridge extends ChangeNotifier {
     );
     if (_disposed || generation != _bindGeneration) return;
     _workspace = workspace;
-    _originalProject = project;
+    _bindingProjectId = null;
+    var effectiveProject = project;
+    final pendingManual = _pendingManualProject;
+    _pendingManualProject = null;
+    if (pendingManual != null &&
+        _manualSyncEpoch != bindStartEpoch &&
+        pendingManual.id == workspace.projectId) {
+      try {
+        workspace.syncExternalProject(pendingManual, bumpRevision: true);
+        effectiveProject = pendingManual;
+      } catch (_) {
+        // 同步失败时保留原始 project，避免绑定流程被手动同步异常阻断。
+      }
+    }
+    _originalProject = effectiveProject;
     try {
       _hasRollbackSnapshot =
           (await workspace.listRollbackSnapshots()).isNotEmpty;
@@ -712,6 +726,8 @@ class EditorAgentBridge extends ChangeNotifier {
 
   Future<void> unbind() async {
     _bindGeneration++;
+    _bindingProjectId = null;
+    _pendingManualProject = null;
     _cancelBindTimeout();
     _materialsTimedOut = false;
     _materialsDiagnostic = null;
@@ -743,7 +759,6 @@ class EditorAgentBridge extends ChangeNotifier {
     if (_disposed) return;
     notifyListeners();
   }
-
 
   void _attachWritableSession(EditorWorkspaceService workspace) {
     final writer = workspace.currentWriter;
@@ -821,7 +836,8 @@ class EditorAgentBridge extends ChangeNotifier {
     }
     if (runState == BuiltinAgentRunState.failed ||
         _lastErrorText != null ||
-        (_controller?.lastError != null && runState == BuiltinAgentRunState.idle)) {
+        (_controller?.lastError != null &&
+            runState == BuiltinAgentRunState.idle)) {
       return AgentPanelHeaderStatus.error;
     }
     return AgentPanelHeaderStatus.idle;
@@ -834,10 +850,10 @@ class EditorAgentBridge extends ChangeNotifier {
     return switch (runState) {
       BuiltinAgentRunState.idle => '空闲',
       BuiltinAgentRunState.running => switch (_controller) {
-        final c? when c.activeToolName != null && c.activeToolName!.isNotEmpty =>
+        final c?
+            when c.activeToolName != null && c.activeToolName!.isNotEmpty =>
           '正在${_toolLabel(c.activeToolName!)}',
-        final c? when c.streamingAssistantText.trim().isNotEmpty =>
-          '正在生成回复',
+        final c? when c.streamingAssistantText.trim().isNotEmpty => '正在生成回复',
         _ => '正在检查并修改工作副本',
       },
       BuiltinAgentRunState.awaitingImageConfirmation => '等待确认生图',
@@ -857,7 +873,8 @@ class EditorAgentBridge extends ChangeNotifier {
     if (controller == null) return const [];
     final views = <AgentChatMessageView>[];
     final messages = controller.messages;
-    final activeTool = controller.state == BuiltinAgentRunState.running &&
+    final activeTool =
+        controller.state == BuiltinAgentRunState.running &&
             controller.activeToolName != null &&
             controller.activeToolName!.isNotEmpty
         ? controller.activeToolName!
@@ -957,16 +974,15 @@ class EditorAgentBridge extends ChangeNotifier {
     final proposal = controller.activeImageProposal;
     if (proposal != null) {
       final result = controller.lastImageGenResult;
-      final matchesResult =
-          result?.proposal?.proposalId == proposal.proposalId;
+      final matchesResult = result?.proposal?.proposalId == proposal.proposalId;
       views.add(
         AgentChatMessageView(
           id: 'proposal-${proposal.proposalId}',
           role: AgentChatRole.assistant,
           body: '',
           proposal: proposal,
-          proposalImages: matchesResult ||
-                  proposal.status == ImageProposalStatus.completed
+          proposalImages:
+              matchesResult || proposal.status == ImageProposalStatus.completed
               ? controller.lastGeneratedImages
               : const [],
           proposalFailure: matchesResult ? result?.failure : null,
@@ -1046,9 +1062,8 @@ class EditorAgentBridge extends ChangeNotifier {
       final lines = text.substring(contextHeader.length).split('\n');
       var index = 0;
       while (index < lines.length &&
-          RegExp(
-            r'^(sceneRef|beatRef|commandRefs|playheadTimeMs): ',
-          ).hasMatch(lines[index])) {
+          RegExp(r'^(sceneRef|beatRef|commandRefs|playheadTimeMs): ')
+              .hasMatch(lines[index])) {
         index++;
       }
       text = lines.skip(index).join('\n');
@@ -1075,7 +1090,8 @@ class EditorAgentBridge extends ChangeNotifier {
   bool _isVisibleAssistant(AgentChatMessage message) {
     if (message.role != AgentMessageRole.assistant) return false;
     if (message.text.trim().isEmpty) return false;
-    if (message.displayKind == AgentMessageDisplayKind.assistantText) return true;
+    if (message.displayKind == AgentMessageDisplayKind.assistantText)
+      return true;
     return message.displayKind == null;
   }
 
@@ -1294,8 +1310,7 @@ class EditorAgentBridge extends ChangeNotifier {
     };
     final delivery = _controller?.lastDelivery;
     final alreadyMentionsReview =
-        summary.summary.contains('人工复核') ||
-        summary.summary.contains('跳过截图');
+        summary.summary.contains('人工复核') || summary.summary.contains('跳过截图');
     final note =
         (delivery?.visualPendingReview ?? false) && !alreadyMentionsReview
         ? '视觉检查尚未人工复核，请播放确认。'
@@ -1350,15 +1365,16 @@ class EditorAgentBridge extends ChangeNotifier {
               ),
       ),
       onCancel: controller.cancelActiveImageRequest,
+      onReEdit: () => unawaited(controller.updateActiveImageProposal()),
+      onRegenerate: () => unawaited(controller.updateActiveImageProposal()),
       onAbandon: () => unawaited(
         controller.discardActiveImageProposal(
           reason: '用户放弃本次生图',
           continueRun: true,
         ),
       ),
-      onRetryDownload: () => unawaited(
-        controller.retryActiveImageDownload(continueRun: false),
-      ),
+      onRetryDownload: () =>
+          unawaited(controller.retryActiveImageDownload(continueRun: false)),
       onDiscard: () => unawaited(
         controller.discardActiveImageProposal(
           reason: '用户放弃生成图',
@@ -1380,6 +1396,8 @@ class EditorAgentBridge extends ChangeNotifier {
           ),
         );
       },
+      onMattingApplied: (image, result) =>
+          unawaited(controller.applyMattingToActiveImage(image, result)),
     );
   }
 
@@ -1408,8 +1426,7 @@ class EditorAgentBridge extends ChangeNotifier {
       final picked = await _attachmentPicker(
         maxCount: maxAgentAttachmentsPerMessage,
       );
-      final room =
-          maxAgentAttachmentsPerMessage - _draftAttachments.length;
+      final room = maxAgentAttachmentsPerMessage - _draftAttachments.length;
       final acceptedItems = room <= 0
           ? const <PickedAgentAttachment>[]
           : picked.items.take(room).toList(growable: false);
@@ -1461,7 +1478,9 @@ class EditorAgentBridge extends ChangeNotifier {
   void updateAttachmentUsages(String id, Set<AttachmentUsage> usages) {
     final index = _draftAttachments.indexWhere((item) => item.id == id);
     if (index < 0) return;
-    _draftAttachments[index] = _draftAttachments[index].copyWith(usages: usages);
+    _draftAttachments[index] = _draftAttachments[index].copyWith(
+      usages: usages,
+    );
     notifyListeners();
   }
 
@@ -1528,10 +1547,7 @@ class EditorAgentBridge extends ChangeNotifier {
     if (_disposed) return;
     final converted = _toControllerAttachments(attachments);
     final beforeCount = controller.messages.length;
-    final future = controller.sendUserMessage(
-      trimmed,
-      attachments: converted,
-    );
+    final future = controller.sendUserMessage(trimmed, attachments: converted);
     // 控制器同步校验通过后已写入用户消息，此时即可清空附件草案。
     if (controller.messages.length > beforeCount) {
       _draftAttachments.clear();
@@ -1542,6 +1558,14 @@ class EditorAgentBridge extends ChangeNotifier {
 
   void syncManualProject(EditorProject next) {
     if (_disposed) return;
+    _manualSyncEpoch++;
+    final bindingId = _bindingProjectId;
+    if (bindingId != null) {
+      if (next.id == bindingId) {
+        _pendingManualProject = next;
+      }
+      return;
+    }
     final workspace = _workspace;
     if (workspace == null || workspace.projectId != next.id) return;
     try {
@@ -1642,7 +1666,8 @@ class EditorAgentBridge extends ChangeNotifier {
   }
 
   void locateIssue() {
-    final issues = _controller?.lastDelivery?.unresolvedIssues ?? const <String>[];
+    final issues =
+        _controller?.lastDelivery?.unresolvedIssues ?? const <String>[];
     _onLocateIssue(issues);
   }
 
@@ -1725,7 +1750,6 @@ class EditorAgentBridge extends ChangeNotifier {
     }
     _setNotice('已放弃工作副本，原作品未受影响');
   }
-
 
   void _setNotice(String message, {bool isError = false}) {
     _lastActionMessage = message;

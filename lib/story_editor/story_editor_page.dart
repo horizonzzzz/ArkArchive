@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
@@ -194,6 +195,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   int _scene = 0, _beat = 0, _command = -1, _formVersion = 0;
   final Set<int> _selectedCommands = {};
   int? _selectionAnchor;
+
   /// 显式多选态：与「当前指令」分开，轻点单行只切换当前指令，长按/勾选才进入多选。
   bool _multiSelect = false;
   final _undo = <_UndoEntry>[];
@@ -219,9 +221,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   /// 只存在内存、尚未落盘的作品（如「体验三镜示例」），返回列表时丢弃。
   final _transientIds = <String>{};
+
   /// 正在执行软删除、恢复或彻底删除写盘的作品 ID；写盘期间禁止继续编辑或入队自动保存。
   final _mutatingProjectIds = <String>{};
   final _saveGenerations = <String, int>{};
+
   /// 尚未成功落盘的自动保存快照（含防抖计时器内及已排入写盘队列的版本）。
   final _unsavedProjects = <String, EditorProject>{};
   Timer? _saveTimer;
@@ -591,9 +595,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   void _history({required bool redo}) {
     if (_isProjectMutating(_project?.id)) return;
-    if (!redo && (_agentBridge?.isRunning ?? false)) {
+    if (_agentBridge?.isRunning ?? false) {
       _agentBridge!.stop();
-      _message('已暂停助手并撤回上一步');
+      _message(redo ? '已暂停助手并重做下一步' : '已暂停助手并撤回上一步');
     }
     _multiFormKey.currentState?.save();
     final from = redo ? _redo : _undo;
@@ -730,7 +734,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     super.dispose();
   }
 
-  void _attachVideoExportController(VideoExportBackgroundController controller) {
+  void _attachVideoExportController(
+    VideoExportBackgroundController controller,
+  ) {
     _videoExportController?.removeListener(_onVideoExportBackgroundChanged);
     _videoExportController = controller;
     _videoExportNotified = false;
@@ -815,9 +821,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: c.bgSurface2,
-          border: Border(
-            top: BorderSide(color: statusColor, width: 2),
-          ),
+          border: Border(top: BorderSide(color: statusColor, width: 2)),
         ),
         child: Row(
           children: [
@@ -1646,7 +1650,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                                 icon: Icons.warning_amber,
                                 onPressed: () async {
                                   final goto = (await _issues(issues)).goto;
-                                  if (goto == null || !mounted || !dialog.mounted) {
+                                  if (goto == null ||
+                                      !mounted ||
+                                      !dialog.mounted) {
                                     return;
                                   }
                                   // 警告弹窗叠在试播弹窗之上：回传完整 EditorIssue（含幕/镜/指令坐标），
@@ -2806,82 +2812,84 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           AbsorbPointer(
             absorbing: _isProjectMutating(_project?.id),
             child: Column(
-            children: [
-              _toolbar(wide: wide, compact: !wide && !landscape),
-              if (wide) _breadcrumbBar(),
-              if (_busy)
-                const AkProgress(value: null, height: 2)
-              else
-                const AkDivider(),
-              Expanded(
-                child: wide
-                    ? Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (!_structureCollapsed) ...[
-                            SizedBox(
-                              width: _structureWidth,
-                              child: structureTree,
-                            ),
-                            EditorSplitHandle(
-                              key: const ValueKey('structure-tree-splitter'),
-                              axis: Axis.horizontal,
-                              tooltip: '拖拽调整结构树宽度（180–340px）',
-                              onDragStart: () =>
-                                  _dragStartStructureW = _structureWidth,
-                              onDragDelta: (totalDx) {
-                                final next = (_dragStartStructureW + totalDx)
-                                    .clamp(
-                                      _structureMinWidth,
-                                      _structureMaxWidth,
-                                    )
-                                    .toDouble();
-                                if (next != _structureWidth) {
-                                  setState(() => _structureWidth = next);
-                                }
-                              },
-                            ),
-                          ],
-                          const AkDivider(vertical: true),
-                          Expanded(
-                            child: KeyedSubtree(
-                              key: const ValueKey('editor-workspace-pane'),
-                              child: displayedWorkspace,
-                            ),
-                          ),
-                          if (rightDock != null) ...[
-                            EditorSplitHandle(
-                              key: const ValueKey('agent-panel-splitter'),
-                              axis: Axis.horizontal,
-                              tooltip: '拖拽调整助手栏宽度（双击复位默认宽度）',
-                              onDragStart: () => _dragStartAgentW = agentWidth,
-                              onDragDelta: (totalDx) {
-                                final next = (_dragStartAgentW - totalDx)
-                                    .clamp(minAgentW, maxAgentW)
-                                    .toDouble();
-                                if (next != _agentPanelWidth) {
-                                  setState(() => _agentPanelWidth = next);
-                                }
-                              },
-                              onDragEnd: () => unawaited(_saveLayoutSettings()),
-                              onDoubleTap: () {
-                                setState(() => _agentPanelWidth = null);
-                                unawaited(
-                                  _saveLayoutSettings(
-                                    clearAgentPanelWidth: true,
-                                  ),
-                                );
-                              },
-                            ),
+              children: [
+                _toolbar(wide: wide, compact: !wide && !landscape),
+                if (wide) _breadcrumbBar(),
+                if (_busy)
+                  const AkProgress(value: null, height: 2)
+                else
+                  const AkDivider(),
+                Expanded(
+                  child: wide
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (!_structureCollapsed) ...[
+                              SizedBox(
+                                width: _structureWidth,
+                                child: structureTree,
+                              ),
+                              EditorSplitHandle(
+                                key: const ValueKey('structure-tree-splitter'),
+                                axis: Axis.horizontal,
+                                tooltip: '拖拽调整结构树宽度（180–340px）',
+                                onDragStart: () =>
+                                    _dragStartStructureW = _structureWidth,
+                                onDragDelta: (totalDx) {
+                                  final next = (_dragStartStructureW + totalDx)
+                                      .clamp(
+                                        _structureMinWidth,
+                                        _structureMaxWidth,
+                                      )
+                                      .toDouble();
+                                  if (next != _structureWidth) {
+                                    setState(() => _structureWidth = next);
+                                  }
+                                },
+                              ),
+                            ],
                             const AkDivider(vertical: true),
-                            rightDock,
+                            Expanded(
+                              child: KeyedSubtree(
+                                key: const ValueKey('editor-workspace-pane'),
+                                child: displayedWorkspace,
+                              ),
+                            ),
+                            if (rightDock != null) ...[
+                              EditorSplitHandle(
+                                key: const ValueKey('agent-panel-splitter'),
+                                axis: Axis.horizontal,
+                                tooltip: '拖拽调整助手栏宽度（双击复位默认宽度）',
+                                onDragStart: () =>
+                                    _dragStartAgentW = agentWidth,
+                                onDragDelta: (totalDx) {
+                                  final next = (_dragStartAgentW - totalDx)
+                                      .clamp(minAgentW, maxAgentW)
+                                      .toDouble();
+                                  if (next != _agentPanelWidth) {
+                                    setState(() => _agentPanelWidth = next);
+                                  }
+                                },
+                                onDragEnd: () =>
+                                    unawaited(_saveLayoutSettings()),
+                                onDoubleTap: () {
+                                  setState(() => _agentPanelWidth = null);
+                                  unawaited(
+                                    _saveLayoutSettings(
+                                      clearAgentPanelWidth: true,
+                                    ),
+                                  );
+                                },
+                              ),
+                              const AkDivider(vertical: true),
+                              rightDock,
+                            ],
                           ],
-                        ],
-                      )
-                    : displayedWorkspace,
-              ),
-            ],
-          ),
+                        )
+                      : displayedWorkspace,
+                ),
+              ],
+            ),
           ),
           if (_videoExportController != null &&
               _videoExportController!.minimized)
@@ -2911,6 +2919,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       );
     },
   );
+
   /// 窄屏结构树侧边抽屉（P1-15）：直接用页面内覆盖层，不引入 Material Drawer。
   Widget _structureDrawerOverlay(Widget tree) {
     final c = AkControlTheme.colorsOf(context);

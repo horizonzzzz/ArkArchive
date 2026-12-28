@@ -178,10 +178,7 @@ void main() {
     _setSurface(tester);
     await tester.pumpWidget(_wrap(_panel()));
     expect(find.text('还没有对话'), findsOneWidget);
-    expect(
-      find.text('描述你想修改的分镜或剧情，助手会实时修改当前作品并支持撤回。'),
-      findsOneWidget,
-    );
+    expect(find.text('描述你想修改的分镜或剧情，助手会实时修改当前作品并支持撤回。'), findsOneWidget);
   });
 
   _testWidgets('可选头部为 40px 单行且绝不包含停止按钮', (tester) async {
@@ -355,6 +352,44 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(sent, ['你好']);
+  });
+
+  _testWidgets('IME 组合输入期间 Shift+Enter 不篡改预编辑内容', (tester) async {
+    _setSurface(tester);
+    final sent = <String>[];
+    await tester.pumpWidget(_wrap(_panel(onSend: (text, _) => sent.add(text))));
+    final input = find.byKey(const Key('agent-chat-input'));
+    await tester.tap(input);
+    await tester.pump();
+    await tester.showKeyboard(input);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'ni',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange(start: 0, end: 2),
+      ),
+    );
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(sent, isEmpty);
+    expect(tester.widget<TextField>(input).controller!.text, 'ni');
+
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '你',
+        selection: TextSelection.collapsed(offset: 1),
+      ),
+    );
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(sent, isEmpty);
+    expect(tester.widget<TextField>(input).controller!.text, '你\n');
   });
 
   _testWidgets('移动端 Enter 不发送（保持换行）', (tester) async {
@@ -1197,9 +1232,7 @@ void main() {
 
   _testWidgets('未提供思考强度选项时不渲染切换器', (tester) async {
     _setSurface(tester);
-    await tester.pumpWidget(
-      _wrap(_panel(onReasoningEffortChanged: (_) {})),
-    );
+    await tester.pumpWidget(_wrap(_panel(onReasoningEffortChanged: (_) {})));
     expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsNothing);
   });
 
@@ -1215,7 +1248,10 @@ void main() {
         ),
       ),
     );
-    expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsOneWidget);
+    expect(
+      find.byKey(const Key('agent-chat-reasoning-effort')),
+      findsOneWidget,
+    );
     expect(find.text('medium'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('agent-chat-reasoning-effort')));
@@ -1244,7 +1280,10 @@ void main() {
         ),
       ),
     );
-    expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsOneWidget);
+    expect(
+      find.byKey(const Key('agent-chat-reasoning-effort')),
+      findsOneWidget,
+    );
     await tester.tap(
       find.byKey(const Key('agent-chat-reasoning-effort')),
       warnIfMissed: false,
@@ -1314,11 +1353,7 @@ void main() {
     _setSurface(tester);
     final drafts = [
       for (var i = 0; i < 5; i++)
-        AgentAttachmentDraft(
-          id: 'a$i',
-          fileName: 'file$i.txt',
-          sizeBytes: 128,
-        ),
+        AgentAttachmentDraft(id: 'a$i', fileName: 'file$i.txt', sizeBytes: 128),
     ];
     await tester.pumpWidget(
       _wrap(
@@ -1335,14 +1370,15 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('agent-chat-add-attachment')), findsOneWidget);
     expect(find.byKey(const Key('agent-attachment-count')), findsOneWidget);
-    expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsOneWidget);
+    expect(
+      find.byKey(const Key('agent-chat-reasoning-effort')),
+      findsOneWidget,
+    );
     expect(find.byKey(const Key('agent-chat-send')), findsOneWidget);
   });
   _testWidgets('未提供模型切换选项时不渲染模型切换器', (tester) async {
     _setSurface(tester);
-    await tester.pumpWidget(
-      _wrap(_panel(onModelSwitchSelected: (_) {})),
-    );
+    await tester.pumpWidget(_wrap(_panel(onModelSwitchSelected: (_) {})));
     expect(find.byKey(const Key('agent-chat-model-switcher')), findsNothing);
     expect(
       find.byKey(const Key('agent-chat-model-switch-notice')),
@@ -1475,9 +1511,7 @@ void main() {
   _testWidgets('模型切换提示条展示警告文案', (tester) async {
     _setSurface(tester);
     const notice = '当前模型不支持图片理解，已按纯文本模式处理附件。';
-    await tester.pumpWidget(
-      _wrap(_panel(modelSwitchNotice: notice)),
-    );
+    await tester.pumpWidget(_wrap(_panel(modelSwitchNotice: notice)));
     expect(
       find.byKey(const Key('agent-chat-model-switch-notice')),
       findsOneWidget,
@@ -1489,11 +1523,7 @@ void main() {
     _setSurface(tester);
     final drafts = [
       for (var i = 0; i < 5; i++)
-        AgentAttachmentDraft(
-          id: 'a$i',
-          fileName: 'file$i.txt',
-          sizeBytes: 128,
-        ),
+        AgentAttachmentDraft(id: 'a$i', fileName: 'file$i.txt', sizeBytes: 128),
     ];
     await tester.pumpWidget(
       _wrap(
@@ -1523,7 +1553,10 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('agent-chat-model-switcher')), findsOneWidget);
     expect(find.byKey(const Key('agent-attachment-count')), findsOneWidget);
-    expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsOneWidget);
+    expect(
+      find.byKey(const Key('agent-chat-reasoning-effort')),
+      findsOneWidget,
+    );
     expect(find.byKey(const Key('agent-chat-send')), findsOneWidget);
     expect(
       find.byKey(const Key('agent-chat-model-switch-notice')),

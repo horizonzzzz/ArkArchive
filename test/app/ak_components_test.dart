@@ -778,4 +778,45 @@ void main() {
       await tester.pumpAndSettle();
     });
   });
+  group('AkAccordion 父状态同步', () {
+    testWidgets('外部切换 initiallyExpanded 会同步展开状态', (tester) async {
+      var expanded = false;
+      await tester.pumpWidget(
+        _wrap(
+          StatefulBuilder(
+            builder: (context, setState) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AkButton(
+                  key: const Key('toggle-accordion'),
+                  label: '切换',
+                  onPressed: () => setState(() => expanded = !expanded),
+                ),
+                AkAccordion(
+                  title: '约束清单',
+                  initiallyExpanded: expanded,
+                  children: const [Text('约束条目内容')],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(find.text('约束条目内容'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('toggle-accordion')));
+      await tester.pumpAndSettle();
+      expect(find.text('约束条目内容'), findsOneWidget);
+
+      await tester.tap(find.text('约束清单'));
+      await tester.pumpAndSettle();
+      expect(find.text('约束条目内容'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('toggle-accordion')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('toggle-accordion')));
+      await tester.pumpAndSettle();
+      expect(find.text('约束条目内容'), findsOneWidget);
+    });
+  });
 }

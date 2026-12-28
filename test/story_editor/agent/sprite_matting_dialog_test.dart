@@ -106,21 +106,19 @@ void main() {
     final before = _removedCount(tester);
     expect(before, greaterThanOrEqualTo(0));
 
-    await tester.ensureVisible(
-      find.byKey(const Key('sprite-matting-feather')),
-    );
+    await tester.ensureVisible(find.byKey(const Key('sprite-matting-feather')));
     await tester.pumpAndSettle();
     await tester.drag(
       find.byKey(const Key('sprite-matting-feather')),
       const Offset(200, 0),
     );
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump();
     final statsText = tester.widget<Text>(
       find.byKey(const Key('sprite-matting-stats')),
     );
-    final featherMatch = RegExp(
-      r'羽化 (\d+) 像素',
-    ).firstMatch(statsText.data ?? '');
+    final featherMatch = RegExp(r'羽化 (\d+) 像素')
+        .firstMatch(statsText.data ?? '');
     expect(int.parse(featherMatch!.group(1)!), greaterThan(0));
 
     await tester.ensureVisible(
@@ -131,7 +129,8 @@ void main() {
       find.byKey(const Key('sprite-matting-tolerance')),
       const Offset(400, 0),
     );
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump();
     final afterTolerance = _removedCount(tester);
     expect(afterTolerance, greaterThan(before));
   });
@@ -159,8 +158,9 @@ void main() {
     expect(find.textContaining('边缘已有透明区域'), findsOneWidget);
   });
 
-  testWidgets('原样采用返回 useOriginal，采用去底结果返回 MattingResult，取消返回 null',
-      (tester) async {
+  testWidgets('原样采用返回 useOriginal，采用去底结果返回 MattingResult，取消返回 null', (
+    tester,
+  ) async {
     final rgba = _solidBorderSprite();
     SpriteMattingResult? result;
     var opened = 0;

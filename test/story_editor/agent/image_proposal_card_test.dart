@@ -398,4 +398,115 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('cancelled/rejected/expired 终态卡片提供关闭按钮并触发 onDiscard', (
+    tester,
+  ) async {
+    for (final status in [
+      ImageProposalStatus.cancelled,
+      ImageProposalStatus.rejected,
+      ImageProposalStatus.expired,
+    ]) {
+      var discarded = 0;
+      await tester.pumpWidget(
+        _wrap(
+          ImageProposalCard(
+            key: ValueKey(status),
+            proposal: _proposal(status: status),
+            onDiscard: () => discarded++,
+          ),
+        ),
+      );
+      await tester.pump();
+      final close = find.byKey(const Key('image-proposal-close'));
+      expect(close, findsOneWidget);
+      await tester.ensureVisible(close);
+      await tester.tap(close);
+      await tester.pump();
+      expect(discarded, 1);
+    }
+  });
+
+  testWidgets('重试下载点击后锁定按钮，失败信息更新后解锁', (tester) async {
+    var retry = 0;
+    Widget build(ImageGenFailure failure) => _wrap(
+      ImageProposalCard(
+        proposal: _proposal(status: ImageProposalStatus.downloadFailed),
+        downloadHost: 'cdn.example.com',
+        failure: failure,
+        onRetryDownload: () => retry++,
+      ),
+    );
+    await tester.pumpWidget(
+      build(
+        const ImageGenFailure(
+          errorCode: 'http_502',
+          sanitizedMessage: '下载生成结果失败',
+          category: ImageGenFailureCategory.network,
+          statusCode: 502,
+        ),
+      ),
+    );
+    await tester.pump();
+    final retryFinder = find.byKey(const Key('image-proposal-retry-download'));
+    await tester.ensureVisible(retryFinder);
+    await tester.tap(retryFinder);
+    await tester.pump();
+    expect(retry, 1);
+    final locked = tester.widget<AkButton>(retryFinder);
+    expect(locked.loading, isTrue);
+    expect(locked.onPressed, isNull);
+    await tester.tap(retryFinder, warnIfMissed: false);
+    await tester.pump();
+    expect(retry, 1);
+
+    await tester.pumpWidget(
+      build(
+        const ImageGenFailure(
+          errorCode: 'http_503',
+          sanitizedMessage: '下载生成结果失败',
+          category: ImageGenFailureCategory.network,
+          statusCode: 503,
+        ),
+      ),
+    );
+    await tester.pump();
+    final unlocked = tester.widget<AkButton>(retryFinder);
+    expect(unlocked.loading, isFalse);
+    expect(unlocked.onPressed, isNotNull);
+  });
+
+  testWidgets('待确认卡片收到失败结果后解除提交锁并展示失败提示', (tester) async {
+    var confirm = 0;
+    await tester.pumpWidget(
+      _wrap(
+        ImageProposalCard(proposal: _proposal(), onConfirm: () => confirm++),
+      ),
+    );
+    await tester.pump();
+    final confirmFinder = find.byKey(const Key('image-proposal-confirm'));
+    await tester.tap(confirmFinder);
+    await tester.pump();
+    expect(confirm, 1);
+    expect(tester.widget<AkButton>(confirmFinder).loading, isTrue);
+
+    await tester.pumpWidget(
+      _wrap(
+        ImageProposalCard(
+          proposal: _proposal(),
+          failure: const ImageGenFailure(
+            errorCode: 'missing_api_key',
+            sanitizedMessage: '尚未配置生图 API Key。',
+            category: ImageGenFailureCategory.auth,
+          ),
+          onConfirm: () => confirm++,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('尚未配置生图 API Key'), findsOneWidget);
+    final unlocked = tester.widget<AkButton>(confirmFinder);
+    expect(unlocked.loading, isFalse);
+    expect(unlocked.onPressed, isNotNull);
+  });
 }

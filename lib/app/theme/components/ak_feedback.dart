@@ -187,7 +187,8 @@ class _AkHelpTipState extends State<AkHelpTip> {
         },
         child: Semantics(
           button: true,
-          label: widget.semanticLabel ??
+          label:
+              widget.semanticLabel ??
               (widget.title != null ? '${widget.title}说明' : '查看说明'),
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
@@ -290,6 +291,14 @@ class AkAccordion extends StatefulWidget {
 class _AkAccordionState extends State<AkAccordion> {
   late bool _expanded = widget.initiallyExpanded;
   bool _hovered = false;
+
+  @override
+  void didUpdateWidget(covariant AkAccordion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initiallyExpanded != oldWidget.initiallyExpanded) {
+      _expanded = widget.initiallyExpanded;
+    }
+  }
 
   void _toggle() {
     setState(() => _expanded = !_expanded);
@@ -894,8 +903,10 @@ class _PulseDotPainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final baseRadius = size.shortestSide / 2;
     if (progress > 0) {
-      final rippleRadius = baseRadius * (1 + 1.05 * Curves.easeOut.transform(progress));
-      final rippleAlpha = (0.55 * (1 - Curves.easeIn.transform(progress))).clamp(0.0, 1.0);
+      final rippleRadius =
+          baseRadius * (1 + 1.05 * Curves.easeOut.transform(progress));
+      final rippleAlpha = (0.55 * (1 - Curves.easeIn.transform(progress)))
+          .clamp(0.0, 1.0);
       canvas.drawCircle(
         center,
         rippleRadius,
@@ -1003,10 +1014,7 @@ class _ScanBarPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = backgroundColor,
-    );
+    canvas.drawRect(Offset.zero & size, Paint()..color = backgroundColor);
     final runnerWidth = size.width * runnerFraction.clamp(0.1, 0.8);
     final startX = -runnerWidth + (size.width + runnerWidth) * progress;
     final rect = Rect.fromLTWH(startX, 0, runnerWidth, size.height);

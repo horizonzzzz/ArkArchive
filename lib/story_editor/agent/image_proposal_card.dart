@@ -10,8 +10,11 @@ import 'package:arknights_story_player/story_editor/agent/sprite_matting_dialog.
 import 'package:material_ui/material_ui.dart';
 
 /// 编辑提议字段时使用的回调；未传入的字段保持不变。
-typedef ImageProposalUpdateCallback =
-    void Function({String? prompt, int? count, String? size});
+typedef ImageProposalUpdateCallback = void Function({
+  String? prompt,
+  int? count,
+  String? size,
+});
 
 /// 生图提议卡片。
 ///
@@ -77,6 +80,7 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
   late final TextEditingController _sizeCtrl;
   late bool _editing;
   bool _submitLocked = false;
+  bool _retryLocked = false;
   int _selectedImage = 0;
   final Map<String, SolidBackgroundDetection> _detections = {};
   final Set<String> _detectRequested = {};
@@ -95,11 +99,10 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
   void didUpdateWidget(covariant ImageProposalCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.proposal.proposalId != widget.proposal.proposalId ||
-        oldWidget.proposal.status != widget.proposal.status) {
-      if (widget.proposal.status == ImageProposalStatus.pending &&
-          oldWidget.proposal.status != ImageProposalStatus.pending) {
-        _submitLocked = false;
-      }
+        oldWidget.proposal.status != widget.proposal.status ||
+        oldWidget.failure != widget.failure) {
+      _submitLocked = false;
+      _retryLocked = false;
     }
     if (oldWidget.proposal.proposalId != widget.proposal.proposalId) {
       _promptCtrl.text = widget.proposal.prompt;
@@ -219,12 +222,19 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
   }
 
   void _handleConfirm() {
-    if (_submitLocked || widget.proposal.status != ImageProposalStatus.pending) {
+    if (_submitLocked ||
+        widget.proposal.status != ImageProposalStatus.pending) {
       return;
     }
     _submitLocked = true;
     setState(() {});
     widget.onConfirm?.call();
+  }
+
+  void _handleRetryDownload() {
+    if (_retryLocked) return;
+    setState(() => _retryLocked = true);
+    widget.onRetryDownload?.call();
   }
 
   Future<void> _handleMatting(GeneratedImage image) async {
@@ -316,7 +326,11 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
       runSpacing: AkSpacing.s1,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Icon(Icons.image_outlined, size: 18, color: AkControlTheme.colorsOf(context).accent),
+        Icon(
+          Icons.image_outlined,
+          size: 18,
+          color: AkControlTheme.colorsOf(context).accent,
+        ),
         Text(
           '图片生成提议',
           style: TextStyle(
@@ -334,7 +348,10 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
               ? AkTagTone.accent
               : AkTagTone.outline,
         ),
-        AkTag(_statusLabel(proposal.status), tone: _statusTone(proposal.status)),
+        AkTag(
+          _statusLabel(proposal.status),
+          tone: _statusTone(proposal.status),
+        ),
         if (proposal.transparentRequested)
           const AkTag('透明背景', tone: AkTagTone.outline),
       ],
@@ -378,10 +395,7 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
         children: [
           Row(
             children: [
-              Text(
-                '提示词',
-                style: TextStyle(color: c.fgMuted, fontSize: 11),
-              ),
+              Text('提示词', style: TextStyle(color: c.fgMuted, fontSize: 11)),
               const Spacer(),
               if (widget.proposal.status == ImageProposalStatus.pending)
                 AkIconButton(
@@ -518,12 +532,13 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
             ],
           ),
           const SizedBox(height: AkSpacing.s1),
-          for (final ref in refs) _ReferenceRow(
-            reference: ref,
-            onRemove: widget.onRemoveReference == null
-                ? null
-                : () => widget.onRemoveReference!(ref.refId),
-          ),
+          for (final ref in refs)
+            _ReferenceRow(
+              reference: ref,
+              onRemove: widget.onRemoveReference == null
+                  ? null
+                  : () => widget.onRemoveReference!(ref.refId),
+            ),
         ],
       ),
     );
@@ -545,6 +560,14 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
             icon: Icons.pending_actions_outlined,
           ),
           const SizedBox(height: AkSpacing.s2),
+          if (widget.failure != null) ...[
+            const SizedBox(height: AkSpacing.s2),
+            AkNotice(
+              text: _failureText('确认失败'),
+              tone: AkNoticeTone.danger,
+              icon: Icons.error_outline,
+            ),
+          ],
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
@@ -639,7 +662,8 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
                 label: '重试下载',
                 icon: Icons.refresh,
                 variant: AkButtonVariant.primary,
-                onPressed: widget.onRetryDownload,
+                loading: _retryLocked,
+                onPressed: _retryLocked ? null : _handleRetryDownload,
               ),
               AkButton(
                 key: const Key('image-proposal-abandon'),
@@ -676,6 +700,16 @@ class _ImageProposalCardState extends State<ImageProposalCard> {
             text: _statusLabel(status),
             tone: AkNoticeTone.info,
             icon: Icons.info_outline,
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: AkButton(
+              key: const Key('image-proposal-close'),
+              label: '关闭',
+              variant: AkButtonVariant.ghost,
+              onPressed: widget.onDiscard ?? widget.onSkip,
+            ),
           ),
         ];
     }
@@ -844,10 +878,7 @@ class _MetaText extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
-    return Text(
-      text,
-      style: TextStyle(color: c.fgSecondary, fontSize: 12),
-    );
+    return Text(text, style: TextStyle(color: c.fgSecondary, fontSize: 12));
   }
 }
 
@@ -892,7 +923,9 @@ class _ReferenceRow extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      reference.label.isEmpty ? reference.refId : reference.label,
+                      reference.label.isEmpty
+                          ? reference.refId
+                          : reference.label,
                       style: TextStyle(
                         color: c.fg,
                         fontSize: 12,
@@ -999,10 +1032,8 @@ class _GeneratedImageTile extends StatelessWidget {
                     ? Image.memory(
                         image.bytes,
                         fit: BoxFit.contain,
-                        errorBuilder: (_, _, _) => Icon(
-                          Icons.broken_image_outlined,
-                          color: c.fgMuted,
-                        ),
+                        errorBuilder: (_, _, _) =>
+                            Icon(Icons.broken_image_outlined, color: c.fgMuted),
                       )
                     : Icon(Icons.image_outlined, color: c.fgMuted),
               ),

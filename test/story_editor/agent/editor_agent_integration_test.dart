@@ -35,6 +35,18 @@ class _RecordingSessionStore extends MemoryAgentSessionStore {
   }
 }
 
+class _DelayedSessionStore extends MemoryAgentSessionStore {
+  final Completer<void> readStarted = Completer<void>();
+  final Completer<void> readGate = Completer<void>();
+
+  @override
+  Future<AgentProjectSessionData> read(String projectId) async {
+    if (!readStarted.isCompleted) readStarted.complete();
+    await readGate.future;
+    return super.read(projectId);
+  }
+}
+
 class _FakeRenderer implements PreviewFrameRenderer {
   @override
   Future<Uint8List?> renderFrame(PreviewRenderRequest request) async =>
@@ -403,7 +415,6 @@ void main() {
     expect(bridge2.lastActionIsError, isFalse);
   });
 
-
   testWidgets('宽屏并排显示剧情助手与工作区，窄屏全宽切换并可关闭', (tester) async {
     final storage = EditorStorageFake();
     final project = sampleProject(title: '布局作品');
@@ -523,7 +534,8 @@ void main() {
     expect(commitCalls, 2);
     expect(bridge.workspace!.project.title, '未失焦手改2');
     expect(
-      bridge.workspace!
+      bridge
+          .workspace!
           .project
           .scenes
           .first
@@ -1503,5 +1515,44 @@ void main() {
     gate.complete();
     await runFuture;
     expect(bridge.isRunning, isFalse);
+  });
+
+  testWidgets('bindProject 异步加载窗口内 syncManualProject 不丢失手改', (tester) async {
+    final storage = EditorStorageFake();
+    final original = sampleProject(title: '原始标题');
+    storage.projects[original.id] = original;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final sessions = _DelayedSessionStore();
+    final notices = <String>[];
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: settings,
+      chatModelAdapter: _FakeAdapter(const []),
+      imageGenService: ImageGenService(),
+      agentSessionStore: sessions,
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (message, {isError = false}) => notices.add(message),
+    );
+    addTearDown(bridge.dispose);
+
+    final bindFuture = bridge.bindProject(original);
+    await sessions.readStarted.future;
+    final manual = original.copyWith(title: '加载窗口内手改标题');
+    bridge.syncManualProject(manual);
+    expect(bridge.workspace, isNull);
+
+    sessions.readGate.complete();
+    await bindFuture;
+    expect(bridge.workspace, isNotNull);
+    expect(bridge.workspace!.project.title, '加载窗口内手改标题');
   });
 }

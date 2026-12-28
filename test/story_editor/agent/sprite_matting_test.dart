@@ -15,13 +15,7 @@ Uint8List _solidImage(int width, int height, List<int> color) {
   return rgba;
 }
 
-void _setPixel(
-  Uint8List rgba,
-  int width,
-  int x,
-  int y,
-  List<int> color,
-) {
+void _setPixel(Uint8List rgba, int width, int x, int y, List<int> color) {
   final offset = (y * width + x) * 4;
   rgba[offset] = color[0];
   rgba[offset + 1] = color[1];
@@ -257,6 +251,40 @@ void main() {
       expect(result.featheredPixels, 0);
       expect(result.rgba, isEmpty);
       expect(identical(result.rgba, empty), isFalse);
+    });
+
+    test('宽或高为 1 时四边采样不重复索引并移除全部背景', () {
+      final narrow = _solidImage(1, 4, [255, 255, 255]);
+      final narrowResult = removeEdgeConnectedBackground(
+        narrow,
+        1,
+        4,
+        bgR: 255,
+        bgG: 255,
+        bgB: 255,
+        tolerance: 10,
+        feather: 0,
+      );
+      expect(narrowResult.removedPixels, 4);
+      for (var y = 0; y < 4; y++) {
+        expect(_alphaAt(narrowResult.rgba, 1, 0, y), 0);
+      }
+
+      final wide = _solidImage(4, 1, [255, 255, 255]);
+      final wideResult = removeEdgeConnectedBackground(
+        wide,
+        4,
+        1,
+        bgR: 255,
+        bgG: 255,
+        bgB: 255,
+        tolerance: 10,
+        feather: 0,
+      );
+      expect(wideResult.removedPixels, 4);
+      for (var x = 0; x < 4; x++) {
+        expect(_alphaAt(wideResult.rgba, 4, x, 0), 0);
+      }
     });
   });
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -56,13 +57,18 @@ class _SpriteMattingDialogState extends State<SpriteMattingDialog> {
   ui.Image? _originalImage;
   ui.Image? _resultImage;
   int _decodeToken = 0;
+  Timer? _recomputeTimer;
 
   @override
   void initState() {
     super.initState();
     _tolerance = widget.initialTolerance.clamp(0, 100).toDouble();
     _feather = widget.initialFeather.clamp(0, 32).toDouble();
-    _detection = detectSolidBackground(widget.rgba, widget.width, widget.height);
+    _detection = detectSolidBackground(
+      widget.rgba,
+      widget.width,
+      widget.height,
+    );
     _result = _computeMatting();
     _decodeOriginal();
     _decodeResult();
@@ -70,6 +76,7 @@ class _SpriteMattingDialogState extends State<SpriteMattingDialog> {
 
   @override
   void dispose() {
+    _recomputeTimer?.cancel();
     _originalImage?.dispose();
     _resultImage?.dispose();
     super.dispose();
@@ -137,7 +144,18 @@ class _SpriteMattingDialogState extends State<SpriteMattingDialog> {
     setState(() {});
   }
 
+  void _scheduleRecompute() {
+    _recomputeTimer?.cancel();
+    _recomputeTimer = Timer(const Duration(milliseconds: 120), () {
+      _recomputeTimer = null;
+      if (!mounted) return;
+      _recompute();
+    });
+  }
+
   void _resetToOriginal() {
+    _recomputeTimer?.cancel();
+    _recomputeTimer = null;
     _tolerance = 0;
     _feather = 0;
     _recompute();
@@ -232,8 +250,8 @@ class _SpriteMattingDialogState extends State<SpriteMattingDialog> {
                 divisions: 100,
                 readout: '${_tolerance.round()}',
                 onChanged: (value) {
-                  _tolerance = value;
-                  _recompute();
+                  setState(() => _tolerance = value);
+                  _scheduleRecompute();
                 },
               ),
             ),
@@ -248,8 +266,8 @@ class _SpriteMattingDialogState extends State<SpriteMattingDialog> {
                 divisions: 32,
                 readout: '${_feather.round()} px',
                 onChanged: (value) {
-                  _feather = value;
-                  _recompute();
+                  setState(() => _feather = value);
+                  _scheduleRecompute();
                 },
               ),
             ),
@@ -277,18 +295,17 @@ class _SpriteMattingDialogState extends State<SpriteMattingDialog> {
         AkButton(
           key: const Key('sprite-matting-original'),
           label: '原样采用',
-          onPressed: () => Navigator.of(
-            context,
-          ).pop(const SpriteMattingResult.useOriginal()),
+          onPressed: () =>
+              Navigator.of(context)
+                  .pop(const SpriteMattingResult.useOriginal()),
         ),
         AkButton(
           key: const Key('sprite-matting-apply'),
           label: '采用去底结果',
           variant: AkButtonVariant.primary,
           icon: Icons.check,
-          onPressed: () => Navigator.of(
-            context,
-          ).pop(SpriteMattingResult.matting(_result)),
+          onPressed: () =>
+              Navigator.of(context).pop(SpriteMattingResult.matting(_result)),
         ),
       ],
     );
@@ -316,10 +333,7 @@ class _SliderRow extends StatelessWidget {
         children: [
           Row(
             children: [
-              Text(
-                label,
-                style: TextStyle(color: c.fg, fontSize: 13),
-              ),
+              Text(label, style: TextStyle(color: c.fg, fontSize: 13)),
               const Spacer(),
               Text(
                 readout,
@@ -351,8 +365,12 @@ class _MattingPreviewPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final checkerLight = light ? const Color(0xFFD9D9D9) : const Color(0xFF3A3D42);
-    final checkerDark = light ? const Color(0xFFBFC2C6) : const Color(0xFF2A2D31);
+    final checkerLight = light
+        ? const Color(0xFFD9D9D9)
+        : const Color(0xFF3A3D42);
+    final checkerDark = light
+        ? const Color(0xFFBFC2C6)
+        : const Color(0xFF2A2D31);
     const cell = 12.0;
     final bgPaint = Paint();
     for (double y = 0; y < size.height; y += cell) {
@@ -374,10 +392,12 @@ class _MattingPreviewPainter extends CustomPainter {
     switch (mode) {
       case _PreviewMode.original:
         final img = original;
-        if (img != null) canvas.drawImageRect(img, _fullRect(img), imageRect, paint);
+        if (img != null)
+          canvas.drawImageRect(img, _fullRect(img), imageRect, paint);
       case _PreviewMode.result:
         final img = result;
-        if (img != null) canvas.drawImageRect(img, _fullRect(img), imageRect, paint);
+        if (img != null)
+          canvas.drawImageRect(img, _fullRect(img), imageRect, paint);
       case _PreviewMode.compare:
         final mid = imageRect.center.dx;
         final leftClip = Rect.fromLTRB(
@@ -423,7 +443,11 @@ class _MattingPreviewPainter extends CustomPainter {
           Rect.fromLTWH(imageRect.right - 56, imageRect.top, 56, 20),
           tagBg,
         );
-        _paintLabel(canvas, '原图', Offset(imageRect.left + 10, imageRect.top + 4));
+        _paintLabel(
+          canvas,
+          '原图',
+          Offset(imageRect.left + 10, imageRect.top + 4),
+        );
         _paintLabel(
           canvas,
           '去底',

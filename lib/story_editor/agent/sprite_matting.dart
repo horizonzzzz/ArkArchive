@@ -238,13 +238,24 @@ bool _hasValidRgba(Uint8List rgba, int width, int height) =>
     width > 0 && height > 0 && rgba.length >= width * height * 4;
 
 List<int> _borderPixelIndices(int width, int height) {
+  if (width <= 0 || height <= 0) return const <int>[];
+  if (width == 1) {
+    return [for (var y = 0; y < height; y++) y];
+  }
+  if (height == 1) {
+    return [for (var x = 0; x < width; x++) x];
+  }
   final indices = <int>[];
-  for (var y = 0; y < height; y++) {
-    for (var x = 0; x < width; x++) {
-      if (x == 0 || y == 0 || x == width - 1 || y == height - 1) {
-        indices.add(y * width + x);
-      }
-    }
+  for (var x = 0; x < width; x++) {
+    indices.add(x);
+  }
+  final bottom = (height - 1) * width;
+  for (var x = 0; x < width; x++) {
+    indices.add(bottom + x);
+  }
+  for (var y = 1; y < height - 1; y++) {
+    indices.add(y * width);
+    indices.add(y * width + width - 1);
   }
   return indices;
 }

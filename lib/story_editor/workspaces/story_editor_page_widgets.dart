@@ -81,9 +81,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
         : stops.isEmpty
         ? '指令 ${_command + 1} / $length'
         : '指令 ${_command + 1} / $length · 第 $stopAt / ${stops.length} 句';
-    final shortPosition = _command < 0
-        ? '末态'
-        : '${_command + 1}/$length';
+    final shortPosition = _command < 0 ? '末态' : '${_command + 1}/$length';
     final positionStyle = TextStyle(
       fontFamily: AkTypography.sans,
       fontSize: AkTypography.overline,
@@ -1126,8 +1124,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
               enabled: _sharedCommandClipboard.isNotEmpty,
               label: '粘贴到播放头后（${_sharedCommandClipboard.length}）',
             ),
-            if (_multiSelect)
-              const AkMenuEntry(value: 'clear', label: '取消多选'),
+            if (_multiSelect) const AkMenuEntry(value: 'clear', label: '取消多选'),
           ],
         ),
         if (showBeatActions) ...[
@@ -2094,7 +2091,6 @@ class _BatchSpeakerDialogState extends State<_BatchSpeakerDialog> {
   }
 }
 
-
 extension _StoryEditorAgentUi on _StoryEditorPageState {
   EditorAgentBridge _ensureAgentBridge() {
     final existing = _agentBridge;
@@ -2404,7 +2400,9 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     if (current.scenes.isEmpty) return const EditorActiveContext();
     final beats = current.scenes[sceneIndex].beats;
     final beatIndex = beats.isEmpty ? 0 : _beat.clamp(0, beats.length - 1);
-    final commands = beats.isEmpty ? const <EditCommand>[] : beats[beatIndex].commands;
+    final commands = beats.isEmpty
+        ? const <EditCommand>[]
+        : beats[beatIndex].commands;
     final commandRefs = <String>[];
     for (final index in _selectedCommands) {
       if (index < 0 || index >= commands.length) continue;
@@ -2418,7 +2416,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       playheadTimeMs: null,
     );
   }
-
 
   void _onAgentProjectMerged(EditorProject merged) {
     if (!mounted) return;
@@ -2528,7 +2525,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     _message('待处理问题：${issues.first}');
   }
 
-
   String _undoTooltip() {
     if (_undo.isEmpty) return '撤销';
     final entry = _undo.last;
@@ -2551,6 +2547,22 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       return '重做：AI 修改「$summary」';
     }
     return '重做';
+  }
+
+  Future<void> _openExternalAgentLink(String label, String url) async {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      _message('已忽略不支持的链接');
+      return;
+    }
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) _message('无法打开外部链接');
+    } catch (_) {
+      if (mounted) _message('无法打开外部链接');
+    }
   }
 
   Widget _agentStatusDot(AgentPanelHeaderStatus status) {
@@ -2746,6 +2758,12 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                   statusLabel: bridge.statusLabel,
                   checklist: bridge.checklist,
                   checklistExpanded: _agentChecklistExpanded,
+                  onChecklistExpansionChanged: (expanded) {
+                    if (_agentChecklistExpanded != expanded) {
+                      setState(() => _agentChecklistExpanded = expanded);
+                    }
+                  },
+                  onLinkTap: _openExternalAgentLink,
                   messages: bridge.messageViews,
                   proposalActions: bridge.proposalActions,
                   deliverySummary: bridge.deliverySummary,

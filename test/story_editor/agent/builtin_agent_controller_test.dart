@@ -7,6 +7,8 @@ import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/builtin_agent_controller.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/agent/sprite_matting.dart';
+import 'package:arknights_story_player/story_editor/agent/sprite_matting_dialog.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
@@ -3952,5 +3954,350 @@ void main() {
     expect(items.single['summary'], '柔和灯光的医疗病房');
     expect(items.single['tags'], ['室内', '温暖']);
     expect(payload['categories'], {'室内·建筑': 1, '城邦·街景': 1});
+  });
+
+  test('50. 缺 Key 保留待确认并记录失败结果，配置后可重试确认', () async {
+    final env = await _openEnv(
+      imageGenService: ImageGenService(
+        clientFactory: () => MockClient(
+          (request) async => http.Response(
+            jsonEncode({
+              'data': [
+                {'b64_json': _tinyPngBase64},
+              ],
+            }),
+            200,
+            headers: const {'content-type': 'application/json'},
+          ),
+        ),
+      ),
+    );
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-key', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '缺 Key 测试',
+            'usage': 'background',
+          }),
+        ],
+      ),
+    ]);
+    var hasKey = false;
+    final controller = env.controller(
+      adapter,
+      settings: _settings(imageEnabled: true),
+      imageApiKeyProvider: () async => hasKey ? 'image-key' : null,
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成一张图');
+    final proposal = controller.pendingImageProposal!;
+    final failed = await controller.confirmPendingProposal(
+      confirmationFingerprint: proposal.confirmationFingerprint,
+      requestId: 'req-no-key',
+    );
+    expect(failed.success, isFalse);
+    expect(failed.failure?.errorCode, 'MISSING_API_KEY');
+    expect(controller.lastImageGenResult, same(failed));
+    expect(controller.pendingImageProposal?.proposalId, proposal.proposalId);
+    expect(controller.state, BuiltinAgentRunState.awaitingImageConfirmation);
+
+    hasKey = true;
+    final confirmed = await controller.confirmPendingProposal(
+      confirmationFingerprint: proposal.confirmationFingerprint,
+      requestId: 'req-with-key',
+    );
+    expect(confirmed.success, isTrue);
+    expect(controller.lastGeneratedImages, hasLength(1));
+  });
+
+  test('51. failed 态重新编辑 prompt 重建可确认提议并生效', () async {
+    final bodies = <String>[];
+    var generationCalls = 0;
+    final env = await _openEnv(
+      imageGenService: ImageGenService(
+        clientFactory: () => MockClient((request) async {
+          generationCalls++;
+          bodies.add(request.body);
+          if (generationCalls == 1) {
+            return http.Response(
+              jsonEncode({
+                'error': {'code': 'bad_request', 'message': 'rejected'},
+              }),
+              400,
+              headers: const {'content-type': 'application/json'},
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {'b64_json': _tinyPngBase64},
+              ],
+            }),
+            200,
+            headers: const {'content-type': 'application/json'},
+          );
+        }),
+      ),
+    );
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-edit', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '原始提示词',
+            'usage': 'background',
+          }),
+        ],
+      ),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(imageEnabled: true),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成图');
+    final proposal = controller.pendingImageProposal!;
+    final failed = await controller.confirmPendingProposal(
+      confirmationFingerprint: proposal.confirmationFingerprint,
+      requestId: 'req-fail',
+    );
+    expect(failed.success, isFalse);
+    expect(controller.pendingImageProposal, isNull);
+    expect(controller.activeImageProposal?.status, ImageProposalStatus.failed);
+
+    final rebuilt = await controller.updateActiveImageProposal(
+      prompt: '修改后的提示词',
+    );
+    expect(rebuilt, isNotNull);
+    expect(rebuilt!.prompt, '修改后的提示词');
+    expect(controller.pendingImageProposal?.proposalId, rebuilt.proposalId);
+    expect(controller.state, BuiltinAgentRunState.awaitingImageConfirmation);
+
+    final confirmed = await controller.confirmPendingProposal(
+      confirmationFingerprint: rebuilt.confirmationFingerprint,
+      requestId: 'req-retry-edit',
+    );
+    expect(confirmed.success, isTrue);
+    expect(generationCalls, 2);
+    expect(bodies.last, contains('修改后的提示词'));
+  });
+
+  test('52. 下载失败重试并发调用被防重锁拦截', () async {
+    var generationCalls = 0;
+    var downloadCalls = 0;
+    final pngBytes = base64Decode(_tinyPngBase64);
+    final retryStarted = Completer<void>();
+    final retryGate = Completer<void>();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async {
+      if (!retryGate.isCompleted) retryGate.complete();
+      await server.close(force: true);
+    });
+    server.listen((request) async {
+      if (request.method == 'POST' &&
+          request.uri.path.endsWith('/images/generations')) {
+        generationCalls++;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'data': [
+              {
+                'b64_json': '',
+                'url': 'http://127.0.0.1:${server.port}/files/out.png',
+              },
+            ],
+          }),
+        );
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'GET' && request.uri.path == '/files/out.png') {
+        downloadCalls++;
+        if (downloadCalls == 1) {
+          request.response.statusCode = 502;
+          request.response.write('bad gateway');
+          await request.response.close();
+          return;
+        }
+        if (!retryStarted.isCompleted) retryStarted.complete();
+        await retryGate.future;
+        request.response.headers.contentType = ContentType('image', 'png');
+        request.response.add(pngBytes);
+        await request.response.close();
+        return;
+      }
+      request.response.statusCode = 404;
+      await request.response.close();
+    });
+    final env = await _openEnv(imageGenService: ImageGenService());
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-lock', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '重试防重',
+            'usage': 'background',
+          }),
+        ],
+      ),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(
+        imageEnabled: true,
+        imageBaseUrl: 'http://127.0.0.1:${server.port}/v1',
+        imageAllowLanHttp: true,
+      ),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成背景');
+    final proposal = controller.pendingImageProposal!;
+    final failed = await controller.confirmPendingProposal(
+      confirmationFingerprint: proposal.confirmationFingerprint,
+      requestId: 'req-dl-lock',
+    );
+    expect(failed.success, isFalse);
+    expect(
+      controller.activeImageProposal?.status,
+      ImageProposalStatus.downloadFailed,
+    );
+
+    final firstRetry = controller.retryActiveImageDownload();
+    await retryStarted.future;
+    final secondRetry = await controller.retryActiveImageDownload();
+    expect(secondRetry.success, isFalse);
+    expect(secondRetry.failure?.errorCode, 'RETRY_IN_FLIGHT');
+    expect(downloadCalls, 2);
+
+    retryGate.complete();
+    final firstResult = await firstRetry;
+    expect(firstResult.success, isTrue);
+    expect(generationCalls, 1);
+    expect(
+      controller.activeImageProposal?.status,
+      ImageProposalStatus.completed,
+    );
+  });
+
+  test('53. 去底结果替换当前候选项，采用后作品素材为透明图', () async {
+    final env = await _openEnv(
+      imageGenService: ImageGenService(
+        clientFactory: () => MockClient(
+          (request) async => http.Response(
+            jsonEncode({
+              'data': [
+                {'b64_json': _tinyPngBase64},
+              ],
+            }),
+            200,
+            headers: const {'content-type': 'application/json'},
+          ),
+        ),
+      ),
+    );
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-matting', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '去底测试',
+            'usage': 'background',
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(imageEnabled: true),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成图');
+    final proposal = controller.pendingImageProposal!;
+    final confirmed = await controller.confirmPendingProposal(
+      confirmationFingerprint: proposal.confirmationFingerprint,
+      requestId: 'req-matting',
+    );
+    expect(confirmed.success, isTrue);
+    final original = controller.lastGeneratedImages.single;
+    final transparent = Uint8List(4 * 4 * 4);
+    final updated = await controller.applyMattingToActiveImage(
+      original,
+      SpriteMattingResult.matting(
+        MattingResult(
+          rgba: transparent,
+          width: 4,
+          height: 4,
+          removedPixels: 16,
+          featheredPixels: 0,
+          bgR: 0,
+          bgG: 0,
+          bgB: 0,
+        ),
+      ),
+    );
+    expect(updated, isNotNull);
+    expect(updated!.bytes, isNot(equals(original.bytes)));
+    expect(controller.lastGeneratedImages.single.sha256, updated.sha256);
+
+    final adopted = await controller.adoptGeneratedImage(
+      proposalId: proposal.proposalId,
+      imageIndex: 0,
+      continueRun: true,
+    );
+    expect(adopted, isNotNull);
+    final asset = env.workspace.project.assets[adopted!.assetKey]!;
+    final decoded = img.decodePng(asset.bytes);
+    expect(decoded, isNotNull);
+    expect(decoded!.width, 4);
+    expect(decoded.getPixel(0, 0).a, 0);
+    expect(decoded.getPixel(3, 3).a, 0);
+  });
+
+  test('54. 认证失败终止分支推进排队生图提议', () async {
+    final env = await _openEnv(
+      imageGenService: ImageGenService(
+        clientFactory: () => MockClient(
+          (request) async => http.Response(
+            jsonEncode({
+              'error': {'code': 'invalid_api_key', 'message': 'unauthorized'},
+            }),
+            401,
+            headers: const {'content-type': 'application/json'},
+          ),
+        ),
+      ),
+    );
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-q-auth-1', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '图一',
+            'usage': 'background',
+          }),
+          _call('img-q-auth-2', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '图二',
+            'usage': 'background',
+          }),
+        ],
+      ),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(imageEnabled: true),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成两张图');
+    final first = controller.pendingImageProposal!;
+    final failed = await controller.confirmPendingProposal(
+      confirmationFingerprint: first.confirmationFingerprint,
+      requestId: 'req-auth-queue',
+    );
+    expect(failed.success, isFalse);
+    expect(controller.pendingImageProposal?.prompt, '图二');
+    expect(controller.state, BuiltinAgentRunState.awaitingImageConfirmation);
   });
 }

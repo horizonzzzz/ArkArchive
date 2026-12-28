@@ -2,16 +2,46 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as image;
+import 'package:crypto/crypto.dart';
 
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/builtin_story_editing_prompt.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/agent/sprite_matting_dialog.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
+
+Future<Uint8List?> _encodeRgbaAsPng(
+  Uint8List rgba,
+  int width,
+  int height,
+) async {
+  if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+    return null;
+  }
+  final completer = Completer<ui.Image>();
+  ui.decodeImageFromPixels(
+    Uint8List.fromList(rgba),
+    width,
+    height,
+    ui.PixelFormat.rgba8888,
+    completer.complete,
+  );
+  final image = await completer.future;
+  try {
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (data == null) return null;
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  } finally {
+    image.dispose();
+  }
+}
 
 Uint8List? _encodePreviewJpeg(Uint8List png) {
   try {
@@ -117,10 +147,7 @@ Uint8List? _buildAssetContactSheetJpeg(List<Uint8List> encodedImages) {
       final x = gap + col * (cellWidth + gap);
       final y = gap + row * (cellHeight + gap);
       final src = decodedImages[i];
-      final scale = math.min(
-        cellWidth / src.width,
-        cellHeight / src.height,
-      );
+      final scale = math.min(cellWidth / src.width, cellHeight / src.height);
       final targetW = math.max(1, (src.width * scale).round());
       final targetH = math.max(1, (src.height * scale).round());
       final fitted = image.copyResize(
@@ -376,6 +403,7 @@ class BuiltinAgentController extends ChangeNotifier {
   final void Function(PatchOutcome outcome, String turnId, String summary)?
   onPatchCommitted;
   final Future<void> Function()? onBeforeFirstWriteInSession;
+
   /// 补丁落盘前的提交钩子；用于先把未失焦编辑同步到工作区，使版本号冲突显式暴露。
   final FutureOr<void> Function()? onBeforePatchApply;
   final void Function(String turnId, BuiltinAgentTurnSummary summary)?
@@ -447,6 +475,7 @@ class BuiltinAgentController extends ChangeNotifier {
   final List<ImageProposal> _queuedImageProposals = <ImageProposal>[];
   ImageProposal? _activeImageProposal;
   ImageCancellationToken? _activeImageCancelToken;
+  bool _activeImageRetryInFlight = false;
   ImageGenResult? _lastImageGenResult;
   final Map<String, List<GeneratedImage>> _generatedImages = {};
   List<GeneratedImage> _lastGeneratedImages = const [];
@@ -1844,9 +1873,8 @@ class BuiltinAgentController extends ChangeNotifier {
           } else if (assetThumbnailLoader != null) {
             final remaining = deadline.difference(DateTime.now());
             if (remaining <= Duration.zero) return null;
-            rawBytes = await assetThumbnailLoader!(
-              candidate.key,
-            ).timeout(remaining);
+            rawBytes = await assetThumbnailLoader!(candidate.key)
+                .timeout(remaining);
           }
           if (rawBytes == null || rawBytes.isEmpty) return null;
           final jpeg = await compute(_encodeAssetThumbnailJpeg, rawBytes);
@@ -1863,9 +1891,7 @@ class BuiltinAgentController extends ChangeNotifier {
       }),
     );
     if (!_isActive(generation)) return _AssetPreviewQueueResult.empty;
-    final thumbs = <_LoadedAssetPreviewThumb>[
-      for (final item in loaded) ?item,
-    ];
+    final thumbs = <_LoadedAssetPreviewThumb>[for (final item in loaded) ?item];
     if (thumbs.isEmpty) return _AssetPreviewQueueResult.empty;
 
     AgentImageAttachment image;
@@ -1879,10 +1905,9 @@ class BuiltinAgentController extends ChangeNotifier {
         label: single.key,
       );
     } else {
-      final sheetBytes = await compute(
-        _buildAssetContactSheetJpeg,
-        [for (final thumb in thumbs) thumb.bytes],
-      );
+      final sheetBytes = await compute(_buildAssetContactSheetJpeg, [
+        for (final thumb in thumbs) thumb.bytes,
+      ]);
       if (!_isActive(generation)) return _AssetPreviewQueueResult.empty;
       if (sheetBytes == null || sheetBytes.isEmpty) {
         return _AssetPreviewQueueResult.empty;
@@ -1970,19 +1995,15 @@ class BuiltinAgentController extends ChangeNotifier {
         }
         imageCandidates.add((
           key: key,
-          label:
-              _str(preview['semanticLabel']) ?? _str(preview['name']) ?? key,
+          label: _str(preview['semanticLabel']) ?? _str(preview['name']) ?? key,
           item: item,
         ));
       }
       final queue = canVisual && imageCandidates.isNotEmpty
-          ? await _queueAssetPreviewThumbnails(
-              [
-                for (final candidate in imageCandidates)
-                  (key: candidate.key, label: candidate.label),
-              ],
-              generation,
-            )
+          ? await _queueAssetPreviewThumbnails([
+              for (final candidate in imageCandidates)
+                (key: candidate.key, label: candidate.label),
+            ], generation)
           : _AssetPreviewQueueResult.empty;
       if (queue.grid.isNotEmpty) {
         final gridIndexByKey = {
@@ -2063,8 +2084,7 @@ class BuiltinAgentController extends ChangeNotifier {
           }
           candidates.add((
             key: itemKey,
-            label:
-                _str(item['semanticLabel']) ?? _str(item['name']) ?? itemKey,
+            label: _str(item['semanticLabel']) ?? _str(item['name']) ?? itemKey,
           ));
           if (candidates.length >= _maxAssetPreviewThumbnails) break;
         }
@@ -3587,9 +3607,15 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     final key = await imageApiKeyProvider?.call();
     if (key == null || key.trim().isEmpty) {
+      final failedResult = _imageFailure(
+        'MISSING_API_KEY',
+        '缺少生图 API Key。',
+        proposal,
+      );
       _lastError = '缺少生图 API Key，无法确认生图。';
+      _lastImageGenResult = failedResult;
       notifyListeners();
-      return _imageFailure('MISSING_API_KEY', '缺少生图 API Key。', proposal);
+      return failedResult;
     }
     final rid =
         requestId ??
@@ -3653,10 +3679,18 @@ class BuiltinAgentController extends ChangeNotifier {
       }
       return result;
     }
-    _activeImageProposal = result.proposal ?? _activeImageProposal;
     final failure = result.failure;
-    if (failure?.errorCode == 'UNKNOWN_BILLING' ||
-        result.proposal?.status == ImageProposalStatus.unknownBilling) {
+    final isUnknownBilling =
+        failure?.errorCode == 'UNKNOWN_BILLING' ||
+        result.proposal?.status == ImageProposalStatus.unknownBilling;
+    _activeImageProposal =
+        result.proposal ??
+        (isUnknownBilling
+            ? _withProposalStatus(proposal, ImageProposalStatus.unknownBilling)
+            : failure?.category == ImageGenFailureCategory.cancelled
+            ? _withProposalStatus(proposal, ImageProposalStatus.cancelled)
+            : _withProposalStatus(proposal, ImageProposalStatus.failed));
+    if (isUnknownBilling) {
       await _removePendingCandidateSafely(proposal.proposalId);
       // 超时/连接中断可能已计费：必须记录未知计费并阻止静默重复提交。
       await workspace.recordUnknownBilling(
@@ -3670,19 +3704,25 @@ class BuiltinAgentController extends ChangeNotifier {
       );
       _lastNotice = '生图请求结果未知，可能已计费，已登记未知计费记录。';
       _state = BuiltinAgentRunState.idle;
-      notifyListeners();
+      if (!_activateNextQueuedProposal()) {
+        notifyListeners();
+      }
       return result;
     }
     if (failure?.category == ImageGenFailureCategory.cancelled) {
       _lastNotice = failure?.sanitizedMessage ?? '已取消生图请求。';
       _state = BuiltinAgentRunState.idle;
-      notifyListeners();
+      if (!_activateNextQueuedProposal()) {
+        notifyListeners();
+      }
       return result;
     }
     if (failure?.category == ImageGenFailureCategory.auth) {
       _lastError = failure?.sanitizedMessage ?? '生图服务认证失败。';
       _state = BuiltinAgentRunState.idle;
-      notifyListeners();
+      if (!_activateNextQueuedProposal()) {
+        notifyListeners();
+      }
       return result;
     }
     _lastError = failure?.sanitizedMessage ?? '生图请求被拒绝。';
@@ -3985,7 +4025,7 @@ class BuiltinAgentController extends ChangeNotifier {
         ImageGenFailureCategory.cancelled => '用户已取消本次请求。',
       };
 
-  /// 仅在存在待确认提议时更新其内容并刷新确认指纹。
+  /// 更新待确认提议；若当前是失败或已完成的生成结果，则按最新参数重建待确认提议。
   Future<ImageProposal?> updateActiveImageProposal({
     String? prompt,
     String? size,
@@ -3993,26 +4033,56 @@ class BuiltinAgentController extends ChangeNotifier {
     String? quality,
     List<ImageReferenceInput>? references,
   }) async {
-    final pending = _pendingProposal;
-    if (pending == null) return null;
     final settings = settingsProvider();
+    final pending = _pendingProposal;
     try {
-      final updated = await imageGenService.updateProposal(
-        pending.proposalId,
-        prompt: prompt,
-        size: size,
-        count: count,
-        quality: quality,
-        references: references,
-        imageConfig: settings.image,
-        configVersion: settings.configVersion,
-      );
-      if (_pendingProposal?.proposalId == updated.proposalId) {
-        _pendingProposal = updated;
-        _activeImageProposal = updated;
+      if (pending != null) {
+        final updated = await imageGenService.updateProposal(
+          pending.proposalId,
+          prompt: prompt,
+          size: size,
+          count: count,
+          quality: quality,
+          references: references,
+          imageConfig: settings.image,
+          configVersion: settings.configVersion,
+        );
+        if (_pendingProposal?.proposalId == updated.proposalId) {
+          _pendingProposal = updated;
+          _activeImageProposal = updated;
+          _lastImageGenResult = null;
+        }
+        notifyListeners();
+        return updated;
       }
+      final active = _activeImageProposal;
+      if (active == null ||
+          (active.status != ImageProposalStatus.failed &&
+              active.status != ImageProposalStatus.completed)) {
+        return null;
+      }
+      final session = _session;
+      if (session == null) return null;
+      final created = await imageGenService.createProposal(
+        sessionId: session.id,
+        projectRevision: workspace.revision,
+        configVersion: settings.configVersion,
+        targetBeatRef: active.targetBeatRef,
+        usage: active.usage,
+        prompt: prompt ?? active.prompt,
+        size: size ?? active.size,
+        count: count ?? active.count,
+        quality: quality ?? active.quality,
+        references: references ?? active.references,
+        imageConfig: settings.image,
+        estimatedCostNote: active.estimatedCostNote,
+      );
+      _pendingProposal = created;
+      _activeImageProposal = created;
+      _lastImageGenResult = null;
+      _state = BuiltinAgentRunState.awaitingImageConfirmation;
       notifyListeners();
-      return updated;
+      return created;
     } on ImageGenException catch (error) {
       _lastError = error.message;
       notifyListeners();
@@ -4024,6 +4094,13 @@ class BuiltinAgentController extends ChangeNotifier {
   Future<ImageGenResult> retryActiveImageDownload({
     bool continueRun = false,
   }) async {
+    if (_activeImageRetryInFlight) {
+      return _imageFailure(
+        'RETRY_IN_FLIGHT',
+        '正在重试下载，请稍候。',
+        _activeImageProposal,
+      );
+    }
     final active = _activeImageProposal;
     if (active == null || active.status != ImageProposalStatus.downloadFailed) {
       final result = _imageFailure(
@@ -4035,57 +4112,101 @@ class BuiltinAgentController extends ChangeNotifier {
       notifyListeners();
       return result;
     }
-    final settings = settingsProvider();
-    final key = await imageApiKeyProvider?.call();
-    if (key == null || key.trim().isEmpty) {
-      _lastError = '缺少生图 API Key，无法重试下载。';
-      notifyListeners();
-      return _imageFailure('MISSING_API_KEY', '缺少生图 API Key。', active);
-    }
-    final token = ImageCancellationToken();
-    _activeImageCancelToken = token;
+    _activeImageRetryInFlight = true;
     notifyListeners();
-    ImageGenResult result;
     try {
-      result = await imageGenService.retryDownload(
-        active.proposalId,
-        imageConfig: settings.image,
-        imageApiKey: key,
-        cancellationToken: token,
-      );
-    } on ImageGenException catch (error) {
-      result = _imageFailure(error.code, error.message, active);
-    } finally {
-      if (identical(_activeImageCancelToken, token)) {
-        _activeImageCancelToken = null;
+      final settings = settingsProvider();
+      final key = await imageApiKeyProvider?.call();
+      if (key == null || key.trim().isEmpty) {
+        final failedResult = _imageFailure(
+          'MISSING_API_KEY',
+          '缺少生图 API Key。',
+          active,
+        );
+        _lastError = '缺少生图 API Key，无法重试下载。';
+        _lastImageGenResult = failedResult;
+        notifyListeners();
+        return failedResult;
       }
-    }
-    if (_activeImageProposal?.proposalId != active.proposalId) {
-      return result;
-    }
-    _lastImageGenResult = result;
-    _activeImageProposal = result.proposal ?? _activeImageProposal;
-    if (result.success) {
-      final id = result.proposal?.proposalId ?? active.proposalId;
-      _generatedImages[id] = result.images;
-      _lastGeneratedImages = result.images;
-      final message = AgentChatMessage.user(
-        '用户重试下载生图提议 $id 成功，共 ${result.images.length} 张图片'
-        '（索引 0..${result.images.length - 1}）。是否采用由用户决定，请勿自动写入作品。',
-        displayKind: AgentMessageDisplayKind.systemNotice,
-        turnId: _currentTurnId,
-      );
-      _messages.add(message);
-      await _persistMessage(message);
+      final token = ImageCancellationToken();
+      _activeImageCancelToken = token;
+      notifyListeners();
+      ImageGenResult result;
+      try {
+        result = await imageGenService.retryDownload(
+          active.proposalId,
+          imageConfig: settings.image,
+          imageApiKey: key,
+          cancellationToken: token,
+        );
+      } on ImageGenException catch (error) {
+        result = _imageFailure(error.code, error.message, active);
+      } finally {
+        if (identical(_activeImageCancelToken, token)) {
+          _activeImageCancelToken = null;
+        }
+      }
+      if (_activeImageProposal?.proposalId != active.proposalId) {
+        return result;
+      }
+      _lastImageGenResult = result;
+      _activeImageProposal = result.proposal ?? _activeImageProposal;
+      if (result.success) {
+        final id = result.proposal?.proposalId ?? active.proposalId;
+        _generatedImages[id] = result.images;
+        _lastGeneratedImages = result.images;
+        final message = AgentChatMessage.user(
+          '用户重试下载生图提议 $id 成功，共 ${result.images.length} 张图片'
+          '（索引 0..${result.images.length - 1}）。是否采用由用户决定，请勿自动写入作品。',
+          displayKind: AgentMessageDisplayKind.systemNotice,
+          turnId: _currentTurnId,
+        );
+        _messages.add(message);
+        await _persistMessage(message);
+        _state = BuiltinAgentRunState.idle;
+        notifyListeners();
+        if (continueRun) await _continueLoop();
+        return result;
+      }
+      _lastError = result.failure?.sanitizedMessage ?? '重试下载失败。';
       _state = BuiltinAgentRunState.idle;
       notifyListeners();
-      if (continueRun) await _continueLoop();
       return result;
+    } finally {
+      _activeImageRetryInFlight = false;
+      notifyListeners();
     }
-    _lastError = result.failure?.sanitizedMessage ?? '重试下载失败。';
-    _state = BuiltinAgentRunState.idle;
+  }
+
+  /// 将去底结果替换进当前生成结果列表，后续采用时落入作品的是去底后的透明图。
+  Future<GeneratedImage?> applyMattingToActiveImage(
+    GeneratedImage image,
+    SpriteMattingResult result,
+  ) async {
+    final active = _activeImageProposal;
+    final matting = result.matting;
+    if (active == null || result.original || matting == null) return null;
+    final images = _generatedImages[active.proposalId];
+    if (images == null) return null;
+    final index = images.indexWhere((item) => item.sha256 == image.sha256);
+    if (index < 0) return null;
+    final encoded = await _encodeRgbaAsPng(
+      matting.rgba,
+      matting.width,
+      matting.height,
+    );
+    if (encoded == null) return null;
+    final updated = GeneratedImage(
+      bytes: encoded,
+      sha256: sha256.convert(encoded).toString(),
+      mimeType: 'image/png',
+    );
+    final nextImages = List<GeneratedImage>.from(images);
+    nextImages[index] = updated;
+    _generatedImages[active.proposalId] = List.unmodifiable(nextImages);
+    _lastGeneratedImages = List.unmodifiable(nextImages);
     notifyListeners();
-    return result;
+    return updated;
   }
 
   /// 放弃当前生图提议或已生成结果，并通知模型继续其他编排。
@@ -4289,15 +4410,16 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     // 同轮多次自动试播只向模型发送最新一次 previewFeedback 的图片，避免历史帧叠加放大请求体积。
     // 保留最近几条带图 previewFeedback 以支持多批视觉对比，更早的图片省略但保留帧号与文字摘要。
-    const omittedPreviewImageNote =
-        '\n（更早版本的试播帧图片已省略，保留帧号与文字摘要，最新画面见后续试播反馈。）';
+    const omittedPreviewImageNote = '\n（更早版本的试播帧图片已省略，保留帧号与文字摘要，最新画面见后续试播反馈。）';
     final retainedPreviewImageIndices = <int>{};
     if (canVisual) {
-      for (var i = source.length - 1;
-          i >= 0 &&
-              retainedPreviewImageIndices.length <
-                  maxRetainedPreviewImageMessages;
-          i--) {
+      for (
+        var i = source.length - 1;
+        i >= 0 &&
+            retainedPreviewImageIndices.length <
+                maxRetainedPreviewImageMessages;
+        i--
+      ) {
         final candidate = source[i];
         if (candidate.displayKind == AgentMessageDisplayKind.previewFeedback &&
             candidate.images.isNotEmpty) {

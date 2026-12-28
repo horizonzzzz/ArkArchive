@@ -1,4 +1,3 @@
-
 import 'dart:async';
 
 import 'package:arknights_story_player/app/theme/ak_control_theme.dart';
@@ -128,7 +127,8 @@ class AgentActivityGroup {
   final bool isRunning;
   final bool hasWarning;
   final int? durationMs;
-  final List<({String frameId, String timecode, Uint8List bytes})> previewFrames;
+  final List<({String frameId, String timecode, Uint8List bytes})>
+  previewFrames;
 }
 
 /// 附件用途升级确认卡的展示数据（避免面板直接依赖控制器类型）。
@@ -351,6 +351,7 @@ class AgentChatPanel extends StatefulWidget {
     this.statusLabel,
     this.checklist = const [],
     this.checklistExpanded = false,
+    this.onChecklistExpansionChanged,
     this.checklistInitiallyExpanded = false,
     this.messages = const [],
     this.proposalActions = const AgentProposalActions(),
@@ -399,6 +400,7 @@ class AgentChatPanel extends StatefulWidget {
   final VoidCallback onStop;
   final List<AgentShotChecklistItem> checklist;
   final bool checklistExpanded;
+  final ValueChanged<bool>? onChecklistExpansionChanged;
 
   /// 旧版参数，保留用于向后兼容；与 [checklistExpanded] 任一为 true 即展开。
   final bool checklistInitiallyExpanded;
@@ -427,6 +429,7 @@ class AgentChatPanel extends StatefulWidget {
   final String? errorBanner;
   final void Function(String label, String url)? onLinkTap;
   final bool showHeader;
+
   /// 默认不展示，避免把 `◎ s1 / b2 · 0:00` 这类内部引用直接暴露给用户。
   final bool showContextChip;
   final AgentAttachmentUsageActions attachmentUsageActions;
@@ -470,7 +473,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
 
   String? _currentSummaryKey() {
     final turn = widget.turnSummary;
-    if (turn != null) return 'turn:${turn.turnId}:${turn.patchCount}:${turn.summary}';
+    if (turn != null)
+      return 'turn:${turn.turnId}:${turn.patchCount}:${turn.summary}';
     final legacy = widget.deliverySummary;
     if (legacy != null) {
       return 'delivery:${legacy.versionLabel}:${legacy.statusLabel}:${legacy.manualReviewNote ?? ''}';
@@ -506,9 +510,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     final oldLast = oldWidget.messages.isEmpty
         ? null
         : oldWidget.messages.last.id;
-    final newLast = widget.messages.isEmpty
-        ? null
-        : widget.messages.last.id;
+    final newLast = widget.messages.isEmpty ? null : widget.messages.last.id;
     final lastBodyChanged =
         newLast != null &&
         newLast == oldLast &&
@@ -614,6 +616,10 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       return KeyEventResult.ignored;
     }
     if (_isMobilePlatform) return KeyEventResult.ignored;
+    // IME 组合输入期间回车用于上屏候选词，绝不当作发送或换行。
+    if (!_inputCtrl.value.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
     final keyboard = HardwareKeyboard.instance;
     if (keyboard.isShiftPressed) {
       _insertNewline();
@@ -622,10 +628,6 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     if (keyboard.isControlPressed ||
         keyboard.isAltPressed ||
         keyboard.isMetaPressed) {
-      return KeyEventResult.ignored;
-    }
-    // IME 组合输入期间回车用于上屏候选词，绝不当作发送。
-    if (!_inputCtrl.value.composing.isCollapsed) {
       return KeyEventResult.ignored;
     }
     if (_canSend) _send();
@@ -748,11 +750,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       ),
       child: Row(
         children: [
-          AkPulseDot(
-            color: _headerDotColor(c),
-            size: 8,
-            active: _isWorking,
-          ),
+          AkPulseDot(color: _headerDotColor(c), size: 8, active: _isWorking),
           const SizedBox(width: AkSpacing.s2),
           Expanded(
             child: Text(
@@ -786,6 +784,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       subtitle: '${widget.checklist.length} 项',
       initiallyExpanded:
           widget.checklistExpanded || widget.checklistInitiallyExpanded,
+      onExpansionChanged: widget.onChecklistExpansionChanged,
       children: [
         for (final item in widget.checklist)
           Padding(
@@ -854,10 +853,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     child: Icon(icon, size: 16, color: c.fgMuted),
   );
 
-  Widget _buildUserAttachment(
-    BuildContext context,
-    AgentAttachmentDraft a,
-  ) {
+  Widget _buildUserAttachment(BuildContext context, AgentAttachmentDraft a) {
     final c = AkControlTheme.colorsOf(context);
     final thumb = a.thumbnailBytes;
     return Container(
@@ -966,7 +962,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       );
     }
 
-    final isPlainSystem = msg.role == AgentChatRole.system &&
+    final isPlainSystem =
+        msg.role == AgentChatRole.system &&
         msg.activityGroup == null &&
         msg.proposal == null &&
         msg.attachmentUsageProposal == null &&
@@ -982,9 +979,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
         ),
         decoration: BoxDecoration(
           color: c.bgSurface2,
-          border: Border(
-            left: BorderSide(color: c.borderStrong, width: 2),
-          ),
+          border: Border(left: BorderSide(color: c.borderStrong, width: 2)),
           borderRadius: AkRadius.none,
         ),
         child: SelectableText(
@@ -1004,7 +999,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       children.add(_AgentActivityGroupView(group: msg.activityGroup!));
     }
     if (msg.body.isNotEmpty) {
-      if (children.isNotEmpty) children.add(const SizedBox(height: AkSpacing.s2));
+      if (children.isNotEmpty)
+        children.add(const SizedBox(height: AkSpacing.s2));
       if (msg.role == AgentChatRole.assistant) {
         children.add(
           AgentMarkdown(
@@ -1035,7 +1031,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     if (msg.toolSummary != null &&
         msg.toolSummary!.isNotEmpty &&
         msg.activityGroup == null) {
-      if (children.isNotEmpty) children.add(const SizedBox(height: AkSpacing.s1));
+      if (children.isNotEmpty)
+        children.add(const SizedBox(height: AkSpacing.s1));
       children.add(
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1065,11 +1062,13 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     if (msg.previewTimecode != null ||
         msg.previewFrameNote != null ||
         msg.previewFrameBytes != null) {
-      if (children.isNotEmpty) children.add(const SizedBox(height: AkSpacing.s2));
+      if (children.isNotEmpty)
+        children.add(const SizedBox(height: AkSpacing.s2));
       children.add(_buildPreviewBox(context, msg));
     }
     if (msg.attachmentUsageProposal != null) {
-      if (children.isNotEmpty) children.add(const SizedBox(height: AkSpacing.s2));
+      if (children.isNotEmpty)
+        children.add(const SizedBox(height: AkSpacing.s2));
       final p = msg.attachmentUsageProposal!;
       children.add(
         AttachmentUsageProposalCard(
@@ -1088,7 +1087,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       );
     }
     if (msg.proposal != null) {
-      if (children.isNotEmpty) children.add(const SizedBox(height: AkSpacing.s2));
+      if (children.isNotEmpty)
+        children.add(const SizedBox(height: AkSpacing.s2));
       children.add(
         ImageProposalCard(
           proposal: msg.proposal!,
@@ -1155,12 +1155,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
           if (frame != null)
             GestureDetector(
               key: const Key('agent-preview-frame'),
-              onTap: () => _showFramePreview(
-                context,
-                frame,
-                msg.previewTimecode,
-                '试播帧',
-              ),
+              onTap: () =>
+                  _showFramePreview(context, frame, msg.previewTimecode, '试播帧'),
               child: frameWidget,
             )
           else ...[
@@ -1312,11 +1308,14 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                 if (warnings.length > 1)
                   AkButton(
                     key: const Key('agent-summary-warnings-toggle'),
-                    label: _summaryWarningsExpanded ? '收起' : '全部 ${warnings.length}',
+                    label: _summaryWarningsExpanded
+                        ? '收起'
+                        : '全部 ${warnings.length}',
                     variant: AkButtonVariant.ghost,
                     size: AkControlSize.xs,
                     onPressed: () => setState(
-                      () => _summaryWarningsExpanded = !_summaryWarningsExpanded,
+                      () =>
+                          _summaryWarningsExpanded = !_summaryWarningsExpanded,
                     ),
                   ),
               ],
@@ -1440,9 +1439,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
         key: const Key('agent-chat-composer'),
         decoration: BoxDecoration(
           color: c.bgSurface2,
-          border: Border.all(
-            color: _inputFocused ? c.accent : c.borderStrong,
-          ),
+          border: Border.all(color: _inputFocused ? c.accent : c.borderStrong),
           borderRadius: AkRadius.none,
         ),
         child: Column(
@@ -1666,7 +1663,8 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
           if (groupIndex > 0) entries.add(const AkMenuEntry<String>.divider());
           final first = group.first;
           final protocol = _modelSwitchAnnotation(first);
-          final headerLabel = protocol == null ||
+          final headerLabel =
+              protocol == null ||
                   protocol.toLowerCase() ==
                       first.providerLabel.trim().toLowerCase()
               ? first.providerLabel
@@ -1867,10 +1865,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
         name.endsWith('.flac');
   }
 
-  Widget _buildDraftAttachment(
-    BuildContext context,
-    AgentAttachmentDraft a,
-  ) {
+  Widget _buildDraftAttachment(BuildContext context, AgentAttachmentDraft a) {
     final c = AkControlTheme.colorsOf(context);
     final isImage = _isImageAttachment(a);
     final isAudio = _isAudioAttachment(a);
@@ -1970,9 +1965,9 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                       icon: switch (usage) {
                         AttachmentUsage.understandingReference =>
                           Icons.menu_book_outlined,
-                        AttachmentUsage.imageReference =>
-                          Icons.image_outlined,
-                        AttachmentUsage.addToProject => Icons.library_add_outlined,
+                        AttachmentUsage.imageReference => Icons.image_outlined,
+                        AttachmentUsage.addToProject =>
+                          Icons.library_add_outlined,
                       },
                       selected: a.usages.contains(usage),
                     ),
@@ -2091,9 +2086,7 @@ class _AgentActivityGroupViewState extends State<_AgentActivityGroupView> {
 
   Color _dotColor(AkSemantic c, AgentActivityGroup group) {
     if (group.isRunning) return c.accent;
-    if (group.steps.any(
-      (s) => s.status == AgentActivityStepStatus.failed,
-    )) {
+    if (group.steps.any((s) => s.status == AgentActivityStepStatus.failed)) {
       return c.danger;
     }
     if (group.hasWarning ||
@@ -2237,9 +2230,7 @@ class _AgentActivityGroupViewState extends State<_AgentActivityGroupView> {
                       children: [
                         for (final frame in group.previewFrames)
                           GestureDetector(
-                            key: Key(
-                              'agent-activity-preview-${frame.frameId}',
-                            ),
+                            key: Key('agent-activity-preview-${frame.frameId}'),
                             onTap: () => _showFramePreview(
                               context,
                               frame.bytes,
@@ -2580,7 +2571,8 @@ class _AgentWorkingBannerState extends State<_AgentWorkingBanner>
                                     builder: (context, _) {
                                       final activeIndex = disableAnimations
                                           ? -1
-                                          : (_stepController.value * 3).floor() %
+                                          : (_stepController.value * 3)
+                                                    .floor() %
                                                 3;
                                       return Row(
                                         mainAxisSize: MainAxisSize.min,
@@ -2590,7 +2582,8 @@ class _AgentWorkingBannerState extends State<_AgentWorkingBanner>
                                             Container(
                                               width: 4,
                                               height: 4,
-                                              color: disableAnimations ||
+                                              color:
+                                                  disableAnimations ||
                                                       i == activeIndex
                                                   ? c.accent
                                                   : c.borderStrong,
