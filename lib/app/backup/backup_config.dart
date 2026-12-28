@@ -61,11 +61,11 @@ class BackupScope {
       includeStoryData = legacyProgress || legacyCollections;
     }
     return BackupScope(
+      // 旧版 includeSettings 曾包含 API Key，不能静默迁移为明文开启配置备份，
+      // 缺少新字段时保持关闭，让老用户升级后明确勾选一次。
       includeConfig: raw['includeConfig'] is bool
           ? raw['includeConfig'] as bool
-          : (raw['includeSettings'] is bool
-                ? raw['includeSettings'] as bool
-                : false),
+          : false,
       includeCreations: raw['includeCreations'] is bool
           ? raw['includeCreations'] as bool
           : true,

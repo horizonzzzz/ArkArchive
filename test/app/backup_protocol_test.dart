@@ -421,7 +421,7 @@ void main() {
         'includeCreations': false,
         'includeSettings': true,
       });
-      expect(migrated.includeConfig, isTrue);
+      expect(migrated.includeConfig, isFalse);
       expect(migrated.includeCreations, isFalse);
       expect(migrated.includeStoryData, isTrue);
 

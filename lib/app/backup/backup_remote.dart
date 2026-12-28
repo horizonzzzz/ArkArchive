@@ -61,6 +61,12 @@ abstract class BackupRemoteClient {
   /// 删除远端对象；若本就不存在（404）视为成功。
   Future<void> delete(String logicalPath, {BackupCancelToken? cancelToken});
 
+  /// 列出指定逻辑目录下的对象逻辑路径；目录不存在（404）或服务端不支持列举时返回空列表。
+  Future<List<String>> list(
+    String logicalDirPath, {
+    BackupCancelToken? cancelToken,
+  });
+
   /// 确保远端逻辑目录存在（S3 可为空操作，WebDAV 按需逐级 MKCOL）。
   Future<void> ensureDirectory(
     String logicalDirPath, {

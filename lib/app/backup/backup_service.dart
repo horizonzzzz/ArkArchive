@@ -740,6 +740,13 @@ class BackupService {
         nextProjects = builtProjects;
       }
 
+      // 仅保留被当前作品引用的素材索引，避免已删除或替换的素材遗留为僵尸条目。
+      final referencedBlobs = <String>{
+        for (final project in nextProjects)
+          for (final blobSha in project.assets.values) blobSha,
+      };
+      nextBlobs.removeWhere((sha, _) => !referencedBlobs.contains(sha));
+
       // 4. 最后提交 manifest.json 作为唯一原子快照点。
       cancelToken?.throwIfCancelled();
       onProgress?.call(const BackupTaskProgress(stage: '正在提交远端备份清单…'));
@@ -763,6 +770,15 @@ class BackupService {
         cancelToken: cancelToken,
       );
       uploadedBytes += manifestBytes.length;
+
+      // 5. 清单已提交后再清理未被引用的远端旧对象，清理阶段错误不影响备份结果。
+      onProgress?.call(const BackupTaskProgress(stage: '正在清理远端旧备份对象…'));
+      await _cleanupStaleRemoteObjects(
+        remote,
+        manifest: manifest,
+        previous: previous,
+        cancelToken: cancelToken,
+      );
 
       final result = BackupResult(
         completedAt: completedAt,
@@ -1306,6 +1322,63 @@ class BackupService {
     } catch (_) {
       // 状态摘要写入失败不影响已完成的备份/恢复结果。
     }
+  }
+
+  /// 清理新清单不再引用的远端对象；列举失败时用旧清单差集兜底，删除失败不抛出。
+  Future<void> _cleanupStaleRemoteObjects(
+    BackupRemoteClient remote, {
+    required BackupManifest manifest,
+    required BackupManifest? previous,
+    BackupCancelToken? cancelToken,
+  }) async {
+    final referenced = _manifestReferencedPaths(manifest);
+    final stale = <String>{};
+    for (final dir in const ['objects', 'blobs']) {
+      if (cancelToken?.isCancelled == true) return;
+      try {
+        final listed = await remote.list(dir, cancelToken: cancelToken);
+        for (final path in listed) {
+          if (path.startsWith('$dir/') && !referenced.contains(path)) {
+            stale.add(path);
+          }
+        }
+      } catch (_) {
+        // 服务端不支持列举目录时，后续旧清单差集仍可清理刚被替换的对象。
+      }
+    }
+    if (previous != null) {
+      for (final path in _manifestReferencedPaths(previous)) {
+        if (!referenced.contains(path)) stale.add(path);
+      }
+    }
+    if (stale.isEmpty) return;
+    await _runBounded(stale.toList(), _maxBlobConcurrency, (path) async {
+      if (cancelToken?.isCancelled == true) return;
+      try {
+        await remote.delete(path, cancelToken: cancelToken);
+      } catch (_) {
+        // 单条旧对象删除失败不阻断其余清理，也不能让已提交的清单回退为失败。
+      }
+    });
+  }
+
+  static Set<String> _manifestReferencedPaths(BackupManifest manifest) {
+    return <String>{
+      if (manifest.progress != null)
+        BackupRemotePaths.object(manifest.progress!.sha256),
+      if (manifest.collections != null)
+        BackupRemotePaths.object(manifest.collections!.sha256),
+      if (manifest.settings != null)
+        BackupRemotePaths.object(manifest.settings!.sha256),
+      if (manifest.aiSettings != null)
+        BackupRemotePaths.object(manifest.aiSettings!.sha256),
+      for (final project in manifest.projects) ...[
+        BackupRemotePaths.object(project.metaSha256),
+        if (project.positionSha256 != null)
+          BackupRemotePaths.object(project.positionSha256!),
+      ],
+      for (final sha in manifest.blobs.keys) BackupRemotePaths.blob(sha),
+    };
   }
 }
 

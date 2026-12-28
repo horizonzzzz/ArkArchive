@@ -205,6 +205,18 @@ class _MemoryRemoteClient implements BackupRemoteClient {
   Future<void> testConnection({BackupCancelToken? cancelToken}) async {
     cancelToken?.throwIfCancelled();
   }
+
+  @override
+  Future<List<String>> list(
+    String logicalDirPath, {
+    BackupCancelToken? cancelToken,
+  }) async {
+    cancelToken?.throwIfCancelled();
+    final prefix = logicalDirPath.endsWith('/')
+        ? logicalDirPath
+        : '$logicalDirPath/';
+    return objects.keys.where((path) => path.startsWith(prefix)).toList();
+  }
 }
 
 EditorProject _buildProject({

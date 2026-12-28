@@ -334,6 +334,88 @@ class S3Client implements BackupRemoteClient {
   }
 
   @override
+  Future<List<String>> list(
+    String logicalDirPath, {
+    BackupCancelToken? cancelToken,
+  }) async {
+    final dirSegments = splitLogicalPath(logicalDirPath);
+    final configuredPrefix = splitLogicalPath(config.prefix).join('/');
+    final rawPrefix = [
+      if (configuredPrefix.isNotEmpty) configuredPrefix,
+      ...dirSegments,
+    ].join('/');
+    final queryPrefix = rawPrefix.isEmpty ? '' : '$rawPrefix/';
+    final results = <String>[];
+    String? continuationToken;
+    final seenTokens = <String>{};
+    while (true) {
+      cancelToken?.throwIfCancelled();
+      final query = <String>[
+        'list-type=2',
+        'prefix=${S3SigV4Signer.uriEncode(queryPrefix)}',
+        if (continuationToken != null)
+          'continuation-token=${S3SigV4Signer.uriEncode(continuationToken)}',
+      ].join('&');
+      final uri = _buildUri(null).replace(query: query);
+      final resp = await _signedRequest(
+        'GET',
+        uri,
+        cancelToken: cancelToken,
+      );
+      if (resp.statusCode == 404) return results;
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw mapHttpStatusError('S3', resp.statusCode);
+      }
+      final body = utf8.decode(resp.bodyBytes, allowMalformed: true);
+      final keyPattern = RegExp(
+        r'<(?:[A-Za-z0-9_]+:)?Key[^>]*>(.*?)</(?:[A-Za-z0-9_]+:)?Key>',
+        caseSensitive: false,
+        dotAll: true,
+      );
+      final dirPrefix = dirSegments.join('/');
+      for (final match in keyPattern.allMatches(body)) {
+        final key = _decodeXmlEntities((match.group(1) ?? '').trim());
+        if (key.isEmpty || key.endsWith('/')) continue;
+        var logical = key;
+        if (configuredPrefix.isNotEmpty) {
+          final withSlash = '$configuredPrefix/';
+          if (!key.startsWith(withSlash)) continue;
+          logical = key.substring(withSlash.length);
+        }
+        if (!logical.startsWith('$dirPrefix/')) continue;
+        results.add(logical);
+      }
+      final truncated = RegExp(
+        r'<(?:[A-Za-z0-9_]+:)?IsTruncated[^>]*>\s*true\s*</(?:[A-Za-z0-9_]+:)?IsTruncated>',
+        caseSensitive: false,
+      ).hasMatch(body);
+      if (!truncated) break;
+      final tokenMatch = RegExp(
+        r'<(?:[A-Za-z0-9_]+:)?NextContinuationToken[^>]*>(.*?)</(?:[A-Za-z0-9_]+:)?NextContinuationToken>',
+        caseSensitive: false,
+        dotAll: true,
+      ).firstMatch(body);
+      final nextToken = tokenMatch == null
+          ? null
+          : _decodeXmlEntities((tokenMatch.group(1) ?? '').trim());
+      if (nextToken == null ||
+          nextToken.isEmpty ||
+          !seenTokens.add(nextToken)) {
+        break;
+      }
+      continuationToken = nextToken;
+    }
+    return results;
+  }
+
+  static String _decodeXmlEntities(String input) => input
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&apos;', "'");
+
+  @override
   Future<void> ensureDirectory(
     String logicalDirPath, {
     BackupCancelToken? cancelToken,

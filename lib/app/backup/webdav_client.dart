@@ -145,6 +145,84 @@ class WebDavClient implements BackupRemoteClient {
   }
 
   @override
+  Future<List<String>> list(
+    String logicalDirPath, {
+    BackupCancelToken? cancelToken,
+  }) async {
+    final dirUri = _resolveUri(logicalDirPath, trailingSlash: true);
+    final resp = await _request(
+      'PROPFIND',
+      dirUri,
+      headers: const {'Depth': '1'},
+      cancelToken: cancelToken,
+    );
+    // 404 或受限服务端不支持 PROPFIND 时返回空列表，由上层旧清单差集兜底清理。
+    if (resp.statusCode == 404 ||
+        resp.statusCode == 405 ||
+        resp.statusCode == 501) {
+      return const <String>[];
+    }
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw mapHttpStatusError('WebDAV', resp.statusCode);
+    }
+    final body = utf8.decode(resp.bodyBytes, allowMalformed: true);
+    final hrefPattern = RegExp(
+      r'<(?:[A-Za-z0-9_]+:)?href[^>]*>(.*?)</(?:[A-Za-z0-9_]+:)?href>',
+      caseSensitive: false,
+      dotAll: true,
+    );
+    final rootSegments = _resolveUri('', trailingSlash: true)
+        .pathSegments
+        .where((segment) => segment.isNotEmpty)
+        .toList();
+    final targetSegments = splitLogicalPath(logicalDirPath);
+    final results = <String>{};
+    for (final match in hrefPattern.allMatches(body)) {
+      final decoded = _decodeXmlEntities((match.group(1) ?? '').trim());
+      if (decoded.isEmpty) continue;
+      // 目录自身或子目录（以斜杠结尾）不视为可清理对象。
+      if (decoded.endsWith('/')) continue;
+      Uri? hrefUri;
+      try {
+        hrefUri = dirUri.resolve(decoded);
+      } catch (_) {
+        continue;
+      }
+      final segments = hrefUri.pathSegments
+          .where((segment) => segment.isNotEmpty)
+          .toList();
+      if (segments.length < rootSegments.length) continue;
+      var matchesRoot = true;
+      for (var i = 0; i < rootSegments.length; i++) {
+        if (segments[i] != rootSegments[i]) {
+          matchesRoot = false;
+          break;
+        }
+      }
+      if (!matchesRoot) continue;
+      final relative = segments.sublist(rootSegments.length);
+      if (relative.length <= targetSegments.length) continue;
+      var inDir = true;
+      for (var i = 0; i < targetSegments.length; i++) {
+        if (relative[i] != targetSegments[i]) {
+          inDir = false;
+          break;
+        }
+      }
+      if (!inDir) continue;
+      results.add(relative.join('/'));
+    }
+    return results.toList();
+  }
+
+  static String _decodeXmlEntities(String input) => input
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&apos;', "'");
+
+  @override
   Future<void> ensureDirectory(
     String logicalDirPath, {
     BackupCancelToken? cancelToken,

@@ -337,6 +337,8 @@ class BackupManifest {
     if (collections != null) 'collections': collections!.toJson(),
     if (settings != null) 'settings': settings!.toJson(),
     if (aiSettings != null) 'aiSettings': aiSettings!.toJson(),
+    // 供 v1.5.0 旧设备识别内容寻址对象布局，避免回退到固定路径读取失败。
+    'contentAddressedObjects': true,
     'projects': [for (final project in projects) project.toJson()],
     'blobs': blobs,
   };
