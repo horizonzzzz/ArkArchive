@@ -565,6 +565,7 @@ void main() {
     final versionAfterFirstFetch = repo.current.configVersion;
     await _tapKey(tester, 'ai-image-model-picker-item-gpt-image-1');
     await _tapKey(tester, 'ai-image-model-picker-confirm');
+    await _tapKey(tester, 'ai-settings-save-image-config');
     await tester.pumpAndSettle();
     expect(repo.current.image.modelId, 'gpt-image-1');
     expect(await repo.readImageApiKey(), 'sk-image-only-key-999');
@@ -594,6 +595,7 @@ void main() {
       find.byKey(const Key('ai-settings-open-image-model-picker')),
       findsOneWidget,
     );
+    final versionBeforeUrlEdit = repo.current.configVersion;
     await _enterKey(
       tester,
       'ai-settings-image-url',
@@ -604,6 +606,19 @@ void main() {
       find.byKey(const Key('ai-settings-open-image-model-picker')),
       findsNothing,
     );
+    // 仅输入 URL 不落盘，也不删除已保存密钥。
+    expect(repo.current.image.baseUrl, 'https://img.example.com/v1');
+    expect(await repo.readImageApiKey(), 'sk-image-only-key-999');
+    expect(repo.current.configVersion, versionBeforeUrlEdit);
+    expect(find.text('图片密钥已保存'), findsOneWidget);
+
+    // 统一保存后地址落盘，URL 变更清除旧密钥并同步刷新界面状态。
+    await _tapKey(tester, 'ai-settings-save-image-config');
+    await tester.pumpAndSettle();
+    expect(repo.current.image.baseUrl, 'https://img-other.example.com/v1');
+    expect(await repo.readImageApiKey(), '');
+    expect(find.text('图片密钥已保存'), findsNothing);
+    expect(find.textContaining('已自动清除旧密钥'), findsOneWidget);
   });
 
 

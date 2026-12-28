@@ -907,6 +907,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _clearImageApiKey() async {
     final repo = widget.aiSettingsRepository;
     if (repo == null) return;
+    await _aiSaveQueue;
     try {
       await repo.saveImageConfig(_aiSettings.image, clearApiKey: true);
       if (!mounted) return;
@@ -917,6 +918,50 @@ class _SettingsPageState extends State<SettingsPage> {
         '清除生图 API Key 失败：${_redactSensitive(error.toString())}',
         AkNoticeTone.danger,
       );
+    }
+  }
+
+  Future<bool> _handleSaveImageConfig(
+    AiImageConfig config, {
+    String? imageApiKey,
+  }) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return false;
+    final suppliedKey = imageApiKey?.trim() ?? '';
+    await _aiSaveQueue;
+    final previous = repo.current.image;
+    final urlChanged =
+        _comparableImageBaseUrl(previous) != _comparableImageBaseUrl(config);
+    try {
+      await repo.saveImageConfig(
+        config,
+        newApiKey: suppliedKey.isEmpty ? null : suppliedKey,
+      );
+      final key = (await repo.readImageApiKey()).trim();
+      if (!mounted) return true;
+      setState(() {
+        if (urlChanged) {
+          _imageModelCandidates = const [];
+          _imageDiscoveredModels = const [];
+        }
+        _imageKeyConfigured = key.isNotEmpty;
+        _aiSettings = _aiSettings.copyWith(image: repo.current.image);
+      });
+      if (urlChanged && suppliedKey.isEmpty) {
+        _showAiNotice(
+          '图片配置已保存；因服务地址变更，已自动清除旧密钥，请重新填写。',
+          AkNoticeTone.warning,
+        );
+      } else {
+        _showAiNotice('图片配置已保存。', AkNoticeTone.success);
+      }
+      return true;
+    } catch (error) {
+      _showAiNotice(
+        '保存图片配置失败：${_redactSensitive(error.toString(), apiKey: suppliedKey)}',
+        AkNoticeTone.danger,
+      );
+      return false;
     }
   }
 
@@ -1103,131 +1148,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<void> _handleAiTestAndSave(
-    AiSettings settings, {
-    String? chatApiKey,
-    String? imageApiKey,
-  }) async {
-    final repo = widget.aiSettingsRepository;
-    if (repo == null) return;
-    final suppliedChatKey = chatApiKey?.trim() ?? '';
-    final suppliedImageKey = imageApiKey?.trim() ?? '';
-    final chatValidation = AiEndpointValidator.normalizeChatBaseUrl(
-      settings.chat.baseUrl.trim(),
-      allowLanHttp: settings.chat.allowLanHttp,
-    );
-    final normalizedChat = _updateActiveChatProvider(
-      settings.chat,
-      (provider) => provider.copyWith(
-        baseUrl: chatValidation.isValid
-            ? chatValidation.baseUrl
-            : provider.baseUrl.trim(),
-      ),
-    );
-    try {
-      final chatKey = suppliedChatKey.isNotEmpty
-          ? suppliedChatKey
-          : (await repo.readChatApiKey()).trim();
-      final imageKey = suppliedImageKey.isNotEmpty
-          ? suppliedImageKey
-          : (await repo.readImageApiKey()).trim();
-      await repo.saveChatConfig(
-        normalizedChat,
-        newApiKey: suppliedChatKey.isEmpty ? null : suppliedChatKey,
-      );
-      await repo.saveImageConfig(
-        settings.image,
-        newApiKey: suppliedImageKey.isEmpty ? null : suppliedImageKey,
-      );
-      if (!mounted) return;
-      setState(() {
-        _chatKeyConfigured = chatKey.isNotEmpty;
-        _imageKeyConfigured = imageKey.isNotEmpty;
-        _aiSettings = _aiSettings.copyWith(
-          chat: normalizedChat,
-          image: settings.image,
-        );
-      });
-      if (chatKey.isEmpty) {
-        _showAiNotice('请先填写对话 API Key，再测试连接。', AkNoticeTone.warning);
-        return;
-      }
-      final adapter =
-          widget.chatModelAdapter ?? const DartanticChatModelAdapter();
-      ModelDiscoveryResult? discovery;
-      try {
-        discovery = await adapter.discoverModels(
-          config: normalizedChat,
-          apiKey: chatKey,
-        );
-      } catch (_) {
-        // 模型列表发现失败不阻断后续能力探测。
-      }
-      final candidates = discovery?.candidates ?? const <String>[];
-      final discoveredInfos = discovery?.modelInfos ?? const <DiscoveredModelInfo>[];
-      final configuredModel = settings.chat.modelId.trim();
-      final resolvedModel = configuredModel.isNotEmpty
-          ? configuredModel
-          : (discovery?.selectedModel ??
-                (candidates.isNotEmpty ? candidates.first : ''));
-      if (resolvedModel.isEmpty) {
-        _showAiNotice('未能确定对话模型，请填写模型名称后重试。', AkNoticeTone.warning);
-        return;
-      }
-      CapabilityProbeResult probe;
-      try {
-        probe = await adapter.probeCapabilities(
-          config: normalizedChat,
-          apiKey: chatKey,
-          modelId: resolvedModel,
-        );
-      } catch (error) {
-        _showAiNotice(
-          '对话连接测试失败：${_redactSensitive(error.toString(), apiKey: chatKey)}',
-          AkNoticeTone.danger,
-        );
-        return;
-      }
-      final updatedChat = _updateActiveChatProvider(
-        normalizedChat,
-        (provider) => provider.copyWith(
-          activeModelId: resolvedModel,
-          capabilityCache: probe.toCapabilityCache(),
-        ),
-      );
-      await repo.saveChatConfig(updatedChat);
-      if (!mounted) return;
-      setState(() {
-        _aiSettings = _aiSettings.copyWith(chat: updatedChat);
-        _chatModelCandidates = candidates.isEmpty
-            ? <String>[resolvedModel]
-            : candidates;
-        if (discoveredInfos.isNotEmpty) {
-          _chatDiscoveredModels = discoveredInfos;
-        } else if (candidates.isNotEmpty) {
-          _chatDiscoveredModels = [
-            for (final id in candidates) DiscoveredModelInfo(id: id),
-          ];
-        }
-      });
-      if (probe.authOk) {
-        _showAiNotice(
-          probe.toolsOk ? '对话配置已保存并测试通过（支持工具调用）。' : '对话配置已保存并测试通过。',
-          AkNoticeTone.success,
-        );
-      } else {
-        final detail = probe.errorSummary == null
-            ? ''
-            : '：${_redactSensitive(probe.errorSummary!, apiKey: chatKey)}';
-        _showAiNotice('对话配置已保存，但测试未通过$detail。', AkNoticeTone.danger);
-      }
-    } catch (error) {
-      _showAiNotice(
-        '保存对话配置失败：${_redactSensitive(error.toString())}',
-        AkNoticeTone.danger,
-      );
-    }
-  }
 
   Future<void> _handleAiGenerateTestImage(
     AiSettings settings, {
@@ -1791,7 +1711,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onClearImageApiKey: () => unawaited(_clearImageApiKey()),
           onFetchChatModels: _handleFetchChatModels,
           onFetchImageModels: _handleFetchImageModels,
-          onTestAndSave: _handleAiTestAndSave,
+          onSaveImageConfig: _handleSaveImageConfig,
           onGenerateTestImage: _handleAiGenerateTestImage,
           isDesktop: widget.isDesktop,
         ),

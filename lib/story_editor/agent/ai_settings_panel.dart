@@ -23,14 +23,9 @@ typedef AiFetchImageModelsCallback =
       String? imageApiKey,
     });
 
-/// 测试并保存对话配置时的回调。
-typedef AiTestAndSaveCallback =
-    FutureOr<void> Function(
-      AiSettings settings, {
-      String? chatApiKey,
-      String? imageApiKey,
-    });
-
+/// 统一保存图片生成配置时的回调；返回是否保存成功。
+typedef AiSaveImageConfigCallback =
+    Future<bool> Function(AiImageConfig config, {String? imageApiKey});
 /// 生成测试图时的回调（仅在二次确认后触发）。
 typedef AiGenerateTestImageCallback =
     FutureOr<void> Function(AiSettings settings, {String? imageApiKey});
@@ -56,7 +51,7 @@ class AiSettingsPanel extends StatefulWidget {
     this.onClearImageApiKey,
     this.onFetchChatModels,
     this.onFetchImageModels,
-    this.onTestAndSave,
+    this.onSaveImageConfig,
     this.generateTestImagePrompt,
     this.onGenerateTestImage,
     this.isDesktop = false,
@@ -81,7 +76,7 @@ class AiSettingsPanel extends StatefulWidget {
   final VoidCallback? onClearImageApiKey;
   final AiFetchChatModelsCallback? onFetchChatModels;
   final AiFetchImageModelsCallback? onFetchImageModels;
-  final AiTestAndSaveCallback? onTestAndSave;
+  final AiSaveImageConfigCallback? onSaveImageConfig;
   final String? generateTestImagePrompt;
   final AiGenerateTestImageCallback? onGenerateTestImage;
   final bool isDesktop;
@@ -126,6 +121,9 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   static const _defaultTestPrompt = '一张简洁的测试图片：纯色背景上放置一个几何图形，用于验证图片生成接口连通性。';
 
   late AiSettings _settings;
+  late AiImageConfig _imageDraft;
+  bool _imageDraftDirty = false;
+  bool _savingImageConfig = false;
   late final TextEditingController _imageUrlCtrl;
   late final TextEditingController _imageModelCtrl;
   late final TextEditingController _imageKeyCtrl;
@@ -142,8 +140,9 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   void initState() {
     super.initState();
     _settings = widget.settings;
-    _imageUrlCtrl = TextEditingController(text: _settings.image.baseUrl);
-    _imageModelCtrl = TextEditingController(text: _settings.image.modelId);
+    _imageDraft = _settings.image;
+    _imageUrlCtrl = TextEditingController(text: _imageDraft.baseUrl);
+    _imageModelCtrl = TextEditingController(text: _imageDraft.modelId);
     _imageKeyCtrl = TextEditingController();
     _imageDiscoveredModels = widget.imageDiscoveredModels;
   }
@@ -152,12 +151,17 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   void didUpdateWidget(covariant AiSettingsPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.settings != widget.settings) {
+      final oldImage = oldWidget.settings.image;
+      final newImage = widget.settings.image;
       final imageUrlChanged =
-          _comparableImageBaseUrl(oldWidget.settings.image) !=
-          _comparableImageBaseUrl(widget.settings.image);
+          _comparableImageBaseUrl(oldImage) != _comparableImageBaseUrl(newImage);
       _settings = widget.settings;
-      _syncController(_imageUrlCtrl, _settings.image.baseUrl);
-      _syncController(_imageModelCtrl, _settings.image.modelId);
+      // 本地有未保存草稿时不被外部刷新覆盖，避免输入中途丢失修改。
+      if (!_imageDraftDirty && oldImage != newImage) {
+        _imageDraft = newImage;
+        _syncController(_imageUrlCtrl, _imageDraft.baseUrl);
+        _syncController(_imageModelCtrl, _imageDraft.modelId);
+      }
       if (imageUrlChanged) {
         _imageDiscoveredModels = widget.imageDiscoveredModels;
       }
@@ -204,13 +208,65 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     return value;
   }
 
+  bool get _hasUnsavedImageChanges =>
+      _imageDraftDirty ||
+      _imageKeyCtrl.text.trim().isNotEmpty ||
+      _imageUrlCtrl.text.trim() != _imageDraft.baseUrl.trim() ||
+      _imageModelCtrl.text.trim() != _imageDraft.modelId.trim();
+
   void _updateImage(AiImageConfig Function(AiImageConfig) update) {
-    final nextImage = update(_settings.image);
-    if (_comparableImageBaseUrl(_settings.image) !=
-        _comparableImageBaseUrl(nextImage)) {
-      _imageDiscoveredModels = const <DiscoveredModelInfo>[];
+    final nextImage = update(_imageDraft);
+    setState(() {
+      if (_comparableImageBaseUrl(_imageDraft) !=
+          _comparableImageBaseUrl(nextImage)) {
+        _imageDiscoveredModels = const <DiscoveredModelInfo>[];
+      }
+      _imageDraft = nextImage;
+      _imageDraftDirty = true;
+    });
+  }
+
+  Future<bool> _saveImageDraft() async {
+    if (_savingImageConfig) return false;
+    final rawUrl = _imageUrlCtrl.text.trim();
+    final validation = AiEndpointValidator.normalizeImageBaseUrl(
+      rawUrl,
+      allowLanHttp: _imageDraft.allowLanHttp,
+    );
+    if (rawUrl.isNotEmpty && !validation.isValid) {
+      return false;
     }
-    _emit(_settings.copyWith(image: nextImage));
+    final nextImage = _imageDraft.copyWith(
+      baseUrl: validation.isValid ? validation.baseUrl : rawUrl,
+      modelId: _imageModelCtrl.text.trim(),
+    );
+    final key = _imageKeyCtrl.text.trim();
+    final callback = widget.onSaveImageConfig;
+    setState(() => _savingImageConfig = true);
+    var ok = false;
+    try {
+      if (callback != null) {
+        ok = await callback(nextImage, imageApiKey: key.isEmpty ? null : key);
+      } else {
+        _settings = _settings.copyWith(image: nextImage);
+        widget.onChanged(_settings);
+        ok = true;
+      }
+    } finally {
+      if (mounted) setState(() => _savingImageConfig = false);
+    }
+    if (!mounted) return ok;
+    if (ok) {
+      setState(() {
+        _imageDraft = nextImage;
+        _settings = _settings.copyWith(image: nextImage);
+        _imageDraftDirty = false;
+        _imageKeyCtrl.clear();
+        _syncController(_imageUrlCtrl, nextImage.baseUrl);
+        _syncController(_imageModelCtrl, nextImage.modelId);
+      });
+    }
+    return ok;
   }
 
 
@@ -221,18 +277,23 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
 
   List<DiscoveredModelInfo> get _mergedImageDiscoveredModels {
     final map = <String, DiscoveredModelInfo>{};
+    final savedMatchesDraft =
+        _comparableImageBaseUrl(_settings.image) ==
+            _comparableImageBaseUrl(_imageDraft);
     for (final info in _imageDiscoveredModels) {
       final trimmed = info.id.trim();
       if (trimmed.isNotEmpty) map[trimmed] = info;
     }
-    for (final info in widget.imageDiscoveredModels) {
-      final trimmed = info.id.trim();
-      if (trimmed.isNotEmpty) map[trimmed] = info;
-    }
-    for (final id in widget.imageModelCandidates) {
-      final trimmed = id.trim();
-      if (trimmed.isNotEmpty) {
-        map.putIfAbsent(trimmed, () => DiscoveredModelInfo(id: trimmed));
+    if (savedMatchesDraft) {
+      for (final info in widget.imageDiscoveredModels) {
+        final trimmed = info.id.trim();
+        if (trimmed.isNotEmpty) map[trimmed] = info;
+      }
+      for (final id in widget.imageModelCandidates) {
+        final trimmed = id.trim();
+        if (trimmed.isNotEmpty) {
+          map.putIfAbsent(trimmed, () => DiscoveredModelInfo(id: trimmed));
+        }
       }
     }
     return map.values.toList(growable: false);
@@ -924,14 +985,17 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
 
   Future<void> _handleFetchImageModels() async {
     if (_fetchingImageModels || widget.onFetchImageModels == null) return;
+    final imageKey = _imageKeyCtrl.text.trim();
+    if (_hasUnsavedImageChanges) {
+      final saved = await _saveImageDraft();
+      if (!saved || !mounted) return;
+    }
     setState(() => _fetchingImageModels = true);
     List<DiscoveredModelInfo>? result;
     try {
       result = await widget.onFetchImageModels!(
         _settings,
-        imageApiKey: _imageKeyCtrl.text.trim().isEmpty
-            ? null
-            : _imageKeyCtrl.text.trim(),
+        imageApiKey: imageKey.isEmpty ? null : imageKey,
       );
     } finally {
       if (mounted) setState(() => _fetchingImageModels = false);
@@ -949,7 +1013,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
       context: context,
       builder: (context) => _ImageModelPickerDialog(
         models: models,
-        activeModelId: _settings.image.modelId.trim(),
+        activeModelId: _imageDraft.modelId.trim(),
       ),
     );
     if (selectedId == null || selectedId.trim().isEmpty || !mounted) return;
@@ -960,11 +1024,16 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
 
   Future<void> _handleGenerateTestImage() async {
     if (_generatingTestImage || widget.onGenerateTestImage == null) return;
+    // 测试前先保存未落盘草稿，避免测试旧配置或 URL 变更后仍用旧密钥。
+    if (_hasUnsavedImageChanges) {
+      final saved = await _saveImageDraft();
+      if (!saved || !mounted) return;
+    }
     final prompt = (widget.generateTestImagePrompt ?? _defaultTestPrompt).trim();
     final host = _serviceHost(
       AiEndpointValidator.normalizeImageBaseUrl(
         _imageUrlCtrl.text.trim(),
-        allowLanHttp: _settings.image.allowLanHttp,
+        allowLanHttp: _imageDraft.allowLanHttp,
       ),
     );
     final confirmed = await showAkDialog<bool>(
@@ -1077,7 +1146,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   }
 
   Widget _buildImageSection(BuildContext context, AkSemantic c) {
-    final image = _settings.image;
+    final image = _imageDraft;
     final validation = AiEndpointValidator.normalizeImageBaseUrl(
       _imageUrlCtrl.text.trim(),
       allowLanHttp: image.allowLanHttp,
@@ -1296,8 +1365,21 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           ],
         ),
         const SizedBox(height: AkSpacing.s3),
-        Row(
+        Wrap(
+          spacing: AkSpacing.s2,
+          runSpacing: AkSpacing.s1,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            AkButton(
+              key: const Key('ai-settings-save-image-config'),
+              label: '保存配置',
+              icon: Icons.save_outlined,
+              variant: AkButtonVariant.primary,
+              loading: _savingImageConfig,
+              onPressed: _savingImageConfig
+                  ? null
+                  : () => unawaited(_saveImageDraft()),
+            ),
             AkButton(
               key: const Key('ai-settings-generate-test-image'),
               label: '生成测试图',
@@ -1308,8 +1390,13 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                   ? null
                   : _handleGenerateTestImage,
             ),
+            if (_hasUnsavedImageChanges)
+              const AkTag(
+                '有未保存修改',
+                key: Key('ai-settings-image-dirty'),
+                tone: AkTagTone.warningSoft,
+              ),
             if (!image.enabled) ...[
-              const SizedBox(width: AkSpacing.s2),
               const AkHelpTip(
                 title: '生成测试图',
                 message: '请先启用图片生成后再生成测试图。',
@@ -1901,6 +1988,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   final Map<String, TextEditingController> _maxOutputControllers =
       <String, TextEditingController>{};
   final Map<String, String?> _contextWindowErrors = <String, String?>{};
+  final Map<String, String?> _thinkingBudgetErrors = <String, String?>{};
+  final Map<String, String?> _maxOutputErrors = <String, String?>{};
   List<DiscoveredModelInfo> _discoveredModels = const <DiscoveredModelInfo>[];
 
   bool get _isNew => widget.initial == null;
@@ -2159,37 +2248,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     });
   }
 
-  void _setContextWindowTokens(AiModelProfile profile, int? tokens) {
-    _contextWindowErrors.remove(profile.modelId);
-    _contextWindowController(profile).text = tokens == null
-        ? ''
-        : AiModelProfile.formatContextWindowTokens(tokens);
-    _upsertProfile(
-      profile.copyWith(
-        contextWindowTokens: tokens,
-        clearContextWindowTokens: tokens == null,
-      ),
-      expand: true,
-    );
-  }
-
-  void _applyContextWindowInput(AiModelProfile profile, String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) {
-      _setContextWindowTokens(profile, null);
-      return;
-    }
-    final parsed = AiModelProfile.parseContextWindowTokens(trimmed);
-    if (parsed == null) {
-      setState(() {
-        _contextWindowErrors[profile.modelId] =
-            '无效的上下文上限，请输入正整数或带 k/m 后缀的数值';
-      });
-      return;
-    }
-    _setContextWindowTokens(profile, parsed);
-  }
-
   TextEditingController _thinkingBudgetController(AiModelProfile profile) =>
       _thinkingBudgetControllers.putIfAbsent(
         profile.modelId,
@@ -2199,31 +2257,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
               : '${profile.thinkingBudgetTokens}',
         ),
       );
-
-  void _setThinkingBudget(AiModelProfile profile, int? tokens) {
-    _thinkingBudgetController(profile).text = tokens == null ? '' : '$tokens';
-    _upsertProfile(
-      profile.copyWith(
-        thinkingBudgetTokens: tokens,
-        clearThinkingBudgetTokens: tokens == null,
-      ),
-      expand: true,
-    );
-  }
-
-  void _applyThinkingBudgetInput(AiModelProfile profile, String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) {
-      _setThinkingBudget(profile, null);
-      return;
-    }
-    final parsed = int.tryParse(trimmed);
-    if (parsed == null || parsed == 0 || parsed < -1) {
-      setState(() => _error = '思考预算请输入 -1 或正整数');
-      return;
-    }
-    _setThinkingBudget(profile, parsed);
-  }
 
   TextEditingController _maxOutputController(AiModelProfile profile) =>
       _maxOutputControllers.putIfAbsent(
@@ -2235,24 +2268,90 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
         ),
       );
 
-  void _applyMaxOutputInput(AiModelProfile profile, String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) {
-      _upsertProfile(
-        profile.copyWith(clearMaxOutputTokens: true),
-        expand: true,
+  void _clearModelFieldError(Map<String, String?> errors, String modelId) {
+    if (errors.remove(modelId) != null) setState(() {});
+  }
+
+  /// 统一解析各模型的数值输入框；任一非法时只在对应输入框报错并展开该模型行。
+  bool _commitModelNumericInputs() {
+    final thinkingErrors = <String, String?>{};
+    final maxOutputErrors = <String, String?>{};
+    final contextErrors = <String, String?>{};
+    final updates = <String, AiModelProfile>{};
+    for (final profile in _profiles.values) {
+      final modelId = profile.modelId;
+      final thinkingRaw =
+          _thinkingBudgetControllers[modelId]?.text.trim() ??
+              (profile.thinkingBudgetTokens == null
+                  ? ''
+                  : '${profile.thinkingBudgetTokens}');
+      int? thinking;
+      if (thinkingRaw.isNotEmpty) {
+        final parsed = int.tryParse(thinkingRaw);
+        if (parsed == null || parsed == 0 || parsed < -1) {
+          thinkingErrors[modelId] = '思考预算请输入 -1 或正整数';
+        } else {
+          thinking = parsed;
+        }
+      }
+      final maxOutputRaw =
+          _maxOutputControllers[modelId]?.text.trim() ??
+              (profile.maxOutputTokens == null ? '' : '${profile.maxOutputTokens}');
+      int? maxOutput;
+      if (maxOutputRaw.isNotEmpty) {
+        final parsed = int.tryParse(maxOutputRaw);
+        if (parsed == null || parsed <= 0) {
+          maxOutputErrors[modelId] = '最大输出 Token 请输入正整数';
+        } else {
+          maxOutput = parsed;
+        }
+      }
+      final contextRaw =
+          _contextWindowControllers[modelId]?.text.trim() ??
+              (profile.contextWindowTokens == null
+                  ? ''
+                  : AiModelProfile.formatContextWindowTokens(
+                      profile.contextWindowTokens!,
+                    ));
+      int? contextTokens;
+      if (contextRaw.isNotEmpty) {
+        final parsed = AiModelProfile.parseContextWindowTokens(contextRaw);
+        if (parsed == null) {
+          contextErrors[modelId] = '无效的上下文上限，请输入正整数或带 k/m 后缀的数值';
+        } else {
+          contextTokens = parsed;
+        }
+      }
+      if (thinkingErrors.containsKey(modelId) ||
+          maxOutputErrors.containsKey(modelId) ||
+          contextErrors.containsKey(modelId)) {
+        _expandedModelIds.add(modelId);
+        continue;
+      }
+      updates[modelId] = profile.copyWith(
+        thinkingBudgetTokens: thinking,
+        clearThinkingBudgetTokens: thinking == null,
+        maxOutputTokens: maxOutput,
+        clearMaxOutputTokens: maxOutput == null,
+        contextWindowTokens: contextTokens,
+        clearContextWindowTokens: contextTokens == null,
       );
-      return;
     }
-    final parsed = int.tryParse(trimmed);
-    if (parsed == null || parsed <= 0) {
-      setState(() => _error = '最大输出 Token 请输入正整数');
-      return;
-    }
-    _upsertProfile(
-      profile.copyWith(maxOutputTokens: parsed),
-      expand: true,
-    );
+    setState(() {
+      _profiles.addAll(updates);
+      _thinkingBudgetErrors
+        ..clear()
+        ..addAll(thinkingErrors);
+      _maxOutputErrors
+        ..clear()
+        ..addAll(maxOutputErrors);
+      _contextWindowErrors
+        ..clear()
+        ..addAll(contextErrors);
+    });
+    return thinkingErrors.isEmpty &&
+        maxOutputErrors.isEmpty &&
+        contextErrors.isEmpty;
   }
 
   Future<void> _fetchModels() async {
@@ -2305,6 +2404,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
 
   Future<void> _submitSave() async {
     if (_saving || _testing) return;
+    if (!_commitModelNumericInputs()) return;
     final validation = AiEndpointValidator.normalizeChatBaseUrlForProtocol(
       _urlCtrl.text.trim(),
       protocol: _protocol,
@@ -2340,6 +2440,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
 
   Future<void> _submitTestAndSave() async {
     if (_saving || _testing) return;
+    if (!_commitModelNumericInputs()) return;
     final validation = AiEndpointValidator.normalizeChatBaseUrlForProtocol(
       _urlCtrl.text.trim(),
       protocol: _protocol,
@@ -2664,34 +2765,17 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                       help: _thinkingHint(),
                     ),
                     const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: AkInput(
-                            key: Key(
-                              'ai-model-profile-thinking-budget-input-$modelId',
-                            ),
-                            controller: _thinkingBudgetController(profile),
-                            hintText: '留空默认，如 -1（动态）或 8192',
-                            compact: true,
-                            onSubmitted: (value) =>
-                                _applyThinkingBudgetInput(profile, value),
-                          ),
-                        ),
-                        const SizedBox(width: AkSpacing.s2),
-                        AkButton(
-                          key: Key(
-                            'ai-model-profile-thinking-budget-apply-$modelId',
-                          ),
-                          label: '应用',
-                          size: AkControlSize.sm,
-                          variant: AkButtonVariant.standard,
-                          onPressed: () => _applyThinkingBudgetInput(
-                            profile,
-                            _thinkingBudgetController(profile).text,
-                          ),
-                        ),
-                      ],
+                    AkInput(
+                      key: Key(
+                        'ai-model-profile-thinking-budget-input-$modelId',
+                      ),
+                      controller: _thinkingBudgetController(profile),
+                      hintText: '留空默认，如 -1（动态）或 8192',
+                      errorText: _thinkingBudgetErrors[modelId],
+                      compact: true,
+                      onChanged: (_) =>
+                          _clearModelFieldError(_thinkingBudgetErrors, modelId),
+                      onSubmitted: (_) => _commitModelNumericInputs(),
                     ),
                     const SizedBox(height: AkSpacing.s2),
                     Text(
@@ -2699,34 +2783,17 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                       style: TextStyle(color: c.fgSecondary, fontSize: 11),
                     ),
                     const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: AkInput(
-                            key: Key(
-                              'ai-model-profile-max-output-input-$modelId',
-                            ),
-                            controller: _maxOutputController(profile),
-                            hintText: '留空使用协议默认',
-                            compact: true,
-                            onSubmitted: (value) =>
-                                _applyMaxOutputInput(profile, value),
-                          ),
-                        ),
-                        const SizedBox(width: AkSpacing.s2),
-                        AkButton(
-                          key: Key(
-                            'ai-model-profile-max-output-apply-$modelId',
-                          ),
-                          label: '应用',
-                          size: AkControlSize.sm,
-                          variant: AkButtonVariant.standard,
-                          onPressed: () => _applyMaxOutputInput(
-                            profile,
-                            _maxOutputController(profile).text,
-                          ),
-                        ),
-                      ],
+                    AkInput(
+                      key: Key(
+                        'ai-model-profile-max-output-input-$modelId',
+                      ),
+                      controller: _maxOutputController(profile),
+                      hintText: '留空使用协议默认',
+                      errorText: _maxOutputErrors[modelId],
+                      compact: true,
+                      onChanged: (_) =>
+                          _clearModelFieldError(_maxOutputErrors, modelId),
+                      onSubmitted: (_) => _commitModelNumericInputs(),
                     ),
                   ],
                   const SizedBox(height: AkSpacing.s2),
@@ -2737,32 +2804,16 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                         '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，达到上限 85% 时为模型折叠早期历史（完整对话日志仍保留）。',
                   ),
                   const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: AkInput(
-                          key: Key('ai-model-profile-context-input-$modelId'),
-                          controller: _contextWindowController(profile),
-                          hintText:
-                              '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，如 128K 或 150000',
-                          errorText: _contextWindowErrors[modelId],
-                          compact: true,
-                          onSubmitted: (value) =>
-                              _applyContextWindowInput(profile, value),
-                        ),
-                      ),
-                      const SizedBox(width: AkSpacing.s2),
-                      AkButton(
-                        key: Key('ai-model-profile-context-apply-$modelId'),
-                        label: '应用',
-                        size: AkControlSize.sm,
-                        variant: AkButtonVariant.standard,
-                        onPressed: () => _applyContextWindowInput(
-                          profile,
-                          _contextWindowController(profile).text,
-                        ),
-                      ),
-                    ],
+                  AkInput(
+                    key: Key('ai-model-profile-context-input-$modelId'),
+                    controller: _contextWindowController(profile),
+                    hintText:
+                        '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，如 128K 或 150000',
+                    errorText: _contextWindowErrors[modelId],
+                    compact: true,
+                    onChanged: (_) =>
+                        _clearModelFieldError(_contextWindowErrors, modelId),
+                    onSubmitted: (_) => _commitModelNumericInputs(),
                   ),
                 ],
               ),

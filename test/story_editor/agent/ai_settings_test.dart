@@ -966,5 +966,95 @@ void main() {
       final settings = await repo.loadSettings();
       expect(settings, const AiSettings());
     });
+
+    test('合并恢复时同名对话供应商地址变更且远端密钥为空会删除本地旧密钥', () async {
+      final repo = AiSettingsRepository(
+        store: _newAssetStore(),
+        secretStore: MemoryAiSecretStore(),
+      );
+      await repo.saveChatConfig(
+        const AiChatConfig(
+          enabled: true,
+          activeProviderId: 'p1',
+          providers: [
+            AiChatProviderProfile(
+              id: 'p1',
+              name: '旧网关',
+              baseUrl: 'https://old.example.com/v1',
+              activeModelId: 'm1',
+            ),
+          ],
+        ),
+        newApiKey: 'local-key',
+      );
+
+      await repo.importSnapshot(
+        settings: const AiSettings(
+          chat: AiChatConfig(
+            enabled: true,
+            activeProviderId: 'p1',
+            providers: [
+              AiChatProviderProfile(
+                id: 'p1',
+                name: '新网关',
+                baseUrl: 'https://new.example.com/v1',
+                activeModelId: 'm1',
+              ),
+            ],
+          ),
+        ),
+        providerApiKeys: const {},
+        imageApiKey: '',
+        overwrite: false,
+      );
+
+      expect(await repo.readProviderApiKey('p1'), '');
+      final merged = await repo.loadSettings();
+      expect(merged.chat.providerById('p1')?.baseUrl, 'https://new.example.com/v1');
+    });
+
+    test('合并恢复时同名对话供应商地址规范化后未变则保留本地密钥', () async {
+      final repo = AiSettingsRepository(
+        store: _newAssetStore(),
+        secretStore: MemoryAiSecretStore(),
+      );
+      await repo.saveChatConfig(
+        const AiChatConfig(
+          enabled: true,
+          activeProviderId: 'p1',
+          providers: [
+            AiChatProviderProfile(
+              id: 'p1',
+              name: '网关',
+              baseUrl: 'https://api.example.com/v1',
+              activeModelId: 'm1',
+            ),
+          ],
+        ),
+        newApiKey: 'local-key',
+      );
+
+      await repo.importSnapshot(
+        settings: const AiSettings(
+          chat: AiChatConfig(
+            enabled: true,
+            activeProviderId: 'p1',
+            providers: [
+              AiChatProviderProfile(
+                id: 'p1',
+                name: '网关',
+                baseUrl: 'https://api.example.com:443/v1/',
+                activeModelId: 'm1',
+              ),
+            ],
+          ),
+        ),
+        providerApiKeys: const {},
+        imageApiKey: '',
+        overwrite: false,
+      );
+
+      expect(await repo.readProviderApiKey('p1'), 'local-key');
+    });
   });
 }

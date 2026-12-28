@@ -1007,7 +1007,8 @@ void main() {
       expect(await aiB.readProviderApiKey('p1'), 'remote-p1-key');
       expect(await aiB.readProviderApiKey('p2'), 'remote-p2-key');
       expect(await aiB.readProviderApiKey('p3'), 'local-p3-key');
-      expect(await aiB.readProviderApiKey('p4'), 'local-p4-key');
+      // p4 远端地址变化且未携带新密钥，合并时不得沿用本地旧密钥。
+      expect(await aiB.readProviderApiKey('p4'), '');
       expect(settings.image.modelId, 'img-remote');
       expect(await aiB.readImageApiKey(), 'local-img-key');
 
@@ -1019,7 +1020,6 @@ void main() {
         'remote-p1-key',
         'remote-p2-key',
         'local-p3-key',
-        'local-p4-key',
         'local-img-key',
       ]) {
         expect(rawText, isNot(contains(secret)));

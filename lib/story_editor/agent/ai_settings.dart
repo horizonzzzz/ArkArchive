@@ -2302,12 +2302,19 @@ class AiSettingsRepository {
 
     for (final id in <String>{...localProviders.keys, ...remoteById.keys}) {
       final remoteKey = providerApiKeys[id] ?? '';
+      final localProvider = localProviders[id];
+      final remoteProvider = remoteById[id];
       if (remoteKey.isNotEmpty) {
         await _writeProviderKeyUnlocked(id, remoteKey);
-      } else if (!localProviders.containsKey(id)) {
+      } else if (localProvider == null) {
+        await _deleteProviderKeyUnlocked(id);
+      } else if (remoteProvider != null &&
+          _comparisonProviderUrl(localProvider) !=
+              _comparisonProviderUrl(remoteProvider)) {
+        // 密钥绑定服务地址：合并后地址变化时不得沿用本地旧密钥。
         await _deleteProviderKeyUnlocked(id);
       }
-      // 双方都有且远端密钥为空时保留本地已有密钥。
+      // 远端无同 ID 供应商或 URL 未变更且远端密钥为空时保留本地已有密钥。
     }
 
     final remoteActive = settings.chat.activeProviderId.trim();

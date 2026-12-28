@@ -778,22 +778,37 @@ void main() {
     );
     await tester.pump();
 
-    // 思考预算直接输入（无多按钮预设）。
+    // 思考预算、最大输出与上下文上限直接输入，不再有独立「应用」按钮。
+    expect(
+      find.byKey(
+        const Key(
+          'ai-model-profile-thinking-budget-apply-my-custom-model',
+        ),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.byKey(
+        const Key('ai-model-profile-max-output-apply-my-custom-model'),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.byKey(
+        const Key('ai-model-profile-context-apply-my-custom-model'),
+      ),
+      findsNothing,
+    );
     await _enterInput(
       tester,
       'ai-model-profile-thinking-budget-input-my-custom-model',
       '8192',
-    );
-    await _tapKey(
-      tester,
-      'ai-model-profile-thinking-budget-apply-my-custom-model',
     );
     await _enterInput(
       tester,
       'ai-model-profile-max-output-input-my-custom-model',
       '2048',
     );
-    await _tapKey(tester, 'ai-model-profile-max-output-apply-my-custom-model');
 
     // 上下文直接输入（无多按钮预设）。
     expect(
@@ -805,23 +820,22 @@ void main() {
       'ai-model-profile-context-input-my-custom-model',
       '150000',
     );
-    await _tapKey(tester, 'ai-model-profile-context-apply-my-custom-model');
-    expect(find.text('上下文 150K'), findsOneWidget);
     await _enterInput(
       tester,
       'ai-model-profile-context-input-my-custom-model',
       'abc',
     );
-    await _tapKey(tester, 'ai-model-profile-context-apply-my-custom-model');
+    await _tapKey(tester, 'ai-provider-editor-save');
+    await tester.pumpAndSettle();
+    expect(find.byType(AkDialog), findsOneWidget);
     expect(find.textContaining('无效的上下文上限'), findsOneWidget);
+    expect(settings.chat.providerById('p1')?.modelProfiles, isEmpty);
+
     await _enterInput(
       tester,
       'ai-model-profile-context-input-my-custom-model',
       '128K',
     );
-    await _tapKey(tester, 'ai-model-profile-context-apply-my-custom-model');
-    expect(find.text('上下文 128K'), findsOneWidget);
-
     await _tapKey(tester, 'ai-provider-editor-save');
     await tester.pumpAndSettle();
     final provider = settings.chat.providerById('p1')!;
@@ -889,15 +903,24 @@ void main() {
     await tester.pumpAndSettle();
 
     await _tapKey(tester, 'ai-settings-image-supports-edits');
-    expect(settings.image.supportsEdits, isFalse);
+    expect(settings.image.supportsEdits, isTrue);
     await _tapKey(tester, 'ai-settings-image-transparent-background');
-    expect(settings.image.supportsTransparentBackground, isTrue);
+    expect(settings.image.supportsTransparentBackground, isFalse);
 
     await _tapKey(tester, 'ai-settings-image-response-format');
     await tester.pumpAndSettle();
     await tester.tap(find.text('不发送').last);
     await tester.pumpAndSettle();
+    expect(settings.image.sendResponseFormat, isNull);
+    expect(find.byKey(const Key('ai-settings-image-dirty')), findsOneWidget);
+
+    // 统一保存后才一次性落盘。
+    await _tapKey(tester, 'ai-settings-save-image-config');
+    await tester.pumpAndSettle();
+    expect(settings.image.supportsEdits, isFalse);
+    expect(settings.image.supportsTransparentBackground, isTrue);
     expect(settings.image.sendResponseFormat, isFalse);
+    expect(find.byKey(const Key('ai-settings-image-dirty')), findsNothing);
   });
 
 
@@ -981,13 +1004,17 @@ void main() {
     await _tapKey(tester, 'ai-image-model-picker-confirm');
     await tester.pumpAndSettle();
 
+    // 选择模型先写入本地草稿，统一保存后才落盘。
+    expect(settings.image.modelId, 'old-img-model');
+    expect(find.byKey(const Key('ai-settings-save-image-config')), findsOneWidget);
+    await _tapKey(tester, 'ai-settings-save-image-config');
+    await tester.pumpAndSettle();
     expect(settings.image.modelId, 'flux-pro-1.1');
     expect(
       find.byKey(const Key('ai-settings-open-image-model-picker')),
       findsOneWidget,
     );
     expect(find.text('从列表选择（3）'), findsOneWidget);
-
     // 切换生图服务地址后，清空旧服务的候选列表。
     await _enterInput(
       tester,
