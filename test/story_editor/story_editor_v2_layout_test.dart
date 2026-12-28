@@ -99,8 +99,15 @@ Future<AiSettingsRepository> _settingsRepository(AssetStore store) async {
   await repo.saveChatConfig(
     const AiChatConfig(
       enabled: true,
-      baseUrl: 'https://chat.example.com/v1',
-      modelId: 'fake-model',
+      activeProviderId: 'default',
+      providers: [
+        AiChatProviderProfile(
+          id: 'default',
+          name: 'Default',
+          baseUrl: 'https://chat.example.com/v1',
+          activeModelId: 'fake-model',
+        ),
+      ],
     ),
     newApiKey: 'chat-key',
   );

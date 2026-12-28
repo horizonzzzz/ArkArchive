@@ -12,76 +12,77 @@ enum BackupProviderType { webdav, s3 }
 /// 需要纳入备份与恢复的数据范围。
 class BackupScope {
   const BackupScope({
-    this.includeReadingProgress = true,
-    this.includeCollections = true,
+    this.includeConfig = false,
     this.includeCreations = true,
-    this.includeSettings = false,
+    this.includeStoryData = true,
   });
 
-  final bool includeReadingProgress;
-  final bool includeCollections;
-  final bool includeCreations;
-  final bool includeSettings;
+  /// 应用偏好、创作 Agent / AI 模型配置（含 API Key）与 MCP 开关。
+  final bool includeConfig;
 
-  bool get hasAny =>
-      includeReadingProgress ||
-      includeCollections ||
-      includeCreations ||
-      includeSettings;
+  /// 本地草稿结构、编辑定位与随稿素材（不含对话历史）。
+  final bool includeCreations;
+
+  /// 观看断点、已读完剧情、个人收藏与台词摘录。
+  final bool includeStoryData;
+
+  bool get hasAny => includeConfig || includeCreations || includeStoryData;
 
   BackupScope copyWith({
-    bool? includeReadingProgress,
-    bool? includeCollections,
+    bool? includeConfig,
     bool? includeCreations,
-    bool? includeSettings,
+    bool? includeStoryData,
   }) => BackupScope(
-    includeReadingProgress:
-        includeReadingProgress ?? this.includeReadingProgress,
-    includeCollections: includeCollections ?? this.includeCollections,
+    includeConfig: includeConfig ?? this.includeConfig,
     includeCreations: includeCreations ?? this.includeCreations,
-    includeSettings: includeSettings ?? this.includeSettings,
+    includeStoryData: includeStoryData ?? this.includeStoryData,
   );
 
   Map<String, Object> toJson() => {
-    'includeReadingProgress': includeReadingProgress,
-    'includeCollections': includeCollections,
+    'includeConfig': includeConfig,
     'includeCreations': includeCreations,
-    'includeSettings': includeSettings,
+    'includeStoryData': includeStoryData,
   };
 
   factory BackupScope.fromJson(Object? raw) {
     if (raw is! Map) return const BackupScope();
-    return BackupScope(
-      includeReadingProgress: raw['includeReadingProgress'] is bool
+    final rawStory = raw['includeStoryData'];
+    final bool includeStoryData;
+    if (rawStory is bool) {
+      includeStoryData = rawStory;
+    } else {
+      // 旧版分别保存观看进度与收藏开关，合并为剧情相关时任一开启即保留。
+      final legacyProgress = raw['includeReadingProgress'] is bool
           ? raw['includeReadingProgress'] as bool
-          : true,
-      includeCollections: raw['includeCollections'] is bool
+          : true;
+      final legacyCollections = raw['includeCollections'] is bool
           ? raw['includeCollections'] as bool
-          : true,
+          : true;
+      includeStoryData = legacyProgress || legacyCollections;
+    }
+    return BackupScope(
+      includeConfig: raw['includeConfig'] is bool
+          ? raw['includeConfig'] as bool
+          : (raw['includeSettings'] is bool
+                ? raw['includeSettings'] as bool
+                : false),
       includeCreations: raw['includeCreations'] is bool
           ? raw['includeCreations'] as bool
           : true,
-      includeSettings: raw['includeSettings'] is bool
-          ? raw['includeSettings'] as bool
-          : false,
+      includeStoryData: includeStoryData,
     );
   }
 
   @override
   bool operator ==(Object other) =>
       other is BackupScope &&
-      other.includeReadingProgress == includeReadingProgress &&
-      other.includeCollections == includeCollections &&
+      other.includeConfig == includeConfig &&
       other.includeCreations == includeCreations &&
-      other.includeSettings == includeSettings;
+      other.includeStoryData == includeStoryData;
 
   @override
-  int get hashCode => Object.hash(
-    includeReadingProgress,
-    includeCollections,
-    includeCreations,
-    includeSettings,
-  );
+  int get hashCode =>
+      Object.hash(includeConfig, includeCreations, includeStoryData);
 }
 
 /// WebDAV 连接配置。

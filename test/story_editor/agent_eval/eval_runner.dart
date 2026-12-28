@@ -408,7 +408,8 @@ class AgentEvalRunner {
     );
     await caseDir.create(recursive: true);
 
-    if (scenario.requiresImageGen && config.imageMode == EvalImageMode.disabled) {
+    if (scenario.requiresImageGen &&
+        config.imageMode == EvalImageMode.disabled) {
       final skippedResult = EvalCaseResult(
         scenarioId: scenario.id,
         scenarioTitle: scenario.title,
@@ -538,19 +539,20 @@ class AgentEvalRunner {
       onLocateIssue: (_) {},
       onNotice: (message, {isError = false}) =>
           notices.add(redactEvalSecrets(message, config.secrets)),
-      onLivePatchApplied: (
-        next, {
-        required String turnId,
-        required String summary,
-        required List<String> affectedBeatRefs,
-      }) {
-        latestProject = next;
-        patchCount++;
-        _log(
-          '[eval][${scenario.id}][patch#$patchCount] '
-          'beats=[${affectedBeatRefs.join(',')}] $summary',
-        );
-      },
+      onLivePatchApplied:
+          (
+            next, {
+            required String turnId,
+            required String summary,
+            required List<String> affectedBeatRefs,
+          }) {
+            latestProject = next;
+            patchCount++;
+            _log(
+              '[eval][${scenario.id}][patch#$patchCount] '
+              'beats=[${affectedBeatRefs.join(',')}] $summary',
+            );
+          },
     );
 
     final stopwatch = Stopwatch()..start();
@@ -692,9 +694,7 @@ class AgentEvalRunner {
         } catch (error) {
           validationOk = false;
           validationErrorCount = 1;
-          notices.add(
-            redactEvalSecrets('静态校验异常：$error', config.secrets),
-          );
+          notices.add(redactEvalSecrets('静态校验异常：$error', config.secrets));
         }
       }
 
@@ -786,7 +786,8 @@ class AgentEvalRunner {
         validationErrorCount: validationErrorCount,
         deliveryVerdict: delivery?.verdict.name,
         deliveryVisualVerified: delivery?.visualVerified ?? false,
-        deliveryUnresolvedIssues: delivery?.unresolvedIssues ?? const <String>[],
+        deliveryUnresolvedIssues:
+            delivery?.unresolvedIssues ?? const <String>[],
       );
 
       final status = _classifyCaseStatus(
@@ -901,9 +902,7 @@ class AgentEvalRunner {
     }
     final cacheDir = Directory(config.assetCacheDir);
     cacheDir.createSync(recursive: true);
-    return AssetStore(
-      cache: FileCache(supportDirectory: () async => cacheDir),
-    );
+    return AssetStore(cache: FileCache(supportDirectory: () async => cacheDir));
   }
 
   /// 按官方素材键解析参考图字节（复用评估跑道的 `AssetStore` 与 `MediaCatalog`）。
@@ -974,12 +973,19 @@ class AgentEvalRunner {
     await repo.saveChatConfig(
       AiChatConfig(
         enabled: true,
-        baseUrl: config.chatBaseUrl,
-        modelId: config.chatModelId,
-        allowLanHttp: config.allowLanHttp,
-        modelProfiles: <String, AiModelProfile>{
-          config.chatModelId: modelProfile,
-        },
+        activeProviderId: 'default',
+        providers: [
+          AiChatProviderProfile(
+            id: 'default',
+            name: 'Default',
+            baseUrl: config.chatBaseUrl,
+            activeModelId: config.chatModelId,
+            allowLanHttp: config.allowLanHttp,
+            modelProfiles: <String, AiModelProfile>{
+              config.chatModelId: modelProfile,
+            },
+          ),
+        ],
       ),
       newApiKey: config.chatApiKey,
     );
@@ -1170,7 +1176,8 @@ class AgentEvalRunner {
       }
       if (state == BuiltinAgentRunState.running ||
           activeImage?.status == ImageProposalStatus.inFlight) {
-        final key = '${state.name}:${activeImage?.proposalId}:${activeImage?.status.name}';
+        final key =
+            '${state.name}:${activeImage?.proposalId}:${activeImage?.status.name}';
         if (key == lastPendingKey) {
           sameStateStuckTicks++;
         } else {
@@ -1197,7 +1204,8 @@ class AgentEvalRunner {
                 kind: 'image_result',
                 proposalId: pid,
                 action: 'adopt',
-                detail: '采用第 0 张生成图（共 ${controller.lastGeneratedImages.length} 张）',
+                detail:
+                    '采用第 0 张生成图（共 ${controller.lastGeneratedImages.length} 张）',
               ),
             );
             bridge.proposalActions.onApplyToBeat?.call(
@@ -1281,7 +1289,9 @@ class AgentEvalRunner {
         final ext = _extensionForBytes(image.bytes, image.mimeType);
         final fileName =
             'turn_${turnIndex.toString().padLeft(2, '0')}_frame_${localSeq.toString().padLeft(2, '0')}.$ext';
-        final file = File('${framesDir.path}${Platform.pathSeparator}$fileName');
+        final file = File(
+          '${framesDir.path}${Platform.pathSeparator}$fileName',
+        );
         await file.writeAsBytes(image.bytes, flush: true);
         savedFrames.add(<String, Object?>{
           'file': 'frames/$fileName',
@@ -1390,15 +1400,17 @@ class AgentEvalRunner {
       if (errorMessage != null)
         'errorMessage': redactEvalSecrets(errorMessage, secrets),
       'metrics': metrics.toJson(secrets),
-      'confirmEvents': [for (final event in confirmEvents) event.toJson(secrets)],
+      'confirmEvents': [
+        for (final event in confirmEvents) event.toJson(secrets),
+      ],
       'mockImageRequests': [
         for (final record in mockImageRecords) record.toJson(secrets),
       ],
       'frames': savedFrames,
-      'notices': [for (final notice in notices) redactEvalSecrets(notice, secrets)],
-      'modelRequests': [
-        for (final req in modelRequests) req.toJson(secrets),
+      'notices': [
+        for (final notice in notices) redactEvalSecrets(notice, secrets),
       ],
+      'modelRequests': [for (final req in modelRequests) req.toJson(secrets)],
       'messages': sanitizedMessages,
     };
 
@@ -1464,9 +1476,7 @@ class AgentEvalRunner {
       ..writeln('- 模型：`${config.chatModelId}`')
       ..writeln('- 视觉输入：`${config.supportsVision}`')
       ..writeln('- 生图模式：`${config.imageMode.name}`')
-      ..writeln(
-        '- 接口地址：`${redactEvalSecrets(config.chatBaseUrl, secrets)}`',
-      )
+      ..writeln('- 接口地址：`${redactEvalSecrets(config.chatBaseUrl, secrets)}`')
       ..writeln(
         '- 请求预算：单轮 `${config.maxModelRequestsPerTurn}` / 单用例 `${config.maxModelRequestsPerCase}`',
       )
@@ -1479,7 +1489,9 @@ class AgentEvalRunner {
       ..writeln(
         '| 用例 | 状态 | 轮次 | 请求数 | Token | 耗时 | 补丁数 | 工具报错 | 编译/试播 | 异常标记 |',
       )
-      ..writeln('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+      ..writeln(
+        '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+      );
 
     for (final result in results) {
       final m = result.metrics;
@@ -1504,9 +1516,7 @@ class AgentEvalRunner {
         ..writeln('- 状态：`${result.status.name}`')
         ..writeln('- 产物目录：`${result.outputDir}`');
       if (result.skipReason != null) {
-        buf.writeln(
-          '- 跳过原因：${redactEvalSecrets(result.skipReason!, secrets)}',
-        );
+        buf.writeln('- 跳过原因：${redactEvalSecrets(result.skipReason!, secrets)}');
       }
       if (result.errorMessage != null) {
         buf.writeln(
@@ -1524,7 +1534,9 @@ class AgentEvalRunner {
         final dist = m.toolCallCounts.entries
             .map((e) {
               final err = m.toolErrorCounts[e.key] ?? 0;
-              return err > 0 ? '`${e.key}`×${e.value}(错$err)' : '`${e.key}`×${e.value}';
+              return err > 0
+                  ? '`${e.key}`×${e.value}(错$err)'
+                  : '`${e.key}`×${e.value}';
             })
             .join('、');
         buf.writeln('- 工具调用分布：$dist');
@@ -1546,10 +1558,8 @@ class AgentEvalRunner {
       }
     }
 
-    await File(summaryMdPath).writeAsString(
-      redactEvalSecrets(buf.toString(), secrets),
-      flush: true,
-    );
+    await File(summaryMdPath)
+        .writeAsString(redactEvalSecrets(buf.toString(), secrets), flush: true);
   }
 
   static EvalCaseStatus _classifyCaseStatus({

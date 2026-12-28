@@ -253,16 +253,23 @@ AiSettings _settings({
 }) => AiSettings(
   chat: AiChatConfig(
     enabled: true,
-    baseUrl: _chatBaseUrl,
-    modelId: _modelId,
-    capabilityCache: ModelCapabilityCache(
-      baseUrl: _chatBaseUrl,
-      modelId: _modelId,
-      authOk: true,
-      toolsOk: toolsOk,
-      visionOk: visionOk,
-    ),
-    modelProfiles: modelProfiles,
+    activeProviderId: 'default',
+    providers: [
+      AiChatProviderProfile(
+        id: 'default',
+        name: 'Default',
+        baseUrl: _chatBaseUrl,
+        activeModelId: _modelId,
+        capabilityCache: ModelCapabilityCache(
+          baseUrl: _chatBaseUrl,
+          modelId: _modelId,
+          authOk: true,
+          toolsOk: toolsOk,
+          visionOk: visionOk,
+        ),
+        modelProfiles: modelProfiles,
+      ),
+    ],
   ),
   image: AiImageConfig(
     enabled: imageEnabled,
@@ -3302,7 +3309,11 @@ void main() {
         .where((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
         .toList();
     expect(reqPreviews, hasLength(3));
-    expect(reqPreviews[0].images, isEmpty, reason: '第 3 新的同轮试播 feedback 必须剥离图片');
+    expect(
+      reqPreviews[0].images,
+      isEmpty,
+      reason: '第 3 新的同轮试播 feedback 必须剥离图片',
+    );
     expect(reqPreviews[0].text, contains('更早版本的试播帧图片已省略'));
     expect(
       reqPreviews[1].images,
@@ -3321,16 +3332,11 @@ void main() {
     expect(prevPreviews, hasLength(2));
     expect(prevPreviews.every((preview) => preview.images.isNotEmpty), isTrue);
     expect(
-      prevPreviews.every(
-        (preview) => !preview.text.contains('更早版本的试播帧图片已省略'),
-      ),
+      prevPreviews.every((preview) => !preview.text.contains('更早版本的试播帧图片已省略')),
       isTrue,
     );
     final note = '更早版本的试播帧图片已省略';
-    expect(
-      note.allMatches(reqPreviews.first.text),
-      hasLength(1),
-    );
+    expect(note.allMatches(reqPreviews.first.text), hasLength(1));
 
     // 内存中的 _messages 仍完整保留全部试播反馈缩略图，供 UI 历史活动条展示。
     final storedPreviews = controller.messages
@@ -3366,15 +3372,11 @@ void main() {
     expect(properties['commands'], isA<Map>());
     expect((properties['commands'] as Map)['type'], 'array');
 
-    final toolMsg = _toolMessages(controller).singleWhere(
-      (m) => m.toolCallId == 'cat-batch',
-    );
+    final toolMsg = _toolMessages(controller)
+        .singleWhere((m) => m.toolCallId == 'cat-batch');
     final decoded = jsonDecode(toolMsg.text) as Map<String, Object?>;
     final commands = (decoded['commands'] as List).cast<Map<String, Object?>>();
-    expect(
-      commands.map((c) => c['name']).toList(),
-      ['background', 'charslot'],
-    );
+    expect(commands.map((c) => c['name']).toList(), ['background', 'charslot']);
     expect(commands.first['arguments'], isA<List>());
     expect(commands.first['examples'], isA<List>());
     expect(decoded['unknownCommands'], ['no_such_cmd']);
@@ -3525,19 +3527,12 @@ void main() {
           'bg_cave_2': MaterialMetadata(label: '洞窟二号', scriptCount: 2),
           'bg_room': MaterialMetadata(label: '房间', scriptCount: 3),
         },
-        cgs: {
-          'cg_fail': MaterialMetadata(label: '失败插图', scriptCount: 1),
-        },
-        audio: {
-          'bgm_1': MaterialMetadata(label: '测试曲目', scriptCount: 1),
-        },
+        cgs: {'cg_fail': MaterialMetadata(label: '失败插图', scriptCount: 1)},
+        audio: {'bgm_1': MaterialMetadata(label: '测试曲目', scriptCount: 1)},
       ),
     );
     final loadedKeys = <String>[];
-    final env = await _openEnv(
-      catalog: catalog,
-      materialIndex: materialIndex,
-    );
+    final env = await _openEnv(catalog: catalog, materialIndex: materialIndex);
     final adapter = _FakeAdapter([
       (_) async => _turn(
         toolCalls: [
@@ -3581,9 +3576,8 @@ void main() {
     expect((previewProps['assetKeys'] as Map)['type'], 'array');
     expect((previewProps['force'] as Map)['type'], 'boolean');
 
-    final toolMsg = _toolMessages(controller).singleWhere(
-      (m) => m.toolCallId == 'ap-batch',
-    );
+    final toolMsg = _toolMessages(controller)
+        .singleWhere((m) => m.toolCallId == 'ap-batch');
     final decoded = jsonDecode(toolMsg.text) as Map<String, Object?>;
     expect(decoded['ok'], isTrue);
     // 去重后上限 9 个键，extra_5 被截断。
@@ -3610,8 +3604,8 @@ void main() {
     expect(loadedKeys, hasLength(4));
     expect(decoded['visualThumbnailsQueued'], 3);
     expect(decoded['gridMode'], 'contact_sheet');
-    final visualGrid =
-        (decoded['visualGrid'] as List).cast<Map<String, Object?>>();
+    final visualGrid = (decoded['visualGrid'] as List)
+        .cast<Map<String, Object?>>();
     expect(visualGrid.map((e) => e['gridIndex']).toList(), [1, 2, 3]);
     expect(visualGrid.map((e) => e['key']).toList(), [
       'bg_cave_2',
@@ -3619,13 +3613,17 @@ void main() {
       'bg_room',
     ]);
     final gridByKey = {
-      for (final entry in visualGrid) entry['key'] as String: entry['gridIndex'],
+      for (final entry in visualGrid)
+        entry['key'] as String: entry['gridIndex'],
     };
     final itemByKey = {
       for (final item in items) item['requestedKey'] as String: item,
     };
     expect(itemByKey['bg_cave_2']!['gridIndex'], gridByKey['bg_cave_2']);
-    expect(itemByKey['char_002_amiya']!['gridIndex'], gridByKey['char_002_amiya']);
+    expect(
+      itemByKey['char_002_amiya']!['gridIndex'],
+      gridByKey['char_002_amiya'],
+    );
     expect(itemByKey['bg_room']!['gridIndex'], gridByKey['bg_room']);
     expect(itemByKey['cg_fail']!.containsKey('gridIndex'), isFalse);
     expect(itemByKey['bgm_1']!.containsKey('gridIndex'), isFalse);
@@ -3694,9 +3692,8 @@ void main() {
       textOnlyAdapter.requests[1].messages.every((m) => m.images.isEmpty),
       isTrue,
     );
-    final novisionTool = _toolMessages(textOnlyController).singleWhere(
-      (m) => m.toolCallId == 'ap-novision',
-    );
+    final novisionTool = _toolMessages(textOnlyController)
+        .singleWhere((m) => m.toolCallId == 'ap-novision');
     final novisionJson = jsonDecode(novisionTool.text) as Map<String, Object?>;
     expect(novisionJson['visualThumbnailsQueued'], 0);
   });
@@ -3712,9 +3709,7 @@ void main() {
     );
     final materialIndex = EditorMaterialIndex(
       data: const EditorMaterialIndexData(
-        backgrounds: {
-          'bg_room': MaterialMetadata(label: '房间', scriptCount: 3),
-        },
+        backgrounds: {'bg_room': MaterialMetadata(label: '房间', scriptCount: 3)},
       ),
     );
     final loadedKeys = <String>[];
@@ -3763,8 +3758,8 @@ void main() {
     ) as Map<String, Object?>;
     expect(first['gridMode'], 'single');
     expect(first['visualThumbnailsQueued'], 1);
-    final firstGrid =
-        (first['visualGrid'] as List).cast<Map<String, Object?>>();
+    final firstGrid = (first['visualGrid'] as List)
+        .cast<Map<String, Object?>>();
     expect(firstGrid.single['gridIndex'], 1);
     expect(firstGrid.single['key'], 'bg_room');
 
@@ -3773,7 +3768,9 @@ void main() {
     ) as Map<String, Object?>;
     expect(second['visualThumbnailsQueued'], 0);
     expect(second['alreadyPreviewedInTurn'], isTrue);
-    final secondItem = (second['items'] as List).cast<Map<String, Object?>>().single;
+    final secondItem = (second['items'] as List)
+        .cast<Map<String, Object?>>()
+        .single;
     expect(secondItem['alreadyPreviewedInTurn'], isTrue);
     expect(second['note'], contains('force=true'));
 
@@ -3815,9 +3812,7 @@ void main() {
     final catalog = MediaCatalog(
       variables: const {},
       characters: const {},
-      backgroundPpu: {
-        for (var i = 1; i <= 9; i++) 'bg_$i': 100,
-      },
+      backgroundPpu: {for (var i = 1; i <= 9; i++) 'bg_$i': 100},
     );
     final materialIndex = EditorMaterialIndex(
       data: EditorMaterialIndexData(backgrounds: backgrounds),
@@ -3841,14 +3836,13 @@ void main() {
     controller.attachSession(_writeSession(env));
     await controller.sendUserMessage('九宫格对比');
 
-    final toolMsg = _toolMessages(controller).singleWhere(
-      (m) => m.toolCallId == 'ap-nine',
-    );
+    final toolMsg = _toolMessages(controller)
+        .singleWhere((m) => m.toolCallId == 'ap-nine');
     final decoded = jsonDecode(toolMsg.text) as Map<String, Object?>;
     expect(decoded['visualThumbnailsQueued'], 9);
     expect(decoded['gridMode'], 'contact_sheet');
-    final visualGrid =
-        (decoded['visualGrid'] as List).cast<Map<String, Object?>>();
+    final visualGrid = (decoded['visualGrid'] as List)
+        .cast<Map<String, Object?>>();
     expect(visualGrid.map((e) => e['gridIndex']).toList(), [
       for (var i = 1; i <= 9; i++) i,
     ]);
@@ -3914,9 +3908,8 @@ void main() {
     controller.attachSession(_writeSession(env));
     await controller.sendUserMessage('找一个室内病房背景');
 
-    final toolMsg = _toolMessages(controller).singleWhere(
-      (m) => m.toolCallId == 'as-cat',
-    );
+    final toolMsg = _toolMessages(controller)
+        .singleWhere((m) => m.toolCallId == 'as-cat');
     final payload = jsonDecode(toolMsg.text) as Map<String, Object?>;
     final items = (payload['items'] as List).cast<Map<String, Object?>>();
     expect(items.map((e) => e['key']).toList(), ['bg_room']);

@@ -354,7 +354,10 @@ class _SettingsPageState extends State<SettingsPage> {
           3 when _hasBackup => BackupSettingsPanel(
             service: widget.backupService!,
             configRepository: widget.backupConfigRepository!,
-            onRestored: widget.onBackupRestored,
+            onRestored: (result) {
+              widget.onBackupRestored?.call(result);
+              unawaited(_loadAiSettings());
+            },
           ),
           final idx when idx == _networkCategory => _network(),
           final idx when idx == _networkCategory + 1 => _about(),
@@ -946,6 +949,20 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  AiChatConfig _updateActiveChatProvider(
+    AiChatConfig chat,
+    AiChatProviderProfile Function(AiChatProviderProfile provider) update,
+  ) {
+    final active = chat.activeProvider;
+    if (chat.providers.isEmpty || active.id.isEmpty) return chat;
+    return chat.copyWith(
+      providers: [
+        for (final provider in chat.providers)
+          provider.id == active.id ? update(provider) : provider,
+      ],
+    );
+  }
+
   Future<List<DiscoveredModelInfo>?> _handleFetchChatModels(
     AiSettings settings, {
     String? chatApiKey,
@@ -964,8 +981,9 @@ class _SettingsPageState extends State<SettingsPage> {
       );
       return null;
     }
-    final normalizedChat = settings.chat.copyWith(
-      baseUrl: chatValidation.baseUrl,
+    final normalizedChat = _updateActiveChatProvider(
+      settings.chat,
+      (provider) => provider.copyWith(baseUrl: chatValidation.baseUrl),
     );
     try {
       await repo.saveChatConfig(
@@ -1127,10 +1145,13 @@ class _SettingsPageState extends State<SettingsPage> {
       settings.chat.baseUrl.trim(),
       allowLanHttp: settings.chat.allowLanHttp,
     );
-    final normalizedChat = settings.chat.copyWith(
-      baseUrl: chatValidation.isValid
-          ? chatValidation.baseUrl
-          : settings.chat.baseUrl.trim(),
+    final normalizedChat = _updateActiveChatProvider(
+      settings.chat,
+      (provider) => provider.copyWith(
+        baseUrl: chatValidation.isValid
+            ? chatValidation.baseUrl
+            : provider.baseUrl.trim(),
+      ),
     );
     try {
       if (repo.current.mcp != settings.mcp) {
@@ -1199,9 +1220,12 @@ class _SettingsPageState extends State<SettingsPage> {
         );
         return;
       }
-      final updatedChat = normalizedChat.copyWith(
-        modelId: resolvedModel,
-        capabilityCache: probe.toCapabilityCache(),
+      final updatedChat = _updateActiveChatProvider(
+        normalizedChat,
+        (provider) => provider.copyWith(
+          activeModelId: resolvedModel,
+          capabilityCache: probe.toCapabilityCache(),
+        ),
       );
       await repo.saveChatConfig(updatedChat);
       if (!mounted) return;

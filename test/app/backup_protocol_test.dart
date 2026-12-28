@@ -11,6 +11,7 @@ import 'package:arknights_story_player/app/backup/backup_remote.dart';
 import 'package:arknights_story_player/app/backup/s3_client.dart';
 import 'package:arknights_story_player/app/backup/webdav_client.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_player/data/file_cache.dart';
 
 class _MemoryFileCache extends FileCache {
@@ -111,7 +112,10 @@ void main() {
       final seenUris = <Uri>[];
       final mock = MockClient((request) async {
         seenUris.add(request.url);
-        expect(request.headers['Authorization'], startsWith('AWS4-HMAC-SHA256 '));
+        expect(
+          request.headers['Authorization'],
+          startsWith('AWS4-HMAC-SHA256 '),
+        );
         if (request.method == 'HEAD' && request.url.path.endsWith('/missing')) {
           return http.Response('', 404);
         }
@@ -178,7 +182,10 @@ void main() {
           'Basic ${base64Encode(utf8.encode('doctor:secret'))}',
         );
         if (request.method == 'MKCOL') {
-          return http.Response('', request.url.path.endsWith('/ArkArchive/') ? 405 : 201);
+          return http.Response(
+            '',
+            request.url.path.endsWith('/ArkArchive/') ? 405 : 201,
+          );
         }
         if (request.method == 'PUT') return http.Response('', 201);
         if (request.method == 'GET') return http.Response('hello', 200);
@@ -205,21 +212,15 @@ void main() {
         'blobs/ab/ab34',
         Uint8List.fromList(utf8.encode('world')),
       );
-      expect(
-        requests.where((r) => r.$1 == 'MKCOL').map((r) => r.$2).toList(),
-        [
-          '/dav/ArkArchive/',
-          '/dav/ArkArchive/blobs/',
-          '/dav/ArkArchive/blobs/ab/',
-        ],
-      );
-      expect(
-        requests.where((r) => r.$1 == 'PUT').map((r) => r.$2).toList(),
-        [
-          '/dav/ArkArchive/blobs/ab/ab12',
-          '/dav/ArkArchive/blobs/ab/ab34',
-        ],
-      );
+      expect(requests.where((r) => r.$1 == 'MKCOL').map((r) => r.$2).toList(), [
+        '/dav/ArkArchive/',
+        '/dav/ArkArchive/blobs/',
+        '/dav/ArkArchive/blobs/ab/',
+      ]);
+      expect(requests.where((r) => r.$1 == 'PUT').map((r) => r.$2).toList(), [
+        '/dav/ArkArchive/blobs/ab/ab12',
+        '/dav/ArkArchive/blobs/ab/ab34',
+      ]);
     });
 
     test('401 返回明确认证失败异常，429 自动退避重试', () async {
@@ -284,9 +285,9 @@ void main() {
           secretAccessKey: 'SK-SECRET',
         ),
         scope: BackupScope(
-          includeReadingProgress: true,
+          includeConfig: true,
+          includeStoryData: true,
           includeCreations: true,
-          includeSettings: true,
         ),
       );
 
@@ -329,7 +330,10 @@ void main() {
       await repo.saveConfig(config);
       expect(repo.usingFallbackSecretStorage, isTrue);
       // 磁盘缓存中不应存在明文降级记录。
-      expect(cache.data.containsKey(AssetStore.backupSecretFallbackUri), isFalse);
+      expect(
+        cache.data.containsKey(AssetStore.backupSecretFallbackUri),
+        isFalse,
+      );
 
       // 同一次运行期内可从内存读取。
       final loaded = await repo.loadConfig();
@@ -389,10 +393,7 @@ void main() {
         () => splitLogicalPath('blobs/../secret'),
         throwsA(isA<BackupException>()),
       );
-      expect(
-        () => BackupRemotePaths.blob('short'),
-        throwsFormatException,
-      );
+      expect(() => BackupRemotePaths.blob('short'), throwsFormatException);
       expect(
         () => BackupProjectEntry.fromJson({
           'id': '11111111111111111111111111111111',
@@ -410,6 +411,175 @@ void main() {
       );
       expect(copyTitle.length, lessThanOrEqualTo(120));
       expect(copyTitle, contains('冲突副本'));
+    });
+  });
+  group('备份范围与 AI 设置快照协议', () {
+    test('BackupScope 兼容旧四字段 JSON 并判定 hasAny', () {
+      final migrated = BackupScope.fromJson(<String, Object>{
+        'includeReadingProgress': false,
+        'includeCollections': true,
+        'includeCreations': false,
+        'includeSettings': true,
+      });
+      expect(migrated.includeConfig, isTrue);
+      expect(migrated.includeCreations, isFalse);
+      expect(migrated.includeStoryData, isTrue);
+
+      final legacyOff = BackupScope.fromJson(<String, Object>{
+        'includeReadingProgress': false,
+        'includeCollections': false,
+        'includeCreations': false,
+        'includeSettings': false,
+      });
+      expect(legacyOff.includeConfig, isFalse);
+      expect(legacyOff.includeStoryData, isFalse);
+      expect(legacyOff.hasAny, isFalse);
+
+      final modern = BackupScope.fromJson(<String, Object>{
+        'includeConfig': true,
+        'includeCreations': false,
+        'includeStoryData': false,
+      });
+      expect(modern.includeConfig, isTrue);
+      expect(modern.includeStoryData, isFalse);
+      expect(modern.hasAny, isTrue);
+
+      const defaults = BackupScope();
+      expect(defaults.includeConfig, isFalse);
+      expect(defaults.includeCreations, isTrue);
+      expect(defaults.includeStoryData, isTrue);
+      expect(
+        const BackupScope(
+          includeCreations: false,
+          includeStoryData: false,
+        ).hasAny,
+        isFalse,
+      );
+    });
+
+    test('BackupAiSettingsSummary 序列化与畸形摘要拒收', () {
+      const summary = BackupAiSettingsSummary(
+        sha256:
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        providerCount: 2,
+        keyCount: 3,
+        hasImageConfig: true,
+      );
+      final parsed = BackupAiSettingsSummary.fromJson(summary.toJson());
+      expect(parsed, isNotNull);
+      expect(parsed!.sha256, summary.sha256);
+      expect(parsed.providerCount, 2);
+      expect(parsed.keyCount, 3);
+      expect(parsed.hasImageConfig, isTrue);
+      expect(BackupAiSettingsSummary.fromJson(null), isNull);
+
+      expect(
+        () => BackupAiSettingsSummary.fromJson(<String, Object>{
+          'sha256': 'not-a-hash',
+          'providerCount': 0,
+          'keyCount': 0,
+          'hasImageConfig': false,
+        }),
+        throwsFormatException,
+      );
+      expect(
+        () => BackupAiSettingsSummary.fromJson(<String, Object>{
+          'sha256': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          'providerCount': -1,
+          'keyCount': 0,
+          'hasImageConfig': false,
+        }),
+        throwsFormatException,
+      );
+    });
+
+    test('AiSettingsSnapshot 往返序列化且拒收非法格式不泄露密钥', () {
+      const settings = AiSettings(
+        chat: AiChatConfig(
+          enabled: true,
+          activeProviderId: 'p1',
+          providers: <AiChatProviderProfile>[
+            AiChatProviderProfile(
+              id: 'p1',
+              name: '主供应商',
+              protocol: ChatApiProtocol.openaiCompletions,
+              baseUrl: 'https://api.example.com/v1',
+              activeModelId: 'm1',
+              modelProfiles: <String, AiModelProfile>{
+                'm1': AiModelProfile(modelId: 'm1', displayName: '模型一'),
+              },
+              compat: ChatApiCompat(
+                authHeaderMode: ChatAuthHeaderMode.bearer,
+                customHeaders: <String, String>{'X-Test': '1'},
+              ),
+              lastLatencyMs: 120,
+            ),
+          ],
+        ),
+        image: AiImageConfig(
+          enabled: true,
+          baseUrl: 'https://img.example.com/v1',
+          modelId: 'img-1',
+        ),
+        mcp: McpServerConfig(enabled: true, allowImageReturn: true),
+        configVersion: 3,
+      );
+      final snapshot = AiSettingsSnapshot(
+        settings: settings,
+        providerApiKeys: const <String, String>{'p1': 'sk-secret-1', 'p2': ''},
+        imageApiKey: 'img-secret',
+      );
+      final encoded = snapshot.encodeBytes();
+      final raw = jsonDecode(utf8.decode(encoded)) as Map<String, dynamic>;
+      expect(raw['version'], 1);
+      final secrets = raw['secrets'] as Map<String, dynamic>;
+      expect(secrets['providerApiKeys'], <String, String>{'p1': 'sk-secret-1'});
+      expect(secrets['imageApiKey'], 'img-secret');
+
+      final decoded = AiSettingsSnapshot.decodeBytes(encoded);
+      expect(decoded.settings, settings);
+      expect(decoded.providerApiKeys, <String, String>{'p1': 'sk-secret-1'});
+      expect(decoded.imageApiKey, 'img-secret');
+
+      final noKeys = AiSettingsSnapshot(
+        settings: settings,
+        providerApiKeys: const <String, String>{},
+        imageApiKey: '',
+      ).encodeBytes();
+      final noKeysRaw = jsonDecode(utf8.decode(noKeys)) as Map<String, dynamic>;
+      final noKeysSecrets = noKeysRaw['secrets'] as Map<String, dynamic>;
+      expect(noKeysSecrets['providerApiKeys'], isEmpty);
+      expect(noKeysSecrets.containsKey('imageApiKey'), isFalse);
+
+      final malformed = <String>[
+        '[]',
+        '{"version":0,"settings":{},"secrets":{}}',
+        '{"version":1,"settings":"bad"}',
+        '{"version":1,"settings":{},"secrets":[]}',
+        '{"version":1,"settings":{},"secrets":{"providerApiKeys":[]}}',
+        '{"version":1,"settings":{},"secrets":{"providerApiKeys":{"p":1}}}',
+        '{"version":1,"settings":{},"secrets":{"imageApiKey":2}}',
+      ];
+      for (final text in malformed) {
+        expect(
+          () => AiSettingsSnapshot.decodeBytes(
+            Uint8List.fromList(utf8.encode(text)),
+          ),
+          throwsA(isA<FormatException>()),
+        );
+      }
+
+      // 校验失败的错误消息不能带出密钥明文。
+      const leakAttempt =
+          '{"version":0,"settings":{},"secrets":{"imageApiKey":"sk-very-secret"}}';
+      try {
+        AiSettingsSnapshot.decodeBytes(
+          Uint8List.fromList(utf8.encode(leakAttempt)),
+        );
+        fail('应抛出 FormatException');
+      } on FormatException catch (error) {
+        expect(error.message, isNot(contains('sk-very-secret')));
+      }
     });
   });
 }

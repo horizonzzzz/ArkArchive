@@ -189,8 +189,15 @@ void main() {
     await repo.saveChatConfig(
       const AiChatConfig(
         enabled: true,
-        baseUrl: 'https://api.example.com/v1',
-        modelId: 'gpt-test',
+        activeProviderId: 'default',
+        providers: [
+          AiChatProviderProfile(
+            id: 'default',
+            name: 'Default',
+            baseUrl: 'https://api.example.com/v1',
+            activeModelId: 'gpt-test',
+          ),
+        ],
       ),
       newApiKey: 'sk-keep-secret',
     );
@@ -245,8 +252,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('测试并保存新增供应商会探测并持久化能力缓存、协议与延迟',
-      (tester) async {
+  testWidgets('测试并保存新增供应商会探测并持久化能力缓存、协议与延迟', (tester) async {
     _setLargeSurface(tester);
     final store = _newStore();
     final repo = await _newRepository(store);
@@ -303,8 +309,7 @@ void main() {
     expect(find.textContaining('连接测试通过，已保存供应商'), findsOneWidget);
   });
 
-  testWidgets('修改 URL 并测试时绝不把旧密钥发往新地址，且不影响其他供应商密钥',
-      (tester) async {
+  testWidgets('修改 URL 并测试时绝不把旧密钥发往新地址，且不影响其他供应商密钥', (tester) async {
     _setLargeSurface(tester);
     final store = _newStore();
     final repo = await _newRepository(store);
@@ -376,12 +381,18 @@ void main() {
     expect(updatedA.baseUrl, 'https://new-a.example.com/v1');
     expect(updatedA.name, '网关 A 新名称');
     expect(await repo.readProviderApiKey('p-a'), isEmpty);
-    expect(updatedA.capabilityCache?.protocol, ChatApiProtocol.openaiCompletions);
+    expect(
+      updatedA.capabilityCache?.protocol,
+      ChatApiProtocol.openaiCompletions,
+    );
     expect(updatedA.lastLatencyMs, 37);
     // 供应商 B 的密钥与当前激活状态不受影响。
     expect(await repo.readProviderApiKey('p-b'), 'sk-key-b-keep');
     expect(loaded.chat.activeProviderId, 'p-b');
-    expect(loaded.chat.providerById('p-b')?.baseUrl, 'https://old-b.example.com/v1');
+    expect(
+      loaded.chat.providerById('p-b')?.baseUrl,
+      'https://old-b.example.com/v1',
+    );
   });
 
   testWidgets('测试并保存失败时回滚原有效配置并保留弹窗错误提示', (tester) async {
@@ -431,11 +442,7 @@ void main() {
       'ai-provider-editor-url',
       'https://new.example.com/v1',
     );
-    await _enterKey(
-      tester,
-      'ai-provider-editor-api-key',
-      'sk-request-secret',
-    );
+    await _enterKey(tester, 'ai-provider-editor-api-key', 'sk-request-secret');
     await _tapKey(tester, 'ai-provider-editor-test-and-save');
 
     // 探测失败：弹窗保持打开并展示脱敏错误。
@@ -458,8 +465,7 @@ void main() {
     expect(await repo.readProviderApiKey('p1'), 'sk-old-secret');
   });
 
-  testWidgets('单卡测试只探测该供应商、写入缓存与延迟且不切换激活供应商',
-      (tester) async {
+  testWidgets('单卡测试只探测该供应商、写入缓存与延迟且不切换激活供应商', (tester) async {
     _setLargeSurface(tester);
     final store = _newStore();
     final repo = await _newRepository(store);
@@ -532,16 +538,20 @@ void main() {
     await repo.saveChatConfig(
       const AiChatConfig(
         enabled: true,
-        baseUrl: 'https://chat.example.com/v1',
-        modelId: 'gpt-chat',
+        activeProviderId: 'default',
+        providers: [
+          AiChatProviderProfile(
+            id: 'default',
+            name: 'Default',
+            baseUrl: 'https://chat.example.com/v1',
+            activeModelId: 'gpt-chat',
+          ),
+        ],
       ),
       newApiKey: 'sk-chat-only-key',
     );
     await repo.saveImageConfig(
-      const AiImageConfig(
-        enabled: true,
-        baseUrl: 'https://img.example.com/v1',
-      ),
+      const AiImageConfig(enabled: true, baseUrl: 'https://img.example.com/v1'),
     );
     final seenAuth = <String?>[];
     final imageService = ImageGenService(

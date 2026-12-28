@@ -60,10 +60,7 @@ void main() {
         generations.generationsUrl,
         'https://img.example.com/v1/images/generations',
       );
-      expect(
-        generations.editsUrl,
-        'https://img.example.com/v1/images/edits',
-      );
+      expect(generations.editsUrl, 'https://img.example.com/v1/images/edits');
       expect(generations.modelsUrl, 'https://img.example.com/v1/models');
 
       final edits = AiEndpointValidator.normalizeImageBaseUrl(
@@ -87,9 +84,8 @@ void main() {
         isFalse,
       );
       expect(
-        AiEndpointValidator.normalizeChatBaseUrl(
-          'https://example.com/v1?key=1',
-        ).isValid,
+        AiEndpointValidator.normalizeChatBaseUrl('https://example.com/v1?key=1')
+            .isValid,
         isFalse,
       );
     });
@@ -174,10 +170,7 @@ void main() {
         AiEndpointValidator.isMetadataOrLinkLocalHost('169.254.169.254'),
         isTrue,
       );
-      expect(
-        AiEndpointValidator.isMetadataOrLinkLocalHost('fe80::1'),
-        isTrue,
-      );
+      expect(AiEndpointValidator.isMetadataOrLinkLocalHost('fe80::1'), isTrue);
       expect(AiEndpointValidator.isMetadataOrLinkLocalHost('fc00::1'), isTrue);
       expect(
         AiEndpointValidator.isMetadataOrLinkLocalHost('api.example.com'),
@@ -186,16 +179,10 @@ void main() {
     });
 
     test('辅助地址判定与 origin 计算', () {
-      expect(
-        AiEndpointValidator.isPrivateOrLoopbackHost('localhost'),
-        isTrue,
-      );
+      expect(AiEndpointValidator.isPrivateOrLoopbackHost('localhost'), isTrue);
       expect(AiEndpointValidator.isPrivateOrLoopbackHost('127.0.0.1'), isTrue);
       expect(AiEndpointValidator.isPrivateOrLoopbackHost('::1'), isTrue);
-      expect(
-        AiEndpointValidator.isPrivateOrLoopbackHost('172.20.1.1'),
-        isTrue,
-      );
+      expect(AiEndpointValidator.isPrivateOrLoopbackHost('172.20.1.1'), isTrue);
       expect(
         AiEndpointValidator.isPrivateOrLoopbackHost('192.168.0.10'),
         isTrue,
@@ -313,7 +300,10 @@ void main() {
       final restored = ModelCapabilityCache.fromJson(cache.toJson());
       expect(restored, cache);
       expect(restored.matches('https://api.example.com/v1', 'gpt-4.1'), isTrue);
-      expect(restored.matches('https://api.example.com/v2', 'gpt-4.1'), isFalse);
+      expect(
+        restored.matches('https://api.example.com/v2', 'gpt-4.1'),
+        isFalse,
+      );
       expect(restored.matches('https://api.example.com/v1', 'gpt-4o'), isFalse);
     });
 
@@ -325,16 +315,25 @@ void main() {
 
       final withCache = defaults.copyWith(
         enabled: true,
-        baseUrl: 'https://api.example.com/v1',
-        modelId: 'gpt-4.1',
-        capabilityCache: const ModelCapabilityCache(
-          baseUrl: 'https://api.example.com/v1',
-          modelId: 'gpt-4.1',
-          authOk: true,
-        ),
+        activeProviderId: 'default',
+        providers: const [
+          AiChatProviderProfile(
+            id: 'default',
+            name: 'Default',
+            baseUrl: 'https://api.example.com/v1',
+            activeModelId: 'gpt-4.1',
+            capabilityCache: ModelCapabilityCache(
+              baseUrl: 'https://api.example.com/v1',
+              modelId: 'gpt-4.1',
+              authOk: true,
+            ),
+          ),
+        ],
       );
       expect(withCache.capabilityCache, isNotNull);
-      final cleared = withCache.copyWith(capabilityCache: null);
+      final cleared = withCache.copyWith(
+        providers: [withCache.activeProvider.copyWith(capabilityCache: null)],
+      );
       expect(cleared.capabilityCache, isNull);
 
       final restored = AiChatConfig.fromJson(withCache.toJson());
@@ -356,9 +355,7 @@ void main() {
         isFalse,
       );
       expect(
-        const AiImageConfig(
-          modelId: 'GPT-Image-2',
-        ).effectiveSendResponseFormat,
+        const AiImageConfig(modelId: 'GPT-Image-2').effectiveSendResponseFormat,
         isFalse,
       );
       expect(
@@ -422,21 +419,33 @@ void main() {
         reasoningEffort: 'high',
       );
       expect(thinkingProfile.shouldSendThinkingParam, isTrue);
-      expect(AiModelProfile.fromJson(thinkingProfile.toJson()), thinkingProfile);
       expect(
-        const AiModelProfile(modelId: 'm', supportsThinking: true)
-            .shouldSendThinkingParam,
+        AiModelProfile.fromJson(thinkingProfile.toJson()),
+        thinkingProfile,
+      );
+      expect(
+        const AiModelProfile(
+          modelId: 'm',
+          supportsThinking: true,
+        ).shouldSendThinkingParam,
         isFalse,
       );
       final settings = AiSettings(
         chat: AiChatConfig(
           enabled: true,
-          baseUrl: 'https://api.example.com/v1',
-          modelId: 'o3-mini',
-          modelProfiles: {
-            'gpt-4.1': profileDefaults,
-            'o3-mini': thinkingProfile,
-          },
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://api.example.com/v1',
+              activeModelId: 'o3-mini',
+              modelProfiles: {
+                'gpt-4.1': profileDefaults,
+                'o3-mini': thinkingProfile,
+              },
+            ),
+          ],
         ),
         image: const AiImageConfig(
           enabled: true,
@@ -468,74 +477,89 @@ void main() {
       expect(fallback, const AiSettings());
     });
 
-    test('AiModelProfile 规范化思考强度并迁移旧 JSON', () {
+    test('AiModelProfile 规范化思考强度与 JSON 解析', () {
       expect(
         AiModelProfile.normalizeReasoningEfforts([' high ', '', 'low', 'high']),
         ['high', 'low'],
       );
 
-      final fromLegacyHigh = AiModelProfile.fromJson({
-        'modelId': 'legacy-high',
+      final parsed = AiModelProfile.fromJson({
+        'modelId': 'm1',
         'supportsThinking': true,
-        'thinkingMode': 'reasoningEffort',
         'reasoningEffort': 'high',
       });
-      expect(fromLegacyHigh.reasoningEffort, 'high');
-      expect(fromLegacyHigh.reasoningEfforts, ['high']);
+      expect(parsed.reasoningEffort, 'high');
+      expect(parsed.reasoningEfforts, ['high']);
 
-      final fromLegacyAuto = AiModelProfile.fromJson({
-        'modelId': 'legacy-auto',
+      final empty = AiModelProfile.fromJson({
+        'modelId': 'm2',
         'supportsThinking': true,
-        'thinkingMode': 'reasoningEffort',
-        'reasoningEffort': 'auto',
       });
-      expect(fromLegacyAuto.reasoningEffort, '');
-      expect(fromLegacyAuto.reasoningEfforts, isEmpty);
-
-      final fromLegacyNone = AiModelProfile.fromJson({
-        'modelId': 'legacy-none',
-        'supportsThinking': true,
-        'thinkingMode': 'none',
-        'reasoningEffort': 'high',
-      });
-      expect(fromLegacyNone.reasoningEffort, '');
-      expect(fromLegacyNone.shouldSendThinkingParam, isFalse);
+      expect(empty.reasoningEffort, '');
+      expect(empty.reasoningEfforts, isEmpty);
     });
 
     test('effectiveSupportsVision 优先级：模型配置 > 匹配探测缓存 > 默认允许', () {
       const base = 'https://api.example.com/v1';
-      const noCache = AiChatConfig(baseUrl: base, modelId: 'm1');
+      const noCache = AiChatConfig(
+        activeProviderId: 'default',
+        providers: [
+          AiChatProviderProfile(
+            id: 'default',
+            name: 'Default',
+            baseUrl: base,
+            activeModelId: 'm1',
+          ),
+        ],
+      );
       expect(noCache.effectiveSupportsVision, isTrue);
 
       const cacheFalse = AiChatConfig(
-        baseUrl: base,
-        modelId: 'm1',
-        capabilityCache: ModelCapabilityCache(
-          baseUrl: base,
-          modelId: 'm1',
-          authOk: true,
-          toolsOk: true,
-          visionOk: false,
-        ),
+        activeProviderId: 'default',
+        providers: [
+          AiChatProviderProfile(
+            id: 'default',
+            name: 'Default',
+            baseUrl: base,
+            activeModelId: 'm1',
+            capabilityCache: ModelCapabilityCache(
+              baseUrl: base,
+              modelId: 'm1',
+              authOk: true,
+              toolsOk: true,
+              visionOk: false,
+            ),
+          ),
+        ],
       );
       expect(cacheFalse.effectiveSupportsVision, isFalse);
 
       // 模型不匹配时不沿用旧缓存，默认允许。
-      final otherModel = cacheFalse.copyWith(modelId: 'm2');
+      final otherModel = cacheFalse.copyWith(
+        providers: [cacheFalse.activeProvider.copyWith(activeModelId: 'm2')],
+      );
       expect(otherModel.effectiveSupportsVision, isTrue);
 
       // 显式模型配置覆盖探测结果。
       final overriddenTrue = cacheFalse.copyWith(
-        modelProfiles: const {
-          'm1': AiModelProfile(modelId: 'm1', supportsVision: true),
-        },
+        providers: [
+          cacheFalse.activeProvider.copyWith(
+            modelProfiles: const {
+              'm1': AiModelProfile(modelId: 'm1', supportsVision: true),
+            },
+          ),
+        ],
       );
       expect(overriddenTrue.effectiveSupportsVision, isTrue);
 
       final overriddenFalse = noCache.copyWith(
-        modelProfiles: const {
-          'm1': AiModelProfile(modelId: 'm1', supportsVision: false),
-        },
+        providers: [
+          noCache.activeProvider.copyWith(
+            modelProfiles: const {
+              'm1': AiModelProfile(modelId: 'm1', supportsVision: false),
+            },
+          ),
+        ],
       );
       expect(overriddenFalse.effectiveSupportsVision, isFalse);
     });
@@ -559,10 +583,7 @@ void main() {
       expect(AiModelProfile.parseContextWindowTokens(''), isNull);
       expect(AiModelProfile.parseContextWindowTokens('abc'), isNull);
       expect(AiModelProfile.parseContextWindowTokens(double.nan), isNull);
-      expect(
-        AiModelProfile.parseContextWindowTokens(double.infinity),
-        isNull,
-      );
+      expect(AiModelProfile.parseContextWindowTokens(double.infinity), isNull);
       expect(AiModelProfile.parseContextWindowTokens(null), isNull);
 
       expect(AiModelProfile.formatContextWindowTokens(256000), '256K');
@@ -591,25 +612,37 @@ void main() {
 
     test('AiChatConfig 上下文上限跟随 activeModelProfile', () {
       const noProfile = AiChatConfig(
-        baseUrl: 'https://api.example.com/v1',
-        modelId: 'm1',
+        activeProviderId: 'default',
+        providers: [
+          AiChatProviderProfile(
+            id: 'default',
+            name: 'Default',
+            baseUrl: 'https://api.example.com/v1',
+            activeModelId: 'm1',
+          ),
+        ],
       );
       expect(noProfile.effectiveContextWindowTokens, 256000);
       expect(noProfile.compressTriggerTokens, 217600);
 
       final configured = noProfile.copyWith(
-        modelProfiles: const {
-          'm1': AiModelProfile(
-            modelId: 'm1',
-            contextWindowTokens: 128000,
+        providers: [
+          noProfile.activeProvider.copyWith(
+            modelProfiles: const {
+              'm1': AiModelProfile(modelId: 'm1', contextWindowTokens: 128000),
+            },
           ),
-        },
+        ],
       );
       expect(configured.effectiveContextWindowTokens, 128000);
       expect(configured.compressTriggerTokens, 108800);
 
       final defaultProfile = configured.copyWith(
-        modelProfiles: const {'m1': AiModelProfile(modelId: 'm1')},
+        providers: [
+          configured.activeProvider.copyWith(
+            modelProfiles: const {'m1': AiModelProfile(modelId: 'm1')},
+          ),
+        ],
       );
       expect(defaultProfile.effectiveContextWindowTokens, 256000);
       expect(defaultProfile.compressTriggerTokens, 217600);
@@ -628,8 +661,15 @@ void main() {
       await repo.saveChatConfig(
         const AiChatConfig(
           enabled: true,
-          baseUrl: 'https://shared.example.com/v1/chat/completions',
-          modelId: 'gpt-4.1',
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://shared.example.com/v1/chat/completions',
+              activeModelId: 'gpt-4.1',
+            ),
+          ],
         ),
         newApiKey: 'chat-secret-key',
       );
@@ -646,7 +686,9 @@ void main() {
       expect(await repo.readChatApiKey(), 'chat-secret-key');
       expect(await repo.readImageApiKey(), 'image-secret-key');
       expect(
-        secretStore.values[AiSettingsRepository.chatApiKeyKey],
+        secretStore.values[AiSettingsRepository.chatProviderApiKeyKey(
+          'default',
+        )],
         'chat-secret-key',
       );
       expect(
@@ -654,7 +696,7 @@ void main() {
         'image-secret-key',
       );
       expect(
-        AiSettingsRepository.chatApiKeyKey,
+        AiSettingsRepository.chatProviderApiKeyKey('default'),
         isNot(AiSettingsRepository.imageApiKeyKey),
       );
 
@@ -688,9 +730,16 @@ void main() {
       await repo.saveChatConfig(
         const AiChatConfig(
           enabled: true,
-          baseUrl: 'https://api.example.com/v1/chat/completions',
-          modelId: 'gpt-4.1',
-          capabilityCache: cache,
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://api.example.com/v1/chat/completions',
+              activeModelId: 'gpt-4.1',
+              capabilityCache: cache,
+            ),
+          ],
         ),
         newApiKey: 'old-chat-key',
       );
@@ -699,9 +748,16 @@ void main() {
       await repo.saveChatConfig(
         const AiChatConfig(
           enabled: true,
-          baseUrl: 'https://api.example.com/v1/',
-          modelId: 'gpt-4.1',
-          capabilityCache: cache,
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://api.example.com/v1/',
+              activeModelId: 'gpt-4.1',
+              capabilityCache: cache,
+            ),
+          ],
         ),
       );
       expect(await repo.readChatApiKey(), 'old-chat-key');
@@ -712,13 +768,25 @@ void main() {
       await repo.saveChatConfig(
         const AiChatConfig(
           enabled: true,
-          baseUrl: 'https://other.example.com/v1',
-          modelId: 'gpt-4.1',
-          capabilityCache: cache,
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://other.example.com/v1',
+              activeModelId: 'gpt-4.1',
+              capabilityCache: cache,
+            ),
+          ],
         ),
       );
       expect(await repo.readChatApiKey(), '');
-      expect(secretStore.values.containsKey(AiSettingsRepository.chatApiKeyKey), isFalse);
+      expect(
+        secretStore.values.containsKey(
+          AiSettingsRepository.chatProviderApiKeyKey('default'),
+        ),
+        isFalse,
+      );
       final changed = await repo.loadSettings();
       expect(changed.chat.capabilityCache, isNull);
       expect(changed.configVersion, greaterThan(versionAfterSameUrl));
@@ -727,9 +795,16 @@ void main() {
       await repo.saveChatConfig(
         const AiChatConfig(
           enabled: true,
-          baseUrl: 'https://third.example.com/v1',
-          modelId: 'gpt-4.1',
-          capabilityCache: cache,
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://third.example.com/v1',
+              activeModelId: 'gpt-4.1',
+              capabilityCache: cache,
+            ),
+          ],
         ),
         newApiKey: 'new-chat-key',
       );
@@ -748,8 +823,15 @@ void main() {
       await repo.saveChatConfig(
         const AiChatConfig(
           enabled: true,
-          baseUrl: 'https://api.example.com/v1',
-          modelId: 'gpt-4.1',
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://api.example.com/v1',
+              activeModelId: 'gpt-4.1',
+            ),
+          ],
         ),
         newApiKey: 'chat-key',
       );
@@ -778,8 +860,15 @@ void main() {
       await repo.saveChatConfig(
         const AiChatConfig(
           enabled: true,
-          baseUrl: 'https://api2.example.com/v1',
-          modelId: 'gpt-4.1',
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://api2.example.com/v1',
+              activeModelId: 'gpt-4.1',
+            ),
+          ],
         ),
       );
       expect(await repo.readChatApiKey(), '');
@@ -797,8 +886,15 @@ void main() {
       await repo.saveChatConfig(
         const AiChatConfig(
           enabled: true,
-          baseUrl: 'https://api.example.com/v1',
-          modelId: 'gpt-4.1',
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://api.example.com/v1',
+              activeModelId: 'gpt-4.1',
+            ),
+          ],
         ),
         newApiKey: 'chat-key',
       );
@@ -842,8 +938,15 @@ void main() {
       await repo.saveChatConfig(
         const AiChatConfig(
           enabled: true,
-          baseUrl: 'https://api.example.com/v1',
-          modelId: 'gpt-4.1',
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://api.example.com/v1',
+              activeModelId: 'gpt-4.1',
+            ),
+          ],
         ),
         newApiKey: 'memory-only-key',
       );
@@ -879,4 +982,3 @@ void main() {
     });
   });
 }
-

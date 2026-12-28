@@ -334,8 +334,8 @@ class EditorAgentBridge extends ChangeNotifier {
     );
     final nextProfiles = Map<String, AiModelProfile>.from(chat.modelProfiles)
       ..[profile.modelId] = updatedProfile;
-    await _settingsRepository.saveChatConfig(
-      chat.copyWith(
+    await _settingsRepository.saveChatProvider(
+      chat.activeProvider.copyWith(
         modelProfiles: Map<String, AiModelProfile>.unmodifiable(nextProfiles),
       ),
     );

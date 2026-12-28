@@ -7,6 +7,7 @@ import 'package:arknights_story_player/app/backup/backup_config.dart';
 import 'package:arknights_story_player/app/backup/backup_manifest.dart';
 import 'package:arknights_story_player/app/backup/backup_remote.dart';
 import 'package:arknights_story_player/app/backup/backup_service.dart';
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
@@ -234,6 +235,38 @@ const _validHashA =
 const _validHashB =
     'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
+
+AiChatProviderProfile _aiProviderProfile(
+  String id, {
+  String baseUrl = 'https://api.example.com/v1',
+  String modelId = 'model-1',
+  String header = '',
+}) => AiChatProviderProfile(
+  id: id,
+  name: id,
+  baseUrl: baseUrl,
+  activeModelId: modelId,
+  modelProfiles: {
+    modelId: AiModelProfile(modelId: modelId, displayName: '$modelId 配置'),
+  },
+  compat: ChatApiCompat(
+    customHeaders: header.isEmpty ? const {'X-Keep': '1'} : {'X-Test': header},
+  ),
+);
+
+BackupConfig _configOnly() => const BackupConfig(
+  activeProvider: BackupProviderType.webdav,
+  webdav: WebDavConfig(
+    baseUrl: 'https://dav.example.com/dav',
+    username: 'doctor',
+    password: 'secret',
+  ),
+  scope: BackupScope(
+    includeConfig: true,
+    includeCreations: false,
+    includeStoryData: false,
+  ),
+);
 const _testConfig = BackupConfig(
   activeProvider: BackupProviderType.webdav,
   webdav: WebDavConfig(
@@ -242,9 +275,10 @@ const _testConfig = BackupConfig(
     password: 'secret',
   ),
   scope: BackupScope(
-    includeReadingProgress: true,
+    includeConfig: true,
+    includeStoryData: true,
     includeCreations: true,
-    includeSettings: true,
+
   ),
 );
 
@@ -553,7 +587,6 @@ void main() {
       // 确认 appVersionProvider 写入了动态版本号。
       final firstManifest = await serviceA.fetchRemoteManifest(_testConfig);
       expect(firstManifest!.appVersion, '1.5.0+20');
-      expect(firstManifest.contentAddressedObjects, isTrue);
 
       // 第二次备份修改进度，但在提交 manifest 之前取消。
       await storeA.markStoryCompleted('story/v2');
@@ -729,4 +762,469 @@ void main() {
       expect(decodedCopy.title, copy.title);
     });
   });
+
+  group('AI 模型配置与 API Key 备份恢复', () {
+    test('AI 配置与密钥随“配置”完整备份，二次备份跳过未变更对象且摘要不泄露密钥', () async {
+      final remote = _MemoryRemoteClient();
+      final store = AssetStore(cache: _MemoryFileCache());
+      addTearDown(store.close);
+      final editor = _MemoryEditorStorage();
+      final repo = BackupConfigRepository(
+        store: store,
+        secretStore: _MemorySecretStore(),
+      );
+      final aiRepo = AiSettingsRepository(
+        store: store,
+        secretStore: MemoryAiSecretStore(),
+      );
+      final p1 = _aiProviderProfile('p1', header: 'remote');
+      final p2 = _aiProviderProfile(
+        'p2',
+        baseUrl: 'https://api2.example.com/v1',
+      );
+      await aiRepo.saveChatConfig(
+        AiChatConfig(
+          enabled: true,
+          activeProviderId: 'p1',
+          providers: [p1, p2],
+        ),
+      );
+      await aiRepo.saveChatProvider(p1, newApiKey: 'sk-secret-p1', setActive: true);
+      await aiRepo.saveChatProvider(p2, newApiKey: 'sk-secret-p2');
+      await aiRepo.saveImageConfig(
+        const AiImageConfig(
+          enabled: true,
+          baseUrl: 'https://img.example.com/v1',
+          modelId: 'img-1',
+        ),
+        newApiKey: 'img-secret-key',
+      );
+      await aiRepo.saveMcpConfig(
+        const McpServerConfig(
+          enabled: true,
+          allowImageReturn: true,
+          followFocus: false,
+        ),
+      );
+      final service = BackupService(
+        store: store,
+        editorStorage: editor,
+        configRepository: repo,
+        aiSettingsRepository: aiRepo,
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.0+20',
+        deviceName: 'TestPC',
+      );
+
+      final local = await service.inspectLocalSummary();
+      expect(local.aiProviderCount, 2);
+      expect(local.aiKeyCount, 3);
+      expect(local.hasImageAiConfig, isTrue);
+
+      final first = await service.backup(_configOnly());
+      expect(first.includedAiSettings, isTrue);
+      expect(first.aiProviderCount, 2);
+      expect(first.aiKeyCount, 3);
+      final summaryText = first.toSummaryText();
+      expect(summaryText, isNot(contains('sk-secret-p1')));
+      expect(summaryText, isNot(contains('sk-secret-p2')));
+      expect(summaryText, isNot(contains('img-secret-key')));
+
+      final manifest = BackupManifest.decodeBytes(
+        remote.objects[BackupRemotePaths.manifest]!,
+      );
+      expect(manifest.aiSettings, isNotNull);
+      expect(manifest.aiSettings!.providerCount, 2);
+      expect(manifest.aiSettings!.keyCount, 3);
+      expect(manifest.aiSettings!.hasImageConfig, isTrue);
+      final aiObjectPath = manifest.aiSettingsPath();
+      final aiObjectBytes = remote.objects[aiObjectPath];
+      expect(aiObjectBytes, isNotNull);
+      final snapshot = AiSettingsSnapshot.decodeBytes(aiObjectBytes!);
+      expect(snapshot.providerApiKeys['p1'], 'sk-secret-p1');
+      expect(snapshot.providerApiKeys['p2'], 'sk-secret-p2');
+      expect(snapshot.imageApiKey, 'img-secret-key');
+      expect(snapshot.settings.mcp.enabled, isTrue);
+      expect(snapshot.settings.chat.providers.first.compat.customHeaders, {
+        'X-Test': 'remote',
+      });
+      expect(
+        snapshot.settings.chat.providers.first.modelProfiles.keys,
+        contains('model-1'),
+      );
+      expect(
+        remote.objects.keys.where(
+          (path) =>
+              path.contains('agent_sessions') || path.contains('agent_temp'),
+        ),
+        isEmpty,
+      );
+
+      final putsAfterFirst = remote.putCount;
+      final second = await service.backup(_configOnly());
+      expect(second.includedAiSettings, isTrue);
+      expect(remote.putCount - putsAfterFirst, 1);
+      expect(remote.objects[aiObjectPath], isNotNull);
+    });
+
+    test('智能合并保留双方独有供应商、远端覆盖同 ID 配置并保留本地缺失密钥', () async {
+      final remote = _MemoryRemoteClient();
+
+      final storeA = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeA.close);
+      final repoA = BackupConfigRepository(
+        store: storeA,
+        secretStore: _MemorySecretStore(),
+      );
+      final aiA = AiSettingsRepository(
+        store: storeA,
+        secretStore: MemoryAiSecretStore(),
+      );
+      final remoteP1 = _aiProviderProfile(
+        'p1',
+        baseUrl: 'https://new.example.com/v1',
+        modelId: 'm-new',
+        header: 'remote',
+      );
+      final remoteP2 = _aiProviderProfile(
+        'p2',
+        baseUrl: 'https://p2.example.com/v1',
+        header: 'remote2',
+      );
+      final remoteP4 = _aiProviderProfile(
+        'p4',
+        baseUrl: 'https://p4-remote.example.com/v1',
+        modelId: 'm4-new',
+        header: 'remote4',
+      );
+      await aiA.saveChatConfig(
+        AiChatConfig(
+          enabled: true,
+          activeProviderId: 'p1',
+          providers: [remoteP1, remoteP2, remoteP4],
+        ),
+      );
+      await aiA.saveChatProvider(remoteP1, newApiKey: 'remote-p1-key', setActive: true);
+      await aiA.saveChatProvider(remoteP2, newApiKey: 'remote-p2-key');
+      await aiA.saveChatProvider(remoteP4);
+      await aiA.saveImageConfig(
+        const AiImageConfig(
+          enabled: true,
+          baseUrl: 'https://img.example.com/v1',
+          modelId: 'img-remote',
+        ),
+      );
+      await aiA.saveMcpConfig(const McpServerConfig(enabled: true));
+
+      final serviceA = BackupService(
+        store: storeA,
+        editorStorage: _MemoryEditorStorage(),
+        configRepository: repoA,
+        aiSettingsRepository: aiA,
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.0+20',
+        deviceName: 'DeviceA',
+      );
+      await serviceA.backup(_configOnly());
+
+      final storeB = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeB.close);
+      final repoB = BackupConfigRepository(
+        store: storeB,
+        secretStore: _MemorySecretStore(),
+      );
+      final secretB = MemoryAiSecretStore();
+      final aiB = AiSettingsRepository(store: storeB, secretStore: secretB);
+      final localP1 = _aiProviderProfile(
+        'p1',
+        baseUrl: 'https://old.example.com/v1',
+        modelId: 'm-old',
+        header: 'local',
+      );
+      final localP3 = _aiProviderProfile(
+        'p3',
+        baseUrl: 'https://p3.example.com/v1',
+        header: 'local3',
+      );
+      final localP4 = _aiProviderProfile(
+        'p4',
+        baseUrl: 'https://p4-local.example.com/v1',
+        modelId: 'm4-old',
+        header: 'local4',
+      );
+      await aiB.saveChatConfig(
+        AiChatConfig(
+          enabled: false,
+          activeProviderId: 'p3',
+          providers: [localP1, localP3, localP4],
+        ),
+      );
+      await aiB.saveChatProvider(localP1, newApiKey: 'local-p1-key');
+      await aiB.saveChatProvider(localP3, newApiKey: 'local-p3-key');
+      await aiB.saveChatProvider(localP4, newApiKey: 'local-p4-key');
+      await aiB.saveImageConfig(
+        const AiImageConfig(
+          enabled: true,
+          baseUrl: 'https://img.example.com/v1',
+          modelId: 'img-local',
+        ),
+        newApiKey: 'local-img-key',
+      );
+      await aiB.saveMcpConfig(const McpServerConfig(enabled: false));
+
+      final serviceB = BackupService(
+        store: storeB,
+        editorStorage: _MemoryEditorStorage(),
+        configRepository: repoB,
+        aiSettingsRepository: aiB,
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.0+20',
+        deviceName: 'DeviceB',
+      );
+      final merged = await serviceB.restore(
+        _configOnly(),
+        mode: BackupRestoreMode.merge,
+      );
+      expect(merged.restoredAiSettings, isTrue);
+      expect(merged.restoredSettings, isTrue);
+
+      final settings = await aiB.load();
+      expect(
+        settings.chat.providers.map((p) => p.id).toList(),
+        ['p1', 'p3', 'p4', 'p2'],
+      );
+      final p1 = settings.chat.providers.firstWhere((p) => p.id == 'p1');
+      expect(p1.baseUrl, 'https://new.example.com/v1');
+      expect(p1.activeModelId, 'm-new');
+      expect(p1.compat.customHeaders, {'X-Test': 'remote'});
+      expect(p1.modelProfiles['m-new']?.modelId, 'm-new');
+      final p4 = settings.chat.providers.firstWhere((p) => p.id == 'p4');
+      expect(p4.baseUrl, 'https://p4-remote.example.com/v1');
+      expect(settings.chat.activeProviderId, 'p1');
+      expect(settings.chat.enabled, isTrue);
+      expect(await aiB.readProviderApiKey('p1'), 'remote-p1-key');
+      expect(await aiB.readProviderApiKey('p2'), 'remote-p2-key');
+      expect(await aiB.readProviderApiKey('p3'), 'local-p3-key');
+      expect(await aiB.readProviderApiKey('p4'), 'local-p4-key');
+      expect(settings.image.modelId, 'img-remote');
+      expect(await aiB.readImageApiKey(), 'local-img-key');
+      expect(settings.mcp.enabled, isTrue);
+
+      // 本地持久化设置文件不能出现任何密钥明文。
+      final rawRecord = await storeB.readLocalRecord(aiSettingsRecordUri);
+      expect(rawRecord, isNotNull);
+      final rawText = utf8.decode(rawRecord!);
+      for (final secret in [
+        'remote-p1-key',
+        'remote-p2-key',
+        'local-p3-key',
+        'local-p4-key',
+        'local-img-key',
+      ]) {
+        expect(rawText, isNot(contains(secret)));
+      }
+
+      // overwrite 模式：清理远端不存在的供应商 p3 与远端密钥为空的 p4、生图密钥。
+      final overwritten = await serviceB.restore(
+        _configOnly(),
+        mode: BackupRestoreMode.overwrite,
+      );
+      expect(overwritten.restoredAiSettings, isTrue);
+      expect(overwritten.aiProviderCount, 3);
+      expect(overwritten.aiKeyCount, 2);
+      final afterOverwrite = await aiB.load();
+      expect(
+        afterOverwrite.chat.providers.map((p) => p.id).toList(),
+        ['p1', 'p2', 'p4'],
+      );
+      expect(await aiB.readProviderApiKey('p1'), 'remote-p1-key');
+      expect(await aiB.readProviderApiKey('p2'), 'remote-p2-key');
+      expect(await aiB.readProviderApiKey('p3'), isEmpty);
+      expect(await aiB.readProviderApiKey('p4'), isEmpty);
+      expect(await aiB.readImageApiKey(), isEmpty);
+      expect(afterOverwrite.mcp.enabled, isTrue);
+    });
+
+    test('远端 AI 设置对象被篡改时阶段一失败且不污染本地配置与密钥', () async {
+      final remote = _MemoryRemoteClient();
+      final storeA = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeA.close);
+      final aiA = AiSettingsRepository(
+        store: storeA,
+        secretStore: MemoryAiSecretStore(),
+      );
+      final p1 = _aiProviderProfile('p1');
+      await aiA.saveChatConfig(
+        AiChatConfig(
+          enabled: true,
+          activeProviderId: 'p1',
+          providers: [p1],
+        ),
+      );
+      await aiA.saveChatProvider(p1, newApiKey: 'remote-key', setActive: true);
+      await aiA.saveMcpConfig(const McpServerConfig(enabled: true));
+      final serviceA = BackupService(
+        store: storeA,
+        editorStorage: _MemoryEditorStorage(),
+        configRepository: BackupConfigRepository(
+          store: storeA,
+          secretStore: _MemorySecretStore(),
+        ),
+        aiSettingsRepository: aiA,
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.0+20',
+        deviceName: 'DeviceA',
+      );
+      await serviceA.backup(_configOnly());
+      final manifest = BackupManifest.decodeBytes(
+        remote.objects[BackupRemotePaths.manifest]!,
+      );
+      final aiPath = manifest.aiSettingsPath();
+      remote.objects[aiPath] = Uint8List.fromList(utf8.encode('{"tampered":1}'));
+
+      final storeB = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeB.close);
+      final secretB = MemoryAiSecretStore();
+      final aiB = AiSettingsRepository(store: storeB, secretStore: secretB);
+      final localP1 = _aiProviderProfile('p1', baseUrl: 'https://local.example.com/v1');
+      await aiB.saveChatConfig(
+        AiChatConfig(
+          enabled: false,
+          activeProviderId: 'p1',
+          providers: [localP1],
+        ),
+      );
+      await aiB.saveChatProvider(localP1, newApiKey: 'local-key');
+      await aiB.saveMcpConfig(const McpServerConfig(enabled: false));
+      final localBefore = await aiB.load();
+      final serviceB = BackupService(
+        store: storeB,
+        editorStorage: _MemoryEditorStorage(),
+        configRepository: BackupConfigRepository(
+          store: storeB,
+          secretStore: _MemorySecretStore(),
+        ),
+        aiSettingsRepository: aiB,
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.0+20',
+        deviceName: 'DeviceB',
+      );
+      await expectLater(
+        serviceB.restore(_configOnly(), mode: BackupRestoreMode.overwrite),
+        throwsA(
+          isA<BackupException>().having(
+            (error) => error.message,
+            'message',
+            contains('AI 模型配置'),
+          ),
+        ),
+      );
+      final localAfter = await aiB.load();
+      expect(localAfter.chat.enabled, localBefore.chat.enabled);
+      expect(localAfter.chat.activeProviderId, localBefore.chat.activeProviderId);
+      expect(localAfter.mcp.enabled, isFalse);
+      expect(await aiB.readProviderApiKey('p1'), 'local-key');
+      expect(await aiB.readImageApiKey(), isEmpty);
+    });
+
+    test('旧清单不含 aiSettings 或未注入仓库时保持兼容', () async {
+      final remote = _MemoryRemoteClient();
+      final storeA = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeA.close);
+      final repoA = BackupConfigRepository(
+        store: storeA,
+        secretStore: _MemorySecretStore(),
+      );
+      await storeA.setPlaybackSettings(
+        const PlaybackSettings(lightTheme: true, master: 0.4),
+      );
+      final serviceANoAi = BackupService(
+        store: storeA,
+        editorStorage: _MemoryEditorStorage(),
+        configRepository: repoA,
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.0+20',
+        deviceName: 'LegacyA',
+      );
+      await serviceANoAi.backup(_configOnly());
+      final legacyManifest = BackupManifest.decodeBytes(
+        remote.objects[BackupRemotePaths.manifest]!,
+      );
+      expect(legacyManifest.aiSettings, isNull);
+
+      final storeB = AssetStore(cache: _MemoryFileCache());
+      addTearDown(storeB.close);
+      final aiB = AiSettingsRepository(
+        store: storeB,
+        secretStore: MemoryAiSecretStore(),
+      );
+      final p1 = _aiProviderProfile('p1');
+      await aiB.saveChatConfig(
+        AiChatConfig(
+          enabled: false,
+          activeProviderId: 'p1',
+          providers: [p1],
+        ),
+      );
+      await aiB.saveChatProvider(p1, newApiKey: 'local-key');
+      await aiB.saveMcpConfig(const McpServerConfig(enabled: false));
+      final serviceB = BackupService(
+        store: storeB,
+        editorStorage: _MemoryEditorStorage(),
+        configRepository: BackupConfigRepository(
+          store: storeB,
+          secretStore: _MemorySecretStore(),
+        ),
+        aiSettingsRepository: aiB,
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.0+20',
+        deviceName: 'DeviceB',
+      );
+      final restoreLegacy = await serviceB.restore(
+        _configOnly(),
+        mode: BackupRestoreMode.overwrite,
+      );
+      expect(restoreLegacy.restoredSettings, isTrue);
+      expect(restoreLegacy.restoredAiSettings, isFalse);
+      expect(await aiB.readProviderApiKey('p1'), 'local-key');
+      expect((await aiB.load()).mcp.enabled, isFalse);
+
+      // 远端清单含 AI 设置，但恢复端未注入仓库时跳过 AI 恢复。
+      final serviceBWithAi = BackupService(
+        store: storeB,
+        editorStorage: _MemoryEditorStorage(),
+        configRepository: BackupConfigRepository(
+          store: storeB,
+          secretStore: _MemorySecretStore(),
+        ),
+        aiSettingsRepository: aiB,
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.0+20',
+        deviceName: 'DeviceB',
+      );
+      await serviceBWithAi.backup(_configOnly());
+      final aiManifest = BackupManifest.decodeBytes(
+        remote.objects[BackupRemotePaths.manifest]!,
+      );
+      expect(aiManifest.aiSettings, isNotNull);
+      final serviceBNoRepo = BackupService(
+        store: storeB,
+        editorStorage: _MemoryEditorStorage(),
+        configRepository: BackupConfigRepository(
+          store: storeB,
+          secretStore: _MemorySecretStore(),
+        ),
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.0+20',
+        deviceName: 'DeviceB',
+      );
+      final restoreNoRepo = await serviceBNoRepo.restore(
+        _configOnly(),
+        mode: BackupRestoreMode.overwrite,
+      );
+      expect(restoreNoRepo.restoredAiSettings, isFalse);
+      expect(await aiB.readProviderApiKey('p1'), 'local-key');
+    });
+  });
+
 }

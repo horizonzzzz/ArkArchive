@@ -424,10 +424,9 @@ void main() {
           password: 'secret',
         ),
         scope: BackupScope(
-          includeReadingProgress: false,
-          includeCollections: true,
+          includeStoryData: true,
           includeCreations: false,
-          includeSettings: true,
+          includeConfig: true,
         ),
       );
 

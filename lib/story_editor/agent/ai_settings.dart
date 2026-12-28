@@ -201,7 +201,8 @@ class ChatApiCompat {
     return Map<String, String>.unmodifiable(result);
   }
 
-  Map<String, String> get effectiveCustomHeaders => sanitizeHeaders(customHeaders);
+  Map<String, String> get effectiveCustomHeaders =>
+      sanitizeHeaders(customHeaders);
 
   ChatApiCompat copyWith({
     ChatAuthHeaderMode? authHeaderMode,
@@ -255,8 +256,7 @@ class ChatApiCompat {
       stripAnthropicDefaultBeta: raw['stripAnthropicDefaultBeta'] is bool
           ? raw['stripAnthropicDefaultBeta'] as bool
           : false,
-      anthropicVersion:
-          rawVersion is String && rawVersion.trim().isNotEmpty
+      anthropicVersion: rawVersion is String && rawVersion.trim().isNotEmpty
           ? rawVersion.trim()
           : '2023-06-01',
       googleApiVersion:
@@ -301,9 +301,7 @@ class ChatApiCompat {
   static int _stringMapHash(Map<String, String> map) {
     if (map.isEmpty) return 0;
     final keys = map.keys.toList()..sort();
-    return Object.hashAll([
-      for (final key in keys) Object.hash(key, map[key]),
-    ]);
+    return Object.hashAll([for (final key in keys) Object.hash(key, map[key])]);
   }
 }
 
@@ -454,7 +452,8 @@ class AiEndpointValidator {
     while (path.endsWith('/')) {
       path = path.substring(0, path.length - 1);
     }
-    final hasVersion = path == '/v1' ||
+    final hasVersion =
+        path == '/v1' ||
         path == '/v1beta' ||
         path.endsWith('/v1') ||
         path.endsWith('/v1beta');
@@ -853,11 +852,14 @@ class ModelCapabilityCache {
     ChatApiProtocol? protocol,
   }) {
     if (!matches(baseUrl, modelId)) return false;
-    if (this.protocol != null && protocol != null && this.protocol != protocol) {
+    if (this.protocol != null &&
+        protocol != null &&
+        this.protocol != protocol) {
       return false;
     }
     return true;
   }
+
   ModelCapabilityCache copyWith({
     String? baseUrl,
     ChatApiProtocol? protocol,
@@ -901,7 +903,9 @@ class ModelCapabilityCache {
       authOk: raw['authOk'] is bool ? raw['authOk'] as bool : false,
       toolsOk: raw['toolsOk'] is bool ? raw['toolsOk'] as bool : false,
       visionOk: raw['visionOk'] is bool ? raw['visionOk'] as bool : false,
-      testedAt: testedRaw is String ? DateTime.tryParse(testedRaw)?.toUtc() : null,
+      testedAt: testedRaw is String
+          ? DateTime.tryParse(testedRaw)?.toUtc()
+          : null,
       errorSummary: raw['errorSummary'] is String
           ? raw['errorSummary'] as String
           : null,
@@ -951,6 +955,7 @@ class ModelCapabilityCache {
     return '$scheme://$host:$port${uri.path}';
   }
 }
+
 /// 单个对话模型的能力与思考参数配置。
 class AiModelProfile {
   const AiModelProfile({
@@ -1096,10 +1101,7 @@ class AiModelProfile {
     if (maxOutputTokens != null) 'maxOutputTokens': maxOutputTokens,
   };
 
-  factory AiModelProfile.fromJson(
-    Object? raw, {
-    String fallbackModelId = '',
-  }) {
+  factory AiModelProfile.fromJson(Object? raw, {String fallbackModelId = ''}) {
     if (raw is! Map) {
       return AiModelProfile(modelId: fallbackModelId.trim());
     }
@@ -1114,17 +1116,12 @@ class AiModelProfile {
           )
         : <String>[];
     var effort = '';
-    // 旧版用 thinkingMode == 'none' 表示不发送，迁移为自动（空串）。
-    if (raw['thinkingMode'] == 'none') {
-      effort = '';
-    } else {
-      final rawEffort = raw['reasoningEffort'];
-      if (rawEffort is String) {
-        final trimmed = rawEffort.trim();
-        if (trimmed.isNotEmpty && trimmed != 'auto') {
-          effort = trimmed;
-          if (!efforts.contains(effort)) efforts.add(effort);
-        }
+    final rawEffort = raw['reasoningEffort'];
+    if (rawEffort is String) {
+      final trimmed = rawEffort.trim();
+      if (trimmed.isNotEmpty) {
+        effort = trimmed;
+        if (!efforts.contains(effort)) efforts.add(effort);
       }
     }
     return AiModelProfile(
@@ -1143,12 +1140,13 @@ class AiModelProfile {
       contextWindowTokens: AiModelProfile.parseContextWindowTokens(
         raw['contextWindowTokens'],
       ),
-      thinkingBudgetTokens: raw['thinkingBudgetTokens'] is int &&
+      thinkingBudgetTokens:
+          raw['thinkingBudgetTokens'] is int &&
               (raw['thinkingBudgetTokens'] as int) >= -1
           ? raw['thinkingBudgetTokens'] as int
           : null,
-      maxOutputTokens: raw['maxOutputTokens'] is int &&
-              (raw['maxOutputTokens'] as int) > 0
+      maxOutputTokens:
+          raw['maxOutputTokens'] is int && (raw['maxOutputTokens'] as int) > 0
           ? raw['maxOutputTokens'] as int
           : null,
     );
@@ -1246,7 +1244,8 @@ class AiChatProviderProfile {
   final int? lastLatencyMs;
   final int sortOrder;
 
-  String get displayName => name.trim().isEmpty ? protocol.shortLabel : name.trim();
+  String get displayName =>
+      name.trim().isEmpty ? protocol.shortLabel : name.trim();
 
   AiModelProfile? profileFor(String modelId) {
     final trimmed = modelId.trim();
@@ -1344,7 +1343,9 @@ class AiChatProviderProfile {
       protocol:
           ChatApiProtocol.tryParse(raw['protocol']) ??
           ChatApiProtocol.openaiCompletions,
-      presetId: raw['presetId'] is String ? (raw['presetId'] as String).trim() : '',
+      presetId: raw['presetId'] is String
+          ? (raw['presetId'] as String).trim()
+          : '',
       baseUrl: raw['baseUrl'] is String ? raw['baseUrl'] as String : '',
       allowLanHttp: raw['allowLanHttp'] is bool
           ? raw['allowLanHttp'] as bool
@@ -1399,81 +1400,41 @@ class AiChatProviderProfile {
 
 /// 对话模型服务配置（不含 API Key）。
 ///
-/// v2 以 [providers] 与 [activeProviderId] 为主；旧构造参数与同名 getter 继续
-/// 代理到当前激活供应商，保证既有 UI 与测试无需修改即可工作。
+/// 以 [providers] 与 [activeProviderId] 为唯一数据源；只读 getter 代理到
+/// 当前激活供应商，保证既有 UI 与测试无需修改即可工作。
 class AiChatConfig {
   const AiChatConfig({
     this.enabled = false,
     this.activeProviderId = '',
     this.providers = const <AiChatProviderProfile>[],
-    String baseUrl = '',
-    String modelId = '',
-    bool allowLanHttp = false,
-    ModelCapabilityCache? capabilityCache,
-    Map<String, AiModelProfile> modelProfiles = const <String, AiModelProfile>{},
-  }) : _legacyBaseUrl = baseUrl,
-       _legacyModelId = modelId,
-       _legacyAllowLanHttp = allowLanHttp,
-       _legacyCapabilityCache = capabilityCache,
-       _legacyModelProfiles = modelProfiles;
-
-  static const String legacyProviderId = 'legacy_default';
-  static const String legacyProviderName = '默认配置（OpenAI 兼容）';
+  });
 
   final bool enabled;
   final String activeProviderId;
   final List<AiChatProviderProfile> providers;
 
-  final String _legacyBaseUrl;
-  final String _legacyModelId;
-  final bool _legacyAllowLanHttp;
-  final ModelCapabilityCache? _legacyCapabilityCache;
-  final Map<String, AiModelProfile> _legacyModelProfiles;
-
-  AiChatProviderProfile get _legacyProvider => AiChatProviderProfile(
-    id: legacyProviderId,
-    name: legacyProviderName,
-    protocol: ChatApiProtocol.openaiCompletions,
-    baseUrl: _legacyBaseUrl,
-    allowLanHttp: _legacyAllowLanHttp,
-    activeModelId: _legacyModelId,
-    modelProfiles: _legacyModelProfiles,
-    capabilityCache: _legacyCapabilityCache,
-  );
-
-  bool get _hasLegacyData =>
-      _legacyBaseUrl.trim().isNotEmpty ||
-      _legacyModelId.trim().isNotEmpty ||
-      _legacyAllowLanHttp ||
-      _legacyCapabilityCache != null ||
-      _legacyModelProfiles.isNotEmpty;
-
-  /// 规范化后的供应商列表；仅在存在旧版字段时迁移为 legacy_default 档案，避免空配置生成幽灵项。
-  List<AiChatProviderProfile> get effectiveProviders {
-    if (providers.isNotEmpty) return providers;
-    if (_hasLegacyData) return <AiChatProviderProfile>[_legacyProvider];
-    return const <AiChatProviderProfile>[];
-  }
+  List<AiChatProviderProfile> get effectiveProviders => providers;
 
   AiChatProviderProfile? providerById(String id) {
     final trimmed = id.trim();
     if (trimmed.isEmpty) return null;
-    for (final provider in effectiveProviders) {
+    for (final provider in providers) {
       if (provider.id == trimmed) return provider;
     }
     return null;
   }
 
   AiChatProviderProfile get activeProvider {
-    final list = effectiveProviders;
-    if (list.isEmpty) return _legacyProvider;
+    if (providers.isEmpty) {
+      return const AiChatProviderProfile(id: '', name: '', baseUrl: '');
+    }
     final activeId = activeProviderId.trim();
     if (activeId.isNotEmpty) {
-      for (final provider in list) {
+      for (final provider in providers) {
         if (provider.id == activeId) return provider;
       }
     }
-    return list.first;
+    return providers.first;
   }
 
   String get baseUrl => activeProvider.baseUrl;
@@ -1500,7 +1461,7 @@ class AiChatConfig {
       activeProvider.activeThinkingProfile;
 
   AiChatConfig withUpsertedProvider(AiChatProviderProfile provider) {
-    final list = List<AiChatProviderProfile>.from(effectiveProviders);
+    final list = List<AiChatProviderProfile>.from(providers);
     final index = list.indexWhere((item) => item.id == provider.id);
     if (index >= 0) {
       list[index] = provider;
@@ -1518,13 +1479,14 @@ class AiChatConfig {
   }
 
   AiChatConfig withoutProvider(String providerId) {
-    final list = effectiveProviders
+    final list = providers
         .where((provider) => provider.id != providerId)
         .toList(growable: false);
     if (list.isEmpty) {
       return AiChatConfig(enabled: enabled);
     }
-    final nextActive = activeProviderId == providerId || activeProviderId.isEmpty
+    final nextActive =
+        activeProviderId == providerId || activeProviderId.isEmpty
         ? list.first.id
         : activeProviderId;
     return AiChatConfig(
@@ -1537,16 +1499,7 @@ class AiChatConfig {
   AiChatConfig withActiveProvider(String providerId) {
     final normalized = providerId.trim();
     if (normalized.isEmpty) return this;
-    final exists = effectiveProviders.any((provider) => provider.id == normalized);
-    if (!exists) return this;
-    if (providers.isEmpty) {
-      if (normalized == legacyProviderId) return this;
-      return AiChatConfig(
-        enabled: enabled,
-        activeProviderId: normalized,
-        providers: effectiveProviders,
-      );
-    }
+    if (!providers.any((provider) => provider.id == normalized)) return this;
     return AiChatConfig(
       enabled: enabled,
       activeProviderId: normalized,
@@ -1556,72 +1509,22 @@ class AiChatConfig {
 
   AiChatConfig copyWith({
     bool? enabled,
-    String? baseUrl,
-    String? modelId,
-    bool? allowLanHttp,
-    Object? capabilityCache = _unset,
-    Map<String, AiModelProfile>? modelProfiles,
     String? activeProviderId,
     List<AiChatProviderProfile>? providers,
-  }) {
-    if (providers != null) {
-      return AiChatConfig(
-        enabled: enabled ?? this.enabled,
-        activeProviderId: activeProviderId ?? this.activeProviderId,
-        providers: List<AiChatProviderProfile>.unmodifiable(providers),
-      );
-    }
-    final nextEnabled = enabled ?? this.enabled;
-    final nextActiveProviderId = activeProviderId ?? this.activeProviderId;
-    if (this.providers.isNotEmpty) {
-      final active = activeProvider;
-      final list = List<AiChatProviderProfile>.from(this.providers);
-      final index = list.indexWhere((provider) => provider.id == active.id);
-      if (index >= 0) {
-        list[index] = list[index].copyWith(
-          baseUrl: baseUrl,
-          activeModelId: modelId,
-          allowLanHttp: allowLanHttp,
-          capabilityCache: capabilityCache,
-          modelProfiles: modelProfiles,
-        );
-      }
-      return AiChatConfig(
-        enabled: nextEnabled,
-        activeProviderId: nextActiveProviderId,
-        providers: List<AiChatProviderProfile>.unmodifiable(list),
-      );
-    }
-    return AiChatConfig(
-      enabled: nextEnabled,
-      activeProviderId: nextActiveProviderId,
-      providers: const <AiChatProviderProfile>[],
-      baseUrl: baseUrl ?? _legacyBaseUrl,
-      modelId: modelId ?? _legacyModelId,
-      allowLanHttp: allowLanHttp ?? _legacyAllowLanHttp,
-      capabilityCache: identical(capabilityCache, _unset)
-          ? _legacyCapabilityCache
-          : capabilityCache as ModelCapabilityCache?,
-      modelProfiles: modelProfiles ?? _legacyModelProfiles,
-    );
-  }
+  }) => AiChatConfig(
+    enabled: enabled ?? this.enabled,
+    activeProviderId: activeProviderId ?? this.activeProviderId,
+    providers: providers == null
+        ? this.providers
+        : List<AiChatProviderProfile>.unmodifiable(providers),
+  );
 
   Map<String, Object?> toJson() {
-    final effective = effectiveProviders;
     final active = activeProvider;
     return <String, Object?>{
       'enabled': enabled,
       'activeProviderId': active.id,
-      'providers': effective.map((provider) => provider.toJson()).toList(),
-      // 保留 v1 字段便于旧版本读取与降级。
-      'baseUrl': active.baseUrl,
-      'modelId': active.activeModelId,
-      'allowLanHttp': active.allowLanHttp,
-      'capabilityCache': active.capabilityCache?.toJson(),
-      'modelProfiles': {
-        for (final entry in active.modelProfiles.entries)
-          entry.key: entry.value.toJson(),
-      },
+      'providers': providers.map((provider) => provider.toJson()).toList(),
     };
   }
 
@@ -1650,40 +1553,7 @@ class AiChatConfig {
         providers: List<AiChatProviderProfile>.unmodifiable(parsedProviders),
       );
     }
-    // v1 配置仅在存在旧版数据时迁移为单一 legacy_default 档案，避免空配置产生幽灵供应商。
-    final legacyBaseUrl = raw['baseUrl'] is String ? raw['baseUrl'] as String : '';
-    final legacyModelId = raw['modelId'] is String ? raw['modelId'] as String : '';
-    final legacyAllowLan = raw['allowLanHttp'] is bool
-        ? raw['allowLanHttp'] as bool
-        : false;
-    final legacyProfiles = _parseModelProfilesMap(raw['modelProfiles']);
-    final legacyCache = raw['capabilityCache'] is Map
-        ? ModelCapabilityCache.fromJson(raw['capabilityCache'])
-        : null;
-    final hasLegacyData =
-        legacyBaseUrl.trim().isNotEmpty ||
-        legacyModelId.trim().isNotEmpty ||
-        legacyAllowLan ||
-        legacyProfiles.isNotEmpty ||
-        legacyCache != null;
-    if (!hasLegacyData) {
-      return AiChatConfig(enabled: enabled);
-    }
-    final legacyProvider = AiChatProviderProfile(
-      id: legacyProviderId,
-      name: legacyProviderName,
-      protocol: ChatApiProtocol.openaiCompletions,
-      baseUrl: legacyBaseUrl,
-      allowLanHttp: legacyAllowLan,
-      activeModelId: legacyModelId,
-      modelProfiles: legacyProfiles,
-      capabilityCache: legacyCache,
-    );
-    return AiChatConfig(
-      enabled: enabled,
-      activeProviderId: legacyProviderId,
-      providers: <AiChatProviderProfile>[legacyProvider],
-    );
+    return AiChatConfig(enabled: enabled);
   }
 
   @override
@@ -1691,8 +1561,8 @@ class AiChatConfig {
     if (other is! AiChatConfig) return false;
     if (other.enabled != enabled) return false;
     if (other.activeProvider.id != activeProvider.id) return false;
-    final a = effectiveProviders;
-    final b = other.effectiveProviders;
+    final a = providers;
+    final b = other.providers;
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
       if (a[i] != b[i]) return false;
@@ -1701,11 +1571,8 @@ class AiChatConfig {
   }
 
   @override
-  int get hashCode => Object.hash(
-    enabled,
-    activeProvider.id,
-    Object.hashAll(effectiveProviders),
-  );
+  int get hashCode =>
+      Object.hash(enabled, activeProvider.id, Object.hashAll(providers));
 }
 
 /// 生图服务状态。
@@ -2032,7 +1899,6 @@ class AiSettingsRepository {
   AiSettingsRepository({required this.store, AiSecretStore? secretStore})
     : _secretStore = secretStore ?? PlatformAiSecretStore();
 
-  static const chatApiKeyKey = 'story_editor_ai_chat_api_key_v1';
   static const imageApiKeyKey = 'story_editor_ai_image_api_key_v1';
   static const String _chatProviderKeyPrefix =
       'story_editor_ai_chat_provider_key_v2_';
@@ -2075,17 +1941,6 @@ class AiSettingsRepository {
     final settings = await _readPersistedSettings();
     var fallback = false;
     try {
-      final legacyChat = await _secretStore.read(chatApiKeyKey);
-      if (legacyChat != null && legacyChat.isNotEmpty) {
-        _memoryProviderKeys.putIfAbsent(
-          AiChatConfig.legacyProviderId,
-          () => legacyChat,
-        );
-      }
-    } catch (_) {
-      fallback = true;
-    }
-    try {
       _memoryImageApiKey = await _secretStore.read(imageApiKeyKey) ?? '';
     } catch (_) {
       fallback = true;
@@ -2095,7 +1950,10 @@ class AiSettingsRepository {
     return settings;
   });
 
-  String _normalizeProviderBaseUrl(AiChatProviderProfile provider, {bool? allowLanHttp}) {
+  String _normalizeProviderBaseUrl(
+    AiChatProviderProfile provider, {
+    bool? allowLanHttp,
+  }) {
     final trimmed = provider.baseUrl.trim();
     if (trimmed.isEmpty) return '';
     final normalized = AiEndpointValidator.normalizeChatBaseUrlForProtocol(
@@ -2150,21 +2008,24 @@ class AiSettingsRepository {
     final currentSettings = await _readPersistedSettings();
     final targetId = next.activeProvider.id;
     final oldProvider = _findProvider(currentSettings.chat, targetId);
-    final oldUrl = oldProvider == null ? '' : _comparisonProviderUrl(oldProvider);
+    final oldUrl = oldProvider == null
+        ? ''
+        : _comparisonProviderUrl(oldProvider);
     var nextChat = next;
     final active = next.activeProvider;
     final normalizedActive = _normalizedProvider(active);
     if (next.providers.isNotEmpty) {
       final list = next.providers
-          .map((provider) => provider.id == active.id ? normalizedActive : provider)
+          .map(
+            (provider) =>
+                provider.id == active.id ? normalizedActive : provider,
+          )
           .toList(growable: false);
       nextChat = AiChatConfig(
         enabled: next.enabled,
         activeProviderId: next.activeProviderId,
         providers: List<AiChatProviderProfile>.unmodifiable(list),
       );
-    } else if (normalizedActive.baseUrl != active.baseUrl) {
-      nextChat = next.copyWith(baseUrl: normalizedActive.baseUrl);
     }
     final newUrl = _comparisonProviderUrl(nextChat.activeProvider);
     final urlChanged = oldProvider != null && oldUrl != newUrl;
@@ -2192,17 +2053,6 @@ class AiSettingsRepository {
     AiChatConfig config,
     AiChatProviderProfile provider,
   ) {
-    if (config.providers.isEmpty) {
-      if (provider.id == AiChatConfig.legacyProviderId) {
-        return config.copyWith(
-          baseUrl: provider.baseUrl,
-          modelId: provider.activeModelId,
-          allowLanHttp: provider.allowLanHttp,
-          capabilityCache: provider.capabilityCache,
-          modelProfiles: provider.modelProfiles,
-        );
-      }
-    }
     final list = config.providers
         .map((item) => item.id == provider.id ? provider : item)
         .toList(growable: false);
@@ -2247,36 +2097,35 @@ class AiSettingsRepository {
     await _writeSettings(updated);
   });
 
-  Future<void> deleteChatProvider(String providerId) => _runSerialized(() async {
-    final currentSettings = await _readPersistedSettings();
-    await _deleteProviderKeyUnlocked(providerId);
-    final updated = currentSettings.copyWith(
-      chat: currentSettings.chat.withoutProvider(providerId),
-      configVersion: currentSettings.configVersion + 1,
-    );
-    await _writeSettings(updated);
-  });
+  Future<void> deleteChatProvider(String providerId) =>
+      _runSerialized(() async {
+        final currentSettings = await _readPersistedSettings();
+        await _deleteProviderKeyUnlocked(providerId);
+        final updated = currentSettings.copyWith(
+          chat: currentSettings.chat.withoutProvider(providerId),
+          configVersion: currentSettings.configVersion + 1,
+        );
+        await _writeSettings(updated);
+      });
 
-  Future<void> setActiveChatProvider(
-    String providerId, {
-    String? modelId,
-  }) => _runSerialized(() async {
-    final currentSettings = await _readPersistedSettings();
-    final provider = _findProvider(currentSettings.chat, providerId);
-    if (provider == null) return;
-    var nextChat = currentSettings.chat;
-    if (modelId != null) {
-      nextChat = nextChat.withUpsertedProvider(
-        provider.copyWith(activeModelId: modelId),
-      );
-    }
-    nextChat = nextChat.withActiveProvider(providerId);
-    final updated = currentSettings.copyWith(
-      chat: nextChat,
-      configVersion: currentSettings.configVersion + 1,
-    );
-    await _writeSettings(updated);
-  });
+  Future<void> setActiveChatProvider(String providerId, {String? modelId}) =>
+      _runSerialized(() async {
+        final currentSettings = await _readPersistedSettings();
+        final provider = _findProvider(currentSettings.chat, providerId);
+        if (provider == null) return;
+        var nextChat = currentSettings.chat;
+        if (modelId != null) {
+          nextChat = nextChat.withUpsertedProvider(
+            provider.copyWith(activeModelId: modelId),
+          );
+        }
+        nextChat = nextChat.withActiveProvider(providerId);
+        final updated = currentSettings.copyWith(
+          chat: nextChat,
+          configVersion: currentSettings.configVersion + 1,
+        );
+        await _writeSettings(updated);
+      });
 
   Future<String> readProviderApiKey(String providerId) =>
       _runSerialized(() => _readProviderKeyUnlocked(providerId));
@@ -2303,67 +2152,39 @@ class AiSettingsRepository {
       });
 
   Future<String> _readProviderKeyUnlocked(String providerId) async {
-    final keyName = chatProviderApiKeyKey(providerId);
-    final isLegacy = providerId == AiChatConfig.legacyProviderId;
+    final normalizedId = providerId.trim();
+    if (normalizedId.isEmpty) return '';
+    final keyName = chatProviderApiKeyKey(normalizedId);
     String? stored;
-    var failed = false;
     try {
       stored = await _secretStore.read(keyName);
       usingFallbackMemoryOnly = false;
     } catch (_) {
-      failed = true;
       usingFallbackMemoryOnly = true;
-    }
-    if (failed) {
-      return _memoryProviderKeys[providerId] ?? '';
+      return _memoryProviderKeys[normalizedId] ?? '';
     }
     if (stored != null && stored.isNotEmpty) {
-      _memoryProviderKeys[providerId] = stored;
+      _memoryProviderKeys[normalizedId] = stored;
       return stored;
     }
-    if (!isLegacy) {
-      _memoryProviderKeys.remove(providerId);
-      return '';
-    }
-    // legacy_default 兼容读取旧键名并在迁移后清理旧键。
-    String? legacyValue;
-    try {
-      legacyValue = await _secretStore.read(chatApiKeyKey);
-      usingFallbackMemoryOnly = false;
-    } catch (_) {
-      usingFallbackMemoryOnly = true;
-      return _memoryProviderKeys[providerId] ?? '';
-    }
-    if (legacyValue != null && legacyValue.isNotEmpty) {
-      _memoryProviderKeys[providerId] = legacyValue;
-      await _writeProviderKeyUnlocked(providerId, legacyValue);
-      try {
-        await _secretStore.delete(chatApiKeyKey);
-      } catch (_) {
-        // 迁移后清理失败不阻断读取。
-      }
-      return legacyValue;
-    }
-    _memoryProviderKeys.remove(providerId);
+    _memoryProviderKeys.remove(normalizedId);
     return '';
   }
 
-  Future<void> _writeProviderKeyUnlocked(String providerId, String value) async {
+  Future<void> _writeProviderKeyUnlocked(
+    String providerId,
+    String value,
+  ) async {
+    final normalizedId = providerId.trim();
+    if (normalizedId.isEmpty) return;
     if (value.isEmpty) {
-      await _deleteProviderKeyUnlocked(providerId);
+      await _deleteProviderKeyUnlocked(normalizedId);
       return;
     }
-    _memoryProviderKeys[providerId] = value;
-    final keyName = chatProviderApiKeyKey(providerId);
+    _memoryProviderKeys[normalizedId] = value;
+    final keyName = chatProviderApiKeyKey(normalizedId);
     try {
       await _secretStore.write(keyName, value);
-      if (providerId == AiChatConfig.legacyProviderId) {
-        try {
-          await _secretStore.write(chatApiKeyKey, value);
-        } catch (_) {
-          // 旧键同步失败不阻断新键写入。
-        }
-      }
       usingFallbackMemoryOnly = false;
     } catch (_) {
       usingFallbackMemoryOnly = true;
@@ -2371,12 +2192,11 @@ class AiSettingsRepository {
   }
 
   Future<void> _deleteProviderKeyUnlocked(String providerId) async {
-    _memoryProviderKeys.remove(providerId);
+    final normalizedId = providerId.trim();
+    if (normalizedId.isEmpty) return;
+    _memoryProviderKeys.remove(normalizedId);
     try {
-      await _secretStore.delete(chatProviderApiKeyKey(providerId));
-      if (providerId == AiChatConfig.legacyProviderId) {
-        await _secretStore.delete(chatApiKeyKey);
-      }
+      await _secretStore.delete(chatProviderApiKeyKey(normalizedId));
       usingFallbackMemoryOnly = false;
     } catch (_) {
       usingFallbackMemoryOnly = true;
@@ -2388,7 +2208,6 @@ class AiSettingsRepository {
     for (final provider in currentSettings.chat.effectiveProviders) {
       await _deleteProviderKeyUnlocked(provider.id);
     }
-    await _deleteProviderKeyUnlocked(AiChatConfig.legacyProviderId);
     final updated = currentSettings.copyWith(
       chat: const AiChatConfig(),
       configVersion: currentSettings.configVersion + 1,
@@ -2422,11 +2241,7 @@ class AiSettingsRepository {
     }
     final newUrl = normalized.isValid
         ? normalized.baseUrl
-        : _comparisonBaseUrl(
-            nextImage.baseUrl,
-            next.allowLanHttp,
-            image: true,
-          );
+        : _comparisonBaseUrl(nextImage.baseUrl, next.allowLanHttp, image: true);
     final urlChanged = oldUrl != newUrl;
     if (clearApiKey) {
       await _deleteSecret(imageApiKeyKey, isChat: false);
@@ -2461,6 +2276,166 @@ class AiSettingsRepository {
     await _writeSettings(updated);
   });
 
+  /// 导出当前持久化 AI 配置与全部非空 API Key，供备份快照使用。
+  Future<
+    ({
+      AiSettings settings,
+      Map<String, String> providerApiKeys,
+      String imageApiKey,
+    })
+  >
+  exportSnapshot() => _runSerialized(() async {
+    final settings = await _readPersistedSettings();
+    final keys = <String, String>{};
+    var anyFallback = false;
+    // 遍历全部有效供应商，避免非当前激活供应商的密钥被漏导。
+    for (final provider in settings.chat.effectiveProviders) {
+      final key = await _readProviderKeyUnlocked(provider.id);
+      if (usingFallbackMemoryOnly) anyFallback = true;
+      if (key.isNotEmpty) keys[provider.id] = key;
+    }
+    String imageKey;
+    try {
+      imageKey = await _secretStore.read(imageApiKeyKey) ?? '';
+      _memoryImageApiKey = imageKey;
+    } catch (_) {
+      anyFallback = true;
+      imageKey = _memoryImageApiKey;
+    }
+    usingFallbackMemoryOnly = anyFallback;
+    return (
+      settings: settings,
+      providerApiKeys: Map<String, String>.unmodifiable(keys),
+      imageApiKey: imageKey,
+    );
+  });
+
+  /// 从备份快照恢复 AI 配置与密钥；`overwrite` 为 false 时按供应商 id 智能合并。
+  Future<void> importSnapshot({
+    required AiSettings settings,
+    required Map<String, String> providerApiKeys,
+    required String imageApiKey,
+    required bool overwrite,
+  }) => _runSerialized(() async {
+    final local = await _readPersistedSettings();
+    final remoteProviders = settings.chat.effectiveProviders;
+    final remoteIds = remoteProviders.map((provider) => provider.id).toSet();
+    if (overwrite) {
+      for (final provider in local.chat.effectiveProviders) {
+        if (!remoteIds.contains(provider.id)) {
+          await _deleteProviderKeyUnlocked(provider.id);
+        }
+      }
+      for (final provider in remoteProviders) {
+        final key = providerApiKeys[provider.id] ?? '';
+        if (key.isNotEmpty) {
+          await _writeProviderKeyUnlocked(provider.id, key);
+        } else {
+          await _deleteProviderKeyUnlocked(provider.id);
+        }
+      }
+      if (imageApiKey.isNotEmpty) {
+        await _writeSecret(imageApiKeyKey, imageApiKey, isChat: false);
+      } else {
+        await _deleteSecret(imageApiKeyKey, isChat: false);
+      }
+      final nextVersion =
+          (local.configVersion > settings.configVersion
+              ? local.configVersion
+              : settings.configVersion) +
+          1;
+      await _writeSettings(settings.copyWith(configVersion: nextVersion));
+      return;
+    }
+
+    final localProviders = <String, AiChatProviderProfile>{
+      for (final provider in local.chat.effectiveProviders)
+        provider.id: provider,
+    };
+    final remoteById = <String, AiChatProviderProfile>{
+      for (final provider in remoteProviders) provider.id: provider,
+    };
+    final mergedProviders = <AiChatProviderProfile>[];
+    for (final provider in local.chat.effectiveProviders) {
+      mergedProviders.add(remoteById[provider.id] ?? provider);
+    }
+    for (final provider in remoteProviders) {
+      if (!localProviders.containsKey(provider.id)) {
+        mergedProviders.add(provider);
+      }
+    }
+    final mergedIds = mergedProviders.map((provider) => provider.id).toSet();
+
+    for (final id in <String>{...localProviders.keys, ...remoteById.keys}) {
+      final remoteKey = providerApiKeys[id] ?? '';
+      if (remoteKey.isNotEmpty) {
+        await _writeProviderKeyUnlocked(id, remoteKey);
+      } else if (!localProviders.containsKey(id)) {
+        await _deleteProviderKeyUnlocked(id);
+      }
+      // 双方都有且远端密钥为空时保留本地已有密钥。
+    }
+
+    final remoteActive = settings.chat.activeProviderId.trim();
+    var activeId = local.chat.activeProviderId.trim();
+    if (remoteActive.isNotEmpty && mergedIds.contains(remoteActive)) {
+      activeId = remoteActive;
+    } else if (!mergedIds.contains(activeId)) {
+      activeId = mergedProviders.isEmpty ? '' : mergedProviders.first.id;
+    }
+    final mergedEnabled =
+        local.chat.enabled ||
+        (remoteProviders.isNotEmpty && settings.chat.enabled);
+
+    AiImageConfig nextImage;
+    final remoteImageUrl = settings.image.baseUrl.trim();
+    if (remoteImageUrl.isNotEmpty) {
+      nextImage = settings.image;
+      if (imageApiKey.isNotEmpty) {
+        await _writeSecret(imageApiKeyKey, imageApiKey, isChat: false);
+      } else {
+        final localUrl = _comparisonBaseUrl(
+          local.image.baseUrl,
+          local.image.allowLanHttp,
+          image: true,
+        );
+        final nextUrl = _comparisonBaseUrl(
+          settings.image.baseUrl,
+          settings.image.allowLanHttp,
+          image: true,
+        );
+        if (localUrl != nextUrl) {
+          await _deleteSecret(imageApiKeyKey, isChat: false);
+        }
+        // URL 未变更时保留本地生图密钥。
+      }
+    } else if (local.image.baseUrl.trim().isNotEmpty) {
+      nextImage = local.image;
+    } else {
+      nextImage = settings.image;
+      if (imageApiKey.isNotEmpty) {
+        await _writeSecret(imageApiKeyKey, imageApiKey, isChat: false);
+      }
+    }
+
+    final nextVersion =
+        (local.configVersion > settings.configVersion
+            ? local.configVersion
+            : settings.configVersion) +
+        1;
+    final updated = local.copyWith(
+      chat: AiChatConfig(
+        enabled: mergedEnabled,
+        activeProviderId: activeId,
+        providers: List<AiChatProviderProfile>.unmodifiable(mergedProviders),
+      ),
+      image: nextImage,
+      mcp: settings.mcp,
+      configVersion: nextVersion,
+    );
+    await _writeSettings(updated);
+  });
+
   Future<String> readChatApiKey() => _runSerialized(() async {
     final providerId = _settings.chat.activeProvider.id;
     return _readProviderKeyUnlocked(providerId);
@@ -2489,7 +2464,9 @@ class AiSettingsRepository {
   }
 
   Future<void> _writeSettings(AiSettings settings) async {
-    final bytes = Uint8List.fromList(utf8.encode(jsonEncode(settings.toJson())));
+    final bytes = Uint8List.fromList(
+      utf8.encode(jsonEncode(settings.toJson())),
+    );
     await store.writeLocalRecord(aiSettingsRecordUri, bytes);
     _settings = settings;
   }

@@ -7,6 +7,7 @@ import 'package:arknights_story_player/app/backup/backup_config.dart';
 import 'package:arknights_story_player/app/backup/backup_manifest.dart';
 import 'package:arknights_story_player/app/backup/backup_remote.dart';
 import 'package:arknights_story_player/app/backup/backup_service.dart';
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/app/home/settings_page.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
@@ -300,5 +301,125 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('backup-confirm-overwrite-remote')));
     await tester.pumpAndSettle();
     expect(find.textContaining('备份完成'), findsWidgets);
+  });
+
+  testWidgets('备份面板展示 3 项范围、禁止关闭最后一项并恢复 AI 配置', (tester) async {
+    final store = AssetStore(cache: _MemoryFileCache());
+    addTearDown(store.close);
+    await store.markStoryCompleted('obt/main/level_main_00-01_beg');
+    final repo = BackupConfigRepository(
+      store: store,
+      secretStore: _MemorySecretStore(),
+    );
+    await repo.saveConfig(
+      const BackupConfig(
+        activeProvider: BackupProviderType.webdav,
+        webdav: WebDavConfig(
+          baseUrl: 'https://dav.example.com/dav/',
+          username: 'doctor',
+          password: 'app-password',
+        ),
+      ),
+    );
+    final aiRepo = AiSettingsRepository(
+      store: store,
+      secretStore: MemoryAiSecretStore(),
+    );
+    const provider = AiChatProviderProfile(
+      id: 'p1',
+      name: '供应商一',
+      baseUrl: 'https://api.example.com/v1',
+      activeModelId: 'm1',
+    );
+    await aiRepo.saveChatConfig(
+      const AiChatConfig(
+        enabled: true,
+        activeProviderId: 'p1',
+        providers: [provider],
+      ),
+    );
+    await aiRepo.saveChatProvider(
+      provider,
+      newApiKey: 'sk-widget-secret',
+      setActive: true,
+    );
+    await aiRepo.saveMcpConfig(const McpServerConfig(enabled: true));
+    final remote = _MemoryRemoteClient();
+    final service = BackupService(
+      store: store,
+      editorStorage: _MemoryEditorStorage(),
+      configRepository: repo,
+      aiSettingsRepository: aiRepo,
+      remoteFactory: (_) => remote,
+      appVersion: '1.5.0+20',
+    );
+    RestoreResult? restoredResult;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(light: false),
+        home: Scaffold(
+          body: SettingsPage(
+            concurrency: 4,
+            onConcurrencyChanged: (_) {},
+            isMobile: false,
+            isDesktop: true,
+            caching: false,
+            onOpenDirectory: () {},
+            onMoveDirectory: () {},
+            directoryBusy: false,
+            onClearCache: () {},
+            backupService: service,
+            backupConfigRepository: repo,
+            onBackupRestored: (result) => restoredResult = result,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('数据备份'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('backup-scope-config')), findsOneWidget);
+    expect(find.byKey(const ValueKey('backup-scope-creations')), findsOneWidget);
+    expect(find.byKey(const ValueKey('backup-scope-story')), findsOneWidget);
+
+    // 默认「创作」「剧情相关」开启；先关闭剧情相关，再尝试关闭最后一项创作。
+    await tester.ensureVisible(find.byKey(const ValueKey('backup-scope-story')));
+    await tester.tap(find.byKey(const ValueKey('backup-scope-story')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const ValueKey('backup-scope-creations')));
+    await tester.tap(find.byKey(const ValueKey('backup-scope-creations')));
+    await tester.pumpAndSettle();
+    expect(find.text('至少保留一项备份内容'), findsOneWidget);
+
+    // 打开配置范围后备份，确认弹窗展示 3 行摘要与 AI 密钥提示。
+    await tester.ensureVisible(find.byKey(const ValueKey('backup-scope-config')));
+    await tester.tap(find.byKey(const ValueKey('backup-scope-config')));
+    await tester.pumpAndSettle();
+    final uploadBtn = find.byKey(const ValueKey('backup-upload-now'));
+    await tester.ensureVisible(uploadBtn);
+    await tester.tap(uploadBtn);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('备份完成'), findsOneWidget);
+    expect(find.textContaining('sk-widget-secret'), findsNothing);
+
+    final restoreBtn = find.byKey(const ValueKey('backup-restore-now'));
+    await tester.ensureVisible(restoreBtn);
+    await tester.tap(restoreBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('确认从远端恢复'), findsOneWidget);
+    expect(find.textContaining('AI 供应商 1 个 / 密钥 1 个'), findsOneWidget);
+    expect(find.textContaining('将同步恢复 API Key'), findsOneWidget);
+    expect(find.text('配置'), findsWidgets);
+    expect(find.text('创作'), findsWidgets);
+    expect(find.text('剧情相关'), findsWidgets);
+
+    await tester.tap(find.text('开始恢复'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('恢复完成'), findsOneWidget);
+    expect(restoredResult, isNotNull);
+    expect(restoredResult!.restoredAiSettings, isTrue);
+    expect(restoredResult!.aiProviderCount, 1);
+    expect(restoredResult!.aiKeyCount, 1);
   });
 }

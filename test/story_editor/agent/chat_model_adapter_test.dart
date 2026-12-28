@@ -43,9 +43,16 @@ AiChatConfig _config(
   String modelId = '',
   bool allowLanHttp = true,
 }) => AiChatConfig(
-  baseUrl: 'http://127.0.0.1:${server.port}/v1',
-  modelId: modelId,
-  allowLanHttp: allowLanHttp,
+  activeProviderId: 'default',
+  providers: [
+    AiChatProviderProfile(
+      id: 'default',
+      name: 'Default',
+      baseUrl: 'http://127.0.0.1:${server.port}/v1',
+      activeModelId: modelId,
+      allowLanHttp: allowLanHttp,
+    ),
+  ],
 );
 
 Future<Map<String, Object?>> _readJsonBody(HttpRequest request) async {
@@ -118,9 +125,7 @@ List<Map<String, Object?>> _textStream(
 }) {
   final chunks = <Map<String, Object?>>[];
   for (var index = 0; index < fragments.length; index++) {
-    chunks.add(
-      _chunk(includeRole: index == 0, content: fragments[index]),
-    );
+    chunks.add(_chunk(includeRole: index == 0, content: fragments[index]));
   }
   chunks.add(_chunk(finishReason: finishReason, usage: usage));
   return chunks;
@@ -286,15 +291,11 @@ void main() {
 
     test('401 映射为 authFailed', () async {
       final server = await _startServer((request) async {
-        await _writeJson(
-          request.response,
-          <String, Object?>{
-            'error': <String, Object?>{
-              'message': 'Incorrect API key provided: $_apiKey',
-            },
+        await _writeJson(request.response, <String, Object?>{
+          'error': <String, Object?>{
+            'message': 'Incorrect API key provided: $_apiKey',
           },
-          statusCode: 401,
-        );
+        }, statusCode: 401);
       });
 
       try {
@@ -310,13 +311,9 @@ void main() {
 
     test('429 映射为 rateLimited 且标记可重试', () async {
       final server = await _startServer((request) async {
-        await _writeJson(
-          request.response,
-          <String, Object?>{
-            'error': <String, Object?>{'message': 'rate limited'},
-          },
-          statusCode: 429,
-        );
+        await _writeJson(request.response, <String, Object?>{
+          'error': <String, Object?>{'message': 'rate limited'},
+        }, statusCode: 429);
       });
 
       try {
@@ -389,9 +386,7 @@ void main() {
       final parts = (visionContent! as List<Object?>)
           .map((item) => (item as Map).cast<String, Object?>())
           .toList(growable: false);
-      final imagePart = parts.firstWhere(
-        (part) => part['type'] == 'image_url',
-      );
+      final imagePart = parts.firstWhere((part) => part['type'] == 'image_url');
       final imageUrl = (imagePart['image_url']! as Map).cast<String, Object?>();
       expect(imageUrl['url'], 'data:image/png;base64,$_tinyPngBase64');
 
@@ -412,17 +407,13 @@ void main() {
         final body = await _readJsonBody(request);
         final tools = body['tools'];
         if (tools is List && tools.isNotEmpty) {
-          await _writeJson(
-            request.response,
-            <String, Object?>{
-              'error': <String, Object?>{
-                'message': 'tools are not supported by this model',
-                'type': 'invalid_request_error',
-                'code': 'unsupported_parameter',
-              },
+          await _writeJson(request.response, <String, Object?>{
+            'error': <String, Object?>{
+              'message': 'tools are not supported by this model',
+              'type': 'invalid_request_error',
+              'code': 'unsupported_parameter',
             },
-            statusCode: 400,
-          );
+          }, statusCode: 400);
           return;
         }
         await _writeSse(request.response, _textStream(<String>['red']));
@@ -465,17 +456,13 @@ void main() {
           );
           return;
         }
-        await _writeJson(
-          request.response,
-          <String, Object?>{
-            'error': <String, Object?>{
-              'message': 'image input is not supported by this model',
-              'type': 'invalid_request_error',
-              'code': 'unsupported_content',
-            },
+        await _writeJson(request.response, <String, Object?>{
+          'error': <String, Object?>{
+            'message': 'image input is not supported by this model',
+            'type': 'invalid_request_error',
+            'code': 'unsupported_content',
           },
-          statusCode: 400,
-        );
+        }, statusCode: 400);
       });
 
       final result = await adapter.probeCapabilities(
@@ -496,17 +483,13 @@ void main() {
       var requests = 0;
       final server = await _startServer((request) async {
         requests++;
-        await _writeJson(
-          request.response,
-          <String, Object?>{
-            'error': <String, Object?>{
-              'message': 'Incorrect API key provided: $_apiKey',
-              'type': 'invalid_request_error',
-              'code': 'invalid_api_key',
-            },
+        await _writeJson(request.response, <String, Object?>{
+          'error': <String, Object?>{
+            'message': 'Incorrect API key provided: $_apiKey',
+            'type': 'invalid_request_error',
+            'code': 'invalid_api_key',
           },
-          statusCode: 401,
-        );
+        }, statusCode: 401);
       });
 
       final result = await adapter.probeCapabilities(
@@ -703,9 +686,7 @@ void main() {
       final imageUrl = (imagePart['image_url']! as Map).cast<String, Object?>();
       expect(imageUrl['url'], 'data:image/png;base64,$_tinyPngBase64');
       expect(
-        parts.any(
-          (part) => part['type'] == 'text' && part['text'] == '看这张图',
-        ),
+        parts.any((part) => part['type'] == 'text' && part['text'] == '看这张图'),
         isTrue,
       );
 
@@ -716,8 +697,8 @@ void main() {
           .toList(growable: false);
       expect(toolCalls, hasLength(1));
       expect(toolCalls.single['id'], 'call_history');
-      final function =
-          (toolCalls.single['function']! as Map).cast<String, Object?>();
+      final function = (toolCalls.single['function']! as Map)
+          .cast<String, Object?>();
       expect(function['name'], 'echo_probe');
       expect(jsonDecode(function['arguments']! as String), <String, Object?>{
         'token': 'abc',
@@ -785,9 +766,16 @@ void main() {
         adapter.sendTurn(
           ChatTurnRequest(
             config: const AiChatConfig(
-              baseUrl: 'http://127.0.0.1:1/v1',
-              modelId: 'never-called',
-              allowLanHttp: true,
+              activeProviderId: 'default',
+              providers: [
+                AiChatProviderProfile(
+                  id: 'default',
+                  name: 'Default',
+                  baseUrl: 'http://127.0.0.1:1/v1',
+                  activeModelId: 'never-called',
+                  allowLanHttp: true,
+                ),
+              ],
             ),
             apiKey: _apiKey,
             cancelToken: token,
@@ -810,8 +798,15 @@ void main() {
         await expectLater(
           adapter.discoverModels(
             config: AiChatConfig(
-              baseUrl: 'http://example.com/v1',
-              allowLanHttp: allowLanHttp,
+              activeProviderId: 'default',
+              providers: [
+                AiChatProviderProfile(
+                  id: 'default',
+                  name: 'Default',
+                  baseUrl: 'http://example.com/v1',
+                  allowLanHttp: allowLanHttp,
+                ),
+              ],
             ),
             apiKey: _apiKey,
           ),
@@ -849,8 +844,15 @@ void main() {
 
       final result = await adapterWithMock.discoverModels(
         config: const AiChatConfig(
-          baseUrl: 'http://192.168.1.20:8080/v1',
-          allowLanHttp: true,
+          activeProviderId: 'default',
+          providers: [
+            AiChatProviderProfile(
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'http://192.168.1.20:8080/v1',
+              allowLanHttp: true,
+            ),
+          ],
         ),
         apiKey: _apiKey,
       );
@@ -871,8 +873,15 @@ void main() {
       await expectLater(
         adapterWithMock.discoverModels(
           config: const AiChatConfig(
-            baseUrl: 'http://192.168.1.20:8080/v1',
-            allowLanHttp: false,
+            activeProviderId: 'default',
+            providers: [
+              AiChatProviderProfile(
+                id: 'default',
+                name: 'Default',
+                baseUrl: 'http://192.168.1.20:8080/v1',
+                allowLanHttp: false,
+              ),
+            ],
           ),
           apiKey: _apiKey,
         ),
@@ -919,9 +928,7 @@ void main() {
       String? thirdPartyAuth;
       final thirdParty = await _startServer((request) async {
         thirdPartyRequests++;
-        thirdPartyAuth = request.headers.value(
-          HttpHeaders.authorizationHeader,
-        );
+        thirdPartyAuth = request.headers.value(HttpHeaders.authorizationHeader);
         await _writeJson(request.response, <String, Object?>{'ok': true});
       });
       final allowed = await _startServer((request) async {
@@ -934,10 +941,7 @@ void main() {
       });
 
       try {
-        await adapter.discoverModels(
-          config: _config(allowed),
-          apiKey: _apiKey,
-        );
+        await adapter.discoverModels(config: _config(allowed), apiKey: _apiKey);
         fail('应当拒绝跨源重定向');
       } on ChatModelException catch (error) {
         expect(error.category, ChatModelErrorCategory.invalidUrl);
@@ -1074,7 +1078,9 @@ void main() {
       expect(turn.toolCalls, hasLength(1));
       expect(turn.toolCalls.first.id, 'call_repeat_1');
       expect(turn.toolCalls.first.name, 'echo_probe');
-      expect(turn.toolCalls.first.arguments, <String, Object?>{'token': 'ping'});
+      expect(turn.toolCalls.first.arguments, <String, Object?>{
+        'token': 'ping',
+      });
     });
   });
 
@@ -1162,9 +1168,7 @@ void main() {
                 'thinking': false,
               },
             },
-            <String, Object?>{
-              'id': 'plain-model',
-            },
+            <String, Object?>{'id': 'plain-model'},
           ],
         });
       });
@@ -1194,10 +1198,17 @@ void main() {
         await adapter.sendTurn(
           ChatTurnRequest(
             config: AiChatConfig(
-              baseUrl: 'http://127.0.0.1:${server.port}/v1',
-              modelId: profile.modelId,
-              allowLanHttp: true,
-              modelProfiles: {profile.modelId: profile},
+              activeProviderId: 'default',
+              providers: [
+                AiChatProviderProfile(
+                  id: 'default',
+                  name: 'Default',
+                  baseUrl: 'http://127.0.0.1:${server.port}/v1',
+                  activeModelId: profile.modelId,
+                  allowLanHttp: true,
+                  modelProfiles: {profile.modelId: profile},
+                ),
+              ],
             ),
             apiKey: _apiKey,
             messages: [AgentChatMessage.user('hi')],
@@ -1214,10 +1225,7 @@ void main() {
         ),
       );
       await runWithProfile(
-        const AiModelProfile(
-          modelId: 'm-auto',
-          supportsThinking: true,
-        ),
+        const AiModelProfile(modelId: 'm-auto', supportsThinking: true),
       );
       await runWithProfile(
         const AiModelProfile(

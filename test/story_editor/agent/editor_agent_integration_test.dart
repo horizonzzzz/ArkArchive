@@ -27,7 +27,6 @@ import '../../helpers/editor_storage_fake.dart';
 import '../../helpers/memory_cache.dart';
 import '../shared/test_helpers.dart';
 
-
 class _RecordingSessionStore extends MemoryAgentSessionStore {
   final List<String> deleted = [];
 
@@ -37,6 +36,7 @@ class _RecordingSessionStore extends MemoryAgentSessionStore {
     await super.deleteForProject(projectId);
   }
 }
+
 class _FakeRenderer implements PreviewFrameRenderer {
   @override
   Future<Uint8List?> renderFrame(PreviewRenderRequest request) async =>
@@ -113,8 +113,15 @@ Future<AiSettingsRepository> _settingsRepository(AssetStore store) async {
   await repo.saveChatConfig(
     const AiChatConfig(
       enabled: true,
-      baseUrl: 'https://chat.example.com/v1',
-      modelId: 'fake-model',
+      activeProviderId: 'default',
+      providers: [
+        AiChatProviderProfile(
+          id: 'default',
+          name: 'Default',
+          baseUrl: 'https://chat.example.com/v1',
+          activeModelId: 'fake-model',
+        ),
+      ],
     ),
     newApiKey: 'chat-key',
   );
@@ -164,13 +171,10 @@ Future<void> _pumpEditor(
 void main() {
   testWidgets('软删除保留会话，彻底删除一并销毁当前作品会话且不影响其他作品', (tester) async {
     final storage = EditorStorageFake();
-    final project = sampleProject(title: '待删除作品').copyWith(
-      updatedAt: DateTime.utc(2026, 2, 1),
-    );
-    final other = sampleProject(title: '保留作品').copyWith(
-      id: 'b' * 32,
-      updatedAt: DateTime.utc(2025, 1, 1),
-    );
+    final project = sampleProject(title: '待删除作品')
+        .copyWith(updatedAt: DateTime.utc(2026, 2, 1));
+    final other = sampleProject(title: '保留作品')
+        .copyWith(id: 'b' * 32, updatedAt: DateTime.utc(2025, 1, 1));
     storage.projects[project.id] = project;
     storage.projects[other.id] = other;
     final store = AssetStore(cache: MemoryCache());
@@ -180,9 +184,17 @@ void main() {
       project.id,
       AgentProjectSessionData(projectId: project.id),
     );
-    await sessions.write(other.id, AgentProjectSessionData(projectId: other.id));
+    await sessions.write(
+      other.id,
+      AgentProjectSessionData(projectId: other.id),
+    );
 
-    await _pumpEditor(tester, storage: storage, store: store, sessions: sessions);
+    await _pumpEditor(
+      tester,
+      storage: storage,
+      store: store,
+      sessions: sessions,
+    );
 
     // 软删除：会话与临时缓存保留，便于恢复后继续续聊。
     await tester.tap(find.byTooltip('作品操作').first);
@@ -194,11 +206,7 @@ void main() {
     expect(storage.projects[project.id]!.deletedAt, isNotNull);
 
     expect(sessions.deleted, isNot(contains(project.id)));
-    await sessions.writeTemp(
-      project.id,
-      'keep.tmp',
-      Uint8List.fromList([1]),
-    );
+    await sessions.writeTemp(project.id, 'keep.tmp', Uint8List.fromList([1]));
     expect(await sessions.readTemp(project.id, 'keep.tmp'), isNotNull);
     // 彻底删除：一并销毁会话与临时数据，其他作品的会话不受影响。
     await tester.tap(find.text('最近删除（保留 30 天）'));
@@ -216,9 +224,7 @@ void main() {
     expect(await sessions.read(other.id), isA<AgentProjectSessionData>());
   });
 
-  testWidgets('EditorAgentBridge 完整闭环：快照、补丁、合并/另存/放弃与外部篡改保护', (
-    tester,
-  ) async {
+  testWidgets('EditorAgentBridge 完整闭环：快照、补丁、合并/另存/放弃与外部篡改保护', (tester) async {
     final storage = EditorStorageFake();
     final original = sampleProject(title: '原作品');
     storage.projects[original.id] = original;
@@ -290,7 +296,18 @@ void main() {
     );
     expect(firstUserView.body, '把等待时间改成 3 秒');
     expect(firstUserView.body, isNot(contains('[当前编辑器上下文]')));
-    expect(bridge.workspace!.project.scenes.first.beats.first.commands[1].args['time'], '3');
+    expect(
+      bridge
+          .workspace!
+          .project
+          .scenes
+          .first
+          .beats
+          .first
+          .commands[1]
+          .args['time'],
+      '3',
+    );
     expect(bridge.messageViews.length, greaterThanOrEqualTo(3));
     expect(bridge.deliverySummary, isNotNull);
     // 交付正文仅在助手消息中展示一次，摘要卡只保留精简状态与待复核提示。
@@ -377,7 +394,17 @@ void main() {
     await bridge2.mergeBackToOriginal();
     expect(merged, isNotNull);
     expect(merged!.id, fresh.id);
-    expect(storage.projects[fresh.id]!.scenes.first.beats.first.commands[1].args['time'], '4');
+    expect(
+      storage
+          .projects[fresh.id]!
+          .scenes
+          .first
+          .beats
+          .first
+          .commands[1]
+          .args['time'],
+      '4',
+    );
     expect(bridge2.lastActionIsError, isFalse);
   });
 
@@ -555,20 +582,14 @@ void main() {
     final index = EditorMaterialIndex(
       data: const EditorMaterialIndexData(
         backgrounds: {
-          'bg_official_test': MaterialMetadata(
-            label: '官方测试背景',
-            scriptCount: 1,
-          ),
+          'bg_official_test': MaterialMetadata(label: '官方测试背景', scriptCount: 1),
         },
       ),
     );
     final catalog = MediaCatalog(
       variables: const {},
       characters: const {},
-      backgroundPpu: const {
-        'bg_corridor': 1.0,
-        'bg_official_test': 1.0,
-      },
+      backgroundPpu: const {'bg_corridor': 1.0, 'bg_official_test': 1.0},
     );
     final notices = <String>[];
     EditorProject? liveProject;
@@ -594,7 +615,12 @@ void main() {
       onLocateIssue: (_) {},
       onNotice: (message, {isError = false}) => notices.add(message),
       onLivePatchApplied:
-          (next, {required turnId, required summary, required affectedBeatRefs}) {
+          (
+            next, {
+            required turnId,
+            required summary,
+            required affectedBeatRefs,
+          }) {
             liveCount++;
             liveProject = next;
             liveTurnId = turnId;
@@ -658,10 +684,7 @@ void main() {
     // 实时直改：回调拿到最新作品、受影响分镜与轮次摘要。
     expect(liveCount, 1);
     expect(liveProject, isNotNull);
-    expect(
-      liveProject!.scenes.first.beats.first.commands[1].args['time'],
-      '3',
-    );
+    expect(liveProject!.scenes.first.beats.first.commands[1].args['time'], '3');
     expect(liveTurnId, isNotEmpty);
     expect(liveSummary, isNotEmpty);
     expect(affected, isNotEmpty);
@@ -685,7 +708,15 @@ void main() {
     expect(adapter.requests, hasLength(4));
     expect(bridge.workspace!.project.title, '手动改名');
     expect(
-      bridge.workspace!.project.scenes.first.beats.first.commands[1].args['time'],
+      bridge
+          .workspace!
+          .project
+          .scenes
+          .first
+          .beats
+          .first
+          .commands[1]
+          .args['time'],
       '5',
     );
     expect(
@@ -739,10 +770,11 @@ void main() {
     await tester.tap(find.byKey(const Key('agent-chat-send')));
     await tester.pumpAndSettle();
     expect(adapter.requests, isNotEmpty);
-    for (var i = 0;
-        i < 50 &&
-            find.byKey(const Key('agent-turn-summary')).evaluate().isEmpty;
-        i++) {
+    for (
+      var i = 0;
+      i < 50 && find.byKey(const Key('agent-turn-summary')).evaluate().isEmpty;
+      i++
+    ) {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pumpAndSettle();
     }
@@ -775,16 +807,23 @@ void main() {
     await repo.saveChatConfig(
       const AiChatConfig(
         enabled: true,
-        baseUrl: 'https://chat.example.com/v1',
-        modelId: 'fake-model',
-        modelProfiles: {
-          'fake-model': AiModelProfile(
-            modelId: 'fake-model',
-            supportsThinking: true,
-            reasoningEfforts: ['low', 'high'],
-            reasoningEffort: 'low',
+        activeProviderId: 'default',
+        providers: [
+          AiChatProviderProfile(
+            id: 'default',
+            name: 'Default',
+            baseUrl: 'https://chat.example.com/v1',
+            activeModelId: 'fake-model',
+            modelProfiles: {
+              'fake-model': AiModelProfile(
+                modelId: 'fake-model',
+                supportsThinking: true,
+                reasoningEfforts: ['low', 'high'],
+                reasoningEffort: 'low',
+              ),
+            },
           ),
-        },
+        ],
       ),
       newApiKey: 'chat-key',
     );
@@ -943,11 +982,13 @@ void main() {
 
     // 重试下载只触发图片 GET，不重复调用 /images/generations。
     bridge.proposalActions.onRetryDownload?.call();
-    for (var i = 0;
-        i < 40 &&
-            bridge.controller!.activeImageProposal?.status !=
-                ImageProposalStatus.completed;
-        i++) {
+    for (
+      var i = 0;
+      i < 40 &&
+          bridge.controller!.activeImageProposal?.status !=
+              ImageProposalStatus.completed;
+      i++
+    ) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     expect(generationCalls, 1);
@@ -961,9 +1002,11 @@ void main() {
     bridge.proposalActions.onApplyToBeat?.call(
       completedView.proposalImages.first,
     );
-    for (var i = 0;
-        i < 40 && bridge.controller!.activeImageProposal != null;
-        i++) {
+    for (
+      var i = 0;
+      i < 40 && bridge.controller!.activeImageProposal != null;
+      i++
+    ) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     expect(bridge.controller!.activeImageProposal, isNull);
@@ -1126,18 +1169,12 @@ void main() {
       id: 'proj_real_preview',
       title: '真实离屏渲染',
       scenes: [
-        EditorScene(
-          '第一幕',
-          [
-            StoryBeat(
-              '开场',
-              [
-                EditCommand('background', {'image': asset.key}),
-                EditCommand('dialogue', {'name': '旁白', 'text': '测试真实出图。'}),
-              ],
-            ),
-          ],
-        ),
+        EditorScene('第一幕', [
+          StoryBeat('开场', [
+            EditCommand('background', {'image': asset.key}),
+            EditCommand('dialogue', {'name': '旁白', 'text': '测试真实出图。'}),
+          ]),
+        ]),
       ],
       assets: {asset.key: asset},
     );
@@ -1218,8 +1255,12 @@ void main() {
     expect(
       (await sessionStore.read(project.id)).messages
           .map(AgentChatMessage.fromJson)
-          .singleWhere((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
-          .images.first.mimeType,
+          .singleWhere(
+            (m) => m.displayKind == AgentMessageDisplayKind.previewFeedback,
+          )
+          .images
+          .first
+          .mimeType,
       'image/jpeg',
     );
 
@@ -1335,14 +1376,11 @@ void main() {
     expect(openedSettings, 1);
 
     final options = bridge.modelSwitchOptions;
-    expect(
-      options.map((option) => option.value).toList(),
-      [
-        'anthropic::claude-sonnet',
-        'openai::gpt-4.1',
-        'openai::text-only',
-      ],
-    );
+    expect(options.map((option) => option.value).toList(), [
+      'anthropic::claude-sonnet',
+      'openai::gpt-4.1',
+      'openai::text-only',
+    ]);
     final anthropicOption = options[0];
     expect(anthropicOption.providerLabel, 'Anthropic');
     expect(anthropicOption.modelLabel, 'claude-sonnet');

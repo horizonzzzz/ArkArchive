@@ -64,9 +64,6 @@ AiChatConfig _config(AiChatProviderProfile provider) => AiChatConfig(
   enabled: true,
   activeProviderId: provider.id,
   providers: <AiChatProviderProfile>[provider],
-  baseUrl: provider.baseUrl,
-  modelId: provider.activeModelId,
-  allowLanHttp: provider.allowLanHttp,
 );
 
 http.Response _sse(List<Map<String, Object?>> events) {
@@ -75,9 +72,13 @@ http.Response _sse(List<Map<String, Object?>> events) {
     buffer.writeln('data: ${jsonEncode(event)}');
     buffer.writeln();
   }
-  return http.Response(buffer.toString(), 200, headers: <String, String>{
-    'content-type': 'text/event-stream; charset=utf-8',
-  });
+  return http.Response(
+    buffer.toString(),
+    200,
+    headers: <String, String>{
+      'content-type': 'text/event-stream; charset=utf-8',
+    },
+  );
 }
 
 http.Response _json(Object body, {int status = 200}) => http.Response(
@@ -99,45 +100,43 @@ Map<String, Object?> _openAiChunk({
   'choices': <Map<String, Object?>>[
     <String, Object?>{
       'index': choiceIndex,
-      'delta': <String, Object?>{
-        'content': ?content,
-        'tool_calls': ?toolCalls,
-      },
+      'delta': <String, Object?>{'content': ?content, 'tool_calls': ?toolCalls},
       'finish_reason': finishReason,
     },
   ],
 };
 
-List<Map<String, Object?>> _anthropicTextEvents(String text) => <Map<String, Object?>>[
-  <String, Object?>{
-    'type': 'message_start',
-    'message': <String, Object?>{
-      'id': 'msg_1',
-      'type': 'message',
-      'role': 'assistant',
-      'content': <Object?>[],
-      'model': 'claude-sonnet-4-5',
-      'usage': <String, Object?>{'input_tokens': 5, 'output_tokens': 1},
-    },
-  },
-  <String, Object?>{
-    'type': 'content_block_start',
-    'index': 0,
-    'content_block': <String, Object?>{'type': 'text', 'text': ''},
-  },
-  <String, Object?>{
-    'type': 'content_block_delta',
-    'index': 0,
-    'delta': <String, Object?>{'type': 'text_delta', 'text': text},
-  },
-  <String, Object?>{'type': 'content_block_stop', 'index': 0},
-  <String, Object?>{
-    'type': 'message_delta',
-    'delta': <String, Object?>{'stop_reason': 'end_turn'},
-    'usage': <String, Object?>{'output_tokens': 3},
-  },
-  <String, Object?>{'type': 'message_stop'},
-];
+List<Map<String, Object?>> _anthropicTextEvents(String text) =>
+    <Map<String, Object?>>[
+      <String, Object?>{
+        'type': 'message_start',
+        'message': <String, Object?>{
+          'id': 'msg_1',
+          'type': 'message',
+          'role': 'assistant',
+          'content': <Object?>[],
+          'model': 'claude-sonnet-4-5',
+          'usage': <String, Object?>{'input_tokens': 5, 'output_tokens': 1},
+        },
+      },
+      <String, Object?>{
+        'type': 'content_block_start',
+        'index': 0,
+        'content_block': <String, Object?>{'type': 'text', 'text': ''},
+      },
+      <String, Object?>{
+        'type': 'content_block_delta',
+        'index': 0,
+        'delta': <String, Object?>{'type': 'text_delta', 'text': text},
+      },
+      <String, Object?>{'type': 'content_block_stop', 'index': 0},
+      <String, Object?>{
+        'type': 'message_delta',
+        'delta': <String, Object?>{'stop_reason': 'end_turn'},
+        'usage': <String, Object?>{'output_tokens': 3},
+      },
+      <String, Object?>{'type': 'message_stop'},
+    ];
 
 Map<String, Object?> _googleResponse({
   List<Map<String, Object?>> parts = const <Map<String, Object?>>[],
@@ -237,7 +236,10 @@ void main() {
         protocol: ChatApiProtocol.googleGenerativeAi,
       );
       expect(v1beta.isValid, isTrue);
-      expect(v1beta.baseUrl, 'https://generativelanguage.googleapis.com/v1beta');
+      expect(
+        v1beta.baseUrl,
+        'https://generativelanguage.googleapis.com/v1beta',
+      );
       expect(
         v1beta.actualRequestUrl,
         'https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent',
@@ -252,7 +254,10 @@ void main() {
         protocol: ChatApiProtocol.googleGenerativeAi,
       );
       expect(proxyPrefix.isValid, isTrue);
-      expect(proxyPrefix.baseUrl, 'https://relay.example.com/models-proxy/v1beta');
+      expect(
+        proxyPrefix.baseUrl,
+        'https://relay.example.com/models-proxy/v1beta',
+      );
 
       final v1 = AiEndpointValidator.normalizeChatBaseUrlForProtocol(
         'https://generativelanguage.googleapis.com/v1:generateContent',
@@ -271,10 +276,7 @@ void main() {
         protocol: ChatApiProtocol.googleGenerativeAi,
         compat: const ChatApiCompat(googleApiVersion: 'v1'),
       );
-      expect(
-        compatV1.baseUrl,
-        'https://generativelanguage.googleapis.com/v1',
-      );
+      expect(compatV1.baseUrl, 'https://generativelanguage.googleapis.com/v1');
     });
   });
 
@@ -374,10 +376,10 @@ void main() {
         'https://generativelanguage.googleapis.com/v1beta/models',
       );
       expect(captured.headers['x-goog-api-key'], _secret);
-      expect(
-        result.candidates,
-        <String>['gemini-2.5-flash', 'gemini-invalid-limit'],
-      );
+      expect(result.candidates, <String>[
+        'gemini-2.5-flash',
+        'gemini-invalid-limit',
+      ]);
       expect(result.modelInfos.first.contextWindowTokens, 1048576);
       expect(result.modelInfos.first.supportsVision, isNull);
       expect(result.modelInfos.first.supportsThinking, isNull);
@@ -390,9 +392,7 @@ void main() {
       final bodies = <Map<String, Object?>>[];
       final adapter = MultiProtocolChatModelAdapter(
         innerClientFactory: () => MockClient((request) async {
-          bodies.add(
-            (jsonDecode(request.body) as Map).cast<String, Object?>(),
-          );
+          bodies.add((jsonDecode(request.body) as Map).cast<String, Object?>());
           return _sse(<Map<String, Object?>>[
             _openAiChunk(content: '收到'),
             _openAiChunk(
@@ -429,7 +429,11 @@ void main() {
           apiKey: _secret,
           messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
           tools: const <AgentToolSpec>[
-            AgentToolSpec(name: 'read_file', description: 'read', inputSchema: <String, Object?>{}),
+            AgentToolSpec(
+              name: 'read_file',
+              description: 'read',
+              inputSchema: <String, Object?>{},
+            ),
           ],
         ),
       );
@@ -442,48 +446,49 @@ void main() {
       expect(body.containsKey('max_tokens'), isFalse);
     });
 
-    test('OpenAI Completions openaiEnableThinking 注入 enable_thinking', () async {
-      final bodies = <Map<String, Object?>>[];
-      final adapter = MultiProtocolChatModelAdapter(
-        innerClientFactory: () => MockClient((request) async {
-          bodies.add(
-            (jsonDecode(request.body) as Map).cast<String, Object?>(),
-          );
-          return _sse(<Map<String, Object?>>[
-            _openAiChunk(content: 'ok'),
-            _openAiChunk(finishReason: 'stop'),
-          ]);
-        }),
-      );
-      final provider = _provider(
-        modelId: 'qwen3',
-        extra: const AiChatCompatExtra(
-          supportsThinking: true,
-          reasoningEffort: 'high',
-        ),
-        compat: const ChatApiCompat(
-          thinkingWireMode: ThinkingWireMode.openaiEnableThinking,
-        ),
-      );
-      final result = await adapter.sendTurn(
-        ChatTurnRequest(
-          config: _config(provider),
-          apiKey: _secret,
-          messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
-        ),
-      );
-      expect(result.text, 'ok');
-      expect(bodies.single['enable_thinking'], true);
-      expect(bodies.single.containsKey('reasoning_effort'), isFalse);
-    });
+    test(
+      'OpenAI Completions openaiEnableThinking 注入 enable_thinking',
+      () async {
+        final bodies = <Map<String, Object?>>[];
+        final adapter = MultiProtocolChatModelAdapter(
+          innerClientFactory: () => MockClient((request) async {
+            bodies.add(
+              (jsonDecode(request.body) as Map).cast<String, Object?>(),
+            );
+            return _sse(<Map<String, Object?>>[
+              _openAiChunk(content: 'ok'),
+              _openAiChunk(finishReason: 'stop'),
+            ]);
+          }),
+        );
+        final provider = _provider(
+          modelId: 'qwen3',
+          extra: const AiChatCompatExtra(
+            supportsThinking: true,
+            reasoningEffort: 'high',
+          ),
+          compat: const ChatApiCompat(
+            thinkingWireMode: ThinkingWireMode.openaiEnableThinking,
+          ),
+        );
+        final result = await adapter.sendTurn(
+          ChatTurnRequest(
+            config: _config(provider),
+            apiKey: _secret,
+            messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
+          ),
+        );
+        expect(result.text, 'ok');
+        expect(bodies.single['enable_thinking'], true);
+        expect(bodies.single.containsKey('reasoning_effort'), isFalse);
+      },
+    );
 
     test('OpenAI Responses 使用 store=false 并透传自定义 reasoning.effort', () async {
       final bodies = <Map<String, Object?>>[];
       final adapter = MultiProtocolChatModelAdapter(
         innerClientFactory: () => MockClient((request) async {
-          bodies.add(
-            (jsonDecode(request.body) as Map).cast<String, Object?>(),
-          );
+          bodies.add((jsonDecode(request.body) as Map).cast<String, Object?>());
           return _sse(<Map<String, Object?>>[
             <String, Object?>{
               'type': 'response.output_text.delta',
@@ -517,10 +522,7 @@ void main() {
       );
       expect(result.text, '响应文本');
       expect(bodies.single['store'], false);
-      expect(
-        (bodies.single['reasoning'] as Map)['effort'],
-        'xhigh',
-      );
+      expect((bodies.single['reasoning'] as Map)['effort'], 'xhigh');
     });
 
     test('Anthropic 文本、思考签名、tool_use 回放注入、budget 参数、剥离默认 beta 与 bearer 鉴权', () async {
@@ -624,10 +626,7 @@ void main() {
       expect(result.thinkingBlocks.single.text, '推理');
       expect(result.thinkingBlocks.single.signature, 'sig-abc');
       expect(result.toolCalls.single.id, 'toolu_1');
-      expect(
-        result.providerMetadata[anthropicThinkingSignatureKey],
-        'sig-abc',
-      );
+      expect(result.providerMetadata[anthropicThinkingSignatureKey], 'sig-abc');
 
       // 第二轮回放：验证拦截器把签名思考块插回对应 assistant tool_use 消息开头。
       await adapter.sendTurn(
@@ -771,44 +770,47 @@ void main() {
       expect(thinkingConfig?.containsKey('thinkingBudget'), isFalse);
     });
 
-    test('Google Gemini Gemini 2.5 使用 thinkingBudget 且不传 thinkingLevel', () async {
-      late Map<String, Object?> body;
-      final adapter = MultiProtocolChatModelAdapter(
-        innerClientFactory: () => MockClient((request) async {
-          body = (jsonDecode(request.body) as Map).cast<String, Object?>();
-          return _sse(<Map<String, Object?>>[
-            _googleResponse(
-              parts: <Map<String, Object?>>[
-                <String, Object?>{'text': 'ok'},
-              ],
-            ),
-          ]);
-        }),
-      );
-      final provider = _provider(
-        protocol: ChatApiProtocol.googleGenerativeAi,
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-        modelId: 'gemini-2.5-flash',
-        extra: const AiChatCompatExtra(
-          supportsThinking: true,
-          thinkingBudgetTokens: 512,
-        ),
-      );
-      final result = await adapter.sendTurn(
-        ChatTurnRequest(
-          config: _config(provider),
-          apiKey: _secret,
-          messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
-        ),
-      );
-      expect(result.text, 'ok');
-      final generationConfig =
-          body['generationConfig'] as Map<String, Object?>?;
-      final thinkingConfig =
-          generationConfig?['thinkingConfig'] as Map<String, Object?>;
-      expect(thinkingConfig['thinkingBudget'], 512);
-      expect(thinkingConfig.containsKey('thinkingLevel'), isFalse);
-    });
+    test(
+      'Google Gemini Gemini 2.5 使用 thinkingBudget 且不传 thinkingLevel',
+      () async {
+        late Map<String, Object?> body;
+        final adapter = MultiProtocolChatModelAdapter(
+          innerClientFactory: () => MockClient((request) async {
+            body = (jsonDecode(request.body) as Map).cast<String, Object?>();
+            return _sse(<Map<String, Object?>>[
+              _googleResponse(
+                parts: <Map<String, Object?>>[
+                  <String, Object?>{'text': 'ok'},
+                ],
+              ),
+            ]);
+          }),
+        );
+        final provider = _provider(
+          protocol: ChatApiProtocol.googleGenerativeAi,
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          modelId: 'gemini-2.5-flash',
+          extra: const AiChatCompatExtra(
+            supportsThinking: true,
+            thinkingBudgetTokens: 512,
+          ),
+        );
+        final result = await adapter.sendTurn(
+          ChatTurnRequest(
+            config: _config(provider),
+            apiKey: _secret,
+            messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
+          ),
+        );
+        expect(result.text, 'ok');
+        final generationConfig =
+            body['generationConfig'] as Map<String, Object?>?;
+        final thinkingConfig =
+            generationConfig?['thinkingConfig'] as Map<String, Object?>;
+        expect(thinkingConfig['thinkingBudget'], 512);
+        expect(thinkingConfig.containsKey('thinkingLevel'), isFalse);
+      },
+    );
   });
 
   group('MessageTransformer 跨协议交接', () {
@@ -835,7 +837,10 @@ void main() {
         targetModelId: 'claude-sonnet-4-5',
       );
       expect(same.last.thinkingBlocks.single.signature, 'sig-1');
-      expect(same.last.providerMetadata[anthropicThinkingSignatureKey], 'sig-1');
+      expect(
+        same.last.providerMetadata[anthropicThinkingSignatureKey],
+        'sig-1',
+      );
 
       final crossProtocol = MessageTransformer.transform(
         messages: messages,
@@ -844,8 +849,9 @@ void main() {
       );
       expect(crossProtocol.last.thinkingBlocks, isEmpty);
       expect(
-        crossProtocol.last.providerMetadata
-            .containsKey(anthropicThinkingSignatureKey),
+        crossProtocol.last.providerMetadata.containsKey(
+          anthropicThinkingSignatureKey,
+        ),
         isFalse,
       );
       expect(crossProtocol.last.providerMetadata['other'], 'keep');
@@ -857,8 +863,9 @@ void main() {
       );
       expect(crossModel.last.thinkingBlocks, isEmpty);
       expect(
-        crossModel.last.providerMetadata
-            .containsKey(anthropicThinkingSignatureKey),
+        crossModel.last.providerMetadata.containsKey(
+          anthropicThinkingSignatureKey,
+        ),
         isFalse,
       );
 
@@ -880,8 +887,9 @@ void main() {
       );
       expect(missingOriginModel.single.thinkingBlocks, isEmpty);
       expect(
-        missingOriginModel.single.providerMetadata
-            .containsKey(anthropicThinkingSignatureKey),
+        missingOriginModel.single.providerMetadata.containsKey(
+          anthropicThinkingSignatureKey,
+        ),
         isFalse,
       );
     });
@@ -964,7 +972,9 @@ void main() {
       expect(result.first.text, contains('主规则'));
       expect(result.first.text, contains('压缩摘要'));
       expect(
-        result.where((message) => message.role == AgentMessageRole.system).length,
+        result
+            .where((message) => message.role == AgentMessageRole.system)
+            .length,
         1,
       );
       final assistantIdx = result.indexWhere(
@@ -1015,7 +1025,10 @@ void main() {
                   <String, Object?>{
                     'index': 0,
                     'id': 'dup',
-                    'function': <String, Object?>{'name': 'fa', 'arguments': '{"a":1}'},
+                    'function': <String, Object?>{
+                      'name': 'fa',
+                      'arguments': '{"a":1}',
+                    },
                   },
                 ],
               },
@@ -1028,7 +1041,10 @@ void main() {
                   <String, Object?>{
                     'index': 0,
                     'id': 'dup',
-                    'function': <String, Object?>{'name': 'fb', 'arguments': '{"b":2}'},
+                    'function': <String, Object?>{
+                      'name': 'fb',
+                      'arguments': '{"b":2}',
+                    },
                   },
                 ],
               },
@@ -1040,8 +1056,9 @@ void main() {
       final raw = Stream<List<int>>.fromIterable(<List<int>>[
         utf8.encode(chunks.map((c) => 'data: ${jsonEncode(c)}\n\n').join()),
       ]);
-      final normalized =
-          await normalizeOpenAiSseStream(raw).transform(utf8.decoder).join();
+      final normalized = await normalizeOpenAiSseStream(raw)
+          .transform(utf8.decoder)
+          .join();
       final lines = normalized
           .split('\n')
           .where((line) => line.startsWith('data: '))
@@ -1077,24 +1094,6 @@ void main() {
   });
 
   group('AiChatConfig 与多供应商密钥管理', () {
-    test('v1 JSON 自动迁移为 legacy_default OpenAI 兼容档案', () {
-      final config = AiChatConfig.fromJson(<String, Object?>{
-        'enabled': true,
-        'baseUrl': 'https://gateway.example.com/v1',
-        'modelId': 'gpt-4.1',
-        'allowLanHttp': false,
-      });
-      expect(config.providers, hasLength(1));
-      final legacy = config.providers.single;
-      expect(legacy.id, AiChatConfig.legacyProviderId);
-      expect(legacy.name, '默认配置（OpenAI 兼容）');
-      expect(legacy.protocol, ChatApiProtocol.openaiCompletions);
-      expect(legacy.baseUrl, 'https://gateway.example.com/v1');
-      expect(legacy.activeModelId, 'gpt-4.1');
-      expect(config.activeProviderId, legacy.id);
-      expect(config.baseUrl, legacy.baseUrl);
-    });
-
     test('多供应商密钥完全隔离，修改单供应商 URL 仅解绑该供应商', () async {
       final assetStore = AssetStore(cache: MemoryCache());
       addTearDown(assetStore.close);
@@ -1114,15 +1113,16 @@ void main() {
         protocol: ChatApiProtocol.anthropicMessages,
         baseUrl: 'https://api.anthropic.com',
       );
-      await repo.saveChatProvider(openai, newApiKey: 'openai-key', setActive: true);
+      await repo.saveChatProvider(
+        openai,
+        newApiKey: 'openai-key',
+        setActive: true,
+      );
       await repo.saveChatProvider(claude, newApiKey: 'claude-key');
 
       expect(await repo.readProviderApiKey('openai'), 'openai-key');
       expect(await repo.readProviderApiKey('claude'), 'claude-key');
-      expect(
-        await repo.hasProviderApiKey('openai'),
-        isTrue,
-      );
+      expect(await repo.hasProviderApiKey('openai'), isTrue);
       expect(await repo.readProviderKeyStatuses(), <String, bool>{
         'openai': true,
         'claude': true,
@@ -1132,15 +1132,23 @@ void main() {
       expect((await repo.load()).chat.activeProviderId, 'claude');
       expect(await repo.readProviderApiKey('openai'), 'openai-key');
 
-      final movedOpenAi = openai.copyWith(baseUrl: 'https://new.example.com/v1');
+      final movedOpenAi = openai.copyWith(
+        baseUrl: 'https://new.example.com/v1',
+      );
       await repo.saveChatProvider(movedOpenAi);
       expect(await repo.readProviderApiKey('openai'), '');
       expect(await repo.hasProviderApiKey('openai'), isFalse);
       expect(await repo.readProviderApiKey('claude'), 'claude-key');
       final loaded = (await repo.load()).chat;
-      expect(loaded.providerById('openai')!.baseUrl, 'https://new.example.com/v1');
+      expect(
+        loaded.providerById('openai')!.baseUrl,
+        'https://new.example.com/v1',
+      );
       expect(loaded.providerById('openai')!.capabilityCache, isNull);
-      expect(secrets.values[AiSettingsRepository.chatApiKeyKey], isNull);
+      expect(
+        secrets.values[AiSettingsRepository.chatProviderApiKeyKey('openai')],
+        isNull,
+      );
     });
 
     test('并发保存不同供应商串行化且互不覆盖', () async {
@@ -1166,10 +1174,11 @@ void main() {
         ),
       ]);
       final config = (await repo.load()).chat;
-      expect(
-        config.providers.map((p) => p.id).toSet(),
-        <String>{'a', 'b', 'c'},
-      );
+      expect(config.providers.map((p) => p.id).toSet(), <String>{
+        'a',
+        'b',
+        'c',
+      });
       expect(await repo.readProviderApiKey('a'), 'key-a');
       expect(await repo.readProviderApiKey('b'), 'key-b');
       expect(await repo.readProviderApiKey('c'), 'key-c');

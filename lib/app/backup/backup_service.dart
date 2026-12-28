@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 
 import 'package:arknights_story_player/app/collections/collections_model.dart';
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/app/collections/collections_store.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
@@ -30,6 +31,9 @@ class LocalBackupSummary {
     required this.projectCount,
     required this.projectBytes,
     this.skippedCorruptedDrafts = 0,
+    this.aiProviderCount = 0,
+    this.aiKeyCount = 0,
+    this.hasImageAiConfig = false,
   });
 
   final int checkpointCount;
@@ -40,6 +44,9 @@ class LocalBackupSummary {
   final int projectCount;
   final int? projectBytes;
   final int skippedCorruptedDrafts;
+  final int aiProviderCount;
+  final int aiKeyCount;
+  final bool hasImageAiConfig;
 
   int get collectionTotalCount =>
       favoriteChapterCount + favoriteCharacterCount + quoteCount;
@@ -115,6 +122,9 @@ class BackupResult {
     this.collectionTotalCount = 0,
     required this.includedSettings,
     this.skippedCorruptedDrafts = 0,
+    this.includedAiSettings = false,
+    this.aiProviderCount = 0,
+    this.aiKeyCount = 0,
   });
 
   final DateTime completedAt;
@@ -128,6 +138,9 @@ class BackupResult {
   final bool includedCollections;
   final int collectionTotalCount;
   final bool includedSettings;
+  final bool includedAiSettings;
+  final int aiProviderCount;
+  final int aiKeyCount;
   final int skippedCorruptedDrafts;
 
   String toSummaryText() {
@@ -145,6 +158,9 @@ class BackupResult {
     }
     if (includedSettings) {
       parts.add('含应用偏好');
+    }
+    if (includedAiSettings) {
+      parts.add('AI 配置 $aiProviderCount 个供应商 / $aiKeyCount 个密钥');
     }
     if (skippedCorruptedDrafts > 0) {
       parts.add('已跳过损坏草稿 $skippedCorruptedDrafts 篇');
@@ -168,6 +184,9 @@ class RestoreResult {
     required this.skippedProjects,
     required this.conflictCopies,
     required this.deletedProjects,
+    this.restoredAiSettings = false,
+    this.aiProviderCount = 0,
+    this.aiKeyCount = 0,
   });
 
   final DateTime completedAt;
@@ -182,6 +201,9 @@ class RestoreResult {
   final int skippedProjects;
   final int conflictCopies;
   final int deletedProjects;
+  final bool restoredAiSettings;
+  final int aiProviderCount;
+  final int aiKeyCount;
 
   String toSummaryText() {
     final parts = <String>[];
@@ -208,6 +230,9 @@ class RestoreResult {
     if (restoredSettings) {
       parts.add('已恢复应用偏好');
     }
+    if (restoredAiSettings) {
+      parts.add('AI 配置 $aiProviderCount 个供应商 / $aiKeyCount 个密钥');
+    }
     return parts.isEmpty ? '远端无需要恢复的新增数据' : parts.join('；');
   }
 }
@@ -224,6 +249,7 @@ class BackupService {
     this.appVersionProvider,
     String? deviceName,
     DateTime Function()? clock,
+    this.aiSettingsRepository,
   }) : _remoteFactory = remoteFactory ?? _defaultRemoteFactory,
        _deviceName = deviceName ?? _defaultDeviceName(),
        _clock = clock ?? DateTime.now;
@@ -234,6 +260,7 @@ class BackupService {
   final EditorStorage editorStorage;
   final BackupConfigRepository configRepository;
   final CollectionsStore? collectionsStore;
+  final AiSettingsRepository? aiSettingsRepository;
   final BackupRemoteClient Function(BackupConfig config) _remoteFactory;
   final String appVersion;
   final String Function()? appVersionProvider;
@@ -269,6 +296,22 @@ class BackupService {
       bytes = null;
     }
     final collections = collectionsStore?.snapshot ?? UserCollections.empty;
+    var aiProviderCount = 0;
+    var aiKeyCount = 0;
+    var hasImageAiConfig = false;
+    final aiRepository = aiSettingsRepository;
+    if (aiRepository != null) {
+      try {
+        final snapshot = await aiRepository.exportSnapshot();
+        aiProviderCount = snapshot.settings.chat.effectiveProviders.length;
+        aiKeyCount =
+            snapshot.providerApiKeys.values.where((key) => key.isNotEmpty).length +
+            (snapshot.imageApiKey.isNotEmpty ? 1 : 0);
+        hasImageAiConfig = snapshot.settings.image.baseUrl.trim().isNotEmpty;
+      } catch (_) {
+        // 安全存储读取异常时仍展示其余本地摘要，不阻断概览。
+      }
+    }
     return LocalBackupSummary(
       checkpointCount: store.playbackProgresses.length,
       completedCount: store.completedStories.length,
@@ -278,6 +321,9 @@ class BackupService {
       projectCount: scan.drafts.length,
       projectBytes: bytes,
       skippedCorruptedDrafts: scan.skippedCorruptedCount,
+      aiProviderCount: aiProviderCount,
+      aiKeyCount: aiKeyCount,
+      hasImageAiConfig: hasImageAiConfig,
     );
   }
 
@@ -312,17 +358,17 @@ class BackupService {
     final localCheckpoints = store.playbackProgresses.length;
     final localCompleted = store.completedStories.length;
     final remoteCheckpoints =
-        config.scope.includeReadingProgress
+        config.scope.includeStoryData
         ? (remoteManifest?.progress?.checkpointCount ?? 0)
         : 0;
     final remoteCompleted =
-        config.scope.includeReadingProgress
+        config.scope.includeStoryData
         ? (remoteManifest?.progress?.completedCount ?? 0)
         : 0;
     final localCollectionCount =
         collectionsStore?.snapshot.totalCount ?? 0;
     final remoteCollectionCount =
-        config.scope.includeCollections && collectionsStore != null
+        config.scope.includeStoryData && collectionsStore != null
         ? (remoteManifest?.collections?.totalCount ?? 0)
         : 0;
     return BackupPreflightReport(
@@ -416,7 +462,7 @@ class BackupService {
       var nextProgress = previous?.progress;
       var checkpointCount = 0;
       var completedCount = 0;
-      if (config.scope.includeReadingProgress) {
+      if (config.scope.includeStoryData) {
         cancelToken?.throwIfCancelled();
         onProgress?.call(const BackupTaskProgress(stage: '正在准备阅读进度…'));
         final snapshot = ReadingProgressSnapshot(
@@ -428,9 +474,7 @@ class BackupService {
         final bytes = snapshot.encodeBytes();
         final digest = sha256.convert(bytes).toString();
         final needsUpload =
-            previous == null ||
-            !previous.contentAddressedObjects ||
-            previous.progress?.sha256 != digest;
+            previous == null || previous.progress?.sha256 != digest;
         if (needsUpload) {
           uploadedBytes += await _putContentAddressedObject(
             remote,
@@ -451,7 +495,7 @@ class BackupService {
       var nextCollections = previous?.collections;
       var includedCollections = false;
       var collectionTotalCount = 0;
-      if (config.scope.includeCollections && collectionsStore != null) {
+      if (config.scope.includeStoryData && collectionsStore != null) {
         cancelToken?.throwIfCancelled();
         onProgress?.call(const BackupTaskProgress(stage: '正在同步个人收藏与台词摘录…'));
         final snapshot = collectionsStore!.snapshot;
@@ -460,9 +504,7 @@ class BackupService {
         final bytes = snapshot.encodeBytes();
         final digest = sha256.convert(bytes).toString();
         final needsUpload =
-            previous == null ||
-            !previous.contentAddressedObjects ||
-            previous.collections?.sha256 != digest;
+            previous == null || previous.collections?.sha256 != digest;
         if (needsUpload) {
           uploadedBytes += await _putContentAddressedObject(
             remote,
@@ -482,7 +524,7 @@ class BackupService {
 
       // 2. 应用偏好（可选，内容寻址写入）
       var nextSettings = previous?.settings;
-      if (config.scope.includeSettings) {
+      if (config.scope.includeConfig) {
         cancelToken?.throwIfCancelled();
         onProgress?.call(const BackupTaskProgress(stage: '正在同步应用偏好…'));
         final bytes = Uint8List.fromList(
@@ -490,9 +532,7 @@ class BackupService {
         );
         final digest = sha256.convert(bytes).toString();
         final needsUpload =
-            previous == null ||
-            !previous.contentAddressedObjects ||
-            previous.settings?.sha256 != digest;
+            previous == null || previous.settings?.sha256 != digest;
         if (needsUpload) {
           uploadedBytes += await _putContentAddressedObject(
             remote,
@@ -503,6 +543,47 @@ class BackupService {
           );
         }
         nextSettings = BackupSettingsSummary(sha256: digest);
+      }
+      // 2.5 AI 模型配置与 API Key（内容寻址写入）
+      var nextAiSettings = previous?.aiSettings;
+      var includedAiSettings = false;
+      var aiProviderCount = 0;
+      var aiKeyCount = 0;
+      if (config.scope.includeConfig && aiSettingsRepository != null) {
+        cancelToken?.throwIfCancelled();
+        onProgress?.call(const BackupTaskProgress(stage: '正在同步 AI 模型配置…'));
+        final snapshot = await aiSettingsRepository!.exportSnapshot();
+        includedAiSettings = true;
+        aiProviderCount = snapshot.settings.chat.effectiveProviders.length;
+        aiKeyCount =
+            snapshot.providerApiKeys.values
+                .where((key) => key.isNotEmpty)
+                .length +
+            (snapshot.imageApiKey.isNotEmpty ? 1 : 0);
+        final aiSnapshot = AiSettingsSnapshot(
+          settings: snapshot.settings,
+          providerApiKeys: snapshot.providerApiKeys,
+          imageApiKey: snapshot.imageApiKey,
+        );
+        final bytes = aiSnapshot.encodeBytes();
+        final digest = sha256.convert(bytes).toString();
+        final needsUpload =
+            previous == null || previous.aiSettings?.sha256 != digest;
+        if (needsUpload) {
+          uploadedBytes += await _putContentAddressedObject(
+            remote,
+            digest,
+            bytes,
+            contentType: 'application/json',
+            cancelToken: cancelToken,
+          );
+        }
+        nextAiSettings = BackupAiSettingsSummary(
+          sha256: digest,
+          providerCount: aiProviderCount,
+          keyCount: aiKeyCount,
+          hasImageConfig: snapshot.settings.image.baseUrl.trim().isNotEmpty,
+        );
       }
 
       // 3. 创作作品与去重素材
@@ -612,13 +693,9 @@ class BackupService {
               ? sha256.convert(posBytes).toString()
               : null;
           final prevEntry = previousById[draft.id];
-          final canSkipExisting = previous?.contentAddressedObjects == true;
           final metaChanged =
-              !canSkipExisting ||
-              prevEntry == null ||
-              prevEntry.metaSha256 != metaSha;
-          final posChanged =
-              !canSkipExisting || prevEntry?.positionSha256 != posSha;
+              prevEntry == null || prevEntry.metaSha256 != metaSha;
+          final posChanged = prevEntry?.positionSha256 != posSha;
 
           if (metaChanged) {
             uploadedBytes += await _putContentAddressedObject(
@@ -671,10 +748,10 @@ class BackupService {
         appVersion: _currentAppVersion,
         updatedAt: completedAt,
         deviceName: _deviceName,
-        contentAddressedObjects: true,
         progress: nextProgress,
         collections: nextCollections,
         settings: nextSettings,
+        aiSettings: nextAiSettings,
         projects: nextProjects,
         blobs: nextBlobs,
       );
@@ -698,7 +775,10 @@ class BackupService {
         completedCount: completedCount,
         includedCollections: includedCollections,
         collectionTotalCount: collectionTotalCount,
-        includedSettings: config.scope.includeSettings,
+        includedSettings: config.scope.includeConfig,
+        includedAiSettings: includedAiSettings,
+        aiProviderCount: aiProviderCount,
+        aiKeyCount: aiKeyCount,
         skippedCorruptedDrafts: skippedCorruptedDrafts,
       );
       await _safeSaveLastRecord(
@@ -765,7 +845,7 @@ class BackupService {
 
       // ===== 阶段一：全量下载与完整性校验（此阶段不修改任何本地持久化数据） =====
       ReadingProgressSnapshot? plannedProgress;
-      if (config.scope.includeReadingProgress && manifest.progress != null) {
+      if (config.scope.includeStoryData && manifest.progress != null) {
         cancelToken?.throwIfCancelled();
         onProgress?.call(const BackupTaskProgress(stage: '正在下载并校验阅读进度…'));
         final bytes = await remote.get(
@@ -792,7 +872,7 @@ class BackupService {
       }
 
       UserCollections? plannedCollections;
-      if (config.scope.includeCollections &&
+      if (config.scope.includeStoryData &&
           collectionsStore != null &&
           manifest.collections != null) {
         cancelToken?.throwIfCancelled();
@@ -817,7 +897,7 @@ class BackupService {
       }
 
       PlaybackSettings? plannedSettings;
-      if (config.scope.includeSettings && manifest.settings != null) {
+      if (config.scope.includeConfig && manifest.settings != null) {
         cancelToken?.throwIfCancelled();
         onProgress?.call(const BackupTaskProgress(stage: '正在下载并校验应用偏好…'));
         final bytes = await remote.get(
@@ -836,6 +916,29 @@ class BackupService {
           throw const BackupException('远端应用偏好格式无效');
         }
         plannedSettings = PlaybackSettings.fromJson(decoded);
+      }
+      AiSettingsSnapshot? plannedAiSettings;
+      if (config.scope.includeConfig &&
+          manifest.aiSettings != null &&
+          aiSettingsRepository != null) {
+        cancelToken?.throwIfCancelled();
+        onProgress?.call(const BackupTaskProgress(stage: '正在下载并校验 AI 模型配置…'));
+        final bytes = await remote.get(
+          manifest.aiSettingsPath(),
+          cancelToken: cancelToken,
+        );
+        if (bytes == null) {
+          throw const BackupException('远端缺少 AI 模型配置文件，请重新备份后再试');
+        }
+        final actualSha = sha256.convert(bytes).toString();
+        if (actualSha != manifest.aiSettings!.sha256) {
+          throw const BackupException('远端 AI 模型配置校验失败，文件可能已损坏');
+        }
+        try {
+          plannedAiSettings = AiSettingsSnapshot.decodeBytes(bytes);
+        } on FormatException catch (e) {
+          throw BackupException(e.message);
+        }
       }
 
       var addedProjects = 0;
@@ -1068,6 +1171,9 @@ class BackupService {
       var restoredCollections = false;
       var collectionTotalCount = collectionsStore?.snapshot.totalCount ?? 0;
       var restoredSettings = false;
+      var restoredAiSettings = false;
+      var restoredAiProviderCount = 0;
+      var restoredAiKeyCount = 0;
       try {
         if (plannedProgress != null) {
           await store.replacePlaybackData(
@@ -1089,6 +1195,23 @@ class BackupService {
           await store.setPlaybackSettings(plannedSettings);
           appliedAny = true;
           restoredSettings = true;
+        }
+        if (plannedAiSettings != null && aiSettingsRepository != null) {
+          await aiSettingsRepository!.importSnapshot(
+            settings: plannedAiSettings.settings,
+            providerApiKeys: plannedAiSettings.providerApiKeys,
+            imageApiKey: plannedAiSettings.imageApiKey,
+            overwrite: mode == BackupRestoreMode.overwrite,
+          );
+          appliedAny = true;
+          restoredAiSettings = true;
+          restoredAiProviderCount =
+              plannedAiSettings.settings.chat.effectiveProviders.length;
+          restoredAiKeyCount =
+              plannedAiSettings.providerApiKeys.values
+                  .where((key) => key.isNotEmpty)
+                  .length +
+              (plannedAiSettings.imageApiKey.isNotEmpty ? 1 : 0);
         }
         for (final write in plannedWrites) {
           await editorStorage.writeRawDraft(
@@ -1119,6 +1242,9 @@ class BackupService {
         restoredCollections: restoredCollections,
         collectionTotalCount: collectionTotalCount,
         restoredSettings: restoredSettings,
+        restoredAiSettings: restoredAiSettings,
+        aiProviderCount: restoredAiProviderCount,
+        aiKeyCount: restoredAiKeyCount,
         addedProjects: addedProjects,
         updatedProjects: updatedProjects,
         skippedProjects: skippedProjects,

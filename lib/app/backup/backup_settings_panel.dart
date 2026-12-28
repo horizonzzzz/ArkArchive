@@ -159,6 +159,16 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
       _taskStatusTone = tone;
     });
   }
+  void _handleScopeChanged(BackupScope next) {
+    if (!next.hasAny) {
+      _setTaskFeedback('至少保留一项备份内容', tone: AkToastTone.warning);
+      return;
+    }
+    setState(() {
+      _config = _config.copyWith(scope: next);
+      _dirty = true;
+    });
+  }
 
   Future<bool> _saveConfig({bool showMessage = true}) async {
     if (_saving) return false;
@@ -546,27 +556,23 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
                 children: [
                   _infoLine(
                     c,
-                    '阅读进度',
-                    !scope.includeReadingProgress
+                    '配置',
+                    !scope.includeConfig
                         ? '未勾选（跳过）'
-                        : manifest.progress == null
+                        : manifest.settings == null &&
+                              manifest.aiSettings == null
                         ? '远端无记录'
-                        : '断点 ${manifest.progress!.checkpointCount} 条，已读 ${manifest.progress!.completedCount} 篇',
+                        : [
+                            if (manifest.settings != null) '应用偏好',
+                            if (manifest.aiSettings != null)
+                              'AI 供应商 ${manifest.aiSettings!.providerCount} 个 / 密钥 ${manifest.aiSettings!.keyCount} 个'
+                                  '${manifest.aiSettings!.keyCount > 0 ? '（将同步恢复 API Key）' : ''}',
+                          ].join('；'),
                   ),
                   const SizedBox(height: 6),
                   _infoLine(
                     c,
-                    '个人收藏',
-                    !scope.includeCollections
-                        ? '未勾选（跳过）'
-                        : manifest.collections == null
-                        ? '远端无记录'
-                        : '章节 ${manifest.collections!.chapterCount}、人物 ${manifest.collections!.characterCount}、摘录 ${manifest.collections!.quoteCount} 条',
-                  ),
-                  const SizedBox(height: 6),
-                  _infoLine(
-                    c,
-                    '创作作品',
+                    '创作',
                     !scope.includeCreations
                         ? '未勾选（跳过）'
                         : '${manifest.projects.length} 篇（约 ${_formatBytes(manifest.totalProjectBytes)}）',
@@ -574,12 +580,18 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
                   const SizedBox(height: 6),
                   _infoLine(
                     c,
-                    '应用偏好',
-                    !scope.includeSettings
+                    '剧情相关',
+                    !scope.includeStoryData
                         ? '未勾选（跳过）'
-                        : manifest.settings == null
+                        : manifest.progress == null &&
+                              manifest.collections == null
                         ? '远端无记录'
-                        : '将恢复主题、博士称呼、音量与编辑器偏好',
+                        : [
+                            if (manifest.progress != null)
+                              '断点 ${manifest.progress!.checkpointCount} 条 / 已读 ${manifest.progress!.completedCount} 篇',
+                            if (manifest.collections != null)
+                              '章节 ${manifest.collections!.chapterCount} / 人物 ${manifest.collections!.characterCount} / 摘录 ${manifest.collections!.quoteCount}',
+                          ].join('；'),
                   ),
                   const AkDivider(spacing: 12),
                   Row(
@@ -810,80 +822,49 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
               ),
               const SizedBox(height: 8),
               AkListItem.switchTile(
-                key: const ValueKey('backup-scope-progress'),
+                key: const ValueKey('backup-scope-config'),
                 padding: EdgeInsets.zero,
-                title: '阅读进度',
+                title: '配置',
                 subtitle: _localSummary == null
-                    ? '观看断点与已读完剧情列表'
-                    : '当前本地：断点 ${_localSummary!.checkpointCount} 条，已读 ${_localSummary!.completedCount} 篇',
-                value: _config.scope.includeReadingProgress,
+                    ? '应用偏好、创作助手多供应商与生图配置（含 API Key）、MCP 开关；请仅在可信的私密 HTTPS WebDAV/S3 服务中开启'
+                    : '当前本地：AI 供应商 ${_localSummary!.aiProviderCount} 个、密钥 ${_localSummary!.aiKeyCount} 个${_localSummary!.hasImageAiConfig ? '、已配置生图' : ''}；含应用偏好与 MCP 开关，请仅在可信的私密 HTTPS 服务中开启',
+                value: _config.scope.includeConfig,
                 onChanged: busy
                     ? null
-                    : (value) => setState(() {
-                        _config = _config.copyWith(
-                          scope: _config.scope.copyWith(
-                            includeReadingProgress: value,
-                          ),
-                        );
-                        _dirty = true;
-                      }),
-              ),
-              const AkDivider(spacing: 6),
-              AkListItem.switchTile(
-                key: const ValueKey('backup-scope-collections'),
-                padding: EdgeInsets.zero,
-                title: '个人收藏与台词摘录',
-                subtitle: _localSummary == null
-                    ? '收藏章节、收藏人物、名台词书签与个人批注'
-                    : '当前本地：章节 ${_localSummary!.favoriteChapterCount}、人物 ${_localSummary!.favoriteCharacterCount}、摘录 ${_localSummary!.quoteCount} 条',
-                value: _config.scope.includeCollections,
-                onChanged: busy
-                    ? null
-                    : (value) => setState(() {
-                        _config = _config.copyWith(
-                          scope: _config.scope.copyWith(
-                            includeCollections: value,
-                          ),
-                        );
-                        _dirty = true;
-                      }),
+                    : (value) => _handleScopeChanged(
+                        _config.scope.copyWith(includeConfig: value),
+                      ),
               ),
               const AkDivider(spacing: 6),
               AkListItem.switchTile(
                 key: const ValueKey('backup-scope-creations'),
                 padding: EdgeInsets.zero,
-                title: '创作作品',
+                title: '创作',
                 subtitle: _localSummary == null
-                    ? '本地草稿结构、编辑定位与随稿素材（按内容去重增量上传）'
+                    ? '本地草稿结构、编辑定位与随稿素材（不含对话历史）'
                     : '当前本地：${_localSummary!.projectCount} 篇作品'
-                          '${_localSummary!.projectBytes == null ? '' : '（约 ${_formatBytes(_localSummary!.projectBytes!)}）'}',
+                          '${_localSummary!.projectBytes == null ? '' : '（约 ${_formatBytes(_localSummary!.projectBytes!)}）'}；不含对话历史',
                 value: _config.scope.includeCreations,
                 onChanged: busy
                     ? null
-                    : (value) => setState(() {
-                        _config = _config.copyWith(
-                          scope: _config.scope.copyWith(
-                            includeCreations: value,
-                          ),
-                        );
-                        _dirty = true;
-                      }),
+                    : (value) => _handleScopeChanged(
+                        _config.scope.copyWith(includeCreations: value),
+                      ),
               ),
               const AkDivider(spacing: 6),
               AkListItem.switchTile(
-                key: const ValueKey('backup-scope-settings'),
+                key: const ValueKey('backup-scope-story'),
                 padding: EdgeInsets.zero,
-                title: '应用偏好（可选）',
-                subtitle: '主题、博士称呼、音量、播放速度与创作编辑器偏好设置',
-                value: _config.scope.includeSettings,
+                title: '剧情相关',
+                subtitle: _localSummary == null
+                    ? '观看断点、已读完剧情、个人收藏与台词摘录'
+                    : '当前本地：断点 ${_localSummary!.checkpointCount} 条、已读 ${_localSummary!.completedCount} 篇、章节 ${_localSummary!.favoriteChapterCount} / 人物 ${_localSummary!.favoriteCharacterCount} / 摘录 ${_localSummary!.quoteCount} 条',
+                value: _config.scope.includeStoryData,
                 onChanged: busy
                     ? null
-                    : (value) => setState(() {
-                        _config = _config.copyWith(
-                          scope: _config.scope.copyWith(includeSettings: value),
-                        );
-                        _dirty = true;
-                      }),
+                    : (value) => _handleScopeChanged(
+                        _config.scope.copyWith(includeStoryData: value),
+                      ),
               ),
             ],
           ),

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/playback_progress.dart';
 
@@ -19,20 +20,7 @@ bool isValidBackupSha256(String value) => _validSha256Pattern.hasMatch(value);
 abstract final class BackupRemotePaths {
   static const manifest = 'manifest.json';
 
-  // 旧版固定路径（用于读取早期未开启内容寻址的备份清单）。
-  static const legacyReadingProgress = 'progress/reading-progress.json';
-  static const legacyPlaybackSettings = 'settings/playback-settings.json';
-  static String legacyProjectMeta(String id) => 'projects/$id/meta.json';
-  static String legacyProjectPosition(String id) =>
-      'projects/$id/position.json';
-
-  // 兼容旧测试与既有引用的别名。
-  static const readingProgress = legacyReadingProgress;
-  static const playbackSettings = legacyPlaybackSettings;
-  static String projectMeta(String id) => legacyProjectMeta(id);
-  static String projectPosition(String id) => legacyProjectPosition(id);
-
-  /// 内容寻址结构化对象路径（阅读进度、偏好、作品元数据与游标），
+  /// 内容寻址结构化对象路径（阅读进度、收藏、偏好、AI 配置、作品元数据与游标），
   /// 写入时不覆盖旧快照引用的对象，确保中途取消/失败后远端仍保持一致。
   static String object(String sha256Hex) {
     if (!isValidBackupSha256(sha256Hex)) {
@@ -113,6 +101,51 @@ class BackupSettingsSummary {
       throw const FormatException('远端应用偏好摘要格式无效');
     }
     return BackupSettingsSummary(sha256: hash);
+  }
+}
+
+/// 远端 AI 设置与密钥快照摘要。
+class BackupAiSettingsSummary {
+  const BackupAiSettingsSummary({
+    required this.sha256,
+    required this.providerCount,
+    required this.keyCount,
+    required this.hasImageConfig,
+  });
+
+  final String sha256;
+  final int providerCount;
+  final int keyCount;
+  final bool hasImageConfig;
+
+  Map<String, Object> toJson() => {
+    'sha256': sha256,
+    'providerCount': providerCount,
+    'keyCount': keyCount,
+    'hasImageConfig': hasImageConfig,
+  };
+
+  static BackupAiSettingsSummary? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final hash = raw['sha256'];
+    final providers = raw['providerCount'];
+    final keys = raw['keyCount'];
+    final hasImage = raw['hasImageConfig'];
+    if (hash is! String ||
+        !isValidBackupSha256(hash) ||
+        providers is! int ||
+        providers < 0 ||
+        keys is! int ||
+        keys < 0 ||
+        hasImage is! bool) {
+      throw const FormatException('远端 AI 设置摘要格式无效');
+    }
+    return BackupAiSettingsSummary(
+      sha256: hash,
+      providerCount: providers,
+      keyCount: keys,
+      hasImageConfig: hasImage,
+    );
   }
 }
 
@@ -257,10 +290,10 @@ class BackupManifest {
     required this.appVersion,
     required this.updatedAt,
     required this.deviceName,
-    this.contentAddressedObjects = true,
     this.progress,
     this.collections,
     this.settings,
+    this.aiSettings,
     this.projects = const [],
     this.blobs = const {},
   });
@@ -269,13 +302,10 @@ class BackupManifest {
   final String appVersion;
   final DateTime updatedAt;
   final String deviceName;
-
-  /// 结构化对象（阅读进度、收藏与摘录、偏好、作品元数据与游标）是否存储在内容寻址 `objects/` 路径。
-  /// 旧版备份清单缺少该字段时按 `false` 处理，回退读取旧固定路径以保持向后兼容。
-  final bool contentAddressedObjects;
   final BackupProgressSummary? progress;
   final BackupCollectionsSummary? collections;
   final BackupSettingsSummary? settings;
+  final BackupAiSettingsSummary? aiSettings;
   final List<BackupProjectEntry> projects;
 
   /// 已存在于远端的 blob SHA-256 到字节大小的索引。
@@ -284,34 +314,29 @@ class BackupManifest {
   int get totalProjectBytes =>
       projects.fold(0, (sum, entry) => sum + entry.totalBytes);
 
-  String readingProgressPath() => contentAddressedObjects && progress != null
-      ? BackupRemotePaths.object(progress!.sha256)
-      : BackupRemotePaths.legacyReadingProgress;
+  String readingProgressPath() => BackupRemotePaths.object(progress!.sha256);
 
   String collectionsPath() => BackupRemotePaths.object(collections!.sha256);
 
-  String playbackSettingsPath() => contentAddressedObjects && settings != null
-      ? BackupRemotePaths.object(settings!.sha256)
-      : BackupRemotePaths.legacyPlaybackSettings;
+  String playbackSettingsPath() => BackupRemotePaths.object(settings!.sha256);
 
-  String projectMetaPath(BackupProjectEntry entry) => contentAddressedObjects
-      ? BackupRemotePaths.object(entry.metaSha256)
-      : BackupRemotePaths.legacyProjectMeta(entry.id);
+  String aiSettingsPath() => BackupRemotePaths.object(aiSettings!.sha256);
+
+  String projectMetaPath(BackupProjectEntry entry) =>
+      BackupRemotePaths.object(entry.metaSha256);
 
   String projectPositionPath(BackupProjectEntry entry) =>
-      contentAddressedObjects && entry.positionSha256 != null
-      ? BackupRemotePaths.object(entry.positionSha256!)
-      : BackupRemotePaths.legacyProjectPosition(entry.id);
+      BackupRemotePaths.object(entry.positionSha256!);
 
   Map<String, Object> toJson() => {
     'schemaVersion': schemaVersion,
     'appVersion': appVersion,
     'updatedAt': updatedAt.toUtc().toIso8601String(),
     'deviceName': deviceName,
-    'contentAddressedObjects': contentAddressedObjects,
     if (progress != null) 'progress': progress!.toJson(),
     if (collections != null) 'collections': collections!.toJson(),
     if (settings != null) 'settings': settings!.toJson(),
+    if (aiSettings != null) 'aiSettings': aiSettings!.toJson(),
     'projects': [for (final project in projects) project.toJson()],
     'blobs': blobs,
   };
@@ -369,17 +394,17 @@ class BackupManifest {
       updatedAt: updatedAt,
       deviceName:
           decoded['deviceName'] is String ? decoded['deviceName'] as String : '',
-      contentAddressedObjects: decoded['contentAddressedObjects'] == true,
       progress: BackupProgressSummary.fromJson(decoded['progress']),
       collections: BackupCollectionsSummary.fromJson(decoded['collections']),
       settings: BackupSettingsSummary.fromJson(decoded['settings']),
+      aiSettings: BackupAiSettingsSummary.fromJson(decoded['aiSettings']),
       projects: List.unmodifiable(projects),
       blobs: Map.unmodifiable(blobs),
     );
   }
 }
 
-/// 远端阅读进度快照（`progress/reading-progress.json`）。
+/// 远端阅读进度快照（内容寻址 `objects/` 对象）。
 class ReadingProgressSnapshot {
   const ReadingProgressSnapshot({
     required this.progresses,
@@ -557,4 +582,83 @@ bool _mapsEqual(Map<String, String> a, Map<String, String> b) {
     if (b[entry.key] != entry.value) return false;
   }
   return true;
+}
+
+/// AI 设置与 API Key 的备份快照（仅用于远端内容寻址对象，不得写入日志或摘要）。
+class AiSettingsSnapshot {
+  const AiSettingsSnapshot({
+    required this.settings,
+    required this.providerApiKeys,
+    required this.imageApiKey,
+  });
+
+  final AiSettings settings;
+  final Map<String, String> providerApiKeys;
+  final String imageApiKey;
+
+  Uint8List encodeBytes() {
+    final sortedIds = providerApiKeys.keys.toList()..sort();
+    final keys = <String, String>{
+      for (final id in sortedIds)
+        if (providerApiKeys[id]!.isNotEmpty) id: providerApiKeys[id]!,
+    };
+    final payload = <String, Object?>{
+      'version': 1,
+      'settings': settings.toJson(),
+      'secrets': <String, Object?>{
+        'providerApiKeys': keys,
+        if (imageApiKey.isNotEmpty) 'imageApiKey': imageApiKey,
+      },
+    };
+    return Uint8List.fromList(utf8.encode(jsonEncode(payload)));
+  }
+
+  factory AiSettingsSnapshot.decodeBytes(Uint8List bytes) {
+    final decoded = jsonDecode(utf8.decode(bytes));
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('远端 AI 设置快照格式无效');
+    }
+    final version = decoded['version'];
+    if (version is! int || version < 1) {
+      throw const FormatException('远端 AI 设置快照缺少有效版本号');
+    }
+    final rawSettings = decoded['settings'];
+    if (rawSettings is! Map) {
+      throw const FormatException('远端 AI 设置快照缺少设置内容');
+    }
+    final providerKeys = <String, String>{};
+    var imageKey = '';
+    final rawSecrets = decoded['secrets'];
+    if (rawSecrets != null) {
+      if (rawSecrets is! Map) {
+        throw const FormatException('远端 AI 设置快照密钥格式无效');
+      }
+      final rawProviderKeys = rawSecrets['providerApiKeys'];
+      if (rawProviderKeys != null) {
+        if (rawProviderKeys is! Map) {
+          throw const FormatException('远端 AI 设置快照供应商密钥格式无效');
+        }
+        for (final entry in rawProviderKeys.entries) {
+          final key = entry.key;
+          final value = entry.value;
+          if (key is! String || value is! String) {
+            throw const FormatException('远端 AI 设置快照供应商密钥格式无效');
+          }
+          if (value.isNotEmpty) providerKeys[key] = value;
+        }
+      }
+      final rawImageKey = rawSecrets['imageApiKey'];
+      if (rawImageKey != null) {
+        if (rawImageKey is! String) {
+          throw const FormatException('远端 AI 设置快照生图密钥格式无效');
+        }
+        imageKey = rawImageKey;
+      }
+    }
+    return AiSettingsSnapshot(
+      settings: AiSettings.fromJson(rawSettings),
+      providerApiKeys: Map.unmodifiable(providerKeys),
+      imageApiKey: imageKey,
+    );
+  }
 }

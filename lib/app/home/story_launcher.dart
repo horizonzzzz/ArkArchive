@@ -140,6 +140,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
     editorStorage: _editorStorage,
     configRepository: _backupConfigRepository,
     collectionsStore: _collections,
+    aiSettingsRepository: _aiSettingsRepository,
     appVersionProvider: () => _appVersion ?? '',
   );
   int _editorReloadRevision = 0;
@@ -743,6 +744,11 @@ class _StoryLauncherState extends State<StoryLauncher> {
   }
 
   void _handleBackupRestored(RestoreResult result) {
+    if (result.restoredAiSettings) {
+      unawaited(
+        _handleMcpEnabledChanged(_aiSettingsRepository.current.mcp.enabled),
+      );
+    }
     if (result.restoredSettings) {
       widget.onThemeChanged?.call(
         _repository.store.playbackSettings.lightTheme,
