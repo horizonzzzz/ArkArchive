@@ -452,6 +452,18 @@ class StoryEngine extends ChangeNotifier {
   StageState state = StageState();
   int cursor = 0, _epoch = 0;
   final List<int> _playbackTrace = [];
+  static const int _maxPlaybackTraceLength = 100000;
+  bool _advanceLoopAborted = false;
+
+  /// 最近一次 `advance()` 是否因检测到跳转死循环而被安全中止。
+  bool get advanceLoopAborted => _advanceLoopAborted;
+
+  void _recordPlaybackTrace(int step) {
+    if (_playbackTrace.length < _maxPlaybackTraceLength) {
+      _playbackTrace.add(step);
+    }
+  }
+
   final Map<String, StoryCommand> _resumeTracks = {};
   bool _rebuilding = false;
   (int, Completer<void>)? _videoPlayback;
@@ -1545,6 +1557,7 @@ class StoryEngine extends ChangeNotifier {
     _resetMultiline();
     finished = false;
     _waitingInput = false;
+    _advanceLoopAborted = false;
     _autoClickAt = -1;
   }
 
@@ -1611,7 +1624,7 @@ class StoryEngine extends ChangeNotifier {
         }
 
         _waitingInput = false;
-        _playbackTrace.add(index);
+        _recordPlaybackTrace(index);
         await _executeCommand(command);
 
         if (state.choices.isNotEmpty) {
@@ -1699,6 +1712,7 @@ class StoryEngine extends ChangeNotifier {
         paused ||
         running ||
         finished ||
+        _advanceLoopAborted ||
         state.choices.isNotEmpty) {
       return;
     }
@@ -1729,19 +1743,30 @@ class StoryEngine extends ChangeNotifier {
     var playedVideo = false;
     _changed();
     try {
+      // 无阻塞 warp 回跳可形成永不终止的循环；单次推进按脚本长度常数倍兜底。
+      final maxAdvanceSteps = math.max(script.commands.length * 8, 2000);
+      var advanceSteps = 0;
       while (!_disposed && epoch == _epoch && cursor < script.commands.length) {
+        if (++advanceSteps > maxAdvanceSteps) {
+          _advanceLoopAborted = true;
+          warn('检测到可能的跳转死循环，已中止继续推进');
+          _waitingInput = false;
+          running = false;
+          break;
+        }
         final c = script.commands[cursor++];
         if (c.tag != 'predicate' && !_predicateActive()) {
           continue;
         }
         if (c.tag == 'endtip' && autoMode == 'default') continue;
-        _playbackTrace.add(cursor - 1);
+        _recordPlaybackTrace(cursor - 1);
         if (await _executeCommand(c)) break;
         if (c.tag == 'video') playedVideo = true;
         if (epoch != _epoch || _disposed || state.choices.isNotEmpty) break;
         if (_waitingInput) break;
       }
       if (epoch == _epoch &&
+          !_advanceLoopAborted &&
           cursor >= script.commands.length &&
           state.choices.isEmpty &&
           (!state.dialogueVisible || playedVideo) &&
@@ -1775,7 +1800,7 @@ class StoryEngine extends ChangeNotifier {
       _pendingDecisionIndex = -1;
       _pendingDecisionChoices = const [];
     }
-    _playbackTrace.add(-index - 2);
+    _recordPlaybackTrace(-index - 2);
     _selectedValue = index < _decisionValues.length
         ? _decisionValues[index]
         : 0;
@@ -1919,7 +1944,7 @@ class StoryEngine extends ChangeNotifier {
           _waitingInput = false;
           await _executeCommand(script.commands[step]);
         }
-        _playbackTrace.add(step);
+        _recordPlaybackTrace(step);
       }
       if (!_waitingInput && state.choices.isEmpty) {
         throw const FormatException('观看断点没有可恢复的对白或选项');
@@ -2171,7 +2196,7 @@ class StoryEngine extends ChangeNotifier {
       _itemSlotInUse = false;
       state.showItems.clear();
     }
-    _playbackTrace.add(-1);
+    _recordPlaybackTrace(-1);
     _resetAfterSkip();
     if (cursor < script.commands.length) {
       unawaited(advance());
@@ -2223,6 +2248,7 @@ class StoryEngine extends ChangeNotifier {
     running = false;
     finished = false;
     _waitingInput = false;
+    _advanceLoopAborted = false;
     _selectedValue = 0;
     _predicates = null;
     _decisionValues = const [];

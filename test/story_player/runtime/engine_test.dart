@@ -403,6 +403,29 @@ void main() {
     expect(await engine.seekToStop(target), isFalse);
   });
 
+  test('无阻塞 warp 回跳死循环在有限步内安全中止且轨迹有界', () async {
+    final engine = StoryEngine(
+      StoryScript.parse('''
+[label(name="loop")]
+[warp(name="loop")]
+'''),
+      typingInterval: Duration.zero,
+    );
+    addTearDown(engine.dispose);
+
+    await engine.start();
+    expect(engine.advanceLoopAborted, isTrue);
+    expect(engine.running, isFalse);
+    expect(engine.finished, isFalse);
+    expect(engine.waitingInput, isFalse);
+    expect(engine.warnings, contains('检测到可能的跳转死循环，已中止继续推进'));
+    expect(engine.executedCommandIndices.length, lessThanOrEqualTo(2000));
+
+    final traceLength = engine.executedCommandIndices.length;
+    await engine.advance();
+    expect(engine.executedCommandIndices.length, traceLength);
+  });
+
   test('seek 可回退到已读停顿点并重建历史', () async {
     final engine = StoryEngine(
       StoryScript.parse('[name="甲"]第一句\n[name="乙"]第二句\n[name="丙"]第三句'),

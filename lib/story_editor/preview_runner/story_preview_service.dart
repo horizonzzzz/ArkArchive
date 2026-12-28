@@ -1675,6 +1675,12 @@ class StoryPreviewService {
 
     final activeEntries = <int, PreviewCommandTrace>{};
     final unsupportedRefs = <int>{};
+    // 试播实时熔断：无阻塞回跳不能等到 maxSteps 才停止，否则 trace 与内存会先膨胀。
+    const maxTraceEntries = 20000;
+    const maxWarpReentriesWithoutDecision = 8;
+    final warpReentriesSinceDecision = <int, int>{};
+    var previewLoopDetected = false;
+    var stopRecordingAfterLoop = false;
     final audioRecorder = AudioTimelineRecorder(
       catalog: effectiveCatalog,
       nowSeconds: () => engine.playbackMicros / 1000000.0,
@@ -1684,6 +1690,10 @@ class StoryPreviewService {
     );
     final observer = _RecordingObserver(
       onStart: (index, command, timeMs) {
+        if (stopRecordingAfterLoop) return;
+        if (command.tag == 'decision') {
+          warpReentriesSinceDecision.clear();
+        }
         final beat = beatByCommand[index] ?? (0, 0);
         final beatRef = beatRefFor(beat.$1, beat.$2);
         final entry = PreviewCommandTrace(
@@ -1700,6 +1710,20 @@ class StoryPreviewService {
         );
         trace.add(entry);
         activeEntries[index] = entry;
+        if (trace.length >= maxTraceEntries) {
+          previewLoopDetected = true;
+          stopRecordingAfterLoop = true;
+          return;
+        }
+        if (command.tag == 'warp') {
+          final reentries = (warpReentriesSinceDecision[index] ?? 0) + 1;
+          warpReentriesSinceDecision[index] = reentries;
+          if (reentries > maxWarpReentriesWithoutDecision) {
+            previewLoopDetected = true;
+            stopRecordingAfterLoop = true;
+            return;
+          }
+        }
         if (index >= startCommand && index < endCommand) {
           coveredBeats.add(beatRef);
           if (activeBeat?.beatRef != beatRef) {
@@ -2206,6 +2230,12 @@ class StoryPreviewService {
           status = PreviewStatus.cancelled;
           break;
         }
+        if (previewLoopDetected || engine.advanceLoopAborted) {
+          previewLoopDetected = true;
+          truncated = true;
+          status = PreviewStatus.truncated;
+          break;
+        }
         if (!engine.running && engine.state.choices.isNotEmpty) {
           final decisionIndex = engine.cursor - 1;
           final enabled = engine.state.choices
@@ -2310,24 +2340,26 @@ class StoryPreviewService {
           .skip(lastDecisionIndex + 1)
           .where((entry) => entry.tag == 'warp' && entry.reentryCount > 1)
           .lastOrNull;
+      final playbackLoop = previewLoopDetected || loopWarp != null;
       issues.add(
         PreviewIssue(
           code: PreviewIssueCodes.truncatedLimit,
           message: '试播达到步数或时长上限，后续范围未验证',
-          severity: loopWarp == null
-              ? PreviewIssueSeverity.warning
-              : PreviewIssueSeverity.blocking,
+          severity: playbackLoop
+              ? PreviewIssueSeverity.blocking
+              : PreviewIssueSeverity.warning,
           expectedMs: request.maxDurationMs,
           observedMs: terminalTime,
         ),
       );
-      if (loopWarp != null) {
+      if (playbackLoop) {
+        final loopEntry = loopWarp ?? trace.lastOrNull;
         issues.add(
           PreviewIssue(
             code: PreviewIssueCodes.playbackLoop,
             message: '路线反复执行同一个跳转且没有新的选项推进',
-            commandRef: loopWarp.commandRef,
-            beatRef: loopWarp.beatRef,
+            commandRef: loopWarp?.commandRef ?? loopEntry?.commandRef,
+            beatRef: loopWarp?.beatRef ?? loopEntry?.beatRef,
           ),
         );
       }

@@ -542,6 +542,87 @@ void main() {
       );
     });
 
+    test('无阻塞 warp 回跳死循环实时熔断，trace 有界并报告 PLAYBACK_LOOP', () async {
+      final service = StoryPreviewService(catalog: _catalog());
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '无阻塞循环检查',
+        scenes: [
+          EditorScene('第一幕', [
+            StoryBeat('循环', [
+              EditCommand('label', {'name': 'loop'}),
+              EditCommand('warp', {'name': 'loop'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+      final report = await service.run(
+        PreviewRequest(
+          project: project,
+          playback: _playback,
+          maxDurationMs: 60000,
+        ),
+      );
+      expect(report.status, PreviewStatus.truncated);
+      expect(report.verdict, PreviewVerdict.failed);
+      expect(
+        report.issues.any(
+          (i) =>
+              i.code == PreviewIssueCodes.playbackLoop &&
+              i.severity == PreviewIssueSeverity.blocking,
+        ),
+        isTrue,
+      );
+      expect(
+        report.issues.any(
+          (i) =>
+              i.code == PreviewIssueCodes.truncatedLimit &&
+              i.severity == PreviewIssueSeverity.blocking,
+        ),
+        isTrue,
+      );
+      expect(report.trace.length, lessThan(100));
+      expect(report.trace.length, lessThanOrEqualTo(20000));
+    });
+
+    test('含 delay 的 warp 死循环实时熔断，trace 有界并报告 PLAYBACK_LOOP', () async {
+      final service = StoryPreviewService(catalog: _catalog());
+      final project = EditorProject(
+        id: '0123456789abcdef0123456789abcdef',
+        title: '延迟循环检查',
+        scenes: [
+          EditorScene('第一幕', [
+            StoryBeat('循环', [
+              EditCommand('label', {'name': 'loop'}),
+              EditCommand('delay', {'time': '0.05'}),
+              EditCommand('warp', {'name': 'loop'}),
+            ]),
+          ]),
+        ],
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+      final report = await service.run(
+        PreviewRequest(
+          project: project,
+          playback: _playback,
+          maxDurationMs: 60000,
+        ),
+      );
+      expect(report.status, PreviewStatus.truncated);
+      expect(report.verdict, PreviewVerdict.failed);
+      expect(
+        report.issues.any(
+          (i) =>
+              i.code == PreviewIssueCodes.playbackLoop &&
+              i.severity == PreviewIssueSeverity.blocking &&
+              i.commandRef == 'c2',
+        ),
+        isTrue,
+      );
+      expect(report.trace.length, lessThan(100));
+    });
+
     test('[Video] 命中时完成但标为部分验证并给出警告', () async {
       final service = StoryPreviewService(catalog: _catalog());
       final project = EditorProject(
