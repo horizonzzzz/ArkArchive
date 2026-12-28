@@ -1,6 +1,6 @@
 # 剧情编辑器 AI 创作方案与代码审查清单：内置对话 Agent 与桌面 MCP 服务
 
-本文定义「方舟档案室」剧情编辑器的两套 AI 创作架构、工具与安全契约、离屏试播校验标准，以及基于 `feat/story-editor-agent` 分支（提交 `d3e16c1`，2026-12-25）的代码审查结果与待修复项。手动编辑、试播和打开已保存作品不依赖任何模型服务或模型上下文协议（MCP）；两个 AI 入口默认关闭，可独立启用。
+本文定义「方舟档案室」剧情编辑器的两套 AI 创作架构、工具与安全契约、离屏试播校验标准，以及基于 `feat/story-editor-agent` 分支（提交 `6164b0d`，2026-12-28）的第二轮全量代码审查结果与待修复项。手动编辑、试播和打开已保存作品不依赖任何模型服务或模型上下文协议（MCP）；两个 AI 入口默认关闭，可独立启用。
 
 | 入口 | 目标平台 | 用户配置项 | 职责边界 |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@
 
 - **多供应商卡片与预设（CC Switch 交互风格）**：对话模型支持维护多套 `AiChatProviderProfile` 供应商档案（支持从 `provider_presets.dart` 预设一键创建：OpenAI、OpenAI Responses、Anthropic Claude、Google Gemini、DeepSeek、OpenRouter、硅基流动、智谱 GLM、Kimi、Ollama 与自定义供应商），提供协议筛选、一键热切换、模型快切菜单、单卡独立测速/探测、复制与确认删除；剧情助手底栏同时提供紧凑的「供应商 · 模型」快捷切换器（运行中禁用，切换不清空对话历史，切至纯文本模型且草稿含图时展示提醒）。
 - **四协议适配内核（`lib/story_editor/agent/protocols/`）**：复用 `dartantic_ai 3.4.2` 内置模型并结合 `GuardedAiHttpClient` 拦截器，通过 `ChatProtocolRegistry` 适配 `openaiCompletions`、`openaiResponses`、`anthropicMessages`（剥离末尾 `/v1` 防 `/v1/v1`，按 `tool_use` ID 回放签名思考块，支持剥离默认 `anthropic-beta` 与 Bearer 覆写）与 `googleGenerativeAi`（支持 `/v1beta`、`/v1`、读取 `inputTokenLimit`，互斥发送 `thinkingLevel` 与 `thinkingBudgetTokens`）。`MessageTransformer` 在跨协议或跨模型切换时自动剥离不兼容思考签名、按协议上限映射 `tool_call.id`、合并多条 `system`、补齐非连续孤立工具响应并在纯文本模型下剥离图片字节。
-- **密钥隔离与串行持久化**：每个供应商 API Key 独立保存在 `story_editor_ai_chat_provider_key_v2_<sanitizedId>`（旧版配置仅在含非空旧数据时迁移为 `legacy_default` 并兼容读取 `story_editor_ai_chat_api_key_v1`）；`AiSettingsRepository` 内部串行化所有读写，修改某供应商 URL 时先解绑旧密钥再重新读取，测试并保存失败时完整回滚原配置与密钥状态（原无密钥时清理本次被拒密钥）。异常与日志脱敏覆盖明文 Key、`Bearer`、`x-api-key`、`x-goog-api-key` 与 `?key=`。
+- **密钥隔离与串行持久化**：每个供应商 API Key 独立保存在 `story_editor_ai_chat_provider_key_v2_<sanitizedId>`（分支未发版，`legacy_default` 迁移与 v1 兼容已于 `6164b0d` 移除）；`AiSettingsRepository` 内部串行化所有读写，修改某供应商 URL 时先解绑旧密钥再重新读取，测试并保存失败时完整回滚原配置与密钥状态（原无密钥时清理本次被拒密钥）。异常与日志脱敏覆盖明文 Key、`Bearer`、`x-api-key`、`x-goog-api-key` 与 `?key=`。
 - **单模型画像（`AiModelProfile`）**：支持按协议调用模型列表弹窗批量导入（自动预填服务声明的 `inputTokenLimit`），每模型独立保存 `supportsVision`（默认 `true`）、`supportsThinking`、自定义 `reasoningEfforts` / `reasoningEffort`、`thinkingBudgetTokens`、`maxOutputTokens` 与 `contextWindowTokens`（默认 `256K`，按 `85%` 触发历史压缩）。
 - **连接诊断**：单卡「测试连接」与弹窗「测试并保存」依次校验鉴权、无副作用工具调用往返与合成图视觉识别，记录带 `protocol` 的 `ModelCapabilityCache` 与 `lastLatencyMs`；失败不覆盖原可用配置。
 
@@ -127,96 +127,90 @@
 
 ---
 
-## 6. 当前落地状态与验证基线（截至 `d3e16c1`）
+## 6. 当前落地状态与验证基线（截至 `e86c911`，第一波 P0 与第二波高优先修复后）
 
-- **静态分析与测试基线（2026-12-25，Windows x64 实测）**：
-  - 全仓 `flutter analyze`：**0 问题**；`tool/arkarchive_mcp` `dart analyze`：**0 问题**。
-  - `flutter test test/story_editor/ test/app/settings_platform_test.dart`：**600 项全部通过**；`tool/arkarchive_mcp/test/mcp_stdio_server_test.dart`：**16 项全部通过**。
-  - 组件规范审计：全部新增与修改业务 UI 文件严格使用 `Ak*` 组件与设计 Token，禁用 Material 交互控件 **0 命中**。
-- **桌面打包脚本基线**：`.github/workflows/build.yml`、`packaging/windows/installer.iss`、`packaging/linux/package.sh` 与 `packaging/macos/package.sh` 已纳入 `arkarchive-mcp` 编译步骤（详见第 7 章审查出的两项跨平台打包问题）。
-- **尚未实机覆盖的平台边界**：macOS Universal 实机签名与运行、Linux `.deb` / `.tar.gz` / `AppImage` 实机接入、Android 真机多选附件与后台恢复尚未在对应硬件环境执行端到端冒烟。
+- **静态分析与测试基线（2026-12-28，Windows x64 实测，截至 `e86c911`）**：
+  - 全仓 `flutter analyze`：**0 问题**。
+  - 全量 `flutter test`（含 story_player / story_editor / app 全部目录）：**1220 通过 / 3 跳过 / 0 失败**（较第一波 1192 项新增 28 项回归用例）。
+  - 桌面 MCP 已全量移除（`d790fb5`，删减约 1.1 万行）：`lib/story_editor/mcp/`、`tool/arkarchive_mcp/`、`test/story_editor/mcp/` 及打包/协议遗留全部清除。
+- **CI 与打包基线**：`.github/workflows/build.yml` 已补充 `check` 门禁（`pull_request` / `push main` / `tags` 触发，执行 `flutter analyze` 与 `flutter test`），全部平台构建与发布任务均依赖 `check` 通过；`lipo` 与 AppImage MCP 探测遗留已随 `d790fb5` 清除。
+- **尚未实机覆盖的平台边界**：macOS Universal 实机签名与运行、Linux `.deb` / `.tar.gz` / `AppImage` 实机接入、Android 真机多选附件与后台恢复、桌面端外链拉起浏览器尚未在对应硬件环境执行端到端冒烟。
 
 ---
 
-## 7. 代码审查结果与待修复清单（2026-12-25，基于 `d3e16c1`）
+## 7. 代码审查结果与待修复清单（2026-12-28，更新至 `e86c911`）
 
-本节记录对 `feat/story-editor-agent` 分支的全量代码审查结论。以下全部问题均已回查当前源码核实具体行号与触发条件；**合入主线或打 Tag 发布前，必须先解决全部 P0 问题及关键 P1 问题**。
+本节为对 `feat/story-editor-agent` 分支的**第二轮全量审查**与逐批收口记录（第一轮见 2026-12-25 `d3e16c1` 审查，历史详情见 `104a87c`）。截至 `e86c911`，7.1 的全部 P0 阻断与 5 项复审遗留、备份数据安全与自动 GC、AI 设置交互与生图卡片缺陷、核心 P2 体验缺陷及 CI 测试门禁均已修复并验证通过；剩余项均为非阻断的稳定性加固（第二批）与架构/文档整理（第三批）。
 
-### 7.1 P0 阻断级问题（数据覆盖、双端分裂、功能断链、主线程死锁）
+### 7.1 P0 合入阻断与复审遗留（截至 `e86c911` 全部清零）
 
-1. **重开或切回作品时，旧 `workingCopy` 会静默覆盖用户后续手改与撤回状态**
-   - **位置**：[`editor_workspace_service.dart:453-489`](../lib/story_editor/shared/editor_workspace_service.dart#L453-L489)、[`:809`](../lib/story_editor/shared/editor_workspace_service.dart#L809)、[`:2144-2166`](../lib/story_editor/shared/editor_workspace_service.dart#L2144-L2166)
-   - **核实根因**：`applyPatch` 仍将完整 `workingProjectJson` 写入 `agent_sessions/<projectId>.json`，而用户手改与左上角撤回触发的 `syncExternalProject` 仅更新内存不写盘。切走底部 Tab 再切回（触发重新 `bindProject`）或重启重开作品时，`EditorWorkspaceService.open()` 无条件优先恢复磁盘上停留在上次 AI 修改时的旧副本，忽略编辑器传入的最新 `project`；随后 AI 一旦提交新补丁，会直接覆写编辑器并抹掉全部手改与撤回。
-   - **修复方案**：内置助手实时直改模式下，`open()` 直接以编辑器传入的 `project` 为唯一真相源（仅恢复对话历史、原句索引、约束与压缩快照，停写冗余 `workingProjectJson`）。
+> **修复状态（2026-12-28，全量 `flutter analyze` 0 问题、`flutter test` 1220 通过）**：
+> - **P0#1 & P0#2** 已修复（`0b4347d`、`ddf51ba`）：`EditorWorkspaceService.open()` 始终以传入的最新作品为唯一真源，不再恢复旧 `workingProjectJson`；补丁提交前通过 `onBeforePatchApply` 先同步未失焦编辑，移除落盘后的 `_commitPendingEdits()`。
+> - **P0#3** 已决策全量移除（`d790fb5`）：删除未接线的桌面 MCP 模块、CLI 工具、打包步骤、配置与测试（同步作废 7.2 #16~#18）；历史实现保留在 git 历史中，后续有需求再重启。
+> - **P0#4** 已修复（`f2fc3b3`、`ddf51ba`）：`StoryEngine.advance()` 增加推进步数上限与 `_playbackTrace` 上限；`StoryPreviewService` 拆分 `warpLoopDetected` 与 `traceLimitReached`。
+> - **P0#5（设置页 `PageStorageKey` 回归）** 已修复（`d790fb5`）：根设置页恢复为 `settings-root`，`product_ui_test` 全绿。
+> - **第一波复审新发现的 5 项遗留全部修复（`88265f0`、`e3b418f`）**：
+>   1. ~~P1 死循环中止后「跳过节点」逃生通道失效~~：已于 `_resetAfterSkip()` 与 `restore()` 补齐 `_advanceLoopAborted = false`（`88265f0`）。
+>   2. ~~P1 `bindProject` 异步加载窗口手改覆盖~~：`EditorAgentBridge` 在绑定窗口内缓存最新手改，加载完成后按代际对账并 `syncExternalProject` 补齐（`e3b418f`）。
+>   3. ~~P2 大循环体死循环降级为 warning~~：达到 `trace` 上限后仅停止追加轨迹，保留 `warp` 重入计数与引擎推进直至判定死循环（`88265f0`）。
+>   4. ~~P2 熔断早退致 `activeBeat!` 空断言~~：`onReturn` / `onDialogue` 补齐判空保护（`88265f0`）。
+>   5. ~~P2 防回归测试缺口~~：补齐手工注入旧 `workingProjectJson` 忽略测试、大循环体死循环与超长合法剧本不误报单测（`88265f0`）。
 
-2. **`_onAgentLivePatchApplied` 在补丁落盘后调用 `_commitPendingEdits()`，导致 UI 与工作区双向丢改**
-   - **位置**：[`story_editor_page_widgets.dart:2220-2248`](../lib/story_editor/workspaces/story_editor_page_widgets.dart#L2220-L2248)、[`builtin_agent_controller.dart:1795-1823`](../lib/story_editor/agent/builtin_agent_controller.dart#L1795-L1823)
-   - **核实根因**：`workspace.applyPatch()` 生成含 AI 修改的 `next` 后，回调 `_onAgentLivePatchApplied` 在第 2227 行执行 `_commitPendingEdits()`。若多选表单（`_multiFormKey`）或剧本台（`_scriptKey`）存在未失焦的脏输入，会先触发 `_change()` → `syncManualProject` 把 `workspace._project` 覆盖回不含 AI 补丁的旧状态；紧接着第 2242 行 `_restoreClampedProject(next)` 又把 UI `_project` 覆盖为不含用户输入的状态，双端同时丢改且状态分裂。
-   - **修复方案**：通过 `EditorAgentBridge` 前置钩子在 `applyPatch` **之前**提交未保存表单并核对 `baseRevision`，移除 `_onAgentLivePatchApplied` 内的事后 `_commitPendingEdits()`。
+### 7.2 P1 高危问题收口进度
 
-3. **桌面 `McpIpcHost` 生产环境未接入作品授权 UI 与工作区解析器，且 `story_undo` 会跨批次抹掉后续修改**
-   - **位置**：[`story_launcher.dart:233-238`](../lib/app/home/story_launcher.dart#L233-L238)、[`mcp_ipc_host.dart:414-422`](../lib/story_editor/mcp/mcp_ipc_host.dart#L414-L422)、[`:2169-2214`](../lib/story_editor/mcp/mcp_ipc_host.dart#L2169-L2214)、[`editor_workspace_service.dart:842-890`](../lib/story_editor/shared/editor_workspace_service.dart#L842-L890)
-   - **核实根因**：
-     1. `StoryLauncher` 构造 `McpIpcHost` 时未传 `workspace`、`workspaceResolver` 和带纹理的 `previewService`，且全仓 `lib/` 下零处调用 `authorizeProject(...)`（仅测试手工调用）。真实桌面用户启用 MCP 后，外部客户端只能执行 `story_status`，无法授权或打开任何作品。
-     2. `EditorAgentBridge` 打开作品即默认持有 `builtinAgent` 写租约，且 `McpIpcHost._storyPatch` / `_storyUndo` 缺少向 `StoryEditorPage` 同步 `_project` 与统一撤销栈的回调。
-     3. `undoLastBatch(restrictToSession: true)` 在 `_batches.reversed` 中跳过非本会话批次后直接恢复 `target.beforeProject`，会静默抹掉中间发生的用户手改或其他会话修改；且回滚后压入的新批次 `consumed = false`，连续调用两次 `story_undo` 会变成重做。
-   - **修复方案**：补齐桌面端作品授权 UI、当前编辑器工作区动态注册/写租约移交与补丁回写通知；收紧 `story_undo` 为仅当全局最后一个未消费批次属于本会话且 `target.afterRevision == _revision` 时才允许撤销，并禁止对撤销记录二次撤销。
+**备份与 AI 设置（全部清零）**
 
-4. **`StoryEngine.advance()` 对无阻塞 `label` → `warp` 回环无步数上限，会永久卡死主线程**
-   - **位置**：[`story_engine.dart:1718-1735`](../lib/story_player/runtime/story_engine.dart#L1718-L1735)、[`:2321-2329`](../lib/story_player/runtime/story_engine.dart#L2321-L2329)、[`story_preview_service.dart:2245`](../lib/story_editor/preview_runner/story_preview_service.dart#L2245)
-   - **核实根因**：`_rebuildTo` 有 `maxSteps = script.commands.length * 8` 保护，但 `advance()` 的 `while` 循环无任何步数上限，`warp` 处理器仅同步回拨 `cursor = target + 1` 并立即返回。一旦脚本出现中间无对白、`decision` 或正时长 `delay` 的 `label → warp` 回跳，微任务死循环将占满 Flutter UI 线程，导致 `StoryPreviewService` 的 `maxSteps`、超时和取消全部失效。
-   - **修复方案**：在 `StoryEngine.advance()` 内增加单次推进非阻塞步数硬上限，超限时中止循环、发出警告并通过 `observer` 上报 `PLAYBACK_LOOP` 截断。
+1. ~~**老用户 `includeSettings` 静默升级为含 Key 配置备份**~~ **已修复（`b5769e3`、`e86c911`）**：含 API Key 备份（cc-switch 风格）为预期产品设计，已在界面明确注明「未加密明文存储于远端」；旧版 `includeSettings` 不再静默映射为 `includeConfig: true`，缺少新字段时默认 `false` 由老用户升级后手动勾选。
+2. ~~**合并恢复破坏「Key 绑定 URL」不变量**~~ **已修复（`00a057d`）**：合并恢复对话供应商时若同 ID 且归一化 URL 变化、远端 Key 为空，自动删除本地旧 Key（与生图分支对齐）；MCP 开关已随 `d790fb5` 删除。
+3. ~~**图片服务地址逐键保存删 Key 且设置页保存按钮冗余**~~ **已修复（`00a057d`、`e86c911`）**：生图配置改为本地草稿，编辑 URL/模型/高级参数不再逐键落盘删 Key，收敛为单个底部「保存配置」按钮并在 URL 变更清 Key 后即时刷新 `_imageKeyConfigured` 与警告提示；对话供应商编辑弹窗同步移除思考预算/最大输出/上下文上限 3 个独立「应用」按钮，统一在底部保存时校验落盘；清理死代码 `_handleAiTestAndSave` / `onTestAndSave`。
+4. ~~**新备份清单缺失 `contentAddressedObjects` 且远端旧密钥对象滞留**~~ **已修复（`b5769e3`）**：`BackupManifest.toJson` 补回 `'contentAddressedObjects': true` 兼容 v1.5.0；为 WebDAV（`PROPFIND`）与 S3（`ListObjectsV2`）补齐 `list()`，每次提交新清单后自动清理未被 `manifest.json` 引用的远端旧 `objects/` 与 `blobs/`（列举受限时按旧清单差集兜底，清理异常不回滚成功备份）。
 
-### 7.2 P1 高危问题（安全边界、状态竞态、契约错位与跨平台打包）
+**共享内核**
 
-1. **更换对话服务 URL 后点「测试并保存」会把旧 API Key 发往新地址（含保存队列竞态）**
-   - **位置**：[`settings_page.dart:686-718`](../lib/app/home/settings_page.dart#L686-L718)、[`ai_settings.dart:1285-1370`](../lib/story_editor/agent/ai_settings.dart#L1285-L1370)
-   - **核实根因与建议**：`_handleAiTestAndSave` 先调用 `readChatApiKey()` 取出旧密钥，再调用 `saveChatConfig()` 触发 `urlChanged` 删除旧密钥，随后仍携带旧密钥请求新地址的 `discoverModels`；且未 `await _aiSaveQueue`。应先等待 `_aiSaveQueue`、完成 `saveChatConfig` 解绑后再重读当前有效密钥，并在 `AiSettingsRepository` 内串行化读写临界区。
+5. ~~**`assetSearch` 的 `type=character/image` 过滤把官方立绘全部滤掉**~~ **复核为误报（不成立）**：`kindMatches` 仅过滤本地素材源，官方素材循环走独立的 `categories` 映射（`character` → `['character']`，`image` → `['background', 'character', 'cg']`），官方立绘检索正常。
+6. ~~**`open()` 恢复引用表失败时静默回退为基线编号**~~ **已修复（`0b4347d`、`ddf51ba`）**。
+7. **待修（第二批）｜共享内核复合项（上一轮 P1#4 / P1#5 / P1#10）**：`syncExternalProject` 仅比数量不比内容（引用漂移）；`applyPatch` 先改内存再落盘、`FileAgentSessionStore` 固定 `.tmp` 且 `read()` 未捕获 `TypeError`；`replace_asset` 漏 `character.name2` 且继承作用域未补覆盖指令；`storyValidate` 缺单文件 `32 MiB` 与暂存口径、导入/导出 `96 MiB` 口径偏差；`assetPreview` 音频预览未接 `AudioFeatureExtractor`。
 
-2. **工具批次执行中途点击「停止」会遗留未配对 `assistant(toolCalls)`，导致会话后续请求持续报 HTTP 400**
-   - **位置**：[`builtin_agent_controller.dart:836-908`](../lib/story_editor/agent/builtin_agent_controller.dart#L836-L908)、[`:3739-3795`](../lib/story_editor/agent/builtin_agent_controller.dart#L3739-L3795)
-   - **核实根因与建议**：含多个 `toolCalls` 的 `assistant` 消息先落盘，中途停止时 `!_isActive(generation)` 直接 `return`，未给剩余 `tool_call_id` 写入 `role=tool` 响应，破坏 OpenAI 工具配对协议。应在中断退出时补齐 `CANCELLED_BY_USER` 占位响应并落盘，同时在 `_buildRequestMessages` 中对历史残缺配对做兜底修补。
+**内置 Agent 运行时**
 
-3. **移除 `maxTurns` 后缺少无进展熔断，重复只读调用或连续参数报错存在无限空转计费风险**
-   - **位置**：[`builtin_agent_controller.dart:766-970`](../lib/story_editor/agent/builtin_agent_controller.dart#L766-L970)
-   - **核实根因与建议**：`_earlyStopped` 仅统计试播 `blockingIssues`；模型若重复发起同参数只读查询、反复命中试播缓存或连续触发 `story_patch` 参数报错，没有终止条件。建议按「工具名 + 规范化参数 + 错误码」增加连续重复或连续报错熔断（如连续 3–4 次无进展即暂停提示）。
+8. **待修（第二批）｜无进展熔断缺失与评估超时为 `0`**：重复同参只读调用与连续 `story_patch` 参数报错无早停熔断；`eval_config.dart` 的 `caseTimeoutSeconds=0` 允许永不超时。
+9. **待修（第二批）｜用户附件图片未纳入瘦身体系**：用户参考图未缩放压缩、内存双拷贝且每轮请求全量重发，token 估算按固定 `1000` 失真。
+10. ~~**生图队列失联与确认卡片 6 项缺陷**~~ **已修复（`e3b418f`、`e86c911`）**：取消/认证失败/未知计费分支推进 `_queuedImageProposals`；`cancelled`/`rejected`/`expired` 终态卡片提供「关闭」按钮（直接收起并推进队列，不重复发放弃消息或触发新轮模型请求）；缺 Key 确认返回失败结果并解除按钮 loading 锁；`failed`/`completed` 态重新编辑/重新生成可重建 `pending` 提议；下载重试加防重入锁与 loading；`onMattingApplied` 接线至 `applyMattingToActiveImage`，采用时落入去底透明 PNG。
+11. **待修（第二批）｜清空对话写盘竞态与 `command_catalog` 批量查询无上限**：`clearConversation` 与在途 `_persistMessage` 需加串行/代际防护；`command_catalog` 的 `commands` 参数与 `unknownCommands` 需加上限。
 
-4. **外部同步引用漂移与 `EditorRefTable.reset()` 新旧命名空间自锁**
-   - **位置**：[`editor_refs.dart:187-244`](../lib/story_editor/shared/editor_refs.dart#L187-L244)、[`editor_workspace_service.dart:2152-2154`](../lib/story_editor/shared/editor_workspace_service.dart#L2152-L2154)
-   - **核实根因与建议**：`EditorRefTable.reset()` 调用 `fromProject` 从 `s1/b1/c1` 重新编号后将旧 `s1/b1/c1` 并入 `_invalidated`，导致 `isValid()` 把新分配引用全部判为失效；而 `syncExternalProject` 仅用 `matches(next)` 比较层级数量，用户手动交换指令或同数量一删一增时旧引用会静默漂移到错误对象。应引入单调递增引用计数器，并在外部同步时核对对象内容或安全失效旧引用后分配不重叠的新编号。
+**生图与素材**
 
-5. **`applyPatch` 非原子写盘与 `FileAgentSessionStore` 并发 `.tmp` 竞态及异常容错缺口**
-   - **位置**：[`editor_workspace_service.dart:755-809`](../lib/story_editor/shared/editor_workspace_service.dart#L755-L809)、[`agent_session_store.dart:565-637`](../lib/story_editor/shared/agent_session_store.dart#L565-L637)
-   - **核实根因与建议**：`applyPatch` 先修改内存状态并删除暂存素材文件，最后才 `await _persist()`；`FileAgentSessionStore` 并发保存同一作品时共用固定 `${path}.tmp`，且 `read()` 仅捕获 `FileSystemException`（损坏 JSON 触发 `FormatException`/`TypeError` 会直接抛错阻断打开工作区）。应按 `projectId` 串行写盘、使用唯一临时文件名、在落盘成功后再提交内存与删暂存，并在 `read()` 兜底解析异常降级为空会话。
+12. **待修（第二批）｜下载安全 5 项与响应体 `toBytes()` 无上限**：DNS 解析后 IP 校验、`url.userInfo` 拦截、流式总超时、非 2xx `drain` 超时、`b64_json` 解码前长度预检，以及生图响应 `toBytes()` 改为有界读取（原审查第 ③ 项 IPv6 `fc00::/7` 掩码 `(v6[0] & 0xfe00) == 0xfc00` 复核正确，不成立）。
+13. **待修（第三批）｜离线打标 `--apply` 覆盖已有人工 `summary`/`tags`**：[`tool/editor_materials/tagger.dart:478-527`](../tool/editor_materials/tagger.dart#L478-L527) 在 `!overwriteCurated` 时应优先保留非空已有标注。
 
-6. **生图 URL 下载缺乏 DNS 解析后 IP 校验，且流式总超时与大 Base64 预检存在缺口**
-   - **位置**：[`ai_settings.dart:129-243`](../lib/story_editor/agent/ai_settings.dart#L129-L243)、[`image_gen_service.dart:953`](../lib/story_editor/agent/image_gen_service.dart#L953)、[`:1710-1744`](../lib/story_editor/agent/image_gen_service.dart#L1710-L1744)
-   - **核实根因与建议**：`validateImageDownloadUrl` 仅检查字面量主机名（外部域名 DNS 解析指向内网/`169.254.169.254` 或携带 `url.userInfo` 可绕过，同时 IPv6 `fc00::/7` 被误归入 `isMetadataOrLinkLocalHost` 导致 IPv6 局域网 HTTP 无法放行）；`_readLimitedBytes` 的 `Stream.timeout` 仅限制分片间隔而非总耗时；`b64_json` 在检查 `32 MiB` 上限前直接 `base64Decode`。应在连接前解析并校验目标 IP、将 `fc00::/7` 移回私网判断、先按 Base64 字符串长度预检体积、在分片循环中累计核对总耗时并给非 2xx `drain()` 加短超时。
+**试播与播放引擎**
 
-7. **生图确认卡与排队队列存在 5 处卡死/失联分支，且立绘去底结果未回写桥接层**
-   - **位置**：[`builtin_agent_controller.dart:3066-3176`](../lib/story_editor/agent/builtin_agent_controller.dart#L3066-L3176)、[`image_proposal_card.dart:95-102`](../lib/story_editor/agent/image_proposal_card.dart#L95-L102)、[`editor_agent_bridge.dart:1237-1320`](../lib/story_editor/agent/editor_agent_bridge.dart#L1237-L1320)
-   - **核实根因与建议**：① 缺生图 API Key 时返回 `MISSING_API_KEY` 但提议仍为 `pending`，卡片 `_submitLocked` 不复位导致「接受」永久 loading；② 第 3171 行失败分支漏判 `_queuedImageProposals.isEmpty` 直接恢复模型循环，导致排队中的后续提议失联；③ `failed` 态点击「重新编辑」无效；④ `cancelled` 态无关闭/推进下一张入口；⑤ `retryActiveImageDownload` 无防重锁；⑥ `EditorAgentBridge.proposalActions` 未绑定 `onMattingApplied`，用户在去底弹窗确认后的透明图被静默丢弃。需补齐上述状态流转与 `onMattingApplied` 回写。
+14. **待修（第三批）｜播放内核反向依赖编辑器模块**：[`story_engine.dart:15`](../lib/story_player/runtime/story_engine.dart#L15) 引用 `preview_runner`，[`asset_store.dart:8`](../lib/story_player/data/asset_store.dart#L8) 与 [`ai_settings.dart:9`](../lib/story_editor/agent/ai_settings.dart#L9) 循环 import；拟将 `StoryEngineObserver` 下沉至 `story_player/runtime/`、`aiSettingsRecordUri` 由调用方传入或下沉。
+15. **待修（第二/三批）｜`autoSweepMs` 与 `totalDurationMs` 同值及 `_reports` 无界增长**：[`story_preview_service.dart:927-929`](../lib/story_editor/preview_runner/story_preview_service.dart#L927-L929) 与 `:1217` 需统一口径并为 `_reports` 增加容量上限。
 
-8. **桌面 MCP 宿主分帧 1 字节偏移、试播队列早退、Schema 参数不匹配与 Windows `AF_UNIX` 108 字节上限**
-   - **位置**：[`mcp_ipc_host.dart:80-108`](../lib/story_editor/mcp/mcp_ipc_host.dart#L80-L108)、[`:224-256`](../lib/story_editor/mcp/mcp_ipc_host.dart#L224-L256)、[`:1228-1793`](../lib/story_editor/mcp/mcp_ipc_host.dart#L1228-L1793)、[`mcp_stdio_server.dart:64-160`](../tool/arkarchive_mcp/lib/mcp_stdio_server.dart#L64-L160)、[`story_preview_service.dart:1318-1351`](../lib/story_editor/preview_runner/story_preview_service.dart#L1318-L1351)
-   - **核实根因与建议**：① `McpIpcHost._readContentLengthFrame` 的 `separatorLength` 多算 1 字节，遇到 `Content-Length` 分帧会吞掉 JSON 首字节 `{`（当前 CLI 默认发 NDJSON 行分帧因而测试未暴露，应与 `ipc_protocol.dart` 统一）；② `_pumpPreviewQueue` 第 1791 行在 `while` 内误写 `return;`，并发入队的后续试播任务永久卡在 `queued`；③ `mcp_stdio_server.dart` Schema 与 `McpIpcHost` 在 `asset_search`（`types` vs `type`）、`story_read`（`range` vs `ref`）、`command_catalog`（`command` vs `commandName`）、`story_preview`（漏传 `commandRefByIndex` 且丢弃 `checks`）上字段错位，且 `evidenceRead` 在 `refMap` 非空时回退匹配 `'c$index'` 造成 `1-based` 与 `0-based` 串帧；④ Windows 中文或长用户名下 `%APPDATA%\arknights_story_player\arkarchive-mcp.sock` UTF-8 字节数易超 `AF_UNIX` 108 字节上限，需在超长时回退短临时目录并写入 `endpoint.json`。
+**MCP 与打包 CI（全部清零 / 作废）**
 
-9. **Linux AppImage 返回不存在的宿主机 `/opt` 路径；macOS Universal `lipo` 合包后未重签破坏 `.app` 签名**
-   - **位置**：[`settings_page.dart:888-899`](../lib/app/home/settings_page.dart#L888-L899)、[`.github/workflows/build.yml:292-306`](../.github/workflows/build.yml#L292-L306)
-   - **核实根因与建议**：① Linux 检测到 `/tmp/.mount_` 时硬编码返回 `/opt/arknights-story-player/arkarchive-mcp`，但 AppImage 运行时不安装到 `/opt`（且 `--appimage-extract-and-run` 仍会返回临时目录），应同时检测 `APPIMAGE` 环境变量并明确提示 AppImage 无固定可执行路径或引导改用 `.deb`/`.tar.gz`；② macOS 工作流在 `flutter build macos` 生成已签名 `.app` 后，将 `lipo` 合并的新二进制写入 `Contents/MacOS/arkarchive-mcp` 而未重新签名，既破坏 `.app` 签名密封，也会在 Apple Silicon 上因缺少 arm64 ad-hoc 签名被系统拒绝执行，需补充 `codesign --force --sign -` 与 `codesign --verify`。
+16. ~~**MCP 宿主与 CLI 协议问题**~~ **已随 `d790fb5` 全量移除 MCP 而作废**。
+17. ~~**MCP 全局图片外发开关与版本协商**~~ **已随 `d790fb5` 全量移除 MCP 而作废**。
+18. ~~**Linux AppImage `/opt/...` 硬编码与 macOS `lipo` 后未 `codesign`**~~ **已随 `d790fb5` 移除 `arkarchive-mcp` 打包逻辑而自动失效**（仅 `docs/settings-and-updates.md:95` 残留一行旧文档描述，第三批顺手清理）。
+19. ~~**CI 无静态分析与测试门禁**~~ **已修复（`88265f0`）**：`.github/workflows/build.yml` 已增加 `check` job 跑 `flutter analyze` 与 `flutter test`，所有构建与发布任务依赖 `check` 通过。
 
-10. **共享内核三处契约缺口（`replace_asset` 跨镜覆盖、`storyValidate` 单文件配额、内置助手 `asset_preview` 音频特征）**
-    - **位置**：[`editor_patch.dart:1852-1932`](../lib/story_editor/shared/editor_patch.dart#L1852-L1932)、[`editor_workspace_service.dart:1568-1689`](../lib/story_editor/shared/editor_workspace_service.dart#L1568-L1689)、[`:1979-2005`](../lib/story_editor/shared/editor_workspace_service.dart#L1979-L2005)
-    - **核实根因与建议**：① `replace_asset` 在 `modifySource=false` 时对上游跨镜继承只记警告而未在目标范围起点插入覆盖指令，且遗漏双人立绘 `character.name2`；② `storyValidate` 的 `withinAssetLimit` 误用 `96 MiB` 比较总体积、未逐个检查单素材 `32 MiB` 上限，也未计入 `prtsAssets`；③ 桌面 MCP（`mcp_ipc_host.dart:1360`）已调用 `AudioFeatureExtractor` 返回音频特征，但 `EditorWorkspaceService.assetPreview` 与内置助手 `_toolAssetPreview` 尚未接入。
+### 7.3 P2 边界问题收口进度
 
-11. **对话面板两处交互失效（顶栏「清单」开关无响应、中文输入法 `Shift+Enter` 破坏预编辑）**
-    - **位置**：[`agent_chat_panel.dart:577-590`](../lib/story_editor/agent/agent_chat_panel.dart#L577-L590)、[`:726-731`](../lib/story_editor/agent/agent_chat_panel.dart#L726-L731)、[`ak_feedback.dart:36`](../lib/app/theme/components/ak_feedback.dart#L36)
-    - **核实根因与建议**：① `AkAccordion` 仅在初始化读取 `initiallyExpanded` 且无 `didUpdateWidget` / `ValueKey`，点击顶栏「约束清单」图标无法展开或收起清单；② `_handleInputKeyEvent` 先处理 `Shift+Enter` 插入换行、后检查 `_inputCtrl.value.composing.isCollapsed`，在中文拼音预编辑未上屏时按 `Shift+Enter` 会直接清空输入法组合态。
+- **本轮新增已修复（`88265f0`、`00a057d`、`e3b418f`、`e86c911`）**：
+  - 指令目录 5 处默认值与播放引擎对齐（`delay.time=0`、`playmusic.crossfade=0.4`、`backgroundtween`/`imagetween.duration=0`、`focusout.duration=0`、`cameraeffect.keep=false`）；
+  - `AkAccordion` 补 `didUpdateWidget` 并在面板双向同步顶栏「约束清单」展开态；
+  - `AgentChatPanel` 将输入法 `composing` 判断前置至 `Shift+Enter` 之前，保护中文拼音候选框；
+  - `AgentMarkdown` 接线 `onLinkTap` 白名单外链（仅 `http`/`https` 且非空 `host`）；
+  - `_history` 在 `redo` 执行前同样先停止运行中的助手；
+  - `sprite_matting` 边缘采样优化为四边 `O(W+H)`，`SpriteMattingDialog` 滑块重算增加 120ms 防抖并在点击「采用去底结果」时即时刷清未落盘防抖结果；
+  - 删除死代码 `_handleAiTestAndSave` / `AiSettingsPanel.onTestAndSave`；
+  - `tagger.dart` 已使用 `${target.path}.tmp.$pid`，固定临时文件问题已不存在。
+- **剩余待修 P2（归入第二/三批）**：`EditorWorkspaceService._snapshots` 淘汰条件 `if (oldest != 0)` 恒假及 `requestRecords`/`_batches` 无上限；`attach_asset` 绕过 `96 MiB` 总量校验；官方素材目录缺 `fx` 分类与 `_resolveOfficialAsset` 缺 `cutin` 分支；`SessionPermission.allowsImportPath` 未防 `..` 与 Windows 盘符大小写；`/images/edits` 未设 `contentType` 与 `stripImageMetadata` 未清 WebP / JPEG EXIF 转正；3 处过时文档（`docs/settings-and-updates.md:92-95`、`docs/code-structure.md:26`、`AGENTS.md` 漏列 `docs/story-editor.md`）。
 
-### 7.3 P2 中等边界问题与专项排查结论
+### 7.4 合入结论与后续批次（截至 `e86c911`，2026-12-28）
 
-- **专项核查：首轮附带漫画图片偶发调 `source_read` 称看不到图**：逐段核对 `EditorAgentBridge.sendMessage` → `BuiltinAgentController._buildUserMessage` → `_buildRequestMessages` → `DartanticChatModelAdapter._toDartanticMessage`，**首轮与重发的代码构造路径完全一致，不存在首轮丢图或异步清空竞态**。建议同步消除三处客户端诱导因素：① `_composeUserPromptText`（[`builtin_agent_controller.dart:671-684`](../lib/story_editor/agent/builtin_agent_controller.dart#L671-L684)）明确注明图片已按顺序附在当前用户消息视觉输入中、无需调用 `source_read`；② 调整排在首位的 `source_read` 返回 `"text": null` 的消极提示文案；③ `_buildUserMessage`（`:622`）统一使用 `detectImageMimeType(bytes)` 魔数校验替代扩展名 MIME 推断。
-- **`CommandCatalog` 与播放器运行默认值偏差**：[`command_catalog.dart:379-494`](../lib/story_editor/shared/command_catalog.dart#L379-L494) 中 `delay.time`（目录写省略为 `1s`，播放器 `story_engine.dart:2280` 实际为 `0`）、`playmusic.crossfade`（目录 `0` vs 播放器 `0.4`）、`backgroundtween`/`imagetween` 的 `duration`（目录 `1s` vs 播放器 `0`）、`focusout`（目录写 `fadetime=0.5` vs 播放器读 `duration=0`）、`cameraeffect.keep`（目录 `true` vs 播放器 `false`）需按引擎真实语义校准。
-- **网络、协议与底层防护细节**：[`image_gen_service.dart:1410-1420`](../lib/story_editor/agent/image_gen_service.dart#L1410-L1420) `/images/edits` 的 `MultipartFile.fromBytes` 应按魔数显式设置 `contentType`（避免默认 `application/octet-stream` 被严格网关拒绝），`stripImageMetadata` 需补充 WebP 元数据清理并留意 JPEG EXIF 旋转方向；[`chat_model_adapter.dart:619-677`](../lib/story_editor/agent/chat_model_adapter.dart#L619-L677) SSE 去重器应按 `(choiceIndex, toolCallIndex)` 隔离而非全局 `seenIds`；`_buildRequestMessages` 应将压缩摘要合并进主 `system` 消息避免发送双 `system` 消息；[`story_launcher.dart:1737-1763`](../lib/app/home/story_launcher.dart#L1737-L1763) `_resolveOfficialAsset` 需校验 `refId` 合法字符并补齐 `cutin` 分支；[`editor_refs.dart:515-523`](../lib/story_editor/shared/editor_refs.dart#L515-L523) `SessionPermission.allowsImportPath`（桌面 MCP 入口前已有 `McpSessionAuth` 真实路径保护，此处属共享层底层防线）应补齐 `..` 段拦截与 Windows 大小写折叠，并在读取本地素材前先校验 `file.length() <= maxAssetBytes`。
-- **资源回收、去底性能与撤销细节**：[`editor_agent_bridge.dart:351-383`](../lib/story_editor/agent/editor_agent_bridge.dart#L351-L383) `_prepareAgentPreviewStage` 触发 `12s` 超时后需对迟到完成的 `prepareFuture` 注册 `.dispose()`；`StoryPreviewService._runWithPrepared` 早退分支需补调 `engine.dispose()`；为 `StoryPreviewService._reports`、`ImageGenService._proposals` 与 `EditorWorkspaceService._snapshots`（修复 `if (oldest != 0)` 在版本 `0` 存在后不再淘汰的缺陷）增加有界容量淘汰；[`sprite_matting.dart:239-249`](../lib/story_editor/agent/sprite_matting.dart#L239-L249) 边缘采样应由 `O(W×H)` 改为遍历四条边 `O(W+H)` 并在弹窗滑块拖动时防抖/后台计算；[`story_editor_page.dart:596-618`](../lib/story_editor/story_editor_page.dart#L596-L618) `_history` 应先判断栈非空再停止助手，并在运行中执行 `redo` 时同样先停止助手；`assetSearch` 官方目录应补齐 `fx` 分类；[`agent_markdown.dart:597-613`](../lib/story_editor/agent/agent_markdown.dart#L597-L613) 链接需接线 `http/https` 白名单回调，运行中思考强度下拉应传 `AkMenuButton(enabled: false)`。
-- **CI 门禁与关联文档清理（P2/P3）**：[`.github/workflows/build.yml`](../.github/workflows/build.yml) 建议补充 `flutter test test/story_editor/` 与 `tool/arkarchive_mcp` 自动化测试门禁；同步清理 [`docs/settings-and-updates.md:92-93`](settings-and-updates.md#L92-L93) 重复的 Windows 产物说明、更新 [`docs/code-structure.md:26`](code-structure.md#L26) 旧“合并交付”措辞，并在 [`AGENTS.md`](../AGENTS.md) 模块索引中补入 [`docs/story-editor.md`](story-editor.md)。
+**状态：阻断项、数据安全项、核心交互缺陷与 CI 门禁已全部清零，全量分析 0 问题、1220 项测试全绿，已满足合入 `main` 的质量基线。** 后续可按需继续推进剩余两批非阻断改进：
+
+1. **第二批（稳定性与安全加固）**：Agent 无进展熔断（#8）、用户附图瘦身（#9）、清空对话写盘竞态与 `command_catalog` 上限（#11）、生图下载安全 5 项与 `toBytes()` 上限（#12）及 `/images/edits` `contentType` / EXIF 转正、共享内核 #7a~f 与 `_snapshots`/`_batches`/`requestRecords`/`_reports` 容量上限、96 MiB 统一校验。
+2. **第三批（架构卫生与文档清理）**：拆开 `story_player` 对 `story_editor` 的反向依赖（#14）、`autoSweepMs` 口径整理（#15）、离线打标保留人工标注（#13），以及 3 处过时文档清理。
