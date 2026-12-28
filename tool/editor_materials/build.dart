@@ -96,11 +96,79 @@ class CuratedSceneEntry {
     required this.label,
     required this.category,
     required this.aliases,
+    this.summary = '',
+    this.tags = const [],
   });
 
   final String label;
   final String category;
   final List<String> aliases;
+  final String summary;
+  final List<String> tags;
+}
+
+/// 角色立绘表情差分语义表 `tool/data/editor_expressions.json`。
+///
+/// 结构为 `baseKey（小写） -> 差分后缀（如 #1、#2$2） -> 简短中文表情标签`。
+class CuratedExpressions {
+  const CuratedExpressions({required this.entries});
+
+  final Map<String, Map<String, String>> entries;
+
+  static const CuratedExpressions empty = CuratedExpressions(entries: {});
+}
+
+/// 校验并解析 `editor_expressions.json`，确保所有基础键均存在于已知立绘集合中。
+CuratedExpressions parseCuratedExpressions(
+  Object? raw, {
+  required Set<String> knownCharacterArt,
+}) {
+  if (raw is! Map<String, dynamic>) {
+    throw const FormatException('editor_expressions.json 必须是 JSON 对象');
+  }
+  final known = {
+    for (final key in knownCharacterArt) key.trim().toLowerCase(),
+  };
+  final suffixPattern = RegExp(r'^#\d+(?:\$\d+)?$');
+  final result = SplayTreeMap<String, Map<String, String>>();
+  for (final entry in raw.entries) {
+    final baseKey = entry.key.trim().toLowerCase();
+    if (baseKey.isEmpty) {
+      throw const FormatException('editor_expressions.json 包含空基础键');
+    }
+    if (result.containsKey(baseKey)) {
+      throw FormatException('editor_expressions.json 存在大小写重复键：${entry.key}');
+    }
+    if (!known.contains(baseKey)) {
+      throw FormatException('editor_expressions.json 包含不存在的立绘键：${entry.key}');
+    }
+    final spec = entry.value;
+    if (spec is! Map<String, dynamic>) {
+      throw FormatException('editor_expressions.json.${entry.key} 必须是对象');
+    }
+    final variants = SplayTreeMap<String, String>();
+    for (final variant in spec.entries) {
+      final suffix = variant.key.trim();
+      if (!suffixPattern.hasMatch(suffix)) {
+        throw FormatException(
+          'editor_expressions.json.${entry.key} 包含非法差分键：${variant.key}',
+        );
+      }
+      final label = variant.value is String
+          ? (variant.value as String).trim()
+          : '';
+      if (label.isEmpty) {
+        throw FormatException(
+          'editor_expressions.json.${entry.key}.$suffix 必须是非空字符串',
+        );
+      }
+      variants[suffix] = label;
+    }
+    if (variants.isNotEmpty) {
+      result[baseKey] = Map.unmodifiable(variants);
+    }
+  }
+  return CuratedExpressions(entries: result);
 }
 
 /// 人工复核音频语义表 `tool/data/editor_audio.json`（与场景表同构）。
@@ -230,6 +298,12 @@ CuratedScenes parseCuratedScenes(
       }
       final label = (spec['label'] as String? ?? '').trim();
       final category = (spec['category'] as String? ?? '').trim();
+      final summary = (spec['summary'] as String? ?? '').trim();
+      if (spec['summary'] != null && spec['summary'] is! String) {
+        throw FormatException(
+          'editor_scenes.json 的 $section.${entry.key}.summary 必须是字符串',
+        );
+      }
       final rawAliases = spec['aliases'];
       final aliases = <String>[];
       if (rawAliases != null) {
@@ -244,18 +318,43 @@ CuratedScenes parseCuratedScenes(
               'editor_scenes.json 的 $section.${entry.key}.aliases 必须是非空字符串',
             );
           }
-          aliases.add(item.trim());
+          final trimmed = item.trim();
+          if (!aliases.contains(trimmed)) aliases.add(trimmed);
         }
       }
-      if (label.isEmpty && category.isEmpty && aliases.isEmpty) {
+      final rawTags = spec['tags'];
+      final tags = <String>[];
+      if (rawTags != null) {
+        if (rawTags is! List) {
+          throw FormatException(
+            'editor_scenes.json 的 $section.${entry.key}.tags 必须是数组',
+          );
+        }
+        for (final item in rawTags) {
+          if (item is! String || item.trim().isEmpty) {
+            throw FormatException(
+              'editor_scenes.json 的 $section.${entry.key}.tags 必须是非空字符串',
+            );
+          }
+          final trimmed = item.trim();
+          if (!tags.contains(trimmed)) tags.add(trimmed);
+        }
+      }
+      if (label.isEmpty &&
+          category.isEmpty &&
+          aliases.isEmpty &&
+          summary.isEmpty &&
+          tags.isEmpty) {
         throw FormatException(
-          'editor_scenes.json 的 $section.${entry.key} 至少需要 label、category 或 aliases',
+          'editor_scenes.json 的 $section.${entry.key} 至少需要 label、category、aliases、summary 或 tags',
         );
       }
       result[normalized] = CuratedSceneEntry(
         label: label,
         category: category,
         aliases: List.unmodifiable(aliases),
+        summary: summary,
+        tags: List.unmodifiable(tags),
       );
     }
     return result;
@@ -318,6 +417,7 @@ Map<String, dynamic> buildMaterialIndex({
   required Set<String> exploreCgKeys,
   required CuratedScenes scenes,
   CuratedAudio audioData = CuratedAudio.empty,
+  CuratedExpressions expressionsData = CuratedExpressions.empty,
   Map<String, int> thresholds = defaultMaterialThresholds,
 }) {
   final characterArt = SplayTreeMap<String, dynamic>();
@@ -326,12 +426,15 @@ Map<String, dynamic> buildMaterialIndex({
     final attr = entry.value;
     final usage = scanner.characterArt[baseKey];
     final stories = usage?.topStories() ?? const <String>[];
+    final expressions = expressionsData.entries[baseKey];
     characterArt[baseKey] = <String, dynamic>{
       if (attr.personId != null) 'personId': attr.personId,
       'kind': attr.kind,
       if (usage != null && usage.scriptCount > 0)
         'scriptCount': usage.scriptCount,
       if (stories.isNotEmpty) 'stories': stories,
+      if (expressions != null && expressions.isNotEmpty)
+        'expressions': expressions,
     };
   }
 
@@ -354,6 +457,8 @@ Map<String, dynamic> buildMaterialIndex({
       if (scene != null && scene.category.isNotEmpty)
         'category': scene.category,
       if (scene != null && scene.aliases.isNotEmpty) 'aliases': scene.aliases,
+      if (scene != null && scene.summary.isNotEmpty) 'summary': scene.summary,
+      if (scene != null && scene.tags.isNotEmpty) 'tags': scene.tags,
     };
   }
 
@@ -376,6 +481,8 @@ Map<String, dynamic> buildMaterialIndex({
       if (scene != null && scene.category.isNotEmpty)
         'category': scene.category,
       if (scene != null && scene.aliases.isNotEmpty) 'aliases': scene.aliases,
+      if (scene != null && scene.summary.isNotEmpty) 'summary': scene.summary,
+      if (scene != null && scene.tags.isNotEmpty) 'tags': scene.tags,
     };
   }
   final allAudioKeys = SplayTreeSet<String>()
@@ -881,6 +988,7 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
   final overridesFile = File('${options.dataDir}/editor_art_overrides.json');
   final scenesFile = File('${options.dataDir}/editor_scenes.json');
   final audioFile = File('${options.dataDir}/editor_audio.json');
+  final expressionsFile = File('${options.dataDir}/editor_expressions.json');
   if (!await overridesFile.exists()) {
     throw FileSystemException('缺少立绘例外归属表', overridesFile.path);
   }
@@ -893,6 +1001,9 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
   final overridesBytes = await overridesFile.readAsBytes();
   final scenesBytes = await scenesFile.readAsBytes();
   final audioBytes = await audioFile.readAsBytes();
+  final expressionsBytes = await expressionsFile.exists()
+      ? await expressionsFile.readAsBytes()
+      : null;
   loader.sources['editor_art_overrides.json'] = {
     'sha256': sha256.convert(overridesBytes).toString(),
   };
@@ -902,6 +1013,11 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
   loader.sources['editor_audio.json'] = {
     'sha256': sha256.convert(audioBytes).toString(),
   };
+  if (expressionsBytes != null) {
+    loader.sources['editor_expressions.json'] = {
+      'sha256': sha256.convert(expressionsBytes).toString(),
+    };
+  }
 
   final overrides = parseArtOverrides(
     jsonDecode(utf8.decode(overridesBytes)),
@@ -985,6 +1101,12 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
     jsonDecode(utf8.decode(audioBytes)),
     knownAudio: scanner.audio.keys.toSet(),
   );
+  final expressionsData = expressionsBytes == null
+      ? CuratedExpressions.empty
+      : parseCuratedExpressions(
+          jsonDecode(utf8.decode(expressionsBytes)),
+          knownCharacterArt: mapping.attributions.keys.toSet(),
+        );
 
   final index = buildMaterialIndex(
     characterArchiveVersion: archive.version,
@@ -994,6 +1116,7 @@ Future<EditorMaterialsBuildResult> buildEditorMaterials(
     exploreCgKeys: exploreCgKeys,
     scenes: scenes,
     audioData: audioData,
+    expressionsData: expressionsData,
   );
   final catalog = buildCompactMediaCatalog(
     characters: charactersTable,

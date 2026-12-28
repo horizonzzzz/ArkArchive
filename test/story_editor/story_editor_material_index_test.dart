@@ -291,4 +291,100 @@ void main() {
       expect(items.any((e) => e.matches('孤星')), isTrue, reason: type.name);
     }
   });
+
+  test('MaterialMetadata 与 EditorMaterialIndex 兼容解析 summary、tags 与 expressions', () {
+    final data = EditorMaterialIndexData.fromJson({
+      'schema': 1,
+      'backgrounds': {
+        'bg_corridor': {
+          'label': '罗德岛走廊',
+          'category': '室内·建筑',
+          'aliases': ['通道'],
+          'summary': '科幻金属走廊，冷光肃穆。',
+          'tags': ['室内', '走廊', '冷色调'],
+          'scriptCount': 20,
+        },
+      },
+      'cgs': {
+        '39_i14': {
+          'label': '红光机械通道大厅',
+          'category': '场景风光',
+          'aliases': ['工业大厅'],
+          'summary': '昏暗工业大厅，警报红光映照金属阶梯。',
+          'tags': ['室内', '警报红光'],
+          'scriptCount': 6,
+        },
+      },
+      'characterArt': {
+        'avg_002_amiya_1': {
+          'personId': 'op:char_002_amiya',
+          'scriptCount': 12,
+          'expressions': {'#1': '平静', '#2': '微笑'},
+        },
+      },
+    });
+    final enriched = EditorMaterialIndex(data: data, characters: _people);
+    final bg = enriched.describe(type: FieldType.background, key: 'bg_corridor');
+    expect(bg.summary, '科幻金属走廊，冷光肃穆。');
+    expect(bg.tags, ['室内', '走廊', '冷色调']);
+
+    // 扁平列表搜索应同时匹配 tags 与 summary。
+    final bgItems = enriched.buildFlatItems(
+      FieldType.background,
+      _catalog(),
+      {},
+    );
+    expect(bgItems.first.matches('冷色调'), isTrue);
+    expect(bgItems.first.matches('科幻金属走廊'), isTrue);
+
+    // CG 卡片不展示 AI 泛化标题，但保留顶部 CG 分类筛选与后台搜索词供 Agent/搜索使用。
+    final cg = enriched.describe(type: FieldType.cg, key: '39_i14');
+    expect(cg.label, '39 i14');
+    expect(cg.category, '场景风光');
+    expect(cg.summary, '昏暗工业大厅，警报红光映照金属阶梯。');
+    expect(cg.tags, ['室内', '警报红光']);
+    final cgItems = enriched.buildFlatItems(FieldType.cg, _catalog(), {});
+    expect(cgItems.single.label, '39 i14');
+    expect(cgItems.single.category, '场景风光');
+    expect(enriched.categories(FieldType.cg, cgItems), ['全部', '常用', '场景风光']);
+    expect(cgItems.single.matches('警报红光'), isTrue);
+    expect(cgItems.single.matches('红光机械通道大厅'), isTrue);
+
+    // 人物差分保留原展示 label 格式，并通过 expressionLabel 透传中文表情。
+    final expr1 = enriched.describe(
+      type: FieldType.character,
+      key: 'avg_002_amiya_1',
+    );
+    expect(expr1.expressionLabel, '平静');
+    final expr2 = enriched.describe(
+      type: FieldType.character,
+      key: 'avg_002_amiya_1#2',
+    );
+    expect(expr2.label, '阿米娅 · 表情 2');
+    expect(expr2.expressionLabel, '微笑');
+
+    final catalog = _catalog(
+      characters: {'avg_002_amiya_1': _art('same')},
+    );
+    final group = enriched.buildCharacterGroups(catalog, {}).single;
+    expect(group.appearances.single.variants[0].expressionLabel, '平静');
+    expect(group.appearances.single.variants[0].label, '表情 1 · 平静');
+    expect(group.appearances.single.variants[1].expressionLabel, '微笑');
+    // 索引已标注的中文表情优先覆盖原英文 alias（shy）。
+    expect(group.appearances.single.variants[1].label, '表情 2 · 微笑');
+
+    // 未在索引打标表中覆盖的角色，英文 alias 自动映射为中文表情。
+    final fallbackCatalog = _catalog(
+      characters: {'avg_002_amiya_ignored': _art('fallback')},
+    );
+    final fallbackGroup = enriched
+        .buildCharacterGroups(fallbackCatalog, {})
+        .single;
+    expect(fallbackGroup.appearances.single.variants[0].label, '表情 1');
+    expect(fallbackGroup.appearances.single.variants[1].label, '表情 2 · 害羞');
+    expect(
+      fallbackGroup.appearances.single.variants[1].expressionLabel,
+      '害羞',
+    );
+  });
 }
