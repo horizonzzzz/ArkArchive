@@ -211,7 +211,7 @@ void main() {
     expect(settings.chat.modelId, 'gpt-test');
   });
 
-  testWidgets('创作设置渲染剧情助手，移动端隐藏 MCP', (tester) async {
+  testWidgets('创作设置展示 AI 二级入口，移动端隐藏 MCP', (tester) async {
     _setLargeSurface(tester);
     final store = _newStore();
     final repo = await _newRepository(store);
@@ -223,15 +223,25 @@ void main() {
     await tester.tap(find.text('创作设置'));
     await tester.pumpAndSettle();
 
-    expect(find.text('剧情助手'), findsOneWidget);
-    expect(find.text('外部 Agent（MCP）'), findsOneWidget);
+    expect(find.byKey(const ValueKey('editor-subpage-chat')), findsOneWidget);
+    expect(find.byKey(const ValueKey('editor-subpage-image')), findsOneWidget);
+    expect(find.byKey(const ValueKey('editor-subpage-mcp')), findsOneWidget);
+
+    // 验证二级下钻与返回。
+    await tester.tap(find.byKey(const ValueKey('editor-subpage-chat')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ai-settings-add-provider')), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('editor-subpage-chat')), findsOneWidget);
 
     await tester.pumpWidget(
       _settingsApp(isDesktop: false, aiSettingsRepository: repo),
     );
     await tester.pumpAndSettle();
-    expect(find.text('剧情助手'), findsOneWidget);
-    expect(find.text('外部 Agent（MCP）'), findsNothing);
+    expect(find.byKey(const ValueKey('editor-subpage-chat')), findsOneWidget);
+    expect(find.byKey(const ValueKey('editor-subpage-image')), findsOneWidget);
+    expect(find.byKey(const ValueKey('editor-subpage-mcp')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -251,6 +261,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('editor-subpage-chat')));
     await tester.pumpAndSettle();
 
     await _tapKey(tester, 'ai-settings-add-provider');
@@ -332,6 +344,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('创作设置'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('editor-subpage-chat')));
+    await tester.pumpAndSettle();
 
     // 仅修改名称时保留原有密钥。
     await _tapKey(tester, 'ai-provider-edit-p-a');
@@ -408,6 +422,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('创作设置'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('editor-subpage-chat')));
+    await tester.pumpAndSettle();
 
     await _tapKey(tester, 'ai-provider-edit-p1');
     await _enterKey(
@@ -481,6 +497,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('创作设置'));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('editor-subpage-chat')));
+    await tester.pumpAndSettle();
 
     await _tapKey(tester, 'ai-provider-test-p-probe');
 
@@ -552,6 +570,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('editor-subpage-image')));
     await tester.pumpAndSettle();
 
     // 未配置生图密钥时，绝不复用对话密钥。
@@ -648,6 +668,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('editor-subpage-mcp')));
     await tester.pumpAndSettle();
 
     expect(

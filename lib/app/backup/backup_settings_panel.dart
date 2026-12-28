@@ -582,42 +582,58 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
                         : '将恢复主题、博士称呼、音量与编辑器偏好',
                   ),
                   const AkDivider(spacing: 12),
-                  Text(
-                    '恢复策略',
-                    style: TextStyle(
-                      fontSize: AkTypography.sm,
-                      color: c.fgMuted,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  AkSegmentedControl<BackupRestoreMode>(
-                    expand: true,
-                    selected: mode,
-                    onChanged: (next) => setDialogState(() => mode = next),
-                    segments: const [
-                      AkSegment(
-                        value: BackupRestoreMode.merge,
-                        label: '智能合并（推荐）',
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          '恢复策略',
+                          style: TextStyle(
+                            fontSize: AkTypography.sm,
+                            color: c.fgMuted,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
-                      AkSegment(
-                        value: BackupRestoreMode.overwrite,
-                        label: '覆盖本地',
+                      const SizedBox(width: 4),
+                      AkHelpTip(
+                        title: '恢复策略',
+                        message: mode == BackupRestoreMode.merge
+                            ? '已读剧情、章节与人物收藏取并集，断点与摘录保留较新记录；同 ID 创作冲突时，保留较新版本并将旧版另存为新副本。'
+                            : '注意：所选范围内的本地进度、收藏或创作作品将被远端快照完全替换，本地独有数据会被删除。',
                       ),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    mode == BackupRestoreMode.merge
-                        ? '已读剧情、章节与人物收藏取并集，断点与摘录保留较新记录；同 ID 创作冲突时，保留较新版本并将旧版另存为新副本。'
-                        : '注意：所选范围内的本地进度、收藏或创作作品将被远端快照完全替换，本地独有数据会被删除。',
-                    style: TextStyle(
-                      fontSize: AkTypography.sm,
-                      color: mode == BackupRestoreMode.overwrite
-                          ? c.danger
-                          : c.fgMuted,
-                    ),
+                  AkSelect<BackupRestoreMode>(
+                    key: const ValueKey('backup-restore-mode-select'),
+                    value: mode,
+                    expand: true,
+                    mobileSheetTitle: '选择恢复策略',
+                    items: const [
+                      AkMenuEntry(
+                        value: BackupRestoreMode.merge,
+                        label: '智能合并（推荐）',
+                      ),
+                      AkMenuEntry(
+                        value: BackupRestoreMode.overwrite,
+                        label: '覆盖本地',
+                      ),
+                    ],
+                    onChanged: (next) {
+                      if (next != null) setDialogState(() => mode = next);
+                    },
                   ),
+                  if (mode == BackupRestoreMode.overwrite) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      '注意：所选范围内的本地进度、收藏或创作作品将被远端快照完全替换，本地独有数据会被删除。',
+                      style: TextStyle(
+                        fontSize: AkTypography.sm,
+                        color: c.danger,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -691,42 +707,52 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                '远程存储服务',
-                style: TextStyle(
-                  fontSize: AkTypography.md,
-                  fontWeight: FontWeight.w600,
-                  color: c.fg,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '支持 WebDAV 与 S3 兼容对象存储，两套配置独立保存；密钥优先托管至系统安全存储。',
-                style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      '远程存储服务',
+                      style: TextStyle(
+                        fontSize: AkTypography.md,
+                        fontWeight: FontWeight.w600,
+                        color: c.fg,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  const AkHelpTip(
+                    title: '远程存储服务',
+                    message: '支持 WebDAV 与 S3 兼容对象存储，两套配置独立保存；密钥优先托管至系统安全存储。',
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
-              AkSegmentedControl<BackupProviderType>(
+              AkSelect<BackupProviderType>(
                 key: const ValueKey('backup-provider-segment'),
+                value: _config.activeProvider,
                 expand: true,
-                selected: _config.activeProvider,
-                onChanged: (provider) {
-                  if (busy) return;
-                  setState(() {
-                    _config = _config.copyWith(activeProvider: provider);
-                    _dirty = true;
-                    _configStatusMessage = null;
-                  });
-                },
-                segments: const [
-                  AkSegment(
+                mobileSheetTitle: '选择远程存储服务',
+                items: const [
+                  AkMenuEntry(
                     value: BackupProviderType.webdav,
                     label: 'WebDAV',
                   ),
-                  AkSegment(
+                  AkMenuEntry(
                     value: BackupProviderType.s3,
                     label: 'S3 兼容存储',
                   ),
                 ],
+                onChanged: busy
+                    ? null
+                    : (provider) {
+                        if (provider == null) return;
+                        setState(() {
+                          _config = _config.copyWith(activeProvider: provider);
+                          _dirty = true;
+                          _configStatusMessage = null;
+                        });
+                      },
               ),
               const SizedBox(height: 14),
               if (_config.activeProvider == BackupProviderType.webdav)
@@ -868,18 +894,25 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                '手动备份与恢复',
-                style: TextStyle(
-                  fontSize: AkTypography.md,
-                  fontWeight: FontWeight.w600,
-                  color: c.fg,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '上传时自动跳过远端已存在的素材数据块；恢复默认采用智能合并，不会直接抹除本地独有作品。',
-                style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      '手动备份与恢复',
+                      style: TextStyle(
+                        fontSize: AkTypography.md,
+                        fontWeight: FontWeight.w600,
+                        color: c.fg,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  const AkHelpTip(
+                    title: '手动备份与恢复',
+                    message: '上传时自动跳过远端已存在的素材数据块；恢复默认采用智能合并，不会直接抹除本地独有作品。',
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
               Wrap(
@@ -1070,17 +1103,38 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
       onChanged: (_) => _markDirty(),
     ),
     const SizedBox(height: 8),
-    AkListItem.switchTile(
+    AkListItem(
       key: const ValueKey('s3-path-style-switch'),
       padding: EdgeInsets.zero,
-      title: '使用路径风格寻址（Path-Style）',
-      subtitle: '形如 endpoint/bucket/key；MinIO 与多数自建兼容服务建议开启',
-      value: _config.s3.pathStyle,
-      onChanged: disabled
+      enabled: !disabled,
+      title: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Flexible(child: Text('使用路径风格寻址（Path-Style）')),
+          const SizedBox(width: 4),
+          const AkHelpTip(
+            title: 'Path-Style 寻址',
+            message: '形如 endpoint/bucket/key；MinIO 与多数自建兼容服务建议开启。',
+          ),
+        ],
+      ),
+      trailing: AkSwitch(
+        value: _config.s3.pathStyle,
+        semanticLabel: '使用路径风格寻址',
+        onChanged: disabled
+            ? null
+            : (value) => setState(() {
+                _config = _config.copyWith(
+                  s3: _config.s3.copyWith(pathStyle: value),
+                );
+                _dirty = true;
+              }),
+      ),
+      onTap: disabled
           ? null
-          : (value) => setState(() {
+          : () => setState(() {
               _config = _config.copyWith(
-                s3: _config.s3.copyWith(pathStyle: value),
+                s3: _config.s3.copyWith(pathStyle: !_config.s3.pathStyle),
               );
               _dirty = true;
             }),

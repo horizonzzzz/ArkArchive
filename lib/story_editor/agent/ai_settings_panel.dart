@@ -96,12 +96,16 @@ class McpConfigView {
   final String? pairingTokenLabel;
 }
 
+/// 控制 [AiSettingsPanel] 展示全部区块还是单一二级配置页。
+enum AiSettingsSection { all, chat, image, mcp }
+
 /// 创作设置中嵌入的 AI 设置面板。
 class AiSettingsPanel extends StatefulWidget {
   const AiSettingsPanel({
     super.key,
     required this.settings,
     required this.onChanged,
+    this.section = AiSettingsSection.all,
     this.chatApiKeyConfigured = false,
     this.imageApiKeyConfigured = false,
     this.chatModelCandidates = const [],
@@ -134,6 +138,7 @@ class AiSettingsPanel extends StatefulWidget {
     this.onTestChatProvider,
   });
 
+  final AiSettingsSection section;
   final AiSettings settings;
   final ValueChanged<AiSettings> onChanged;
   final bool chatApiKeyConfigured;
@@ -209,7 +214,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   bool _generatingTestImage = false;
   List<DiscoveredModelInfo> _imageDiscoveredModels =
       const <DiscoveredModelInfo>[];
-  String? _protocolFilter;
+  String _protocolFilter = '';
   final Set<String> _testingProviders = <String>{};
   final Map<String, String> _providerErrors = <String, String>{};
   final Map<String, bool> _localKeyStatuses = <String, bool>{};
@@ -657,12 +662,40 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     );
   }
 
+  Widget _labelWithHelp(
+    AkSemantic c,
+    String title, {
+    String? help,
+    Key? helpKey,
+    double fontSize = 12,
+    FontWeight? fontWeight,
+    Color? color,
+  }) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Flexible(
+        child: Text(
+          title,
+          style: TextStyle(
+            color: color ?? c.fg,
+            fontSize: fontSize,
+            fontWeight: fontWeight,
+          ),
+        ),
+      ),
+      if (help != null && help.isNotEmpty) ...[
+        const SizedBox(width: 4),
+        AkHelpTip(key: helpKey, title: title, message: help),
+      ],
+    ],
+  );
+
   Widget _buildChatSection(BuildContext context, AkSemantic c) {
     final chat = _settings.chat;
     final providers = chat.effectiveProviders;
     final activeId = providers.isEmpty ? '' : chat.activeProvider.id;
     final filter = _protocolFilter;
-    final filtered = filter == null
+    final filtered = filter.isEmpty
         ? providers
         : providers
               .where((p) => p.protocol.name == filter)
@@ -677,11 +710,14 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
         Row(
           children: [
             Expanded(
-              child: Text(
+              child: _labelWithHelp(
+                c,
                 '启用内置 Agent 对话模型',
-                style: TextStyle(color: c.fg, fontSize: 13),
+                help: '每个供应商独立保存 API Key；测试连接会向对应服务发送一次测试请求，可能产生少量费用。',
+                fontSize: 13,
               ),
             ),
+            const SizedBox(width: AkSpacing.s2),
             AkSwitch(
               key: const Key('ai-settings-chat-enabled'),
               value: chat.enabled,
@@ -695,26 +731,29 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           ],
         ),
         const SizedBox(height: AkSpacing.s3),
-        Wrap(
-          spacing: AkSpacing.s1,
-          runSpacing: AkSpacing.s1,
-          crossAxisAlignment: WrapCrossAlignment.center,
+        Row(
           children: [
-            AkChip(
-              key: const Key('ai-settings-protocol-filter-all'),
-              label: '全部（${providers.length}）',
-              selected: filter == null,
-              onTap: () => setState(() => _protocolFilter = null),
-            ),
-            for (final protocol in ChatApiProtocol.values)
-              AkChip(
-                key: Key('ai-settings-protocol-filter-${protocol.name}'),
-                label: '${protocol.shortLabel}（${countFor(protocol)}）',
-                selected: filter == protocol.name,
-                onTap: () =>
-                    setState(() => _protocolFilter = protocol.name),
+            Expanded(
+              child: AkSelect<String>(
+                key: const Key('ai-settings-protocol-filter'),
+                value: filter,
+                size: AkControlSize.sm,
+                expand: true,
+                mobileSheetTitle: '按协议筛选供应商',
+                items: [
+                  AkMenuEntry(value: '', label: '全部（${providers.length}）'),
+                  for (final protocol in ChatApiProtocol.values)
+                    AkMenuEntry(
+                      value: protocol.name,
+                      label: '${protocol.shortLabel}（${countFor(protocol)}）',
+                    ),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _protocolFilter = value);
+                },
               ),
-            const SizedBox(width: AkSpacing.s1),
+            ),
+            const SizedBox(width: AkSpacing.s2),
             AkButton(
               key: const Key('ai-settings-add-provider'),
               label: '添加供应商',
@@ -752,12 +791,6 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
               provider,
               isActive: provider.id == activeId,
             ),
-        const SizedBox(height: AkSpacing.s2),
-        const AkNotice(
-          text: '每个供应商独立保存 API Key；测试连接会向对应服务发送一次测试请求，可能产生少量费用。',
-          tone: AkNoticeTone.info,
-          icon: Icons.info_outline,
-        ),
       ],
     );
   }
@@ -825,93 +858,74 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                   ),
                 ),
               ),
-              const SizedBox(width: AkSpacing.s1),
-              Flexible(
-                child: Wrap(
-                  spacing: 4,
-                  runSpacing: 4,
-                  alignment: WrapAlignment.end,
-                  children: [
-                    if (isActive)
-                      const AkTag('使用中', tone: AkTagTone.accentSoft),
-                    AkTag(
-                      provider.protocol.shortLabel,
-                      tone: AkTagTone.outline,
-                    ),
-                    AkTag(
-                      keySaved ? '已保存密钥' : '未保存密钥',
-                      tone: keySaved
-                          ? AkTagTone.successSoft
-                          : AkTagTone.subtle,
-                    ),
-                    if (provider.lastLatencyMs != null)
-                      AkTag(
-                        '${provider.lastLatencyMs}ms',
-                        tone: AkTagTone.subtle,
-                      ),
-                  ],
-                ),
-              ),
+              if (isActive) ...[
+                const SizedBox(width: AkSpacing.s1),
+                const AkTag('使用中', tone: AkTagTone.accentSoft),
+              ],
+              if (provider.lastLatencyMs != null) ...[
+                const SizedBox(width: AkSpacing.s1),
+                AkTag('${provider.lastLatencyMs}ms', tone: AkTagTone.subtle),
+              ],
             ],
           ),
           const SizedBox(height: AkSpacing.s1),
           Text(
-            '$subtitleUrl · $subtitleModel',
-            maxLines: 2,
+            '$subtitleModel · $subtitleUrl',
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(color: c.fgSecondary, fontSize: 12),
           ),
-          if (cacheMatches || profile != null) ...[
-            const SizedBox(height: AkSpacing.s2),
-            Wrap(
-              spacing: AkSpacing.s1,
-              runSpacing: AkSpacing.s1,
-              children: [
-                if (cacheMatches) ...[
-                  AkTag(
-                    cache.authOk ? '鉴权通过' : '鉴权失败',
-                    tone: cache.authOk
-                        ? AkTagTone.successSoft
-                        : AkTagTone.dangerSoft,
-                  ),
-                  AkTag(
-                    cache.toolsOk ? '支持工具调用' : '不支持工具调用',
-                    tone: cache.toolsOk
-                        ? AkTagTone.successSoft
-                        : AkTagTone.subtle,
-                  ),
-                  AkTag(
-                    cache.visionOk ? '支持识图' : '不支持识图',
-                    tone: cache.visionOk
-                        ? AkTagTone.successSoft
-                        : AkTagTone.subtle,
-                  ),
-                  if (cache.errorSummary != null &&
-                      cache.errorSummary!.trim().isNotEmpty)
-                    AkTag(cache.errorSummary!, tone: AkTagTone.warningSoft),
-                ],
-                if (profile != null && profile.supportsThinking)
-                  AkTag(
-                    profile.reasoningEffort.trim().isNotEmpty
-                        ? '思考·${profile.reasoningEffort.trim()}'
-                        : '思考',
-                    tone: AkTagTone.accentSoft,
-                  ),
-                if (profile != null)
-                  AkTag(
-                    '上下文 ${AiModelProfile.formatContextWindowTokens(profile.effectiveContextWindowTokens)}',
-                    tone: AkTagTone.subtle,
-                  ),
-              ],
-            ),
-          ],
           const SizedBox(height: AkSpacing.s2),
           Wrap(
-            spacing: AkSpacing.s2,
-            runSpacing: AkSpacing.s1,
-            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            runSpacing: 4,
             children: [
-              if (!isActive)
+              AkTag(provider.protocol.shortLabel, tone: AkTagTone.outline),
+              AkTag(
+                keySaved ? '已保存密钥' : '未保存密钥',
+                tone: keySaved ? AkTagTone.successSoft : AkTagTone.subtle,
+              ),
+              if (cacheMatches) ...[
+                AkTag(
+                  cache.authOk ? '鉴权通过' : '鉴权失败',
+                  tone: cache.authOk
+                      ? AkTagTone.successSoft
+                      : AkTagTone.dangerSoft,
+                ),
+                AkTag(
+                  cache.toolsOk ? '支持工具调用' : '不支持工具调用',
+                  tone: cache.toolsOk ? AkTagTone.successSoft : AkTagTone.subtle,
+                ),
+                AkTag(
+                  cache.visionOk ? '支持识图' : '不支持识图',
+                  tone: cache.visionOk
+                      ? AkTagTone.successSoft
+                      : AkTagTone.subtle,
+                ),
+                if (cache.errorSummary != null &&
+                    cache.errorSummary!.trim().isNotEmpty)
+                  AkTag(cache.errorSummary!, tone: AkTagTone.warningSoft),
+              ],
+              if (profile != null && profile.supportsThinking)
+                AkTag(
+                  profile.reasoningEffort.trim().isNotEmpty
+                      ? '思考·${profile.reasoningEffort.trim()}'
+                      : '思考',
+                  tone: AkTagTone.accentSoft,
+                ),
+              if (profile != null)
+                AkTag(
+                  '上下文 ${AiModelProfile.formatContextWindowTokens(profile.effectiveContextWindowTokens)}',
+                  tone: AkTagTone.subtle,
+                ),
+            ],
+          ),
+          const SizedBox(height: AkSpacing.s2),
+          const AkDivider(),
+          const SizedBox(height: AkSpacing.s1),
+          Row(
+            children: [
+              if (!isActive) ...[
                 AkButton(
                   key: Key('ai-provider-activate-${provider.id}'),
                   label: '切换启用',
@@ -920,11 +934,26 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                   onPressed: () =>
                       unawaited(_handleActivateProvider(provider)),
                 ),
+                const SizedBox(width: AkSpacing.s2),
+              ],
+              AkButton(
+                key: Key('ai-provider-test-${provider.id}'),
+                label: '测试连接',
+                icon: Icons.science_outlined,
+                variant: AkButtonVariant.standard,
+                size: AkControlSize.sm,
+                loading: testing,
+                onPressed: testing
+                    ? null
+                    : () => unawaited(_handleTestProvider(provider)),
+              ),
+              const Spacer(),
               if (provider.modelProfiles.isNotEmpty)
                 AkMenuButton<String>(
                   key: Key('ai-provider-model-menu-${provider.id}'),
                   tooltip: '快速切换模型',
                   mobileSheetTitle: '选择当前模型',
+                  icon: Icons.swap_horiz,
                   size: AkControlSize.sm,
                   itemBuilder: (context) => [
                     for (final model in provider.modelProfiles.values)
@@ -938,40 +967,26 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                     _handleActivateProvider(provider, modelId: modelId),
                   ),
                 ),
-              AkButton(
-                key: Key('ai-provider-test-${provider.id}'),
-                label: '测试连接',
-                icon: Icons.science_outlined,
-                variant: AkButtonVariant.standard,
-                size: AkControlSize.sm,
-                loading: testing,
-                onPressed: testing
-                    ? null
-                    : () => unawaited(_handleTestProvider(provider)),
-              ),
-              AkButton(
+              AkIconButton(
                 key: Key('ai-provider-edit-${provider.id}'),
-                label: '编辑',
+                tooltip: '编辑',
                 icon: Icons.edit_outlined,
-                variant: AkButtonVariant.ghost,
                 size: AkControlSize.sm,
                 onPressed: () =>
                     unawaited(_openProviderEditor(provider: provider)),
               ),
-              AkButton(
+              AkIconButton(
                 key: Key('ai-provider-duplicate-${provider.id}'),
-                label: '复制',
+                tooltip: '复制',
                 icon: Icons.copy_outlined,
-                variant: AkButtonVariant.ghost,
                 size: AkControlSize.sm,
                 onPressed: () =>
                     unawaited(_handleDuplicateProvider(provider)),
               ),
-              AkButton(
+              AkIconButton(
                 key: Key('ai-provider-delete-${provider.id}'),
-                label: '删除',
+                tooltip: '删除',
                 icon: Icons.delete_outline,
-                variant: AkButtonVariant.ghost,
                 size: AkControlSize.sm,
                 onPressed: () =>
                     unawaited(_handleDeleteProvider(provider)),
@@ -1099,18 +1114,25 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   @override
   Widget build(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _buildChatSection(context, c),
-        const SizedBox(height: AkSpacing.s4),
-        _buildImageSection(context, c),
-        if (widget.isDesktop) ...[
+    return switch (widget.section) {
+      AiSettingsSection.chat => _buildChatSection(context, c),
+      AiSettingsSection.image => _buildImageSection(context, c),
+      AiSettingsSection.mcp => widget.isDesktop
+          ? _buildMcpSection(context, c)
+          : const SizedBox.shrink(),
+      AiSettingsSection.all => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildChatSection(context, c),
           const SizedBox(height: AkSpacing.s4),
-          _buildMcpSection(context, c),
+          _buildImageSection(context, c),
+          if (widget.isDesktop) ...[
+            const SizedBox(height: AkSpacing.s4),
+            _buildMcpSection(context, c),
+          ],
         ],
-      ],
-    );
+      ),
+    };
   }
 
   Widget _sectionShell({
@@ -1118,24 +1140,27 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     required String subtitle,
     required List<Widget> children,
   }) {
-    return AkCard(
+    final showHeader = widget.section == AiSettingsSection.all;
+    return AkPanel(
       padding: const EdgeInsets.all(AkSpacing.s4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            title,
-            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            style: TextStyle(
-              color: AkControlTheme.colorsOf(context).fgSecondary,
-              fontSize: 12,
+          if (showHeader) ...[
+            Text(
+              title,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
             ),
-          ),
-          const SizedBox(height: AkSpacing.s3),
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              style: TextStyle(
+                color: AkControlTheme.colorsOf(context).fgSecondary,
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: AkSpacing.s3),
+          ],
           ...children,
         ],
       ),
@@ -1160,6 +1185,10 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
       ImageServiceStatus.verified => AkTagTone.successSoft,
       ImageServiceStatus.unavailable => AkTagTone.dangerSoft,
     };
+    final hasResolvedEndpoints =
+        validation.isValid &&
+        validation.generationsUrl != null &&
+        validation.editsUrl != null;
     return _sectionShell(
       title: '图片生成（可选）',
       subtitle: '独立于对话服务，仅在确认提议卡后才会调用并可能产生费用。',
@@ -1167,11 +1196,19 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
         Row(
           children: [
             Expanded(
-              child: Text(
+              child: _labelWithHelp(
+                c,
                 '启用图片生成',
-                style: TextStyle(color: c.fg, fontSize: 13),
+                help: '独立于对话服务，仅在确认提议卡后才会调用并可能产生费用。',
+                fontSize: 13,
               ),
             ),
+            AkTag(
+              statusLabel,
+              key: const Key('ai-settings-image-status'),
+              tone: statusTone,
+            ),
+            const SizedBox(width: AkSpacing.s2),
             AkSwitch(
               key: const Key('ai-settings-image-enabled'),
               value: image.enabled,
@@ -1181,47 +1218,28 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
             ),
           ],
         ),
-        const SizedBox(height: AkSpacing.s2),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: AkTag(
-            statusLabel,
-            key: const Key('ai-settings-image-status'),
-            tone: statusTone,
-          ),
-        ),
         const SizedBox(height: AkSpacing.s3),
+        _labelWithHelp(
+          c,
+          '图片服务 URL（独立）',
+          helpKey: const Key('ai-settings-image-url-help'),
+          help: hasResolvedEndpoints
+              ? '文生图：${validation.generationsUrl}\n参考图编辑：${validation.editsUrl}'
+              : '填写图片生成服务的基础地址（如 https://api.openai.com/v1）。',
+          fontSize: 11,
+          color: c.fgSecondary,
+        ),
+        const SizedBox(height: 4),
         AkInput(
           key: const Key('ai-settings-image-url'),
           controller: _imageUrlCtrl,
-          labelText: '图片服务 URL（独立）',
           hintText: 'https://api.openai.com/v1',
+          errorText: _imageUrlCtrl.text.trim().isNotEmpty && !validation.isValid
+              ? '地址无效：${validation.error}'
+              : null,
           onChanged: (value) =>
               _updateImage((s) => s.copyWith(baseUrl: value.trim())),
         ),
-        const SizedBox(height: AkSpacing.s1),
-        if (validation.isValid &&
-            validation.generationsUrl != null &&
-            validation.editsUrl != null)
-          Column(
-            key: const Key('ai-settings-image-actual-url'),
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '文生图：${validation.generationsUrl}',
-                style: TextStyle(color: c.fgSecondary, fontSize: 12),
-              ),
-              Text(
-                '参考图编辑：${validation.editsUrl}',
-                style: TextStyle(color: c.fgSecondary, fontSize: 12),
-              ),
-            ],
-          )
-        else if (validation.error != null)
-          Text(
-            '地址无效：${validation.error}',
-            style: TextStyle(color: c.danger, fontSize: 12),
-          ),
         if (image.allowLanHttp || validation.hasPlaintextWarning) ...[
           const SizedBox(height: AkSpacing.s2),
           AkNotice(
@@ -1286,22 +1304,16 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
         ],
         const SizedBox(height: AkSpacing.s3),
         _buildImageModelInputBlock(context),
-        const SizedBox(height: AkSpacing.s2),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: AkTag(
-            image.supportsEdits
-                ? '支持 /images/edits（参考图编辑）'
-                : '不支持 /images/edits，仅支持 /images/generations',
+        const SizedBox(height: AkSpacing.s3),
+        AkAccordion(
+          key: const Key('ai-settings-image-advanced'),
+          title: '高级参数',
+          trailing: AkTag(
+            image.supportsEdits ? '支持编辑' : '仅文生图',
             tone: image.supportsEdits
                 ? AkTagTone.successSoft
                 : AkTagTone.warningSoft,
           ),
-        ),
-        const SizedBox(height: AkSpacing.s2),
-        AkAccordion(
-          key: const Key('ai-settings-image-advanced'),
-          title: '高级参数',
           children: [
             Row(
               children: [
@@ -1375,26 +1387,27 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           ],
         ),
         const SizedBox(height: AkSpacing.s3),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: AkButton(
-            key: const Key('ai-settings-generate-test-image'),
-            label: '生成测试图',
-            icon: Icons.image_outlined,
-            variant: AkButtonVariant.outline,
-            loading: _generatingTestImage,
-            onPressed: (!image.enabled || widget.onGenerateTestImage == null)
-                ? null
-                : _handleGenerateTestImage,
-          ),
+        Row(
+          children: [
+            AkButton(
+              key: const Key('ai-settings-generate-test-image'),
+              label: '生成测试图',
+              icon: Icons.image_outlined,
+              variant: AkButtonVariant.outline,
+              loading: _generatingTestImage,
+              onPressed: (!image.enabled || widget.onGenerateTestImage == null)
+                  ? null
+                  : _handleGenerateTestImage,
+            ),
+            if (!image.enabled) ...[
+              const SizedBox(width: AkSpacing.s2),
+              const AkHelpTip(
+                title: '生成测试图',
+                message: '请先启用图片生成后再生成测试图。',
+              ),
+            ],
+          ],
         ),
-        if (!image.enabled) ...[
-          const SizedBox(height: AkSpacing.s1),
-          Text(
-            '请先启用图片生成后再生成测试图。',
-            style: TextStyle(color: c.fgSecondary, fontSize: 12),
-          ),
-        ],
       ],
     );
   }
@@ -1475,11 +1488,19 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
         Row(
           children: [
             Expanded(
-              child: Text(
+              child: _labelWithHelp(
+                c,
                 '启用外部 Agent（MCP）',
-                style: TextStyle(color: c.fg, fontSize: 13),
+                help: '允许桌面端外部 Agent 客户端通过本地 stdio 连接并访问工作副本。',
+                fontSize: 13,
               ),
             ),
+            AkTag(
+              widget.mcpStatus.label,
+              key: const Key('ai-settings-mcp-status'),
+              tone: statusTone,
+            ),
+            const SizedBox(width: AkSpacing.s2),
             AkSwitch(
               key: const Key('ai-settings-mcp-enabled'),
               value: mcp.enabled,
@@ -1491,57 +1512,14 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
             ),
           ],
         ),
-        const SizedBox(height: AkSpacing.s2),
-        Wrap(
-          spacing: AkSpacing.s1,
-          runSpacing: AkSpacing.s1,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            const Text('当前状态', style: TextStyle(fontSize: 12)),
-            AkTag(
-              widget.mcpStatus.label,
-              key: const Key('ai-settings-mcp-status'),
-              tone: statusTone,
-            ),
-          ],
-        ),
         const SizedBox(height: AkSpacing.s3),
         if (config == null)
-          AkNotice(
+          const AkNotice(
             text: '当前平台尚未生成 MCP 配置。',
             tone: AkNoticeTone.info,
             icon: Icons.info_outline,
           )
         else ...[
-          Text(
-            '可执行文件路径（稳定绝对路径）',
-            style: TextStyle(color: c.fgSecondary, fontSize: 12),
-          ),
-          const SizedBox(height: AkSpacing.s1),
-          SelectableText(
-            config.executablePath,
-            key: const Key('ai-settings-mcp-executable'),
-            style: TextStyle(color: c.fg, fontSize: 12),
-          ),
-          const SizedBox(height: AkSpacing.s2),
-          Text(
-            'stdio JSON 配置预览',
-            style: TextStyle(color: c.fgSecondary, fontSize: 12),
-          ),
-          const SizedBox(height: AkSpacing.s1),
-          Container(
-            padding: const EdgeInsets.all(AkSpacing.s2),
-            decoration: BoxDecoration(
-              color: c.bgSurface2,
-              border: Border.all(color: c.borderSubtle),
-            ),
-            child: SelectableText(
-              config.stdioConfigJson,
-              key: const Key('ai-settings-mcp-config-json'),
-              style: TextStyle(color: c.fg, fontSize: 12, height: 1.4),
-            ),
-          ),
-          const SizedBox(height: AkSpacing.s2),
           Wrap(
             spacing: AkSpacing.s2,
             runSpacing: AkSpacing.s1,
@@ -1566,16 +1544,52 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
               ),
             ],
           ),
-          if (config.pairingTokenLabel != null) ...[
-            const SizedBox(height: AkSpacing.s2),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: AkTag(
-                '配对令牌：${config.pairingTokenLabel}',
-                tone: AkTagTone.subtle,
+          const SizedBox(height: AkSpacing.s2),
+          AkAccordion(
+            key: const Key('ai-settings-mcp-config-accordion'),
+            title: '连接配置详情',
+            subtitle: '可执行文件路径、stdio JSON 与短期配对令牌',
+            children: [
+              Text(
+                '可执行文件路径（稳定绝对路径）',
+                style: TextStyle(color: c.fgSecondary, fontSize: 12),
               ),
-            ),
-          ],
+              const SizedBox(height: AkSpacing.s1),
+              SelectableText(
+                config.executablePath,
+                key: const Key('ai-settings-mcp-executable'),
+                style: TextStyle(color: c.fg, fontSize: 12),
+              ),
+              const SizedBox(height: AkSpacing.s2),
+              Text(
+                'stdio JSON 配置预览',
+                style: TextStyle(color: c.fgSecondary, fontSize: 12),
+              ),
+              const SizedBox(height: AkSpacing.s1),
+              Container(
+                padding: const EdgeInsets.all(AkSpacing.s2),
+                decoration: BoxDecoration(
+                  color: c.bgSurface2,
+                  border: Border.all(color: c.borderSubtle),
+                ),
+                child: SelectableText(
+                  config.stdioConfigJson,
+                  key: const Key('ai-settings-mcp-config-json'),
+                  style: TextStyle(color: c.fg, fontSize: 12, height: 1.4),
+                ),
+              ),
+              if (config.pairingTokenLabel != null) ...[
+                const SizedBox(height: AkSpacing.s2),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: AkTag(
+                    '配对令牌：${config.pairingTokenLabel}',
+                    tone: AkTagTone.subtle,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ],
         const SizedBox(height: AkSpacing.s3),
         Text(
@@ -2218,16 +2232,6 @@ class _ProviderEditorDialog extends StatefulWidget {
 }
 
 class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
-  static const _thinkingBudgetPresets = <int>[-1, 4096, 8192, 16384, 32768];
-  static const _contextWindowPresets = <({String label, int tokens})>[
-    (label: '32K', tokens: 32000),
-    (label: '64K', tokens: 64000),
-    (label: '128K', tokens: 128000),
-    (label: '200K', tokens: 200000),
-    (label: '256K', tokens: 256000),
-    (label: '1M', tokens: 1000000),
-  ];
-
   late final TextEditingController _nameCtrl;
   late final TextEditingController _urlCtrl;
   late final TextEditingController _apiKeyCtrl;
@@ -2740,6 +2744,34 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     };
   }
 
+  Widget _dialogLabel(
+    AkSemantic c,
+    String title, {
+    String? help,
+    Key? helpKey,
+    double fontSize = 11,
+    FontWeight? fontWeight,
+    Color? color,
+  }) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Flexible(
+        child: Text(
+          title,
+          style: TextStyle(
+            color: color ?? c.fgSecondary,
+            fontSize: fontSize,
+            fontWeight: fontWeight,
+          ),
+        ),
+      ),
+      if (help != null && help.isNotEmpty) ...[
+        const SizedBox(width: 4),
+        AkHelpTip(key: helpKey, title: title, message: help),
+      ],
+    ],
+  );
+
   Widget _modelRow(BuildContext context, AkSemantic c, AiModelProfile profile) {
     final modelId = profile.modelId;
     final expanded = _expandedModelIds.contains(modelId);
@@ -2913,9 +2945,10 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                   ),
                   if (profile.supportsThinking) ...[
                     const SizedBox(height: AkSpacing.s2),
-                    Text(
+                    _dialogLabel(
+                      c,
                       '可用思考强度',
-                      style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                      help: '填写服务商支持的思考强度取值（如 low、medium、high），可用逗号批量录入；不选则使用服务端默认。',
                     ),
                     const SizedBox(height: 4),
                     Row(
@@ -2962,11 +2995,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                         ],
                       ),
                     ],
-                    const SizedBox(height: AkSpacing.s1),
-                    Text(
-                      '填写服务商支持的思考强度取值（如 low、medium、high），可用逗号批量录入；不选则使用服务端默认。',
-                      style: TextStyle(color: c.fgSecondary, fontSize: 11),
-                    ),
                     const SizedBox(height: AkSpacing.s2),
                     Text(
                       '默认思考强度',
@@ -2992,37 +3020,12 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                       },
                     ),
                     const SizedBox(height: AkSpacing.s2),
-                    Text(
+                    _dialogLabel(
+                      c,
                       '思考预算 Token（可选）',
-                      style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                      help: _thinkingHint(),
                     ),
                     const SizedBox(height: 4),
-                    Wrap(
-                      spacing: AkSpacing.s1,
-                      runSpacing: AkSpacing.s1,
-                      children: [
-                        AkChip(
-                          key: Key(
-                            'ai-model-profile-thinking-budget-default-$modelId',
-                          ),
-                          label: '默认',
-                          selected: profile.thinkingBudgetTokens == null,
-                          onTap: () => _setThinkingBudget(profile, null),
-                        ),
-                        for (final preset in _thinkingBudgetPresets)
-                          AkChip(
-                            key: Key(
-                              'ai-model-profile-thinking-budget-$preset-$modelId',
-                            ),
-                            label: preset == -1 ? '动态(-1)' : '$preset',
-                            selected:
-                                profile.thinkingBudgetTokens == preset,
-                            onTap: () =>
-                                _setThinkingBudget(profile, preset),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: AkSpacing.s1),
                     Row(
                       children: [
                         Expanded(
@@ -3031,7 +3034,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                               'ai-model-profile-thinking-budget-input-$modelId',
                             ),
                             controller: _thinkingBudgetController(profile),
-                            hintText: '如 -1 或 8192',
+                            hintText: '留空默认，如 -1（动态）或 8192',
                             compact: true,
                             onSubmitted: (value) =>
                                 _applyThinkingBudgetInput(profile, value),
@@ -3051,11 +3054,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                           ),
                         ),
                       ],
-                    ),
-                    const SizedBox(height: AkSpacing.s1),
-                    Text(
-                      _thinkingHint(),
-                      style: TextStyle(color: c.fgSecondary, fontSize: 11),
                     ),
                     const SizedBox(height: AkSpacing.s2),
                     Text(
@@ -3094,41 +3092,21 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                     ),
                   ],
                   const SizedBox(height: AkSpacing.s2),
-                  Text(
+                  _dialogLabel(
+                    c,
                     '上下文上限',
-                    style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                    help:
+                        '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，达到上限 85% 时为模型折叠早期历史（完整对话日志仍保留）。',
                   ),
                   const SizedBox(height: 4),
-                  Wrap(
-                    spacing: AkSpacing.s1,
-                    runSpacing: AkSpacing.s1,
-                    children: [
-                      AkChip(
-                        key: Key('ai-model-profile-context-default-$modelId'),
-                        label: '默认',
-                        selected: profile.contextWindowTokens == null,
-                        onTap: () => _setContextWindowTokens(profile, null),
-                      ),
-                      for (final preset in _contextWindowPresets)
-                        AkChip(
-                          key: Key(
-                            'ai-model-profile-context-${preset.label}-$modelId',
-                          ),
-                          label: preset.label,
-                          selected: profile.contextWindowTokens == preset.tokens,
-                          onTap: () =>
-                              _setContextWindowTokens(profile, preset.tokens),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: AkSpacing.s1),
                   Row(
                     children: [
                       Expanded(
                         child: AkInput(
                           key: Key('ai-model-profile-context-input-$modelId'),
                           controller: _contextWindowController(profile),
-                          hintText: '自定义，如 150000 或 200k',
+                          hintText:
+                              '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，如 128K 或 150000',
                           errorText: _contextWindowErrors[modelId],
                           compact: true,
                           onSubmitted: (value) =>
@@ -3148,11 +3126,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: AkSpacing.s1),
-                  Text(
-                    '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，达到上限 85% 时为模型折叠早期历史（完整对话日志仍保留）。',
-                    style: TextStyle(color: c.fgSecondary, fontSize: 11),
-                  ),
                 ],
               ),
             ),
@@ -3163,60 +3136,51 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   }
 
   Widget _buildPresetBar(AkSemantic c) {
-    Widget group(String title, Iterable<ProviderPreset> presets) {
-      final list = presets.toList(growable: false);
-      if (list.isEmpty) return const SizedBox.shrink();
-      return Padding(
-        padding: const EdgeInsets.only(bottom: AkSpacing.s2),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: TextStyle(color: c.fgSecondary, fontSize: 11),
-            ),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: AkSpacing.s1,
-              runSpacing: AkSpacing.s1,
-              children: [
-                for (final preset in list)
-                  AkChip(
-                    key: Key('ai-preset-${preset.id}'),
-                    label: preset.name,
-                    selected: _selectedPresetId == preset.id,
-                    tooltip: preset.description,
-                    onTap: () => _applyPreset(preset),
-                  ),
-              ],
-            ),
-          ],
-        ),
-      );
+    final entries = <AkMenuEntry<String>>[];
+    void addGroup(String title, ProviderPresetGroup group) {
+      final list = kChatProviderPresets
+          .where((p) => p.group == group)
+          .toList(growable: false);
+      if (list.isEmpty) return;
+      if (entries.isNotEmpty) entries.add(const AkMenuEntry.divider());
+      entries.add(AkMenuEntry.header(title));
+      for (final preset in list) {
+        entries.add(AkMenuEntry(value: preset.id, label: preset.name));
+      }
     }
+
+    addGroup('官方供应商', ProviderPresetGroup.official);
+    addGroup('聚合与兼容服务', ProviderPresetGroup.aggregator);
+    addGroup('本地与自定义', ProviderPresetGroup.localCustom);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        group(
-          '官方供应商',
-          kChatProviderPresets.where(
-            (p) => p.group == ProviderPresetGroup.official,
-          ),
+        _dialogLabel(
+          c,
+          '预设模板（可选）',
+          help: '选择预设可自动填入推荐协议、服务地址与兼容参数，填入后仍可自由修改。',
         ),
-        group(
-          '聚合与兼容服务',
-          kChatProviderPresets.where(
-            (p) => p.group == ProviderPresetGroup.aggregator,
-          ),
+        const SizedBox(height: 4),
+        AkSelect<String>(
+          key: const Key('ai-provider-preset-select'),
+          value: _selectedPresetId.isEmpty ? null : _selectedPresetId,
+          placeholder: '选择供应商预设模板',
+          mobileSheetTitle: '选择预设模板',
+          size: AkControlSize.sm,
+          expand: true,
+          items: entries,
+          onChanged: (presetId) {
+            if (presetId == null) return;
+            for (final preset in kChatProviderPresets) {
+              if (preset.id == presetId) {
+                _applyPreset(preset);
+                break;
+              }
+            }
+          },
         ),
-        group(
-          '本地与自定义',
-          kChatProviderPresets.where(
-            (p) => p.group == ProviderPresetGroup.localCustom,
-          ),
-        ),
-        const AkDivider(spacing: AkSpacing.s2),
+        const SizedBox(height: AkSpacing.s3),
       ],
     );
   }
@@ -3232,18 +3196,13 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
+        _dialogLabel(
+          c,
           '模型列表与能力配置',
-          style: TextStyle(
-            color: c.fg,
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          '可为每个模型单独配置是否支持图片输入、是否支持思考、思考预算与上下文上限。默认允许发送图片。',
-          style: TextStyle(color: c.fgSecondary, fontSize: 12),
+          help: '可为每个模型单独配置是否支持图片输入、是否支持思考、思考预算与上下文上限。默认允许发送图片。',
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: c.fg,
         ),
         const SizedBox(height: AkSpacing.s2),
         LayoutBuilder(
@@ -3469,9 +3428,10 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             ),
           ],
           const SizedBox(height: AkSpacing.s3),
-          Text(
+          _dialogLabel(
+            c,
             '自定义请求头（每行 Header: Value）',
-            style: TextStyle(color: c.fgSecondary, fontSize: 11),
+            help: '危险头（Host、Content-Length、Transfer-Encoding、Connection）会被自动过滤。',
           ),
           const SizedBox(height: 4),
           AkInput(
@@ -3491,11 +3451,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
               icon: Icons.warning_amber_outlined,
             ),
           ],
-          const SizedBox(height: AkSpacing.s1),
-          Text(
-            '危险头（Host、Content-Length、Transfer-Encoding、Connection）会被自动过滤。',
-            style: TextStyle(color: c.fgSecondary, fontSize: 11),
-          ),
       ],
     );
   }
@@ -3535,9 +3490,10 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
               onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: AkSpacing.s3),
-            Text(
+            _dialogLabel(
+              c,
               '接口协议',
-              style: TextStyle(color: c.fgSecondary, fontSize: 11),
+              help: _protocol.description,
             ),
             const SizedBox(height: 4),
             AkSelect<ChatApiProtocol>(
@@ -3560,11 +3516,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                   _googleApiVersion = '';
                 });
               },
-            ),
-            const SizedBox(height: 4),
-            Text(
-              _protocol.description,
-              style: TextStyle(color: c.fgSecondary, fontSize: 11),
             ),
             const SizedBox(height: AkSpacing.s3),
             Text(

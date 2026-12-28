@@ -175,12 +175,16 @@ void main() {
     expect(find.byKey(const ValueKey('webdav-url-input')), findsOneWidget);
 
     // 切换到 S3 表单
-    await tester.tap(find.text('S3 兼容存储'));
+    await tester.tap(find.byKey(const ValueKey('backup-provider-segment')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('S3 兼容存储').last);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('s3-endpoint-input')), findsOneWidget);
 
     // 切回 WebDAV 填写有效配置
-    await tester.tap(find.text('WebDAV'));
+    await tester.tap(find.byKey(const ValueKey('backup-provider-segment')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('WebDAV').last);
     await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const ValueKey('webdav-url-input')),

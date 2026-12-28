@@ -25,6 +25,9 @@ import 'package:arknights_story_player/app/update/app_update.dart';
 /// 关于页中更新检查的状态机。
 enum _UpdatePhase { idle, checking, latest, available, failed }
 
+/// 创作设置的二级子页面。
+enum _EditorSubpage { chat, image, mcp }
+
 /// 单个更新资产的下载状态。
 class _AssetDownload {
   bool cancelled = false;
@@ -145,6 +148,7 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   int? _category;
+  _EditorSubpage? _editorSubpage;
   late PlaybackSettings _settings = widget.settings;
   late final TextEditingController _doctorNameCtrl = TextEditingController(
     text: widget.settings.doctorName,
@@ -211,8 +215,26 @@ class _SettingsPageState extends State<SettingsPage> {
 
   /// 下钻设置分类；进入网络设置时自动检测一次，无需手动触发。
   void _openCategory(int index) {
-    setState(() => _category = index);
+    setState(() {
+      _category = index;
+      _editorSubpage = null;
+    });
     if (index == _networkCategory) _diagnose();
+  }
+
+  void _openEditorSubpage(_EditorSubpage subpage) {
+    setState(() => _editorSubpage = subpage);
+  }
+
+  void _popSettingsPage() {
+    setState(() {
+      if (_category == 1 && _editorSubpage != null) {
+        _editorSubpage = null;
+      } else {
+        _category = null;
+        _editorSubpage = null;
+      }
+    });
   }
 
   void _changeSettings(PlaybackSettings value) {
@@ -270,7 +292,13 @@ class _SettingsPageState extends State<SettingsPage> {
     if (oldWidget.aiSettingsRepository != widget.aiSettingsRepository) {
       unawaited(_loadAiSettings());
     }
-    if (oldWidget.active && !widget.active) _category = null;
+    if (oldWidget.active && !widget.active) {
+      _category = null;
+      _editorSubpage = null;
+    }
+    if (!widget.isDesktop && _editorSubpage == _EditorSubpage.mcp) {
+      _editorSubpage = null;
+    }
   }
 
   @override
@@ -284,17 +312,17 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !widget.active || _category == null,
+    canPop: !widget.active || (_category == null && _editorSubpage == null),
     onPopInvokedWithResult: (didPop, result) {
       if (!didPop && widget.active && _category != null) {
-        setState(() => _category = null);
+        _popSettingsPage();
       }
     },
     child: LayoutBuilder(
       builder: (context, constraints) {
         final categories = [
           (Icons.tune, '基础设置', '主题、默认打开模式、博士称呼与播放速度'),
-          (Icons.edit_note, '创作设置', '试播范围、舞台辅助、导出偏好与草稿目录'),
+          (Icons.edit_note, '创作设置', '编辑器偏好、AI 助手与本地草稿'),
           (Icons.storage_outlined, '缓存设置', '缓存占用、下载并发与本地文件'),
           if (_hasBackup)
             (Icons.cloud_sync_outlined, '数据备份', 'WebDAV / S3 远程备份进度、收藏与创作'),
@@ -303,8 +331,24 @@ class _SettingsPageState extends State<SettingsPage> {
         ];
         final c = AkControlTheme.colorsOf(context);
         final wide = constraints.maxWidth >= 880;
+        final activeEditorSubpage =
+            _category == 1 && widget.aiSettingsRepository != null
+            ? (_editorSubpage == _EditorSubpage.mcp && !widget.isDesktop
+                  ? null
+                  : _editorSubpage)
+            : null;
+        final headerTitle = switch (activeEditorSubpage) {
+          _EditorSubpage.chat => '对话模型',
+          _EditorSubpage.image => '图片生成',
+          _EditorSubpage.mcp => '外部 Agent（MCP）',
+          null => _category == null ? '系统设置' : categories[_category!].$2,
+        };
+        final headerSubtitle = activeEditorSubpage == null ? '' : '创作设置';
         final content = switch (_category) {
           0 => _playback(),
+          1 when activeEditorSubpage != null => _editorSubpageView(
+            activeEditorSubpage,
+          ),
           1 => _editor(),
           2 => _storage(wide),
           3 when _hasBackup => BackupSettingsPanel(
@@ -336,27 +380,35 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         };
+        final depth = _category == null
+            ? 0
+            : (activeEditorSubpage == null ? 1 : 2);
         return AkPageTransition(
-          transitionKey: _category,
-          depth: _category == null ? 0 : 1,
+          transitionKey: (_category, activeEditorSubpage),
+          depth: depth,
           child: Column(
             children: [
               AkPageHeader(
                 key: const Key('settings-header'),
                 maxWidth: 900,
-                title: _category == null ? '系统设置' : categories[_category!].$2,
+                title: headerTitle,
+                subtitle: headerSubtitle,
                 leading: _category == null
                     ? null
                     : AkIconButton(
-                        tooltip: '返回设置分类',
+                        tooltip: activeEditorSubpage == null
+                            ? '返回设置分类'
+                            : '返回创作设置',
                         size: AkControlSize.sm,
-                        onPressed: () => setState(() => _category = null),
+                        onPressed: _popSettingsPage,
                         icon: Icons.arrow_back,
                       ),
               ),
               Expanded(
                 child: SingleChildScrollView(
-                  key: PageStorageKey('settings-${_category ?? 'root'}'),
+                  key: PageStorageKey(
+                    'settings-${_category ?? 'root'}-${activeEditorSubpage?.name ?? 'main'}',
+                  ),
                   padding: EdgeInsets.fromLTRB(
                     20,
                     20,
@@ -1472,59 +1524,128 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   );
 
+  Widget _labelWithHelp(
+    AkSemantic c,
+    String title, {
+    String? help,
+    Key? helpKey,
+  }) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Flexible(
+        child: Text(
+          title,
+          style: TextStyle(fontSize: AkTypography.md, color: c.fg),
+        ),
+      ),
+      if (help != null && help.isNotEmpty) ...[
+        const SizedBox(width: 4),
+        AkHelpTip(key: helpKey, title: title, message: help),
+      ],
+    ],
+  );
+
+  Widget _selectRow<T>({
+    required AkSemantic c,
+    required String title,
+    String? help,
+    Key? helpKey,
+    required Key selectKey,
+    required T value,
+    required List<AkMenuEntry<T>> items,
+    required ValueChanged<T> onChanged,
+  }) {
+    final label = _labelWithHelp(c, title, help: help, helpKey: helpKey);
+    final select = AkSelect<T>(
+      key: selectKey,
+      value: value,
+      expand: true,
+      mobileSheetTitle: title,
+      items: items,
+      onChanged: (next) {
+        if (next != null) onChanged(next);
+      },
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 520) {
+          return Row(
+            children: [
+              Expanded(child: label),
+              const SizedBox(width: 12),
+              SizedBox(width: 210, child: select),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            label,
+            const SizedBox(height: 8),
+            select,
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _switchRow({
+    required AkSemantic c,
+    required Key key,
+    required String title,
+    String? help,
+    Key? helpKey,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) => AkListItem(
+    key: key,
+    padding: EdgeInsets.zero,
+    title: _labelWithHelp(c, title, help: help, helpKey: helpKey),
+    trailing: AkSwitch(
+      value: value,
+      semanticLabel: title,
+      onChanged: onChanged,
+    ),
+    onTap: () => onChanged(!value),
+  );
+
   Widget _playback() {
     final c = AkControlTheme.colorsOf(context);
     final effectiveName = _settings.effectiveDoctorName;
     final hasCustomName = _settings.doctorName.isNotEmpty;
     return _section([
-      AkListItem.switchTile(
+      _switchRow(
+        c: c,
         key: const ValueKey('setting-light-theme'),
-        padding: EdgeInsets.zero,
         title: '明亮色主题',
-        subtitle: '关闭时使用方舟风格暗色主题',
+        help: '关闭时使用方舟风格暗色主题。',
         value: _settings.lightTheme,
         onChanged: (value) =>
             _changeSettings(_settings.copyWith(lightTheme: value)),
       ),
       const AkDivider(spacing: 12),
-      Text(
-        '剧情默认打开模式',
-        style: TextStyle(fontSize: AkTypography.md, color: c.fg),
-      ),
-      const SizedBox(height: 4),
-      Text(
-        '点击剧情幕次时默认以剧场动画播放或剧本纯文本阅读打开；随时可在更多菜单或阅读器中互相切换。',
-        style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
-      ),
-      const SizedBox(height: 10),
-      AkSegmentedControl<StoryOpenMode>(
-        key: const ValueKey('setting-story-open-mode'),
-        expand: true,
-        selected: _settings.storyOpenMode,
+      _selectRow<StoryOpenMode>(
+        c: c,
+        title: '剧情默认打开模式',
+        help: '点击剧情幕次时默认以剧场动画播放或剧本纯文本阅读打开；随时可在更多菜单或阅读器中互相切换。',
+        selectKey: const ValueKey('setting-story-open-mode'),
+        value: _settings.storyOpenMode,
+        items: const [
+          AkMenuEntry(value: StoryOpenMode.theater, label: '剧场播放'),
+          AkMenuEntry(value: StoryOpenMode.script, label: '剧本阅读'),
+        ],
         onChanged: (value) =>
             _changeSettings(_settings.copyWith(storyOpenMode: value)),
-        segments: const [
-          AkSegment(value: StoryOpenMode.theater, label: '剧场播放'),
-          AkSegment(value: StoryOpenMode.script, label: '剧本阅读'),
-        ],
       ),
       const AkDivider(spacing: 12),
       Row(
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '博士称呼',
-                  style: TextStyle(fontSize: AkTypography.md, color: c.fg),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '替换剧情对白中的博士代称（留空默认显示「博士」，最多 ${PlaybackSettings.maxDoctorNameLength} 字）',
-                  style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
-                ),
-              ],
+            child: _labelWithHelp(
+              c,
+              '博士称呼',
+              help:
+                  '替换剧情对白中的博士代称（留空默认显示「博士」，最多 ${PlaybackSettings.maxDoctorNameLength} 字）。',
             ),
           ),
           if (hasCustomName) ...[
@@ -1612,141 +1733,266 @@ class _SettingsPageState extends State<SettingsPage> {
     ]);
   }
 
+  String _chatSummary() {
+    final chat = _aiSettings.chat;
+    if (!chat.enabled) return '已关闭';
+    final providers = chat.effectiveProviders;
+    if (providers.isEmpty) return '未添加供应商';
+    final active = chat.activeProvider;
+    final profile = active.activeModelProfile;
+    final ctx = profile == null
+        ? null
+        : AiModelProfile.formatContextWindowTokens(
+            profile.effectiveContextWindowTokens,
+          );
+    return ctx == null
+        ? '已启用 · ${active.displayName}'
+        : '已启用 · ${active.displayName} · $ctx';
+  }
+
+  String _imageSummary() {
+    final image = _aiSettings.image;
+    if (!image.enabled) return '未启用';
+    final status = switch (image.status) {
+      ImageServiceStatus.unconfigured => '未配置',
+      ImageServiceStatus.configured => '已配置',
+      ImageServiceStatus.verified => '已验证生成',
+      ImageServiceStatus.unavailable => '不可用',
+    };
+    final model = image.modelId.trim();
+    return model.isEmpty ? status : '$model · $status';
+  }
+
   Widget _editor() {
     final c = AkControlTheme.colorsOf(context);
-    return _section([
-      Text(
-        '默认全屏试播范围',
-        style: TextStyle(fontSize: AkTypography.md, color: c.fg),
-      ),
-      const SizedBox(height: 4),
-      Text(
-        '决定创作页点击「全屏试播」时的默认起点与终点；音量与打字速度跟随「基础设置」。',
-        style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
-      ),
-      const SizedBox(height: 10),
-      AkSegmentedControl<EditorPreviewRange>(
-        key: const ValueKey('setting-editor-preview-range'),
-        expand: true,
-        selected: _settings.editorPreviewRange,
-        onChanged: (value) =>
-            _changeSettings(_settings.copyWith(editorPreviewRange: value)),
-        segments: const [
-          AkSegment(value: EditorPreviewRange.beat, label: '仅当前分镜'),
-          AkSegment(value: EditorPreviewRange.fromBeat, label: '从当前分镜开始'),
-          AkSegment(value: EditorPreviewRange.full, label: '从头播放'),
-        ],
-      ),
-      const AkDivider(spacing: 14),
-      Text(
-        '拖动继承对象时的行为',
-        style: TextStyle(fontSize: AkTypography.md, color: c.fg),
-      ),
-      const SizedBox(height: 4),
-      Text(
-        '在舞台上拖动继承自前序分镜的背景、立绘或 CG 时的默认处理方式。',
-        style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
-      ),
-      const SizedBox(height: 10),
-      AkSegmentedControl<EditorInheritedDragAction>(
-        key: const ValueKey('setting-editor-inherited-drag'),
-        expand: true,
-        selected: _settings.editorInheritedDragAction,
-        onChanged: (value) => _changeSettings(
-          _settings.copyWith(editorInheritedDragAction: value),
-        ),
-        segments: const [
-          AkSegment(value: EditorInheritedDragAction.ask, label: '每次询问'),
-          AkSegment(value: EditorInheritedDragAction.override, label: '自动插入覆盖'),
-          AkSegment(value: EditorInheritedDragAction.gotoSource, label: '跳到来源'),
-        ],
-      ),
-      const AkDivider(spacing: 14),
-      AkListItem.switchTile(
-        key: const ValueKey('setting-editor-stage-snap'),
-        padding: EdgeInsets.zero,
-        title: '舞台拖动吸附对齐',
-        subtitle: '拖动立绘、背景与文字时自动吸附到参考线与对齐位置（桌面端按住 Alt 可临时关闭）',
-        value: _settings.editorStageSnap,
-        onChanged: (value) =>
-            _changeSettings(_settings.copyWith(editorStageSnap: value)),
-      ),
-      const AkDivider(spacing: 10),
-      AkListItem.switchTile(
-        key: const ValueKey('setting-editor-expand-advanced'),
-        padding: EdgeInsets.zero,
-        title: '默认展开指令高级参数',
-        subtitle: '开启后，属性检查器默认展开「高级」字段分组',
-        value: _settings.editorExpandAdvanced,
-        onChanged: (value) =>
-            _changeSettings(_settings.copyWith(editorExpandAdvanced: value)),
-      ),
-      const AkDivider(spacing: 10),
-      AkListItem.switchTile(
-        key: const ValueKey('setting-editor-export-embed-prts'),
-        padding: EdgeInsets.zero,
-        title: '导出作品默认打包 PRTS 素材',
-        subtitle: '导出 .json 作品时默认勾选内嵌引用的官方素材，导出弹窗内仍可临时切换',
-        value: _settings.editorExportEmbedPrts,
-        onChanged: (value) =>
-            _changeSettings(_settings.copyWith(editorExportEmbedPrts: value)),
-      ),
-      if (widget.editorDraftBytes != null ||
-          (widget.isDesktop && widget.editorDraftLocation != null)) ...[
-        const AkDivider(spacing: 14),
-        Text(
-          widget.editorDraftBytes == null
-              ? '本地草稿占用：无法读取'
-              : '本地草稿占用：${(widget.editorDraftBytes! / 1048576).toStringAsFixed(1)} MB',
-          style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
-        ),
-        if (widget.isDesktop && widget.editorDraftLocation != null) ...[
-          const SizedBox(height: 10),
-          Text(
-            '本地草稿目录',
-            style: TextStyle(fontSize: AkTypography.md, color: c.fg),
-          ),
-          const SizedBox(height: 6),
-          SelectableText(
-            widget.editorDraftLocation!,
-            style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
-          ),
-          if (widget.onOpenEditorDraftDirectory != null) ...[
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: AkButton(
-                key: const ValueKey('setting-open-editor-draft-dir'),
-                size: AkControlSize.sm,
-                onPressed: widget.onOpenEditorDraftDirectory,
-                icon: Icons.folder_open,
-                label: '打开草稿目录',
+    final hasDraftInfo =
+        widget.editorDraftBytes != null ||
+        (widget.isDesktop && widget.editorDraftLocation != null);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AkPanel(
+          title: '编辑器偏好',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _selectRow<EditorPreviewRange>(
+                c: c,
+                title: '默认全屏试播范围',
+                help: '决定创作页点击「全屏试播」时的默认起点与终点；音量与打字速度跟随「基础设置」。',
+                selectKey: const ValueKey('setting-editor-preview-range'),
+                value: _settings.editorPreviewRange,
+                items: const [
+                  AkMenuEntry(
+                    value: EditorPreviewRange.beat,
+                    label: '仅当前分镜',
+                  ),
+                  AkMenuEntry(
+                    value: EditorPreviewRange.fromBeat,
+                    label: '从当前分镜开始',
+                  ),
+                  AkMenuEntry(
+                    value: EditorPreviewRange.full,
+                    label: '从头播放',
+                  ),
+                ],
+                onChanged: (value) => _changeSettings(
+                  _settings.copyWith(editorPreviewRange: value),
+                ),
               ),
+              const AkDivider(spacing: 12),
+              _selectRow<EditorInheritedDragAction>(
+                c: c,
+                title: '拖动继承对象时的行为',
+                help: '在舞台上拖动继承自前序分镜的背景、立绘或 CG 时的默认处理方式。',
+                selectKey: const ValueKey('setting-editor-inherited-drag'),
+                value: _settings.editorInheritedDragAction,
+                items: const [
+                  AkMenuEntry(
+                    value: EditorInheritedDragAction.ask,
+                    label: '每次询问',
+                  ),
+                  AkMenuEntry(
+                    value: EditorInheritedDragAction.override,
+                    label: '自动插入覆盖',
+                  ),
+                  AkMenuEntry(
+                    value: EditorInheritedDragAction.gotoSource,
+                    label: '跳到来源',
+                  ),
+                ],
+                onChanged: (value) => _changeSettings(
+                  _settings.copyWith(editorInheritedDragAction: value),
+                ),
+              ),
+              const AkDivider(spacing: 10),
+              _switchRow(
+                c: c,
+                key: const ValueKey('setting-editor-stage-snap'),
+                title: '舞台拖动吸附对齐',
+                help: '拖动立绘、背景与文字时自动吸附到参考线与对齐位置（桌面端按住 Alt 可临时关闭）。',
+                value: _settings.editorStageSnap,
+                onChanged: (value) =>
+                    _changeSettings(_settings.copyWith(editorStageSnap: value)),
+              ),
+              const AkDivider(spacing: 6),
+              _switchRow(
+                c: c,
+                key: const ValueKey('setting-editor-expand-advanced'),
+                title: '默认展开指令高级参数',
+                help: '开启后，属性检查器默认展开「高级」字段分组。',
+                value: _settings.editorExpandAdvanced,
+                onChanged: (value) => _changeSettings(
+                  _settings.copyWith(editorExpandAdvanced: value),
+                ),
+              ),
+              const AkDivider(spacing: 6),
+              _switchRow(
+                c: c,
+                key: const ValueKey('setting-editor-export-embed-prts'),
+                title: '导出作品默认打包 PRTS 素材',
+                help: '导出 .json 作品时默认勾选内嵌引用的官方素材，导出弹窗内仍可临时切换。',
+                value: _settings.editorExportEmbedPrts,
+                onChanged: (value) => _changeSettings(
+                  _settings.copyWith(editorExportEmbedPrts: value),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (widget.aiSettingsRepository != null) ...[
+          const SizedBox(height: 12),
+          AkPanel(
+            title: 'AI 与扩展',
+            titleTrailing: const AkHelpTip(
+              title: '剧情助手',
+              message: '配置内置剧情助手的对话模型、图片生成服务与桌面端外部 Agent（MCP）。',
             ),
-          ],
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                AkListItem(
+                  key: const ValueKey('editor-subpage-chat'),
+                  leading: Icon(
+                    Icons.forum_outlined,
+                    size: 19,
+                    color: c.fgMuted,
+                  ),
+                  title: const Text('对话模型'),
+                  subtitle: Text(_chatSummary()),
+                  trailing: Icon(
+                    Icons.chevron_right,
+                    size: 18,
+                    color: c.fgMuted,
+                  ),
+                  onTap: () => _openEditorSubpage(_EditorSubpage.chat),
+                ),
+                const AkDivider(),
+                AkListItem(
+                  key: const ValueKey('editor-subpage-image'),
+                  leading: Icon(
+                    Icons.image_outlined,
+                    size: 19,
+                    color: c.fgMuted,
+                  ),
+                  title: const Text('图片生成'),
+                  subtitle: Text(_imageSummary()),
+                  trailing: Icon(
+                    Icons.chevron_right,
+                    size: 18,
+                    color: c.fgMuted,
+                  ),
+                  onTap: () => _openEditorSubpage(_EditorSubpage.image),
+                ),
+                if (widget.isDesktop) ...[
+                  const AkDivider(),
+                  AkListItem(
+                    key: const ValueKey('editor-subpage-mcp'),
+                    leading: Icon(
+                      Icons.cable_outlined,
+                      size: 19,
+                      color: c.fgMuted,
+                    ),
+                    title: const Text('外部 Agent（MCP）'),
+                    subtitle: Text(_mcpPanelStatus(widget.mcpIpcHost).label),
+                    trailing: Icon(
+                      Icons.chevron_right,
+                      size: 18,
+                      color: c.fgMuted,
+                    ),
+                    onTap: () => _openEditorSubpage(_EditorSubpage.mcp),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+        if (hasDraftInfo) ...[
+          const SizedBox(height: 12),
+          AkPanel(
+            title: '本地草稿',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.editorDraftBytes == null
+                            ? '本地草稿占用：无法读取'
+                            : '本地草稿占用：${(widget.editorDraftBytes! / 1048576).toStringAsFixed(1)} MB',
+                        style: TextStyle(
+                          fontSize: AkTypography.sm,
+                          color: c.fgSecondary,
+                        ),
+                      ),
+                    ),
+                    if (widget.isDesktop &&
+                        widget.onOpenEditorDraftDirectory != null) ...[
+                      const SizedBox(width: 8),
+                      AkButton(
+                        key: const ValueKey('setting-open-editor-draft-dir'),
+                        size: AkControlSize.sm,
+                        onPressed: widget.onOpenEditorDraftDirectory,
+                        icon: Icons.folder_open,
+                        label: '打开草稿目录',
+                      ),
+                    ],
+                  ],
+                ),
+                if (widget.isDesktop && widget.editorDraftLocation != null) ...[
+                  const SizedBox(height: 6),
+                  SelectableText(
+                    widget.editorDraftLocation!,
+                    style: TextStyle(
+                      fontSize: AkTypography.sm,
+                      color: c.fgMuted,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ],
       ],
-      if (widget.aiSettingsRepository != null) ...[
-        const AkDivider(spacing: 18),
-        Text(
-          '剧情助手',
-          style: TextStyle(
-            fontSize: AkTypography.md,
-            fontWeight: FontWeight.w600,
-            color: c.fg,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          '配置内置剧情助手的对话模型、模型能力与图片生成设置。',
-          style: TextStyle(fontSize: AkTypography.sm, color: c.fgMuted),
-        ),
-        const SizedBox(height: 10),
+    );
+  }
+
+  Widget _editorSubpageView(_EditorSubpage subpage) {
+    final section = switch (subpage) {
+      _EditorSubpage.chat => AiSettingsSection.chat,
+      _EditorSubpage.image => AiSettingsSection.image,
+      _EditorSubpage.mcp => AiSettingsSection.mcp,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         if (_aiNotice != null) ...[
           AkNotice(text: _aiNotice!, tone: _aiNoticeTone),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
         ],
         AiSettingsPanel(
+          section: section,
           settings: _aiSettings,
           chatApiKeyConfigured: _chatKeyConfigured,
           imageApiKeyConfigured: _imageKeyConfigured,
@@ -1783,7 +2029,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onMcpSessionImageReturnChanged: _handleMcpSessionImageReturnChanged,
         ),
       ],
-    ]);
+    );
   }
 
   Widget _storage(bool wide) {

@@ -226,11 +226,15 @@ void main() {
     await tester.tap(find.text('创作设置'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('从头播放'));
+    await tester.tap(find.byKey(const ValueKey('setting-editor-preview-range')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('从头播放').last);
     await tester.pumpAndSettle();
     expect(settings.editorPreviewRange, EditorPreviewRange.full);
 
-    await tester.tap(find.text('自动插入覆盖'));
+    await tester.tap(find.byKey(const ValueKey('setting-editor-inherited-drag')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('自动插入覆盖').last);
     await tester.pumpAndSettle();
     expect(
       settings.editorInheritedDragAction,
@@ -280,5 +284,47 @@ void main() {
     expect(legacy.editorStageSnap, isTrue);
     expect(legacy.editorExpandAdvanced, isFalse);
     expect(legacy.editorExportEmbedPrts, isFalse);
+  });
+
+  testWidgets('窄屏设置页说明图标点击浮现并在点击外部后收起', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(light: true),
+        home: Scaffold(
+          body: SettingsPage(
+            concurrency: 4,
+            onConcurrencyChanged: (_) {},
+            isMobile: true,
+            isDesktop: false,
+            caching: false,
+            onOpenDirectory: () {},
+            onMoveDirectory: () {},
+            onClearCache: () {},
+            directoryBusy: false,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AkSegmentedControl<EditorPreviewRange>), findsNothing);
+    expect(find.byType(AkSegmentedControl<EditorInheritedDragAction>), findsNothing);
+    expect(find.textContaining('决定创作页点击「全屏试播」'), findsNothing);
+
+    await tester.tap(find.byType(AkHelpTip).first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('决定创作页点击「全屏试播」'), findsOneWidget);
+
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('决定创作页点击「全屏试播」'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

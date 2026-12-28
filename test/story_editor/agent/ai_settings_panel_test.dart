@@ -86,7 +86,10 @@ void main() {
     expect(find.byType(AkDialog), findsOneWidget);
 
     // Anthropic 预设不会拼出 /v1/v1。
-    await _tapKey(tester, 'ai-preset-anthropic');
+    await _tapKey(tester, 'ai-provider-preset-select');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Anthropic Claude').last);
+    await tester.pumpAndSettle();
     expect(
       _inputText(tester, 'ai-provider-editor-name'),
       'Anthropic Claude',
@@ -102,7 +105,10 @@ void main() {
     expect(find.textContaining('/v1/v1'), findsNothing);
 
     // Gemini 预设展示协议实际地址。
-    await _tapKey(tester, 'ai-preset-google');
+    await _tapKey(tester, 'ai-provider-preset-select');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Google Gemini').last);
+    await tester.pumpAndSettle();
     expect(
       _inputText(tester, 'ai-provider-editor-url'),
       'https://generativelanguage.googleapis.com/v1beta',
@@ -115,7 +121,10 @@ void main() {
     expect(actualUrl.data, contains('/v1beta/models'));
 
     // Ollama 预设要求本地 HTTP，自动打开开关并展示明文风险。
-    await _tapKey(tester, 'ai-preset-ollama');
+    await _tapKey(tester, 'ai-provider-preset-select');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ollama 本地模型').last);
+    await tester.pumpAndSettle();
     expect(
       tester.widget<AkSwitch>(
         find.byKey(const Key('ai-provider-editor-allow-lan')),
@@ -280,13 +289,18 @@ void main() {
     expect(find.byKey(const Key('ai-provider-card-p1')), findsOneWidget);
     expect(find.byKey(const Key('ai-provider-card-p2')), findsOneWidget);
     expect(find.text('全部（2）'), findsOneWidget);
-    expect(find.text('Anthropic（1）'), findsOneWidget);
 
-    // 按协议筛选。
-    await _tapKey(tester, 'ai-settings-protocol-filter-anthropicMessages');
+    // 按协议筛选（下拉）。
+    await _tapKey(tester, 'ai-settings-protocol-filter');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Anthropic（1）').last);
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('ai-provider-card-p1')), findsNothing);
     expect(find.byKey(const Key('ai-provider-card-p2')), findsOneWidget);
-    await _tapKey(tester, 'ai-settings-protocol-filter-all');
+    await _tapKey(tester, 'ai-settings-protocol-filter');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部（2）').last);
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('ai-provider-card-p1')), findsOneWidget);
 
     // 一键热切换激活供应商。
@@ -765,9 +779,16 @@ void main() {
     );
     await tester.pump();
 
-    // 思考预算快捷芯片与最大输出。
-    await _tapKey(tester, 'ai-model-profile-thinking-budget--1-my-custom-model');
-    await _tapKey(tester, 'ai-model-profile-thinking-budget-8192-my-custom-model');
+    // 思考预算直接输入（无多按钮预设）。
+    await _enterInput(
+      tester,
+      'ai-model-profile-thinking-budget-input-my-custom-model',
+      '8192',
+    );
+    await _tapKey(
+      tester,
+      'ai-model-profile-thinking-budget-apply-my-custom-model',
+    );
     await _enterInput(
       tester,
       'ai-model-profile-max-output-input-my-custom-model',
@@ -775,9 +796,11 @@ void main() {
     );
     await _tapKey(tester, 'ai-model-profile-max-output-apply-my-custom-model');
 
-    // 上下文预设与自定义输入。
-    await _tapKey(tester, 'ai-model-profile-context-128K-my-custom-model');
-    expect(find.text('上下文 128K'), findsOneWidget);
+    // 上下文直接输入（无多按钮预设）。
+    expect(
+      find.byKey(const Key('ai-model-profile-context-128K-my-custom-model')),
+      findsNothing,
+    );
     await _enterInput(
       tester,
       'ai-model-profile-context-input-my-custom-model',
@@ -792,7 +815,13 @@ void main() {
     );
     await _tapKey(tester, 'ai-model-profile-context-apply-my-custom-model');
     expect(find.textContaining('无效的上下文上限'), findsOneWidget);
-    await _tapKey(tester, 'ai-model-profile-context-128K-my-custom-model');
+    await _enterInput(
+      tester,
+      'ai-model-profile-context-input-my-custom-model',
+      '128K',
+    );
+    await _tapKey(tester, 'ai-model-profile-context-apply-my-custom-model');
+    expect(find.text('上下文 128K'), findsOneWidget);
 
     await _tapKey(tester, 'ai-provider-editor-save');
     await tester.pumpAndSettle();
@@ -833,14 +862,23 @@ void main() {
     expect(find.textContaining('留空则使用对话密钥'), findsNothing);
     expect(find.byKey(const Key('ai-settings-image-status')), findsOneWidget);
     expect(find.text('已配置'), findsOneWidget);
+    // 接口预览收进感叹号说明浮层。
     expect(
-      find.text('文生图：https://api.example.com/v1/images/generations'),
+      find.textContaining('https://api.example.com/v1/images/generations'),
+      findsNothing,
+    );
+    await _tapKey(tester, 'ai-settings-image-url-help');
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('文生图：https://api.example.com/v1/images/generations'),
       findsOneWidget,
     );
     expect(
-      find.text('参考图编辑：https://api.example.com/v1/images/edits'),
+      find.textContaining('参考图编辑：https://api.example.com/v1/images/edits'),
       findsOneWidget,
     );
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
 
     // 高级参数默认收起。
     expect(
@@ -961,6 +999,11 @@ void main() {
     expect(find.text('外部 Agent（MCP）'), findsOneWidget);
     expect(find.byKey(const Key('ai-settings-mcp-status')), findsOneWidget);
     expect(find.text('客户端已连接'), findsOneWidget);
+    // 配置详情默认收起，展开后显示路径、JSON 与配对令牌。
+    expect(find.byKey(const Key('ai-settings-mcp-config-json')), findsNothing);
+    await tester.ensureVisible(find.text('连接配置详情'));
+    await tester.tap(find.text('连接配置详情'));
+    await tester.pumpAndSettle();
     expect(
       find.textContaining(r'C:\Program Files\ArkArchive\ark_mcp.exe'),
       findsOneWidget,

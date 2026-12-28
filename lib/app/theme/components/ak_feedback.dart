@@ -6,6 +6,261 @@ import 'package:material_ui/material_ui.dart';
 
 import '../ak_control_theme.dart';
 import '../tokens/tokens.dart';
+import 'ak_touch_target.dart';
+
+/// 点击浮现的配置说明感叹号图标，适用于设置项与表单字段的简短说明。
+///
+/// 使用独立浮层而非原生 `Tooltip`，保证桌面端点击与移动端触控都能稳定展开、
+/// 点击外部或按 `Esc` 收起，并与方舟直角风格保持一致。
+class AkHelpTip extends StatefulWidget {
+  const AkHelpTip({
+    super.key,
+    required this.message,
+    this.title,
+    this.semanticLabel,
+    this.iconSize = 15,
+  });
+
+  final String message;
+  final String? title;
+  final String? semanticLabel;
+  final double iconSize;
+
+  @override
+  State<AkHelpTip> createState() => _AkHelpTipState();
+}
+
+class _AkHelpTipState extends State<AkHelpTip> {
+  bool _hovered = false;
+  bool _focused = false;
+  bool _open = false;
+
+  Future<void> _showPopover() async {
+    if (_open) return;
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final anchorOffset = box.localToGlobal(Offset.zero);
+    final anchorSize = box.size;
+    final c = AkControlTheme.colorsOf(context);
+    final defaultSize = AkControlTheme.defaultSizeOf(context);
+
+    setState(() => _open = true);
+    try {
+      await showGeneralDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        barrierLabel: '关闭说明',
+        barrierColor: Colors.transparent,
+        transitionDuration: AkMotion.duration(context, AkMotion.instant),
+        pageBuilder: (dialogContext, _, _) => AkControlTheme(
+          colors: c,
+          defaultSize: defaultSize,
+          child: LayoutBuilder(
+            builder: (layoutContext, constraints) {
+              final mq = MediaQuery.sizeOf(layoutContext);
+              final padding = MediaQuery.paddingOf(layoutContext);
+              final vw = constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : mq.width;
+              final vh = constraints.maxHeight.isFinite
+                  ? constraints.maxHeight
+                  : mq.height;
+              final maxPopoverWidth = math.min(
+                288.0,
+                math.max(180.0, vw - 24.0),
+              );
+              return Focus(
+                autofocus: true,
+                skipTraversal: true,
+                onKeyEvent: (_, event) {
+                  if (event is KeyDownEvent &&
+                      event.logicalKey == LogicalKeyboardKey.escape) {
+                    Navigator.of(dialogContext).pop();
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: () => Navigator.of(dialogContext).pop(),
+                      ),
+                    ),
+                    CustomSingleChildLayout(
+                      delegate: _AkHelpTipPositionDelegate(
+                        anchorOffset: anchorOffset,
+                        anchorSize: anchorSize,
+                        safePadding: padding,
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: maxPopoverWidth,
+                            maxHeight: math.max(120.0, vh - 32.0),
+                          ),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: c.bgSurface,
+                              border: Border(
+                                top: BorderSide(color: c.borderStrong),
+                                right: BorderSide(color: c.borderStrong),
+                                bottom: BorderSide(color: c.borderStrong),
+                                left: BorderSide(
+                                  color: c.accent,
+                                  width: AkSpacing.barW,
+                                ),
+                              ),
+                              borderRadius: AkRadius.none,
+                              boxShadow: c.shadowLg,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            child: SingleChildScrollView(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (widget.title != null &&
+                                      widget.title!.trim().isNotEmpty) ...[
+                                    Text(
+                                      widget.title!,
+                                      style: TextStyle(
+                                        fontFamily: AkTypography.sans,
+                                        fontSize: AkTypography.sm,
+                                        fontWeight: FontWeight.w700,
+                                        color: c.fg,
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                  ],
+                                  Text(
+                                    widget.message,
+                                    style: TextStyle(
+                                      fontFamily: AkTypography.sans,
+                                      fontSize: AkTypography.sm,
+                                      color: c.fgSecondary,
+                                      height: 1.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _open = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final active = _hovered || _focused || _open;
+    return AkTouchTarget(
+      child: Focus(
+        onFocusChange: (value) {
+          if (_focused != value) setState(() => _focused = value);
+        },
+        onKeyEvent: (_, event) {
+          if (event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.enter ||
+                  event.logicalKey == LogicalKeyboardKey.space)) {
+            _showPopover();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Semantics(
+          button: true,
+          label: widget.semanticLabel ??
+              (widget.title != null ? '${widget.title}说明' : '查看说明'),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hovered = true),
+            onExit: (_) => setState(() => _hovered = false),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _showPopover,
+              child: Padding(
+                padding: const EdgeInsets.all(3),
+                child: Icon(
+                  Icons.error_outline,
+                  size: widget.iconSize,
+                  color: active ? c.accent : c.fgMuted,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AkHelpTipPositionDelegate extends SingleChildLayoutDelegate {
+  const _AkHelpTipPositionDelegate({
+    required this.anchorOffset,
+    required this.anchorSize,
+    required this.safePadding,
+  });
+
+  final Offset anchorOffset;
+  final Size anchorSize;
+  final EdgeInsets safePadding;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      BoxConstraints.loose(constraints.biggest);
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    const gap = 6.0;
+    final minLeft = 12.0 + safePadding.left;
+    final maxRight = size.width - 12.0 - safePadding.right;
+    final minTop = 12.0 + safePadding.top;
+    final maxBottom = size.height - 12.0 - safePadding.bottom;
+
+    var left = anchorOffset.dx - 8.0;
+    if (left + childSize.width > maxRight) {
+      left = maxRight - childSize.width;
+    }
+    if (left < minLeft) left = minLeft;
+
+    final belowTop = anchorOffset.dy + anchorSize.height + gap;
+    final aboveTop = anchorOffset.dy - childSize.height - gap;
+    double top;
+    if (belowTop + childSize.height <= maxBottom) {
+      top = belowTop;
+    } else if (aboveTop >= minTop) {
+      top = aboveTop;
+    } else {
+      top = (maxBottom - childSize.height).clamp(minTop, maxBottom);
+    }
+
+    return Offset(left, top);
+  }
+
+  @override
+  bool shouldRelayout(covariant _AkHelpTipPositionDelegate oldDelegate) =>
+      anchorOffset != oldDelegate.anchorOffset ||
+      anchorSize != oldDelegate.anchorSize ||
+      safePadding != oldDelegate.safePadding;
+}
 
 /// 直角折叠面板（替代 M3 `Card + ExpansionTile` 及检查器分组折叠）。
 class AkAccordion extends StatefulWidget {
