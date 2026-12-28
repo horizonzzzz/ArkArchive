@@ -33,14 +33,13 @@
 
 ## 2. 设置、模型能力与安全边界
 
-### 2.1 对话模型与按模型配置
+### 2.1 对话模型多供应商与多协议适配
 
-- **端点与密钥隔离**：服务 URL 兼容 OpenAI Chat Completions 根地址（自动剥离末尾斜杠与粘贴的 `/chat/completions` 后缀）。API Key 通过 `flutter_secure_storage` 独立存储在 `story_editor_ai_chat_api_key_v1`（系统安全存储不可用时仅当次运行内存暂存，不落盘明文）；更换服务地址时解除旧密钥绑定，绝不向新地址或重定向目标转发旧密钥。
-- **模型拉取与单模型画像（`AiModelProfile`）**：支持调用 `GET /models` 打开可搜索的 `AkDialog` 弹窗批量导入模型，或手动添加模型名称。每个模型独立保存：
-  - **图片输入（`supportsVision`）**：按「模型显式配置 > 匹配的探测缓存 > 默认允许（`true`）」判定；应用已移除全局图片外发开关。
-  - **思考开关与自定义思考强度（`reasoningEfforts` / `reasoningEffort`）**：支持用户按服务商实际档位自由录入候选值（逗号或空白分隔），请求 `POST /chat/completions` 时统一注入 OpenAI 标准 `reasoning_effort` 字段（空串表示自动/不发送，`probeCapabilities` 探测请求不注入）。
-  - **上下文窗口上限（`contextWindowTokens`）**：默认 `256000`（`256K`），提供 `32K`–`1M` 预设与自定义输入，按 `85%`（默认 `217600`）触发历史压缩。
-- **连接诊断**：「测试并保存」依次校验鉴权、无副作用工具调用往返与合成图视觉识别，区分地址错误、鉴权失败、限流、无工具能力与网络不可达；测试失败不覆盖原可用配置。
+- **多供应商卡片与预设（CC Switch 交互风格）**：对话模型支持维护多套 `AiChatProviderProfile` 供应商档案（支持从 `provider_presets.dart` 预设一键创建：OpenAI、OpenAI Responses、Anthropic Claude、Google Gemini、DeepSeek、OpenRouter、硅基流动、智谱 GLM、Kimi、Ollama 与自定义供应商），提供协议筛选、一键热切换、模型快切菜单、单卡独立测速/探测、复制与确认删除；剧情助手底栏同时提供紧凑的「供应商 · 模型」快捷切换器（运行中禁用，切换不清空对话历史，切至纯文本模型且草稿含图时展示提醒）。
+- **四协议适配内核（`lib/story_editor/agent/protocols/`）**：复用 `dartantic_ai 3.4.2` 内置模型并结合 `GuardedAiHttpClient` 拦截器，通过 `ChatProtocolRegistry` 适配 `openaiCompletions`、`openaiResponses`、`anthropicMessages`（剥离末尾 `/v1` 防 `/v1/v1`，按 `tool_use` ID 回放签名思考块，支持剥离默认 `anthropic-beta` 与 Bearer 覆写）与 `googleGenerativeAi`（支持 `/v1beta`、`/v1`、读取 `inputTokenLimit`，互斥发送 `thinkingLevel` 与 `thinkingBudgetTokens`）。`MessageTransformer` 在跨协议或跨模型切换时自动剥离不兼容思考签名、按协议上限映射 `tool_call.id`、合并多条 `system`、补齐非连续孤立工具响应并在纯文本模型下剥离图片字节。
+- **密钥隔离与串行持久化**：每个供应商 API Key 独立保存在 `story_editor_ai_chat_provider_key_v2_<sanitizedId>`（旧版配置仅在含非空旧数据时迁移为 `legacy_default` 并兼容读取 `story_editor_ai_chat_api_key_v1`）；`AiSettingsRepository` 内部串行化所有读写，修改某供应商 URL 时先解绑旧密钥再重新读取，测试并保存失败时完整回滚原配置与密钥状态（原无密钥时清理本次被拒密钥）。异常与日志脱敏覆盖明文 Key、`Bearer`、`x-api-key`、`x-goog-api-key` 与 `?key=`。
+- **单模型画像（`AiModelProfile`）**：支持按协议调用模型列表弹窗批量导入（自动预填服务声明的 `inputTokenLimit`），每模型独立保存 `supportsVision`（默认 `true`）、`supportsThinking`、自定义 `reasoningEfforts` / `reasoningEffort`、`thinkingBudgetTokens`、`maxOutputTokens` 与 `contextWindowTokens`（默认 `256K`，按 `85%` 触发历史压缩）。
+- **连接诊断**：单卡「测试连接」与弹窗「测试并保存」依次校验鉴权、无副作用工具调用往返与合成图视觉识别，记录带 `protocol` 的 `ModelCapabilityCache` 与 `lastLatencyMs`；失败不覆盖原可用配置。
 
 ### 2.2 图片生成服务（可选）
 

@@ -96,6 +96,7 @@ class EditorAgentBridge extends ChangeNotifier {
     void Function(EditorProject restored)? onSnapshotRestored,
     void Function(List<String> beatRefs)? onLocateBeatRefs,
     VoidCallback? onTurnFinished,
+    this.onOpenAiSettings,
   }) : _previewService = previewService,
        _previewResources = previewResources,
        _storage = storage,
@@ -163,6 +164,9 @@ class EditorAgentBridge extends ChangeNotifier {
   final void Function(EditorProject restored)? _onSnapshotRestored;
   final void Function(List<String> beatRefs)? _onLocateBeatRefs;
   final VoidCallback? _onTurnFinished;
+
+  /// 打开 AI 设置页的可选回调；未注入时底栏隐藏「管理模型配置」入口。
+  final VoidCallback? onOpenAiSettings;
   static final List<EditorAgentBridge> _focusTargets = [];
 
   /// 交给 `McpIpcHost(focusHandler: ...)` 的全局温和定位入口。
@@ -209,6 +213,9 @@ class EditorAgentBridge extends ChangeNotifier {
   final Set<String> _highlightedBeatRefs = <String>{};
   int _draftSeq = 0;
 
+  /// 各供应商是否已录入 API Key 的轻量缓存，随设置加载与模型切换刷新。
+  Map<String, bool> _providerKeyStatuses = const <String, bool>{};
+
   EditorWorkspaceService? get workspace => _workspace;
   EditorProject? get originalProject => _originalProject;
   BuiltinAgentController? get controller => _controller;
@@ -250,6 +257,66 @@ class EditorAgentBridge extends ChangeNotifier {
     return profile.reasoningEffort;
   }
 
+  /// 底栏快捷模型切换候选：按 sortOrder 稳定排序并展开各供应商已配置模型。
+  List<AgentModelSwitchOption> get modelSwitchOptions {
+    final indexed = _settingsRepository.current.chat.effectiveProviders
+        .indexed
+        .toList();
+    indexed.sort((a, b) {
+      final byOrder = a.$2.sortOrder.compareTo(b.$2.sortOrder);
+      return byOrder != 0 ? byOrder : a.$1.compareTo(b.$1);
+    });
+    final options = <AgentModelSwitchOption>[];
+    for (final (_, provider) in indexed) {
+      final modelIds = <String>[...provider.modelProfiles.keys];
+      final active = provider.activeModelId.trim();
+      if (active.isNotEmpty && !modelIds.contains(active)) {
+        modelIds.insert(0, active);
+      }
+      if (modelIds.isEmpty) continue;
+      for (final modelId in modelIds) {
+        final profile = provider.profileFor(modelId);
+        final displayName = profile?.displayName.trim() ?? '';
+        options.add(
+          AgentModelSwitchOption(
+            value: '${provider.id}::$modelId',
+            providerId: provider.id,
+            providerLabel: provider.displayName,
+            modelId: modelId,
+            modelLabel: displayName.isEmpty ? modelId : displayName,
+            protocolLabel: provider.protocol.shortLabel,
+            supportsVision:
+                profile?.supportsVision ?? provider.effectiveSupportsVision,
+            hasApiKey: _providerKeyStatuses[provider.id] ?? false,
+          ),
+        );
+      }
+    }
+    return options;
+  }
+
+  /// 当前激活供应商与模型的组合值；未配置模型时返回 null。
+  String? get activeModelSwitchValue {
+    final provider = _settingsRepository.current.chat.activeProvider;
+    final providerId = provider.id.trim();
+    final modelId = provider.activeModelId.trim();
+    if (providerId.isEmpty || modelId.isEmpty) return null;
+    return '$providerId::$modelId';
+  }
+
+  /// 当前模型不支持图片且草稿中暂存了图片附件时的提示。
+  String? get modelSwitchNotice {
+    if (_settingsRepository.current.chat.effectiveSupportsVision) return null;
+    final hasImageDraft = _draftAttachments.any((draft) {
+      final mime = draft.mimeType?.trim().toLowerCase();
+      if (mime != null && mime.startsWith('image/')) return true;
+      final inferred = inferAgentAttachmentMimeType(draft.fileName);
+      return inferred != null && inferred.startsWith('image/');
+    });
+    if (!hasImageDraft) return null;
+    return '当前模型不支持图片输入，已暂存的图片附件不会发送给模型。';
+  }
+
   /// 从对话输入区快捷切换并持久化当前激活模型的思考强度。
   Future<void> setActiveModelReasoningEffort(String effort) async {
     final chat = _settingsRepository.current.chat;
@@ -275,23 +342,49 @@ class EditorAgentBridge extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> _loadSettingsSafely() async {
+  /// 切换当前激活的对话供应商与模型；运行期间忽略以避免中途更换配置。
+  Future<void> switchActiveModel(AgentModelSwitchOption option) async {
+    if (isRunning) return;
+    try {
+      await _settingsRepository.setActiveChatProvider(
+        option.providerId,
+        modelId: option.modelId,
+      );
+    } catch (_) {
+      _setNotice('切换对话模型失败，请稍后重试', isError: true);
+      return;
+    }
+    var hasKey = _providerKeyStatuses[option.providerId] ?? false;
+    try {
+      hasKey = await _settingsRepository.hasProviderApiKey(option.providerId);
+    } catch (_) {
+      // 密钥状态读取失败时保留旧缓存，不阻断模型切换。
+    }
+    _providerKeyStatuses = Map<String, bool>.unmodifiable({
+      ..._providerKeyStatuses,
+      option.providerId: hasKey,
+    });
+    if (!_disposed) notifyListeners();
+  }
+
+  /// 重新读取 AI 设置与各供应商密钥状态，供设置变更后刷新模型切换器。
+  Future<void> refreshAiSettings() async {
     try {
       await _settingsRepository.loadSettings();
-      if (!_disposed) notifyListeners();
+      _providerKeyStatuses = await _settingsRepository
+          .readProviderKeyStatuses();
     } catch (_) {
-      // 读取失败时保持未配置状态，由面板内引导提示用户重新设置。
+      _providerKeyStatuses = const <String, bool>{};
     }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _loadSettingsSafely() async {
+    await refreshAiSettings();
   }
 
   Future<void>? loadSettingsIfNeeded() async {
-    if (!_ownsSettingsRepository) return;
-    try {
-      await _settingsRepository.loadSettings();
-      notifyListeners();
-    } catch (_) {
-      // 读取失败时保持未配置状态，由面板内引导提示用户重新设置。
-    }
+    await refreshAiSettings();
   }
 
   void setPageState({

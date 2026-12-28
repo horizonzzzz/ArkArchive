@@ -315,6 +315,29 @@ class AgentProposalActions {
   onMattingApplied;
 }
 
+/// 对话输入区底栏的快捷模型切换项。
+class AgentModelSwitchOption {
+  const AgentModelSwitchOption({
+    required this.value,
+    required this.providerId,
+    required this.providerLabel,
+    required this.modelId,
+    required this.modelLabel,
+    this.protocolLabel,
+    this.supportsVision = true,
+    this.hasApiKey = true,
+  });
+
+  final String value;
+  final String providerId;
+  final String providerLabel;
+  final String modelId;
+  final String modelLabel;
+  final String? protocolLabel;
+  final bool supportsVision;
+  final bool hasApiKey;
+}
+
 /// 内置 Agent 对话面板（纯展示与回调，不直接依赖控制器实现）。
 class AgentChatPanel extends StatefulWidget {
   const AgentChatPanel({
@@ -358,6 +381,11 @@ class AgentChatPanel extends StatefulWidget {
     this.reasoningEfforts = const [],
     this.reasoningEffort,
     this.onReasoningEffortChanged,
+    this.modelSwitchOptions = const <AgentModelSwitchOption>[],
+    this.activeModelSwitchValue,
+    this.onModelSwitchSelected,
+    this.onManageModels,
+    this.modelSwitchNotice,
   });
 
   final String workingCopyName;
@@ -410,6 +438,19 @@ class AgentChatPanel extends StatefulWidget {
   /// 当前思考强度；`null` 或空串表示自动（不传该参数）。
   final String? reasoningEffort;
   final ValueChanged<String>? onReasoningEffortChanged;
+
+  /// 可选的快捷模型切换项；为空时不渲染切换器。
+  final List<AgentModelSwitchOption> modelSwitchOptions;
+
+  /// 当前选中的快捷模型项对应的 [AgentModelSwitchOption.value]。
+  final String? activeModelSwitchValue;
+  final ValueChanged<AgentModelSwitchOption>? onModelSwitchSelected;
+
+  /// 菜单末尾「管理模型配置…」入口；为空时不渲染该入口。
+  final VoidCallback? onManageModels;
+
+  /// 非空时在输入卡片正上方展示纯文本模型降级提示。
+  final String? modelSwitchNotice;
 
   @override
   State<AgentChatPanel> createState() => _AgentChatPanelState();
@@ -654,6 +695,22 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                         tooltip: '关闭错误提示',
                         onPressed: widget.onClearError,
                       ),
+              ),
+            ),
+          if (widget.modelSwitchNotice != null &&
+              widget.modelSwitchNotice!.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AkSpacing.s3,
+                AkSpacing.s2,
+                AkSpacing.s3,
+                0,
+              ),
+              child: AkNotice(
+                key: const Key('agent-chat-model-switch-notice'),
+                text: widget.modelSwitchNotice!.trim(),
+                tone: AkNoticeTone.warning,
+                icon: Icons.visibility_off_outlined,
               ),
             ),
           _buildComposer(context),
@@ -1367,6 +1424,9 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     final showChip =
         widget.showContextChip && ctx != null && !_contextDismissed;
     final draftCount = widget.draftAttachments.length;
+    final hasModelSwitcher =
+        widget.modelSwitchOptions.isNotEmpty &&
+        widget.onModelSwitchSelected != null;
     final showCount = draftCount >= widget.maxAttachments - 1;
 
     return Padding(
@@ -1524,6 +1584,15 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
                         ),
                       ),
                     ),
+                  if (hasModelSwitcher) ...[
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: _buildModelSwitcherMenu(context),
+                      ),
+                    ),
+                  ],
                   if (widget.reasoningEfforts.isNotEmpty &&
                       widget.onReasoningEffortChanged != null) ...[
                     const SizedBox(width: 4),
@@ -1547,6 +1616,101 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
         ),
       ),
     );
+  }
+
+  static const String _manageModelsMenuValue = '__agent_manage_models__';
+
+  Widget _buildModelSwitcherMenu(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final options = widget.modelSwitchOptions;
+    AgentModelSwitchOption? selected;
+    for (final option in options) {
+      if (option.value == widget.activeModelSwitchValue) {
+        selected = option;
+        break;
+      }
+    }
+    final disabled = widget.isRunning;
+    final fg = disabled ? c.fgSubtle : c.fgSecondary;
+    final triggerLabel = selected == null
+        ? '选择模型'
+        : '${selected.providerLabel} · ${selected.modelLabel}';
+    final menu = AkMenuButton<String>(
+      key: const Key('agent-chat-model-switcher'),
+      tooltip: '切换对话模型',
+      mobileSheetTitle: '切换对话模型',
+      size: AkControlSize.xs,
+      itemBuilder: (_) => [
+        for (final option in options)
+          AkMenuEntry<String>(
+            value: option.value,
+            label:
+                '${option.providerLabel} · ${option.modelLabel}'
+                '${option.hasApiKey ? '' : '（缺密钥）'}',
+            shortcutLabel: _modelSwitchAnnotation(option),
+            selected: option.value == widget.activeModelSwitchValue,
+          ),
+        if (widget.onManageModels != null) ...[
+          const AkMenuEntry<String>.divider(),
+          const AkMenuEntry<String>(
+            value: _manageModelsMenuValue,
+            label: '管理模型配置…',
+            icon: Icons.settings_outlined,
+          ),
+        ],
+      ],
+      onSelected: (value) {
+        if (disabled) return;
+        if (value == _manageModelsMenuValue) {
+          widget.onManageModels?.call();
+          return;
+        }
+        for (final option in options) {
+          if (option.value == value) {
+            widget.onModelSwitchSelected?.call(option);
+            return;
+          }
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.smart_toy_outlined, size: 14, color: fg),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                triggerLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AkTypography.sans,
+                  fontSize: AkTypography.xs,
+                  color: fg,
+                  height: 1.2,
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.expand_more, size: 14, color: fg),
+          ],
+        ),
+      ),
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 168),
+      child: Opacity(
+        opacity: disabled ? 0.5 : 1,
+        child: IgnorePointer(ignoring: disabled, child: menu),
+      ),
+    );
+  }
+
+  String? _modelSwitchAnnotation(AgentModelSwitchOption option) {
+    final protocol = option.protocolLabel?.trim();
+    if (protocol == null || protocol.isEmpty) return null;
+    return protocol;
   }
 
   Widget _buildReasoningEffortMenu(BuildContext context) {

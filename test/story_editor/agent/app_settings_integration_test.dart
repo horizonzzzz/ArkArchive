@@ -97,6 +97,11 @@ class _FakeChatModelAdapter implements ChatModelAdapter {
   AiChatConfig? probedConfig;
   String? probedApiKey;
   String? probedModelId;
+  bool probeAuthOk = true;
+  int? latencyMs = 23;
+  String? probeErrorSummary;
+  final List<AiChatConfig> probedConfigs = <AiChatConfig>[];
+  final List<String> probedKeys = <String>[];
 
   @override
   Future<ModelDiscoveryResult> discoverModels({
@@ -123,12 +128,16 @@ class _FakeChatModelAdapter implements ChatModelAdapter {
     probedConfig = config;
     probedApiKey = apiKey;
     probedModelId = modelId;
+    probedConfigs.add(config);
+    probedKeys.add(apiKey);
     return CapabilityProbeResult(
-      baseUrl: config.baseUrl,
+      baseUrl: config.activeProvider.baseUrl,
       resolvedModel: modelId ?? config.modelId,
-      authOk: true,
-      toolsOk: true,
-      visionOk: true,
+      authOk: probeAuthOk,
+      toolsOk: probeAuthOk,
+      visionOk: probeAuthOk,
+      latencyMs: latencyMs,
+      errorSummary: probeAuthOk ? null : probeErrorSummary,
       testedAt: DateTime.utc(2026, 12, 23),
     );
   }
@@ -226,7 +235,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('测试并保存对话配置会探测并持久化能力缓存', (tester) async {
+  testWidgets('测试并保存新增供应商会探测并持久化能力缓存、协议与延迟',
+      (tester) async {
     _setLargeSurface(tester);
     final store = _newStore();
     final repo = await _newRepository(store);
@@ -243,36 +253,258 @@ void main() {
     await tester.tap(find.text('创作设置'));
     await tester.pumpAndSettle();
 
+    await _tapKey(tester, 'ai-settings-add-provider');
     await _enterKey(
       tester,
-      'ai-settings-chat-url',
+      'ai-provider-editor-url',
       'https://gateway.example.com/proxy/openai/v1/chat/completions/',
     );
     await _enterKey(tester, 'ai-settings-chat-model', 'gpt-test');
     await _enterKey(
       tester,
-      'ai-settings-chat-api-key',
+      'ai-provider-editor-api-key',
       'sk-test-secret-123456',
     );
-    await _tapKey(tester, 'ai-settings-test-and-save');
+    await _tapKey(tester, 'ai-provider-editor-test-and-save');
 
     const normalizedBase = 'https://gateway.example.com/proxy/openai/v1';
-    expect(adapter.discoveredConfig?.baseUrl, normalizedBase);
-    expect(adapter.discoveredApiKey, 'sk-test-secret-123456');
-    expect(adapter.probedConfig?.baseUrl, normalizedBase);
+    expect(adapter.probedConfig?.activeProvider.baseUrl, normalizedBase);
     expect(adapter.probedModelId, 'gpt-test');
     expect(adapter.probedApiKey, 'sk-test-secret-123456');
+    expect(adapter.probedConfig?.effectiveProviders, hasLength(1));
 
     final loaded = await repo.loadSettings();
-    expect(loaded.chat.baseUrl, normalizedBase);
-    expect(loaded.chat.modelId, 'gpt-test');
-    expect(loaded.chat.capabilityCache?.authOk, isTrue);
-    expect(loaded.chat.capabilityCache?.toolsOk, isTrue);
-    expect(loaded.chat.capabilityCache?.visionOk, isTrue);
-    expect(loaded.chat.capabilityCache?.modelId, 'gpt-test');
-    expect(await repo.readChatApiKey(), 'sk-test-secret-123456');
+    final provider = loaded.chat.effectiveProviders.single;
+    expect(provider.baseUrl, normalizedBase);
+    expect(provider.activeModelId, 'gpt-test');
+    expect(provider.capabilityCache?.authOk, isTrue);
+    expect(provider.capabilityCache?.toolsOk, isTrue);
+    expect(provider.capabilityCache?.visionOk, isTrue);
+    expect(provider.capabilityCache?.modelId, 'gpt-test');
+    expect(
+      provider.capabilityCache?.protocol,
+      ChatApiProtocol.openaiCompletions,
+    );
+    expect(provider.lastLatencyMs, 23);
+    expect(await repo.readProviderApiKey(provider.id), 'sk-test-secret-123456');
     expect(find.textContaining('sk-test-secret-123456'), findsNothing);
-    expect(find.textContaining('对话配置已保存并测试通过'), findsOneWidget);
+    expect(find.textContaining('连接测试通过，已保存供应商'), findsOneWidget);
+  });
+
+  testWidgets('修改 URL 并测试时绝不把旧密钥发往新地址，且不影响其他供应商密钥',
+      (tester) async {
+    _setLargeSurface(tester);
+    final store = _newStore();
+    final repo = await _newRepository(store);
+    const providerA = AiChatProviderProfile(
+      id: 'p-a',
+      name: '网关 A',
+      baseUrl: 'https://old-a.example.com/v1',
+      activeModelId: 'model-a',
+    );
+    const providerB = AiChatProviderProfile(
+      id: 'p-b',
+      name: '网关 B',
+      protocol: ChatApiProtocol.openaiResponses,
+      baseUrl: 'https://old-b.example.com/v1',
+      activeModelId: 'model-b',
+    );
+    await repo.saveChatProvider(
+      providerA,
+      newApiKey: 'sk-key-a-old',
+      setActive: false,
+    );
+    await repo.saveChatProvider(
+      providerB,
+      newApiKey: 'sk-key-b-keep',
+      setActive: true,
+    );
+    final adapter = _FakeChatModelAdapter();
+    adapter.latencyMs = 37;
+
+    await tester.pumpWidget(
+      _settingsApp(
+        isDesktop: false,
+        aiSettingsRepository: repo,
+        chatModelAdapter: adapter,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+
+    // 仅修改名称时保留原有密钥。
+    await _tapKey(tester, 'ai-provider-edit-p-a');
+    await _enterKey(tester, 'ai-provider-editor-name', '网关 A 新名称');
+    await _tapKey(tester, 'ai-provider-editor-save');
+    expect(await repo.readProviderApiKey('p-a'), 'sk-key-a-old');
+    expect(await repo.readProviderApiKey('p-b'), 'sk-key-b-keep');
+
+    // 修改 URL 且不填写新密钥：旧密钥必须解绑，绝不能发给新 URL。
+    await _tapKey(tester, 'ai-provider-edit-p-a');
+    await _enterKey(
+      tester,
+      'ai-provider-editor-url',
+      'https://new-a.example.com/v1',
+    );
+    await _tapKey(tester, 'ai-provider-editor-test-and-save');
+
+    expect(adapter.probedApiKey, isEmpty);
+    expect(adapter.probedKeys.where((key) => key == 'sk-key-a-old'), isEmpty);
+    expect(adapter.probedConfig?.effectiveProviders.single.id, 'p-a');
+    expect(
+      adapter.probedConfig?.activeProvider.baseUrl,
+      'https://new-a.example.com/v1',
+    );
+
+    final loaded = await repo.loadSettings();
+    final updatedA = loaded.chat.providerById('p-a')!;
+    expect(updatedA.baseUrl, 'https://new-a.example.com/v1');
+    expect(updatedA.name, '网关 A 新名称');
+    expect(await repo.readProviderApiKey('p-a'), isEmpty);
+    expect(updatedA.capabilityCache?.protocol, ChatApiProtocol.openaiCompletions);
+    expect(updatedA.lastLatencyMs, 37);
+    // 供应商 B 的密钥与当前激活状态不受影响。
+    expect(await repo.readProviderApiKey('p-b'), 'sk-key-b-keep');
+    expect(loaded.chat.activeProviderId, 'p-b');
+    expect(loaded.chat.providerById('p-b')?.baseUrl, 'https://old-b.example.com/v1');
+  });
+
+  testWidgets('测试并保存失败时回滚原有效配置并保留弹窗错误提示', (tester) async {
+    _setLargeSurface(tester);
+    final store = _newStore();
+    final repo = await _newRepository(store);
+    const original = AiChatProviderProfile(
+      id: 'p1',
+      name: '有效供应商',
+      baseUrl: 'https://old.example.com/v1',
+      activeModelId: 'model-1',
+      capabilityCache: ModelCapabilityCache(
+        protocol: ChatApiProtocol.openaiCompletions,
+        baseUrl: 'https://old.example.com/v1',
+        modelId: 'model-1',
+        authOk: true,
+        toolsOk: true,
+        visionOk: true,
+      ),
+      lastLatencyMs: 18,
+    );
+    await repo.saveChatProvider(
+      original,
+      newApiKey: 'sk-old-secret',
+      setActive: true,
+    );
+    final adapter = _FakeChatModelAdapter();
+    adapter.probeAuthOk = false;
+    adapter.probeErrorSummary = '鉴权失败：Bearer sk-request-secret';
+
+    await tester.pumpWidget(
+      _settingsApp(
+        isDesktop: false,
+        aiSettingsRepository: repo,
+        chatModelAdapter: adapter,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+
+    await _tapKey(tester, 'ai-provider-edit-p1');
+    await _enterKey(
+      tester,
+      'ai-provider-editor-url',
+      'https://new.example.com/v1',
+    );
+    await _enterKey(
+      tester,
+      'ai-provider-editor-api-key',
+      'sk-request-secret',
+    );
+    await _tapKey(tester, 'ai-provider-editor-test-and-save');
+
+    // 探测失败：弹窗保持打开并展示脱敏错误。
+    expect(find.byType(AkDialog), findsOneWidget);
+    expect(find.byKey(const Key('ai-provider-editor-error')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('ai-provider-editor-error')),
+        matching: find.textContaining('sk-request-secret'),
+      ),
+      findsNothing,
+    );
+
+    final loaded = await repo.loadSettings();
+    final provider = loaded.chat.providerById('p1')!;
+    expect(provider.baseUrl, 'https://old.example.com/v1');
+    expect(provider.activeModelId, 'model-1');
+    expect(provider.capabilityCache?.authOk, isTrue);
+    expect(provider.lastLatencyMs, 18);
+    expect(await repo.readProviderApiKey('p1'), 'sk-old-secret');
+  });
+
+  testWidgets('单卡测试只探测该供应商、写入缓存与延迟且不切换激活供应商',
+      (tester) async {
+    _setLargeSurface(tester);
+    final store = _newStore();
+    final repo = await _newRepository(store);
+    await repo.saveChatProvider(
+      const AiChatProviderProfile(
+        id: 'p-active',
+        name: '当前线路',
+        baseUrl: 'https://active.example.com/v1',
+        activeModelId: 'm-active',
+      ),
+      newApiKey: 'sk-active-key',
+      setActive: true,
+    );
+    await repo.saveChatProvider(
+      const AiChatProviderProfile(
+        id: 'p-probe',
+        name: '备用线路',
+        protocol: ChatApiProtocol.anthropicMessages,
+        baseUrl: 'https://api.anthropic.com',
+        activeModelId: 'claude-sonnet',
+      ),
+      newApiKey: 'sk-probe-key',
+      setActive: false,
+    );
+    final adapter = _FakeChatModelAdapter();
+    adapter.latencyMs = 51;
+
+    await tester.pumpWidget(
+      _settingsApp(
+        isDesktop: false,
+        aiSettingsRepository: repo,
+        chatModelAdapter: adapter,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+
+    await _tapKey(tester, 'ai-provider-test-p-probe');
+
+    expect(adapter.probedConfig?.effectiveProviders.single.id, 'p-probe');
+    expect(adapter.probedConfig?.activeProviderId, 'p-probe');
+    expect(adapter.probedApiKey, 'sk-probe-key');
+    expect(adapter.probedModelId, 'claude-sonnet');
+    expect(find.textContaining('sk-probe-key'), findsNothing);
+
+    final loaded = await repo.loadSettings();
+    expect(loaded.chat.activeProviderId, 'p-active');
+    expect(await repo.readProviderApiKey('p-active'), 'sk-active-key');
+    final probed = loaded.chat.providerById('p-probe')!;
+    expect(probed.capabilityCache?.authOk, isTrue);
+    expect(probed.capabilityCache?.protocol, ChatApiProtocol.anthropicMessages);
+    expect(probed.capabilityCache?.modelId, 'claude-sonnet');
+    expect(probed.lastLatencyMs, 51);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('ai-provider-card-p-probe')),
+        matching: find.text('51ms'),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('生图获取模型严格隔离密钥、不无故递增 configVersion 且支持单选回填', (tester) async {

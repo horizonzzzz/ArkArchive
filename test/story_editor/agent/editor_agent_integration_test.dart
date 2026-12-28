@@ -17,6 +17,7 @@ import 'package:arknights_story_player/story_editor/preview/editor_preview.dart'
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
+import 'package:arknights_story_player/story_editor/platform/editor_file_picker.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1243,5 +1244,228 @@ void main() {
       expect(original.images.single.bytes, assetBytes);
       expect(original.images.single.mimeType, 'image/png');
     }
+  });
+
+  test('底栏模型切换：多供应商候选、持久化切换、思考强度跟随与图片警告', () async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '模型切换作品');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final repo = AiSettingsRepository(
+      store: store,
+      secretStore: MemoryAiSecretStore(),
+    );
+    await repo.loadSettings();
+    await repo.saveChatConfig(const AiChatConfig(enabled: true));
+    await repo.saveChatProvider(
+      const AiChatProviderProfile(
+        id: 'openai',
+        name: 'OpenAI',
+        protocol: ChatApiProtocol.openaiCompletions,
+        baseUrl: 'https://api.openai.com/v1',
+        activeModelId: 'gpt-4.1',
+        sortOrder: 2,
+        modelProfiles: {
+          'gpt-4.1': AiModelProfile(
+            modelId: 'gpt-4.1',
+            displayName: 'GPT-4.1',
+            supportsVision: true,
+            supportsThinking: true,
+            reasoningEfforts: ['low', 'high'],
+            reasoningEffort: 'low',
+          ),
+          'text-only': AiModelProfile(
+            modelId: 'text-only',
+            displayName: '纯文本模型',
+            supportsVision: false,
+            supportsThinking: true,
+            reasoningEfforts: ['minimal', 'max'],
+            reasoningEffort: 'max',
+          ),
+        },
+      ),
+      newApiKey: 'openai-key',
+      setActive: true,
+    );
+    await repo.saveChatProvider(
+      const AiChatProviderProfile(
+        id: 'anthropic',
+        protocol: ChatApiProtocol.anthropicMessages,
+        baseUrl: 'https://api.anthropic.com',
+        activeModelId: 'claude-sonnet',
+        sortOrder: 1,
+      ),
+    );
+    final adapter = _FakeAdapter([(_) async => _turn(text: '收到')]);
+    var openedSettings = 0;
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: repo,
+      chatModelAdapter: adapter,
+      imageGenService: ImageGenService(),
+      agentSessionStore: MemoryAgentSessionStore(),
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      attachmentPicker:
+          ({int maxCount = maxAgentAttachmentsPerMessage}) async =>
+              PickAgentAttachmentsResult(
+                items: [
+                  PickedAgentAttachment(
+                    name: 'reference.png',
+                    bytes: Uint8List.fromList([1, 2, 3]),
+                    mimeType: 'image/png',
+                  ),
+                ],
+              ),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+      onOpenAiSettings: () => openedSettings++,
+    );
+    addTearDown(bridge.dispose);
+    await bridge.refreshAiSettings();
+    await bridge.bindProject(project);
+    expect(bridge.onOpenAiSettings, isNotNull);
+    bridge.onOpenAiSettings!.call();
+    expect(openedSettings, 1);
+
+    final options = bridge.modelSwitchOptions;
+    expect(
+      options.map((option) => option.value).toList(),
+      [
+        'anthropic::claude-sonnet',
+        'openai::gpt-4.1',
+        'openai::text-only',
+      ],
+    );
+    final anthropicOption = options[0];
+    expect(anthropicOption.providerLabel, 'Anthropic');
+    expect(anthropicOption.modelLabel, 'claude-sonnet');
+    expect(anthropicOption.protocolLabel, 'Anthropic');
+    expect(anthropicOption.hasApiKey, isFalse);
+    expect(anthropicOption.supportsVision, isTrue);
+    final visionOption = options[1];
+    expect(visionOption.providerLabel, 'OpenAI');
+    expect(visionOption.modelLabel, 'GPT-4.1');
+    expect(visionOption.protocolLabel, 'Chat Completions');
+    expect(visionOption.hasApiKey, isTrue);
+    expect(visionOption.supportsVision, isTrue);
+    final textOnlyOption = options[2];
+    expect(textOnlyOption.modelLabel, '纯文本模型');
+    expect(textOnlyOption.supportsVision, isFalse);
+    expect(textOnlyOption.hasApiKey, isTrue);
+    expect(bridge.activeModelSwitchValue, 'openai::gpt-4.1');
+
+    await bridge.sendMessage('你好', const []);
+    final messageCount = bridge.controller!.messages.length;
+    expect(messageCount, greaterThan(0));
+
+    await bridge.addAttachments();
+    expect(bridge.draftAttachments, hasLength(1));
+    expect(bridge.modelSwitchNotice, isNull);
+
+    await bridge.switchActiveModel(textOnlyOption);
+    expect(repo.current.chat.activeProviderId, 'openai');
+    expect(repo.current.chat.activeProvider.activeModelId, 'text-only');
+    expect(bridge.activeModelSwitchValue, 'openai::text-only');
+    expect(bridge.controller!.messages.length, messageCount);
+    expect(bridge.activeModelReasoningEfforts, ['minimal', 'max']);
+    expect(bridge.activeModelReasoningEffort, 'max');
+    expect(bridge.modelSwitchNotice, isNotNull);
+    expect(bridge.modelSwitchNotice, contains('不支持图片'));
+
+    await bridge.setActiveModelReasoningEffort('minimal');
+    expect(bridge.activeModelReasoningEffort, 'minimal');
+    expect(repo.current.chat.activeProviderId, 'openai');
+
+    await bridge.switchActiveModel(anthropicOption);
+    expect(repo.current.chat.activeProviderId, 'anthropic');
+    expect(repo.current.chat.activeProvider.activeModelId, 'claude-sonnet');
+    expect(bridge.activeModelSwitchValue, 'anthropic::claude-sonnet');
+    expect(bridge.controller!.messages.length, messageCount);
+    expect(bridge.activeModelReasoningEfforts, isEmpty);
+    expect(bridge.modelSwitchNotice, isNull);
+    expect(await repo.readChatApiKey(), isEmpty);
+
+    await bridge.switchActiveModel(visionOption);
+    expect(repo.current.chat.activeProviderId, 'openai');
+    expect(repo.current.chat.activeProvider.activeModelId, 'gpt-4.1');
+    expect(bridge.activeModelSwitchValue, 'openai::gpt-4.1');
+    expect(bridge.controller!.messages.length, messageCount);
+    expect(bridge.modelSwitchNotice, isNull);
+    expect(await repo.readChatApiKey(), 'openai-key');
+  });
+
+  test('运行中调用 switchActiveModel 被忽略', () async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '运行中切换作品');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final repo = AiSettingsRepository(
+      store: store,
+      secretStore: MemoryAiSecretStore(),
+    );
+    await repo.loadSettings();
+    await repo.saveChatConfig(const AiChatConfig(enabled: true));
+    await repo.saveChatProvider(
+      const AiChatProviderProfile(
+        id: 'openai',
+        name: 'OpenAI',
+        protocol: ChatApiProtocol.openaiCompletions,
+        baseUrl: 'https://api.openai.com/v1',
+        activeModelId: 'gpt-4.1',
+        modelProfiles: {
+          'gpt-4.1': AiModelProfile(modelId: 'gpt-4.1'),
+          'gpt-4.1-mini': AiModelProfile(modelId: 'gpt-4.1-mini'),
+        },
+      ),
+      newApiKey: 'openai-key',
+      setActive: true,
+    );
+    final gate = Completer<void>();
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: repo,
+      chatModelAdapter: _FakeAdapter([
+        (_) async {
+          await gate.future;
+          return _turn(text: '完成');
+        },
+      ]),
+      imageGenService: ImageGenService(),
+      agentSessionStore: MemoryAgentSessionStore(),
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+    );
+    addTearDown(bridge.dispose);
+    await bridge.refreshAiSettings();
+    await bridge.bindProject(project);
+    final target = bridge.modelSwitchOptions.firstWhere(
+      (option) => option.modelId == 'gpt-4.1-mini',
+    );
+
+    final runFuture = bridge.sendMessage('等我回复', const []);
+    await Future<void>.delayed(Duration.zero);
+    expect(bridge.isRunning, isTrue);
+    await bridge.switchActiveModel(target);
+    expect(repo.current.chat.activeProvider.activeModelId, 'gpt-4.1');
+    expect(bridge.activeModelSwitchValue, 'openai::gpt-4.1');
+
+    gate.complete();
+    await runFuture;
+    expect(bridge.isRunning, isFalse);
   });
 }

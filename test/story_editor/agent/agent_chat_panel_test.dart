@@ -86,6 +86,11 @@ AgentChatPanel _panel({
   List<String> reasoningEfforts = const [],
   String? reasoningEffort,
   ValueChanged<String>? onReasoningEffortChanged,
+  List<AgentModelSwitchOption> modelSwitchOptions = const [],
+  String? activeModelSwitchValue,
+  ValueChanged<AgentModelSwitchOption>? onModelSwitchSelected,
+  VoidCallback? onManageModels,
+  String? modelSwitchNotice,
 }) {
   return AgentChatPanel(
     key: key,
@@ -125,6 +130,11 @@ AgentChatPanel _panel({
     reasoningEfforts: reasoningEfforts,
     reasoningEffort: reasoningEffort,
     onReasoningEffortChanged: onReasoningEffortChanged,
+    modelSwitchOptions: modelSwitchOptions,
+    activeModelSwitchValue: activeModelSwitchValue,
+    onModelSwitchSelected: onModelSwitchSelected,
+    onManageModels: onManageModels,
+    modelSwitchNotice: modelSwitchNotice,
   );
 }
 
@@ -1327,5 +1337,196 @@ void main() {
     expect(find.byKey(const Key('agent-attachment-count')), findsOneWidget);
     expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsOneWidget);
     expect(find.byKey(const Key('agent-chat-send')), findsOneWidget);
+  });
+  _testWidgets('未提供模型切换选项时不渲染模型切换器', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(
+      _wrap(_panel(onModelSwitchSelected: (_) {})),
+    );
+    expect(find.byKey(const Key('agent-chat-model-switcher')), findsNothing);
+    expect(
+      find.byKey(const Key('agent-chat-model-switch-notice')),
+      findsNothing,
+    );
+  });
+
+  _testWidgets('模型切换器展示当前选中项并回调所选模型', (tester) async {
+    _setSurface(tester);
+    const options = [
+      AgentModelSwitchOption(
+        value: 'openai:gpt',
+        providerId: 'openai',
+        providerLabel: 'OpenAI',
+        modelId: 'gpt-4.1',
+        modelLabel: 'GPT-4.1',
+      ),
+      AgentModelSwitchOption(
+        value: 'anthropic:claude',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        modelId: 'claude-sonnet',
+        modelLabel: 'Claude Sonnet',
+        protocolLabel: 'Anthropic',
+        hasApiKey: false,
+      ),
+    ];
+    AgentModelSwitchOption? picked;
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          modelSwitchOptions: options,
+          activeModelSwitchValue: 'openai:gpt',
+          onModelSwitchSelected: (option) => picked = option,
+        ),
+      ),
+    );
+
+    expect(find.byKey(const Key('agent-chat-model-switcher')), findsOneWidget);
+    expect(find.text('OpenAI · GPT-4.1'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('agent-chat-model-switcher')));
+    await tester.pumpAndSettle();
+    expect(find.text('Anthropic · Claude Sonnet（缺密钥）'), findsOneWidget);
+    expect(find.text('Anthropic'), findsOneWidget);
+
+    await tester.tap(find.text('Anthropic · Claude Sonnet（缺密钥）'));
+    await tester.pumpAndSettle();
+    expect(picked?.value, 'anthropic:claude');
+    expect(picked?.providerId, 'anthropic');
+    expect(picked?.modelId, 'claude-sonnet');
+  });
+
+  _testWidgets('模型菜单末尾管理入口只触发 onManageModels', (tester) async {
+    _setSurface(tester);
+    const options = [
+      AgentModelSwitchOption(
+        value: 'openai:gpt',
+        providerId: 'openai',
+        providerLabel: 'OpenAI',
+        modelId: 'gpt-4.1',
+        modelLabel: 'GPT-4.1',
+      ),
+    ];
+    var managed = 0;
+    var switched = 0;
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          modelSwitchOptions: options,
+          activeModelSwitchValue: 'openai:gpt',
+          onModelSwitchSelected: (_) => switched++,
+          onManageModels: () => managed++,
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('agent-chat-model-switcher')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('管理模型配置…'));
+    await tester.pumpAndSettle();
+    expect(managed, 1);
+    expect(switched, 0);
+  });
+
+  _testWidgets('运行中禁用模型切换器', (tester) async {
+    _setSurface(tester);
+    const options = [
+      AgentModelSwitchOption(
+        value: 'openai:gpt',
+        providerId: 'openai',
+        providerLabel: 'OpenAI',
+        modelId: 'gpt-4.1',
+        modelLabel: 'GPT-4.1',
+      ),
+      AgentModelSwitchOption(
+        value: 'anthropic:claude',
+        providerId: 'anthropic',
+        providerLabel: 'Anthropic',
+        modelId: 'claude-sonnet',
+        modelLabel: 'Claude Sonnet',
+      ),
+    ];
+    var switched = 0;
+    var managed = 0;
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          isRunning: true,
+          modelSwitchOptions: options,
+          activeModelSwitchValue: 'openai:gpt',
+          onModelSwitchSelected: (_) => switched++,
+          onManageModels: () => managed++,
+        ),
+      ),
+    );
+
+    expect(find.byKey(const Key('agent-chat-model-switcher')), findsOneWidget);
+    await tester.tap(
+      find.byKey(const Key('agent-chat-model-switcher')),
+      warnIfMissed: false,
+    );
+    await tester.pump();
+    expect(find.text('管理模型配置…'), findsNothing);
+    expect(switched, 0);
+    expect(managed, 0);
+  });
+
+  _testWidgets('模型切换提示条展示警告文案', (tester) async {
+    _setSurface(tester);
+    const notice = '当前模型不支持图片理解，已按纯文本模式处理附件。';
+    await tester.pumpWidget(
+      _wrap(_panel(modelSwitchNotice: notice)),
+    );
+    expect(
+      find.byKey(const Key('agent-chat-model-switch-notice')),
+      findsOneWidget,
+    );
+    expect(find.text(notice), findsOneWidget);
+  });
+
+  _testWidgets('320px 窄面板下模型切换器、附件计数与思考强度同处一行不溢出', (tester) async {
+    _setSurface(tester);
+    final drafts = [
+      for (var i = 0; i < 5; i++)
+        AgentAttachmentDraft(
+          id: 'a$i',
+          fileName: 'file$i.txt',
+          sizeBytes: 128,
+        ),
+    ];
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          draftAttachments: drafts,
+          modelSwitchOptions: const [
+            AgentModelSwitchOption(
+              value: 'provider-long:model-long',
+              providerId: 'provider-long',
+              providerLabel: '超长供应商名称',
+              modelId: 'model-long',
+              modelLabel: '超长模型名称用于测试窄屏省略',
+            ),
+          ],
+          activeModelSwitchValue: 'provider-long:model-long',
+          onModelSwitchSelected: (_) {},
+          onManageModels: () {},
+          modelSwitchNotice: '当前模型仅支持纯文本回复，图片附件不会发送给模型。',
+          reasoningEfforts: const ['ultra-high-reasoning', 'high'],
+          reasoningEffort: 'ultra-high-reasoning',
+          onReasoningEffortChanged: (_) {},
+          onSend: (_, _) {},
+        ),
+        width: 320,
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('agent-chat-model-switcher')), findsOneWidget);
+    expect(find.byKey(const Key('agent-attachment-count')), findsOneWidget);
+    expect(find.byKey(const Key('agent-chat-reasoning-effort')), findsOneWidget);
+    expect(find.byKey(const Key('agent-chat-send')), findsOneWidget);
+    expect(
+      find.byKey(const Key('agent-chat-model-switch-notice')),
+      findsOneWidget,
+    );
   });
 }

@@ -161,6 +161,7 @@ class _SettingsPageState extends State<SettingsPage> {
   String? _androidAbi;
 
   AiSettings _aiSettings = const AiSettings();
+  Map<String, bool> _providerKeyStatuses = const <String, bool>{};
   bool _chatKeyConfigured = false;
   bool _imageKeyConfigured = false;
   List<String> _chatModelCandidates = const [];
@@ -382,12 +383,16 @@ class _SettingsPageState extends State<SettingsPage> {
     if (repo == null) return;
     try {
       final settings = await repo.loadSettings();
+      final statuses = await repo.readProviderKeyStatuses();
       final chatKey = await repo.readChatApiKey();
       final imageKey = await repo.readImageApiKey();
       if (!mounted) return;
       setState(() {
         _aiSettings = settings;
-        _chatKeyConfigured = chatKey.trim().isNotEmpty;
+        _providerKeyStatuses = statuses;
+        _chatKeyConfigured = settings.chat.effectiveProviders.isEmpty
+            ? chatKey.trim().isNotEmpty
+            : (statuses[settings.chat.activeProvider.id] ?? false);
         _imageKeyConfigured = imageKey.trim().isNotEmpty;
         final cachedModel = settings.chat.capabilityCache?.modelId ?? '';
         if (_chatModelCandidates.isEmpty && cachedModel.isNotEmpty) {
@@ -451,7 +456,12 @@ class _SettingsPageState extends State<SettingsPage> {
       try {
         final current = repo.current;
         if (current.mcp != next.mcp) await repo.saveMcpConfig(next.mcp);
-        if (current.chat != next.chat) await repo.saveChatConfig(next.chat);
+        // 供应商列表的增删改由专属回调即时落盘，这里只同步启用开关，避免覆盖并发保存。
+        if (current.chat.enabled != next.chat.enabled) {
+          await repo.saveChatConfig(
+            current.chat.copyWith(enabled: next.chat.enabled),
+          );
+        }
         if (current.image != next.image) {
           await repo.saveImageConfig(next.image);
         }
@@ -459,6 +469,397 @@ class _SettingsPageState extends State<SettingsPage> {
         // 单项保存失败不影响后续面板操作，测试并保存时会重新持久化。
       }
     });
+  }
+
+  Future<void> _refreshAiProviderState() async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return;
+    final settings = repo.current;
+    final statuses = await repo.readProviderKeyStatuses();
+    if (!mounted) return;
+    setState(() {
+      _aiSettings = settings;
+      _providerKeyStatuses = statuses;
+      _chatKeyConfigured =
+          statuses[settings.chat.activeProvider.id] ?? false;
+    });
+  }
+
+  String _safeProviderError(
+    Object error,
+    String apiKey,
+    ChatApiProtocol protocol,
+  ) => sanitizeAiText(error.toString(), apiKey, protocol: protocol);
+
+  Future<bool> _handleSaveChatProvider(
+    AiChatProviderProfile provider, {
+    String? apiKey,
+    bool clearApiKey = false,
+    bool setActive = false,
+  }) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return false;
+    await _aiSaveQueue;
+    final suppliedKey = apiKey?.trim() ?? '';
+    final keyForRedaction = clearApiKey ? '' : suppliedKey;
+    try {
+      await repo.saveChatProvider(
+        provider,
+        newApiKey: keyForRedaction.isEmpty ? null : keyForRedaction,
+        clearApiKey: clearApiKey,
+        setActive: setActive,
+      );
+      await _refreshAiProviderState();
+      _showAiNotice(
+        '已保存供应商「${provider.displayName}」。',
+        AkNoticeTone.success,
+      );
+      return true;
+    } catch (error) {
+      _showAiNotice(
+        '保存供应商失败：${_safeProviderError(error, keyForRedaction, provider.protocol)}',
+        AkNoticeTone.danger,
+      );
+      return false;
+    }
+  }
+
+  Future<void> _handleDeleteChatProvider(String providerId) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return;
+    await _aiSaveQueue;
+    try {
+      await repo.deleteChatProvider(providerId);
+      await _refreshAiProviderState();
+      _showAiNotice('已删除供应商及其独立密钥。', AkNoticeTone.info);
+    } catch (error) {
+      _showAiNotice(
+        '删除供应商失败：${_safeProviderError(error, '', ChatApiProtocol.openaiCompletions)}',
+        AkNoticeTone.danger,
+      );
+    }
+  }
+
+  Future<void> _handleActivateChatProvider(
+    String providerId, {
+    String? modelId,
+  }) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return;
+    await _aiSaveQueue;
+    try {
+      await repo.setActiveChatProvider(providerId, modelId: modelId);
+      await _refreshAiProviderState();
+      final active = _aiSettings.chat.activeProvider;
+      _showAiNotice(
+        '已切换到「${active.displayName}」。',
+        AkNoticeTone.success,
+      );
+    } catch (error) {
+      _showAiNotice(
+        '切换供应商失败：${_safeProviderError(error, '', ChatApiProtocol.openaiCompletions)}',
+        AkNoticeTone.danger,
+      );
+    }
+  }
+
+  Future<String> _readProviderKeyForRequest(
+    AiSettingsRepository repo,
+    AiChatProviderProfile provider, {
+    String suppliedKey = '',
+  }) async {
+    final supplied = suppliedKey.trim();
+    if (supplied.isNotEmpty) return supplied;
+    final persisted = repo.current.chat.providerById(provider.id);
+    if (persisted == null) return '';
+    // 地址变化时尚未保存的新地址绝不能收到旧地址绑定的密钥。
+    if (persisted.baseUrl.trim() != provider.baseUrl.trim()) return '';
+    try {
+      return (await repo.readProviderApiKey(provider.id)).trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<List<DiscoveredModelInfo>?> _handleFetchProviderModels(
+    AiChatProviderProfile provider, {
+    String? apiKey,
+  }) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return null;
+    await _aiSaveQueue;
+    final suppliedKey = apiKey?.trim() ?? '';
+    final validation = AiEndpointValidator.normalizeChatBaseUrlForProtocol(
+      provider.baseUrl.trim(),
+      protocol: provider.protocol,
+      allowLanHttp: provider.allowLanHttp,
+      compat: provider.compat,
+    );
+    if (!validation.isValid) {
+      _showAiNotice(
+        '无法获取模型：${validation.error ?? '请先填写有效的服务地址'}。',
+        AkNoticeTone.warning,
+      );
+      return null;
+    }
+    final normalized = provider.copyWith(baseUrl: validation.baseUrl);
+    final key = await _readProviderKeyForRequest(
+      repo,
+      normalized,
+      suppliedKey: suppliedKey,
+    );
+    final adapter =
+        widget.chatModelAdapter ?? const DartanticChatModelAdapter();
+    try {
+      final discovery = await adapter.discoverModels(
+        config: AiChatConfig(
+          enabled: true,
+          activeProviderId: normalized.id,
+          providers: [normalized],
+        ),
+        apiKey: key,
+      );
+      if (discovery.listUnavailable) {
+        _showAiNotice(
+          sanitizeAiText(
+            discovery.diagnosticMessage ?? '服务未提供模型列表接口，请手动填写模型 ID。',
+            key,
+            protocol: provider.protocol,
+          ),
+          AkNoticeTone.warning,
+        );
+        return null;
+      }
+      if (discovery.candidates.isEmpty) {
+        _showAiNotice(
+          sanitizeAiText(
+            discovery.diagnosticMessage ?? '服务返回的模型列表为空，请手动填写模型 ID。',
+            key,
+            protocol: provider.protocol,
+          ),
+          AkNoticeTone.warning,
+        );
+        return null;
+      }
+      final infos = discovery.modelInfos.isNotEmpty
+          ? discovery.modelInfos
+          : [
+              for (final id in discovery.candidates) DiscoveredModelInfo(id: id),
+            ];
+      if (mounted) {
+        setState(() {
+          _chatModelCandidates = discovery.candidates;
+          _chatDiscoveredModels = infos;
+        });
+      }
+      _showAiNotice('已获取 ${infos.length} 个模型，请选择要加入配置的模型。', AkNoticeTone.success);
+      return infos;
+    } catch (error) {
+      _showAiNotice(
+        '获取模型列表失败：${_safeProviderError(error, key, provider.protocol)}',
+        AkNoticeTone.danger,
+      );
+      return null;
+    }
+  }
+
+  Future<CapabilityProbeResult?> _handleTestChatProvider(
+    AiChatProviderProfile provider, {
+    String? apiKey,
+    bool saveOnPass = false,
+  }) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) return null;
+    await _aiSaveQueue;
+    final supplied = apiKey?.trim();
+    final clearKey = saveOnPass && apiKey != null && supplied!.isEmpty;
+    final suppliedKey = supplied ?? '';
+    final validation = AiEndpointValidator.normalizeChatBaseUrlForProtocol(
+      provider.baseUrl.trim(),
+      protocol: provider.protocol,
+      allowLanHttp: provider.allowLanHttp,
+      compat: provider.compat,
+    );
+    final redactionKey = suppliedKey;
+    if (!validation.isValid) {
+      final message = sanitizeAiText(
+        validation.error ?? '服务地址无效',
+        redactionKey,
+        protocol: provider.protocol,
+      );
+      _showAiNotice(message, AkNoticeTone.warning);
+      return null;
+    }
+    final normalized = provider.copyWith(baseUrl: validation.baseUrl);
+    final previousProvider = repo.current.chat.providerById(provider.id);
+    var previousKey = '';
+    if (saveOnPass) {
+      try {
+        previousKey = previousProvider == null
+            ? ''
+            : await repo.readProviderApiKey(provider.id);
+        // 先保存再重新读取密钥：若 URL 变化且未传新密钥，仓储层会解绑旧密钥，
+        // 从而保证旧密钥绝不会被发送到新地址。
+        await repo.saveChatProvider(
+          normalized,
+          newApiKey: suppliedKey.isEmpty ? null : suppliedKey,
+          clearApiKey: clearKey,
+          setActive: false,
+        );
+      } catch (error) {
+        _showAiNotice(
+          '保存供应商失败：${_safeProviderError(error, suppliedKey, provider.protocol)}',
+          AkNoticeTone.danger,
+        );
+        return null;
+      }
+    }
+    String key;
+    if (saveOnPass) {
+      try {
+        key = (await repo.readProviderApiKey(provider.id)).trim();
+      } catch (_) {
+        key = suppliedKey;
+      }
+    } else {
+      key = await _readProviderKeyForRequest(
+        repo,
+        normalized,
+        suppliedKey: suppliedKey,
+      );
+    }
+    final adapter =
+        widget.chatModelAdapter ?? const DartanticChatModelAdapter();
+    final config = AiChatConfig(
+      enabled: true,
+      activeProviderId: normalized.id,
+      providers: [normalized],
+    );
+    try {
+      var modelId = normalized.activeModelId.trim();
+      if (modelId.isEmpty) {
+        final discovery = await adapter.discoverModels(
+          config: config,
+          apiKey: key,
+        );
+        modelId = (discovery.selectedModel ??
+                (discovery.candidates.isEmpty ? '' : discovery.candidates.first))
+            .trim();
+        if (modelId.isEmpty) {
+          final message = sanitizeAiText(
+            discovery.diagnosticMessage ?? '未找到可用模型，请先填写模型 ID。',
+            key,
+            protocol: provider.protocol,
+          );
+          _showAiNotice(message, AkNoticeTone.warning);
+          if (saveOnPass) {
+            await _rollbackFailedProviderSave(
+              repo,
+              provider.id,
+              previousProvider,
+              previousKey,
+            );
+          }
+          return null;
+        }
+      }
+      final probe = await adapter.probeCapabilities(
+        config: config,
+        apiKey: key,
+        modelId: modelId,
+      );
+      final resolvedModel = modelId.isNotEmpty ? modelId : probe.resolvedModel;
+      final updated = normalized.copyWith(
+        activeModelId: normalized.activeModelId.trim().isEmpty
+            ? resolvedModel
+            : normalized.activeModelId,
+        capabilityCache: probe.toCapabilityCache(
+          protocol: normalized.protocol,
+        ),
+        lastLatencyMs: probe.latencyMs,
+      );
+      if (saveOnPass) {
+        if (probe.authOk) {
+          await repo.saveChatProvider(updated, setActive: false);
+          await _refreshAiProviderState();
+          _showAiNotice(
+            '连接测试通过，已保存供应商「${updated.displayName}」。',
+            AkNoticeTone.success,
+          );
+        } else {
+          await _rollbackFailedProviderSave(
+            repo,
+            provider.id,
+            previousProvider,
+            previousKey,
+          );
+          _showAiNotice(
+            sanitizeAiText(
+              probe.errorSummary ?? '连接测试未通过，已保留原配置。',
+              key,
+              protocol: provider.protocol,
+            ),
+            AkNoticeTone.danger,
+          );
+        }
+        return probe;
+      }
+      await repo.saveChatProvider(updated, setActive: false);
+      await _refreshAiProviderState();
+      if (probe.authOk) {
+        _showAiNotice(
+          '「${updated.displayName}」连接测试通过（${probe.latencyMs ?? 0}ms）。',
+          AkNoticeTone.success,
+        );
+      } else {
+        _showAiNotice(
+          '「${updated.displayName}」连接测试失败：${sanitizeAiText(probe.errorSummary ?? '鉴权未通过', key, protocol: provider.protocol)}',
+          AkNoticeTone.warning,
+        );
+      }
+      return probe;
+    } catch (error) {
+      final safeMessage = _safeProviderError(error, key, provider.protocol);
+      if (saveOnPass) {
+        await _rollbackFailedProviderSave(
+          repo,
+          provider.id,
+          previousProvider,
+          previousKey,
+        );
+      }
+      _showAiNotice(
+        '连接测试失败：$safeMessage',
+        AkNoticeTone.danger,
+      );
+      return null;
+    }
+  }
+
+  Future<void> _rollbackFailedProviderSave(
+    AiSettingsRepository repo,
+    String providerId,
+    AiChatProviderProfile? previousProvider,
+    String previousKey,
+  ) async {
+    try {
+      if (previousProvider == null) {
+        await repo.deleteChatProvider(providerId);
+      } else {
+        // 首次保存用于恢复旧 URL（仓储层在 URL 变化时会自动清空能力缓存），
+        // 再保存一次让原能力缓存与延迟随配置一起恢复。
+        await repo.saveChatProvider(previousProvider, setActive: false);
+        await repo.saveChatProvider(previousProvider, setActive: false);
+        if (previousKey.isNotEmpty) {
+          await repo.writeProviderApiKey(providerId, previousKey);
+        } else {
+          await repo.deleteProviderApiKey(providerId);
+        }
+      }
+      await _refreshAiProviderState();
+    } catch (_) {
+      // 回滚失败不掩盖原始探测错误，界面仍显示测试失败信息。
+    }
   }
 
   Future<void> _clearChatApiKey() async {
@@ -1353,7 +1754,13 @@ class _SettingsPageState extends State<SettingsPage> {
           chatDiscoveredModels: _chatDiscoveredModels,
           imageModelCandidates: _imageModelCandidates,
           imageDiscoveredModels: _imageDiscoveredModels,
+          providerKeyStatuses: _providerKeyStatuses,
           onChanged: _handleAiSettingsChanged,
+          onSaveChatProvider: _handleSaveChatProvider,
+          onDeleteChatProvider: _handleDeleteChatProvider,
+          onActivateChatProvider: _handleActivateChatProvider,
+          onFetchProviderModels: _handleFetchProviderModels,
+          onTestChatProvider: _handleTestChatProvider,
           onClearChatApiKey: () => unawaited(_clearChatApiKey()),
           onClearImageApiKey: () => unawaited(_clearImageApiKey()),
           onFetchChatModels: _handleFetchChatModels,

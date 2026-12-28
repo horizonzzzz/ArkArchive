@@ -2808,6 +2808,12 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                   reasoningEffort: bridge.activeModelReasoningEffort,
                   onReasoningEffortChanged: (value) =>
                       unawaited(bridge.setActiveModelReasoningEffort(value)),
+                  modelSwitchOptions: bridge.modelSwitchOptions,
+                  activeModelSwitchValue: bridge.activeModelSwitchValue,
+                  onModelSwitchSelected: (option) =>
+                      unawaited(bridge.switchActiveModel(option)),
+                  onManageModels: bridge.onOpenAiSettings,
+                  modelSwitchNotice: bridge.modelSwitchNotice,
                   onStop: bridge.stop,
                   onSend: (text, attachments) =>
                       unawaited(bridge.sendMessage(text, attachments)),

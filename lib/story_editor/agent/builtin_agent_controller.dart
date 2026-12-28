@@ -989,6 +989,12 @@ class BuiltinAgentController extends ChangeNotifier {
             ? AgentMessageDisplayKind.toolInternal
             : null,
         turnId: _currentTurnId,
+        originProtocol:
+            (result.originProtocol ?? settings.chat.activeProvider.protocol)
+                .name,
+        originModelId: result.originModelId ?? result.modelId,
+        thinkingBlocks: result.thinkingBlocks,
+        providerMetadata: result.providerMetadata,
       );
       _messages.add(assistant);
       await _persistMessage(assistant);
@@ -4354,12 +4360,7 @@ class BuiltinAgentController extends ChangeNotifier {
           turnId: message.turnId,
         );
       case AgentMessageRole.assistant:
-        return AgentChatMessage.assistant(
-          message.text,
-          toolCalls: message.toolCalls,
-          displayKind: message.displayKind,
-          turnId: message.turnId,
-        );
+        return message.copyWith(images: const <AgentImageAttachment>[]);
       case AgentMessageRole.tool:
         return AgentChatMessage.tool(
           toolCallId: message.toolCallId ?? '',
