@@ -57,6 +57,7 @@ class EditorAgentBridge extends ChangeNotifier {
       required List<String> affectedBeatRefs,
     })?
     onLivePatchApplied,
+    FutureOr<void> Function()? onBeforePatchApply,
     void Function(String turnId)? onUndoTurnRequested,
     void Function(EditorProject restored)? onSnapshotRestored,
     void Function(List<String> beatRefs)? onLocateBeatRefs,
@@ -76,6 +77,7 @@ class EditorAgentBridge extends ChangeNotifier {
        _catalogProvider = catalogProvider,
        _attachmentPicker = attachmentPicker ?? pickAgentAttachments,
        _onLivePatchApplied = onLivePatchApplied,
+       _onBeforePatchApply = onBeforePatchApply,
        _onUndoTurnRequested = onUndoTurnRequested,
        _onSnapshotRestored = onSnapshotRestored,
        _onLocateBeatRefs = onLocateBeatRefs,
@@ -121,6 +123,7 @@ class EditorAgentBridge extends ChangeNotifier {
     required List<String> affectedBeatRefs,
   })?
   _onLivePatchApplied;
+  final FutureOr<void> Function()? _onBeforePatchApply;
   final void Function(String turnId)? _onUndoTurnRequested;
   final void Function(EditorProject restored)? _onSnapshotRestored;
   final void Function(List<String> beatRefs)? _onLocateBeatRefs;
@@ -655,6 +658,7 @@ class EditorAgentBridge extends ChangeNotifier {
           // 快照写入失败不能阻断正常写入，面板仅不再提示可恢复。
         }
       },
+      onBeforePatchApply: _onBeforePatchApply,
       onPatchCommitted: (outcome, turnId, summary) {
         if (_disposed || generation != _bindGeneration) return;
         _originalProject = outcome.project;
@@ -1519,6 +1523,9 @@ class EditorAgentBridge extends ChangeNotifier {
       _attachWritableSession(workspace);
     }
     _lastErrorText = null;
+    // 发送前先提交编辑器里未失焦的手改，避免模型基于旧画面规划修改。
+    await _onBeforePatchApply?.call();
+    if (_disposed) return;
     final converted = _toControllerAttachments(attachments);
     final beforeCount = controller.messages.length;
     final future = controller.sendUserMessage(

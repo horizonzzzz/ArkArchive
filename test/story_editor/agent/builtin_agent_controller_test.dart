@@ -161,6 +161,7 @@ class _Env {
     Duration Function(int attempt)? retryDelay,
     void Function(PatchOutcome, String, String)? onPatchCommitted,
     Future<void> Function()? onBeforeFirstWriteInSession,
+    FutureOr<void> Function()? onBeforePatchApply,
     void Function(String, BuiltinAgentTurnSummary)? onTurnCompleted,
     PreviewChecks? previewChecks,
   }) => BuiltinAgentController(
@@ -178,6 +179,7 @@ class _Env {
     retryDelay: retryDelay,
     onPatchCommitted: onPatchCommitted,
     onBeforeFirstWriteInSession: onBeforeFirstWriteInSession,
+    onBeforePatchApply: onBeforePatchApply,
     onTurnCompleted: onTurnCompleted,
     previewChecksProvider: (_) => previewChecks ?? _timingChecks(),
   );
@@ -1043,6 +1045,39 @@ void main() {
     expect(completedSummary!.patchCount, 1);
     expect(controller.turnSummaries, hasLength(1));
     expect(controller.lastTurnSummary, same(completedSummary));
+  });
+
+  test('11b. 补丁落盘前提交钩子推动版本递增并触发 REVISION_CONFLICT', () async {
+    final env = await _openEnv(delay: '0.1');
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('p1', '0.9'),
+      (_) async => _turn(text: '检测到用户手改，先读取最新版本'),
+    ]);
+    var hookCalls = 0;
+    final controller = env.controller(
+      adapter,
+      onBeforePatchApply: () {
+        hookCalls++;
+        env.workspace.syncExternalProject(
+          env.workspace.project.copyWith(title: '未失焦手改'),
+          bumpRevision: true,
+        );
+      },
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('把等待时间改为 0.9 秒');
+
+    expect(hookCalls, 1);
+    expect(env.workspace.project.title, '未失焦手改');
+    expect(
+      env.workspace.project.scenes.first.beats.first.commands[4].args['time'],
+      '0.1',
+    );
+    expect(env.workspace.revision, 1);
+    expect(
+      _toolMessages(controller).single.text,
+      contains('REVISION_CONFLICT'),
+    );
   });
 
   test('12. asset_search 默认搜索官方素材目录并透传 limit/cursor', () async {

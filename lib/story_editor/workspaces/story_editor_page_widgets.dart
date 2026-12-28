@@ -2113,6 +2113,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       onProjectMerged: _onAgentProjectMerged,
       onProjectSavedAsNew: _onAgentProjectSavedAsNew,
       onLivePatchApplied: _onAgentLivePatchApplied,
+      onBeforePatchApply: _commitPendingEdits,
       onUndoTurnRequested: _undoAgentTurn,
       onSnapshotRestored: _onAgentSnapshotRestored,
       onLocateBeatRefs: _locateBeatRefs,
@@ -2221,7 +2222,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     required List<String> affectedBeatRefs,
   }) {
     if (!mounted || _project?.id != next.id) return;
-    _commitPendingEdits();
     _undo.add(
       _UndoEntry(
         _selection,

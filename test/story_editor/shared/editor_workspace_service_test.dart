@@ -815,6 +815,93 @@ void main() {
       expect(merged.project.scenes[0].beats[0].commands[0].args['time'], '3');
     });
 
+    test('重开工作区始终以传入作品为准，拒绝旧工作副本与失配引用表', () async {
+      final base = sampleProject();
+      final repo = FakeWorkspaceRepository([base]);
+      final store = MemoryAgentSessionStore();
+      final ws = await EditorWorkspaceService.open(
+        project: base,
+        sessionStore: store,
+        repository: repo,
+      );
+      final w = ws.openSession(
+        ownerKind: EditorSessionOwnerKind.builtinAgent,
+        permission: const SessionPermission.readWrite(),
+      );
+      final patched = await ws.applyPatch(
+        sessionId: w.id,
+        leaseToken: w.leaseToken!,
+        baseRevision: 0,
+        operations: [
+          {
+            'op': 'update_args',
+            'commandRef': 'c2',
+            'args': {'time': '9'},
+          },
+        ],
+      );
+      expect(patched.applied, isTrue);
+
+      // 模拟用户手动修改/撤回：恢复原延迟并新增指令，使旧引用表形状失配。
+      final manual = base.copyWith(
+        title: '手改后的标题',
+        scenes: [
+          base.scenes.first,
+          EditorScene('第二幕', [
+            StoryBeat('道别', [
+              ...base.scenes[1].beats.first.commands,
+              const EditCommand('delay', {'time': '1.5'}),
+            ]),
+          ]),
+        ],
+      );
+      ws.syncExternalProject(manual, bumpRevision: true);
+
+      // 重新打开必须采用传入的最新手改作品，不能恢复旧 workingProjectJson。
+      final reopened = await EditorWorkspaceService.open(
+        project: manual,
+        sessionStore: store,
+        repository: repo,
+      );
+      expect(reopened.project.title, '手改后的标题');
+      expect(
+        reopened.project.scenes[0].beats[0].commands[1].args['time'],
+        '2',
+      );
+      expect(
+        reopened.project.scenes[1].beats[0].commands[1].args['time'],
+        '1.5',
+      );
+      expect(reopened.refs.matches(reopened.project), isTrue);
+
+      final w2 = reopened.openSession(
+        ownerKind: EditorSessionOwnerKind.builtinAgent,
+        permission: const SessionPermission.readWrite(),
+      );
+      final next = await reopened.applyPatch(
+        sessionId: w2.id,
+        leaseToken: w2.leaseToken!,
+        baseRevision: reopened.revision,
+        operations: [
+          {
+            'op': 'update_args',
+            'commandRef': 'c2',
+            'args': {'time': '7'},
+          },
+        ],
+      );
+      expect(next.applied, isTrue);
+      expect(reopened.project.title, '手改后的标题');
+      expect(
+        reopened.project.scenes[0].beats[0].commands[1].args['time'],
+        '7',
+      );
+      expect(
+        reopened.project.scenes[1].beats[0].commands[1].args['time'],
+        '1.5',
+      );
+    });
+
     test('diff 找不到快照时在错误消息中列出可用版本号', () async {
       final ws = await EditorWorkspaceService.open(
         project: sampleProject(),

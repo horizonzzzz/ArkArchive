@@ -351,6 +351,7 @@ class BuiltinAgentController extends ChangeNotifier {
     this.previewChecksProvider,
     this.onPatchCommitted,
     this.onBeforeFirstWriteInSession,
+    this.onBeforePatchApply,
     this.onTurnCompleted,
   });
 
@@ -375,6 +376,8 @@ class BuiltinAgentController extends ChangeNotifier {
   final void Function(PatchOutcome outcome, String turnId, String summary)?
   onPatchCommitted;
   final Future<void> Function()? onBeforeFirstWriteInSession;
+  /// 补丁落盘前的提交钩子；用于先把未失焦编辑同步到工作区，使版本号冲突显式暴露。
+  final FutureOr<void> Function()? onBeforePatchApply;
   final void Function(String turnId, BuiltinAgentTurnSummary summary)?
   onTurnCompleted;
 
@@ -2282,6 +2285,15 @@ class BuiltinAgentController extends ChangeNotifier {
     final dryRun = args['dryRun'] == true;
     final baseRevision = _int(args['baseRevision']) ?? workspace.revision;
     final requestId = _str(args['requestId']);
+
+    // 先把编辑器未失焦的手改提交到工作区，再按已记录的 baseRevision 落盘，
+    // 这样提交导致版本号递增时会返回 REVISION_CONFLICT 而不是静默覆盖用户输入。
+    if (!dryRun) {
+      await onBeforePatchApply?.call();
+      if (!_isActive(generation) || !_isWriteLeaseValid()) {
+        return _toolError('NOT_AUTHORIZED', '当前会话无写入许可、已停止或写租约已被接管，拒绝写入。');
+      }
+    }
 
     if (!dryRun &&
         _activeIssueCodes.isNotEmpty &&

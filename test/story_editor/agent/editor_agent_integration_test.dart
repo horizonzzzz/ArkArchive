@@ -455,6 +455,91 @@ void main() {
     expect(find.byKey(const Key('editor-agent-chat-panel')), findsNothing);
   });
 
+  test('发送与补丁前同步未提交输入，手改触发冲突保护且不被覆盖', () async {
+    final storage = EditorStorageFake();
+    final original = sampleProject(title: '未提交输入作品');
+    storage.projects[original.id] = original;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('call-1', 'story_patch', {
+            'operations': [
+              {
+                'op': 'update_args',
+                'commandRef': 'c2',
+                'args': {'time': '9'},
+              },
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '发现用户手改，先读取最新版本'),
+    ]);
+    late EditorAgentBridge bridge;
+    var commitCalls = 0;
+    var livePatches = 0;
+    bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: settings,
+      chatModelAdapter: adapter,
+      imageGenService: ImageGenService(),
+      agentSessionStore: MemoryAgentSessionStore(),
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+      onBeforePatchApply: () {
+        commitCalls++;
+        final workspace = bridge.workspace!;
+        workspace.syncExternalProject(
+          workspace.project.copyWith(title: '未失焦手改$commitCalls'),
+          bumpRevision: true,
+        );
+      },
+      onLivePatchApplied:
+          (
+            next, {
+            required turnId,
+            required summary,
+            required affectedBeatRefs,
+          }) {
+            livePatches++;
+          },
+    );
+    addTearDown(bridge.dispose);
+    await bridge.bindProject(original);
+
+    await bridge.sendMessage('把等待时间改为 9 秒', const []);
+
+    // 发送前同步一次，补丁落盘前再同步一次；后一次让步版本号领先于 baseRevision。
+    expect(commitCalls, 2);
+    expect(bridge.workspace!.project.title, '未失焦手改2');
+    expect(
+      bridge.workspace!
+          .project
+          .scenes
+          .first
+          .beats
+          .first
+          .commands[1]
+          .args['time'],
+      '2',
+    );
+    expect(livePatches, 0);
+    final toolMessages = adapter.requests.last.messages.where(
+      (message) => message.role == AgentMessageRole.tool,
+    );
+    expect(toolMessages.last.text, contains('REVISION_CONFLICT'));
+  });
+
   testWidgets('V2 集成：实时直改、手动同步无假冲突、附件透传与官方素材注入', (tester) async {
     final storage = EditorStorageFake();
     final original = sampleProject(title: 'V2 作品');

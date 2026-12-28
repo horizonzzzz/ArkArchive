@@ -461,60 +461,43 @@ class EditorWorkspaceService {
         // 同上。
       }
     }
-    var restored = project;
     var revision = 0;
     var baseFingerprint = _fingerprint(project);
     DateTime? baseUpdatedAt = project.updatedAt;
     var dirty = false;
-    var refs = EditorRefTable.fromProject(project);
     if (data.workingCopy != null &&
-        data.workingCopy!.sourceProjectId == project.id &&
-        data.workingProjectJson != null) {
+        data.workingCopy!.sourceProjectId == project.id) {
+      // 实时直改模式下 EditorStorage 中的作品是唯一真源，这里只延续版本号等
+      // 会话元信息，绝不用磁盘旧副本反向覆盖调用方传入的最新作品。
+      revision = data.workingCopy!.revision;
+      dirty = data.workingCopy!.dirty;
+    }
+    var refs = EditorRefTable.fromProject(project);
+    if (data.refTable != null) {
       try {
-        final metaBytes = utf8.encode(jsonEncode(data.workingProjectJson));
-        final next = await EditorProject.decodeDraft(bytesOf(metaBytes), (
-          key,
-        ) async {
-          final slash = key.indexOf('/');
-          final assetKey = slash >= 0 ? key.substring(slash + 1) : key;
-          return sessionStore.readTemp(project.id, 'asset_$assetKey.bin');
-        });
-        if (next.id == project.id) {
-          restored = next;
-          revision = data.workingCopy!.revision;
-          baseFingerprint = data.workingCopy!.baseFingerprint.isEmpty
-              ? baseFingerprint
-              : data.workingCopy!.baseFingerprint;
-          baseUpdatedAt = data.workingCopy!.baseUpdatedAt ?? baseUpdatedAt;
-          dirty = data.workingCopy!.dirty;
-          if (data.refTable != null) {
-            try {
-              final candidate = EditorRefTable.fromJson(
-                Map<String, dynamic>.from(data.refTable!),
-                project: restored,
-              );
-              if (candidate.matches(restored)) refs = candidate;
-            } on FormatException {
-              // 引用表与恢复后的结构不匹配时重新分配。
-            }
-          }
-        }
+        final candidate = EditorRefTable.fromJson(
+          Map<String, dynamic>.from(data.refTable!),
+          project: project,
+        );
+        if (candidate.matches(project)) refs = candidate;
       } on FormatException {
-        restored = project;
+        // 引用表损坏或与当前作品结构不匹配时重新分配。
+      } on TypeError {
+        // 引用表字段类型异常时同上，回退为新生成的引用表。
       }
     }
     return EditorWorkspaceService._(
       projectId: project.id,
       sessionStore: sessionStore,
       repository: repository,
-      project: restored,
+      project: project,
       refs: refs,
       revision: revision,
       baseFingerprint: baseFingerprint,
       baseUpdatedAt: baseUpdatedAt,
       snapshots: {
         0: (project: project, refs: EditorRefTable.fromProject(project)),
-        if (revision > 0) revision: (project: restored, refs: refs.clone()),
+        if (revision > 0) revision: (project: project, refs: refs.clone()),
       },
       requestRecords: data.requestRecords,
       originalSentences: data.originalSentences,
@@ -2435,20 +2418,6 @@ class EditorWorkspaceService {
   }
 
   Future<void> _persist() async {
-    for (final asset in _project.assets.values) {
-      final name = 'asset_${asset.key}.bin';
-      final existing = await sessionStore.readTemp(projectId, name);
-      if (existing != null && _sameBytes(existing, asset.bytes)) continue;
-      await sessionStore.writeTemp(projectId, name, asset.bytes);
-    }
-    for (final asset in _project.prtsAssets.values) {
-      final bytes = asset.bytes;
-      if (bytes == null) continue;
-      final name = 'asset_${asset.storageKey}.bin';
-      final existing = await sessionStore.readTemp(projectId, name);
-      if (existing != null && _sameBytes(existing, bytes)) continue;
-      await sessionStore.writeTemp(projectId, name, bytes);
-    }
     final meta = WorkingCopyMeta(
       copyId: '${projectId}_working',
       sourceProjectId: projectId,
@@ -2479,7 +2448,7 @@ class EditorWorkspaceService {
         workingCopy: meta,
         refTable: _refs.toJson(),
         activeContext: activeContext?.toJson(),
-        workingProjectJson: _project.toJson(inlineAssets: false),
+        workingProjectJson: null,
       ),
     );
   }
@@ -2726,14 +2695,6 @@ class EditorWorkspaceService {
   final page = items.skip(offset).take(size).toList();
   final next = offset + page.length;
   return (page, next < items.length ? next : null);
-}
-
-bool _sameBytes(Uint8List a, Uint8List b) {
-  if (a.length != b.length) return false;
-  for (var i = 0; i < a.length; i++) {
-    if (a[i] != b[i]) return false;
-  }
-  return true;
 }
 
 String _fingerprint(EditorProject project) => sha256
