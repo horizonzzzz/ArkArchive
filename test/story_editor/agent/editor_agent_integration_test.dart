@@ -243,6 +243,7 @@ void main() {
       (_) async => _turn(
         toolCalls: [
           _call('call-1', 'story_patch', {
+            'baseRevision': 0,
             'operations': [
               {
                 'op': 'update_args',
@@ -367,6 +368,7 @@ void main() {
       (_) async => _turn(
         toolCalls: [
           _call('call-1', 'story_patch', {
+            'baseRevision': 0,
             'operations': [
               {
                 'op': 'update_args',
@@ -477,6 +479,7 @@ void main() {
       (_) async => _turn(
         toolCalls: [
           _call('call-1', 'story_patch', {
+            'baseRevision': 0,
             'operations': [
               {
                 'op': 'update_args',
@@ -563,6 +566,7 @@ void main() {
       (_) async => _turn(
         toolCalls: [
           _call('call-1', 'story_patch', {
+            'baseRevision': 0,
             'operations': [
               {
                 'op': 'update_args',
@@ -577,6 +581,7 @@ void main() {
       (_) async => _turn(
         toolCalls: [
           _call('call-2', 'story_patch', {
+            'baseRevision': 2,
             'operations': [
               {
                 'op': 'update_args',
@@ -747,6 +752,7 @@ void main() {
       (_) async => _turn(
         toolCalls: [
           _call('call-1', 'story_patch', {
+            'baseRevision': 0,
             'operations': [
               {
                 'op': 'update_args',
@@ -1201,6 +1207,7 @@ void main() {
             id: 'rp-1',
             name: 'story_patch',
             arguments: const {
+              'baseRevision': 0,
               'operations': [
                 {
                   'op': 'update_args',

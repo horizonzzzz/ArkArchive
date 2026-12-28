@@ -212,10 +212,26 @@ void main() {
       toolNames: const ['story_read', 'source_read'],
       responseText: '',
       toolCalls: [
-        AgentToolCall(id: 'c1', name: 'story_read', arguments: {'view': 'outline', 'a': 1}),
-        AgentToolCall(id: 'c2', name: 'story_read', arguments: {'a': 1, 'view': 'outline'}),
-        AgentToolCall(id: 'c3', name: 'story_read', arguments: {'view': 'outline', 'a': 1}),
-        AgentToolCall(id: 'c4', name: 'source_read', arguments: {'attachmentRef': 'att-img'}),
+        AgentToolCall(
+          id: 'c1',
+          name: 'story_read',
+          arguments: {'view': 'outline', 'a': 1},
+        ),
+        AgentToolCall(
+          id: 'c2',
+          name: 'story_read',
+          arguments: {'a': 1, 'view': 'outline'},
+        ),
+        AgentToolCall(
+          id: 'c3',
+          name: 'story_read',
+          arguments: {'view': 'outline', 'a': 1},
+        ),
+        AgentToolCall(
+          id: 'c4',
+          name: 'source_read',
+          arguments: {'attachmentRef': 'att-img'},
+        ),
       ],
     );
 
@@ -345,9 +361,8 @@ void main() {
       config: config,
       runId: 'run_mock_img',
       assetStoreFactory: (_) => AssetStore(cache: MemoryCache()),
-      previewServiceFactory: (_, _, _) => StoryPreviewService(
-        renderer: _FakePreviewRenderer(framePng),
-      ),
+      previewServiceFactory: (_, _, _) =>
+          StoryPreviewService(renderer: _FakePreviewRenderer(framePng)),
       imageGenServiceFactory: (_, records) => ImageGenService(
         clientFactory: () => _TrackingMockClient(
           inner: EvalMockImageGenClient(records: records),
@@ -358,67 +373,70 @@ void main() {
           },
         ),
       ),
-      chatModelAdapterFactory: (_) => _ScriptedChatAdapter((index, request) async {
-        // 第 0 次：发起 image_propose
-        if (index == 0) {
-          return _turn(
-            toolCalls: [
-              AgentToolCall(
-                id: 'img-prop-1',
-                name: 'image_propose',
-                arguments: {
-                  'targetBeatRef': 'b1',
-                  'usage': 'cg',
-                  'prompt': 'sci-fi relic core glowing in blue light',
-                  'size': '1024x1024',
-                },
-              ),
-            ],
-          );
-        }
-        // 第 1 次：生图确认后不会提前唤醒模型，采用后直接从系统通知里解析 local_* 键并写 story_patch
-        if (index == 1) {
-          for (final msg in request.messages.reversed) {
-            final match = RegExp(r'local_[a-f0-9]{64}').firstMatch(msg.text);
-            if (match != null) {
-              adoptedAssetKey = match.group(0);
-              break;
+      chatModelAdapterFactory: (_) =>
+          _ScriptedChatAdapter((index, request) async {
+            // 第 0 次：发起 image_propose
+            if (index == 0) {
+              return _turn(
+                toolCalls: [
+                  AgentToolCall(
+                    id: 'img-prop-1',
+                    name: 'image_propose',
+                    arguments: {
+                      'targetBeatRef': 'b1',
+                      'usage': 'cg',
+                      'prompt': 'sci-fi relic core glowing in blue light',
+                      'size': '1024x1024',
+                    },
+                  ),
+                ],
+              );
             }
-          }
-          expect(adoptedAssetKey, isNotNull);
-          return _turn(
-            toolCalls: [
-              AgentToolCall(
-                id: 'patch-cg-1',
-                name: 'story_patch',
-                arguments: {
-                  'operations': [
-                    {
-                      'op': 'insert_commands',
-                      'beatRef': 'b1',
-                      'commands': [
+            // 第 1 次：生图确认后不会提前唤醒模型，采用后直接从系统通知里解析 local_* 键并写 story_patch
+            if (index == 1) {
+              for (final msg in request.messages.reversed) {
+                final match = RegExp(r'local_[a-f0-9]{64}')
+                    .firstMatch(msg.text);
+                if (match != null) {
+                  adoptedAssetKey = match.group(0);
+                  break;
+                }
+              }
+              expect(adoptedAssetKey, isNotNull);
+              return _turn(
+                toolCalls: [
+                  AgentToolCall(
+                    id: 'patch-cg-1',
+                    name: 'story_patch',
+                    arguments: {
+                      'baseRevision': 1,
+                      'operations': [
                         {
-                          'tag': 'image',
-                          'args': {
-                            'image': adoptedAssetKey!,
-                            'screenadapt': 'coverall',
-                          },
-                        },
-                        {
-                          'tag': 'dialogue',
-                          'args': {'name': '阿米娅', 'text': '核心正在发光。'},
+                          'op': 'insert_commands',
+                          'beatRef': 'b1',
+                          'commands': [
+                            {
+                              'tag': 'image',
+                              'args': {
+                                'image': adoptedAssetKey!,
+                                'screenadapt': 'coverall',
+                              },
+                            },
+                            {
+                              'tag': 'dialogue',
+                              'args': {'name': '阿米娅', 'text': '核心正在发光。'},
+                            },
+                          ],
                         },
                       ],
                     },
-                  ],
-                },
-              ),
-            ],
-          );
-        }
-        // 第 2 次：交付
-        return _turn(text: '已把生成 CG 写入开场分镜，请查看 f001。');
-      }),
+                  ),
+                ],
+              );
+            }
+            // 第 2 次：交付
+            return _turn(text: '已把生成 CG 写入开场分镜，请查看 f001。');
+          }),
     );
 
     final batch = await runner.runBatch([scenario]);
@@ -442,11 +460,13 @@ void main() {
       isTrue,
     );
     expect(
-      await File('${caseDir.path}${Platform.pathSeparator}project.json').exists(),
+      await File('${caseDir.path}${Platform.pathSeparator}project.json')
+          .exists(),
       isTrue,
     );
     expect(
-      await Directory('${caseDir.path}${Platform.pathSeparator}frames').exists(),
+      await Directory('${caseDir.path}${Platform.pathSeparator}frames')
+          .exists(),
       isTrue,
     );
     expect(await File(batch.summaryMarkdownPath).exists(), isTrue);
@@ -519,74 +539,77 @@ void main() {
       config: config,
       runId: 'run_upgrade',
       assetStoreFactory: (_) => AssetStore(cache: MemoryCache()),
-      chatModelAdapterFactory: (_) => _ScriptedChatAdapter((index, request) async {
-        if (index == 0) {
-          return _turn(
-            toolCalls: [
-              AgentToolCall(
-                id: 'upg-1',
-                name: 'attachment_usage_propose',
-                arguments: {
-                  'attachmentRef': 'att-upgrade-test',
-                  'targetBeatRef': 'b1',
-                  'assetCategory': 'scene',
-                  'reason': '用户要求作为开场 CG 插入第一镜',
-                },
-              ),
-            ],
-          );
-        }
-        if (index == 1) {
-          return _turn(
-            toolCalls: [
-              AgentToolCall(
-                id: 'imp-1',
-                name: 'asset_import',
-                arguments: {'attachmentRef': 'att-upgrade-test'},
-              ),
-            ],
-          );
-        }
-        if (index == 2) {
-          for (final msg in request.messages.reversed) {
-            if (msg.role == AgentMessageRole.tool && msg.toolName == 'asset_import') {
-              final decoded = jsonDecode(msg.text) as Map<String, dynamic>;
-              importedAssetKey = decoded['assetKey'] as String?;
-              break;
-            }
-          }
-          expect(importedAssetKey, isNotNull);
-          return _turn(
-            toolCalls: [
-              AgentToolCall(
-                id: 'patch-upg-1',
-                name: 'story_patch',
-                arguments: {
-                  'operations': [
-                    {
-                      'op': 'attach_asset',
-                      'assetRef': importedAssetKey!,
-                      'name': 'custom_cg.png',
-                      'type': 'cg',
+      chatModelAdapterFactory: (_) =>
+          _ScriptedChatAdapter((index, request) async {
+            if (index == 0) {
+              return _turn(
+                toolCalls: [
+                  AgentToolCall(
+                    id: 'upg-1',
+                    name: 'attachment_usage_propose',
+                    arguments: {
+                      'attachmentRef': 'att-upgrade-test',
+                      'targetBeatRef': 'b1',
+                      'assetCategory': 'scene',
+                      'reason': '用户要求作为开场 CG 插入第一镜',
                     },
-                    {
-                      'op': 'insert_commands',
-                      'beatRef': 'b1',
-                      'commands': [
+                  ),
+                ],
+              );
+            }
+            if (index == 1) {
+              return _turn(
+                toolCalls: [
+                  AgentToolCall(
+                    id: 'imp-1',
+                    name: 'asset_import',
+                    arguments: {'attachmentRef': 'att-upgrade-test'},
+                  ),
+                ],
+              );
+            }
+            if (index == 2) {
+              for (final msg in request.messages.reversed) {
+                if (msg.role == AgentMessageRole.tool &&
+                    msg.toolName == 'asset_import') {
+                  final decoded = jsonDecode(msg.text) as Map<String, dynamic>;
+                  importedAssetKey = decoded['assetKey'] as String?;
+                  break;
+                }
+              }
+              expect(importedAssetKey, isNotNull);
+              return _turn(
+                toolCalls: [
+                  AgentToolCall(
+                    id: 'patch-upg-1',
+                    name: 'story_patch',
+                    arguments: {
+                      'baseRevision': 0,
+                      'operations': [
                         {
-                          'tag': 'image',
-                          'args': {'image': importedAssetKey!},
+                          'op': 'attach_asset',
+                          'assetRef': importedAssetKey!,
+                          'name': 'custom_cg.png',
+                          'type': 'cg',
+                        },
+                        {
+                          'op': 'insert_commands',
+                          'beatRef': 'b1',
+                          'commands': [
+                            {
+                              'tag': 'image',
+                              'args': {'image': importedAssetKey!},
+                            },
+                          ],
                         },
                       ],
                     },
-                  ],
-                },
-              ),
-            ],
-          );
-        }
-        return _turn(text: '已完成附件用途升级、导入并插入开场 CG。');
-      }),
+                  ),
+                ],
+              );
+            }
+            return _turn(text: '已完成附件用途升级、导入并插入开场 CG。');
+          }),
     );
 
     final batch = await runner.runBatch([scenario]);
@@ -613,9 +636,7 @@ void main() {
         jsonEncode({
           'ok': true,
           'revision': 2,
-          'preview': {
-            'note': 'contains "ok":false inside summary',
-          },
+          'preview': {'note': 'contains "ok":false inside summary'},
         }),
       ),
       isFalse,
@@ -663,10 +684,7 @@ void main() {
       ),
       isTrue,
     );
-    expect(
-      AgentEvalRunner.isToolErrorMessage('not json {"ok":false}'),
-      isTrue,
-    );
+    expect(AgentEvalRunner.isToolErrorMessage('not json {"ok":false}'), isTrue);
   });
 
   test('resolveOfficialAsset：支持官方背景、CG 回退与立绘主图拉取', () async {

@@ -394,7 +394,6 @@ class EditorWorkspaceService {
     required Map<int, ({EditorProject project, EditorRefTable refs})> snapshots,
     required Map<String, RequestRecord> requestRecords,
     required List<OriginalSentenceEntry> originalSentences,
-    required List<ConfirmedConstraint> constraints,
     required List<UnknownBillingRecord> unknownBilling,
     required List<PendingCandidate> pendingCandidates,
     required List<EditorAttachment> attachments,
@@ -413,7 +412,6 @@ class EditorWorkspaceService {
        _snapshots = snapshots,
        requestRecords = requestRecords,
        originalSentences = originalSentences,
-       constraints = constraints,
        unknownBilling = unknownBilling,
        pendingCandidates = pendingCandidates,
        attachments = attachments,
@@ -501,7 +499,6 @@ class EditorWorkspaceService {
       },
       requestRecords: data.requestRecords,
       originalSentences: data.originalSentences,
-      constraints: data.constraints,
       unknownBilling: data.unknownBilling,
       pendingCandidates: data.pendingCandidates,
       attachments: List<EditorAttachment>.of(attachments),
@@ -521,7 +518,6 @@ class EditorWorkspaceService {
   final List<EditorAttachment> attachments;
   final Map<String, RequestRecord> requestRecords;
   final List<OriginalSentenceEntry> originalSentences;
-  final List<ConfirmedConstraint> constraints;
   final List<UnknownBillingRecord> unknownBilling;
   final List<PendingCandidate> pendingCandidates;
 
@@ -1400,6 +1396,7 @@ class EditorWorkspaceService {
         primaryHitCount: primaryHitCount,
       );
     }
+
     bool kindMatches(String kind) => switch (normalizedType) {
       '' => true,
       'background' || 'cg' || 'character' => kind == 'image',
@@ -1638,10 +1635,13 @@ class EditorWorkspaceService {
           if (byPrimaryExact != 0) return byPrimaryExact;
           final byPrimaryPrefix = sa.primaryPrefix.compareTo(sb.primaryPrefix);
           if (byPrimaryPrefix != 0) return byPrimaryPrefix;
-          final byPrimaryContains =
-              sa.primaryContains.compareTo(sb.primaryContains);
+          final byPrimaryContains = sa.primaryContains.compareTo(
+            sb.primaryContains,
+          );
           if (byPrimaryContains != 0) return byPrimaryContains;
-          final byPrimaryHits = sb.primaryHitCount.compareTo(sa.primaryHitCount);
+          final byPrimaryHits = sb.primaryHitCount.compareTo(
+            sa.primaryHitCount,
+          );
           if (byPrimaryHits != 0) return byPrimaryHits;
         }
         final byPriority = priority(items[a]).compareTo(priority(items[b]));
@@ -1763,11 +1763,7 @@ class EditorWorkspaceService {
 
     final resolvedFromRequest =
         requestedKey != null && catalog != null && catalog.characters.isNotEmpty
-        ? resolveCharacterVariants(
-            catalog,
-            requestedKey,
-            index: _materialIndex,
-          )
+        ? resolveCharacterVariants(catalog, requestedKey, index: _materialIndex)
         : null;
 
     if (hit == null && resolvedFromRequest == null) {
@@ -1810,11 +1806,7 @@ class EditorWorkspaceService {
       }
       final resolved =
           resolvedFromRequest ??
-          resolveCharacterVariants(
-            catalog,
-            lookupKey,
-            index: _materialIndex,
-          );
+          resolveCharacterVariants(catalog, lookupKey, index: _materialIndex);
       if (resolved != null) {
         preview['variants'] = [
           for (final variant in resolved.variants.take(24))
@@ -2389,11 +2381,6 @@ class EditorWorkspaceService {
     await _persist();
   }
 
-  Future<void> addConstraint(ConfirmedConstraint constraint) async {
-    constraints.add(constraint);
-    await _persist();
-  }
-
   Future<void> addPendingCandidate(PendingCandidate candidate) async {
     pendingCandidates.add(candidate);
     await _persist();
@@ -2441,7 +2428,6 @@ class EditorWorkspaceService {
         contextSummary: _contextSummary,
         compressedMessageCount: _compressedMessageCount,
         originalSentences: originalSentences,
-        constraints: constraints,
         requestRecords: requestRecords,
         unknownBilling: unknownBilling,
         pendingCandidates: pendingCandidates,

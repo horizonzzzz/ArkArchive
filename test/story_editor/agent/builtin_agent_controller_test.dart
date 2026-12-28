@@ -312,9 +312,10 @@ ChatTurnResult _turn({
 AgentToolCall _call(String id, String name, Map<String, Object?> args) =>
     AgentToolCall(id: id, name: name, arguments: args);
 
-ChatTurnResult _patchTurn(String id, String time) => _turn(
+ChatTurnResult _patchTurn(_Env env, String id, String time) => _turn(
   toolCalls: [
     _call(id, 'story_patch', {
+      'baseRevision': env.workspace.revision,
       'operations': [
         {
           'op': 'update_args',
@@ -562,8 +563,8 @@ void main() {
     () async {
       final env = await _openEnv(delay: '0.1');
       final adapter = _FakeAdapter([
-        (_) async => _patchTurn('p1', '0.9'),
-        (_) async => _patchTurn('p2', '0.1'),
+        (_) async => _patchTurn(env, 'p1', '0.9'),
+        (_) async => _patchTurn(env, 'p2', '0.1'),
         (_) async => _turn(text: '时间已修正并通过全片复测'),
       ]);
       final controller = env.controller(adapter);
@@ -606,7 +607,7 @@ void main() {
   test('5a. 默认支持图片输入：试播帧经 user 消息回传并区分 sent/cited', () async {
     final env = await _openEnv(delay: '0.9');
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('p1', '0.1'),
+      (_) async => _patchTurn(env, 'p1', '0.1'),
       (_) async => _turn(text: '已完成核对，依据帧 f001 与 frame_002。'),
     ]);
     final controller = env.controller(
@@ -637,7 +638,7 @@ void main() {
   test('5b. 模型关闭图片输入或视觉不可用：请求零图片字节且交付标记待人工复核', () async {
     final env = await _openEnv(delay: '0.9');
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('p1', '0.1'),
+      (_) async => _patchTurn(env, 'p1', '0.1'),
       (_) async => _turn(text: '已完成，依据帧 f0。'),
     ]);
     final controller = env.controller(
@@ -722,8 +723,8 @@ void main() {
   test('7. 连续两次未变化判定早停；虚假完成声明被终检拦截且绝不标为 passed', () async {
     final env = await _openEnv(delay: '0.1');
     final earlyAdapter = _FakeAdapter([
-      (_) async => _patchTurn('e1', '0.9'),
-      (_) async => _patchTurn('e2', '0.85'),
+      (_) async => _patchTurn(env, 'e1', '0.9'),
+      (_) async => _patchTurn(env, 'e2', '0.85'),
     ]);
     final earlyController = env.controller(earlyAdapter);
     earlyController.attachSession(_writeSession(env));
@@ -739,7 +740,7 @@ void main() {
 
     final env2 = await _openEnv(delay: '0.1');
     final lieAdapter = _FakeAdapter([
-      (_) async => _patchTurn('l1', '0.9'),
+      (_) async => _patchTurn(env2, 'l1', '0.9'),
       (_) async => _turn(text: '全部已完成，没有任何问题。'),
       (_) async => _turn(text: '已完成，请直接交付。'),
     ]);
@@ -772,7 +773,7 @@ void main() {
     expect(stopController.state, BuiltinAgentRunState.running);
     stopController.stop();
     expect(stopController.state, BuiltinAgentRunState.stopped);
-    gate.complete(_patchTurn('late', '0.1'));
+    gate.complete(_patchTurn(env, 'late', '0.1'));
     await running;
     expect(env.workspace.revision, 0);
     expect(
@@ -797,7 +798,7 @@ void main() {
       permission: const SessionPermission.readWrite(),
     );
     expect(newWriter.canWrite, isTrue);
-    takeoverGate.complete(_patchTurn('late-2', '0.1'));
+    takeoverGate.complete(_patchTurn(envTakeover, 'late-2', '0.1'));
     await takeoverRun;
     expect(envTakeover.workspace.revision, 0);
     expect(
@@ -816,15 +817,8 @@ void main() {
         beatRef: 'b1',
       ),
     );
-    envRestore.workspace.addConstraint(
-      const ConfirmedConstraint(
-        id: 'con-1',
-        text: '开场等待不得超过 0.5 秒',
-        kind: ConstraintKind.hardRequirement,
-      ),
-    );
     final restoreAdapter = _FakeAdapter([
-      (_) async => _patchTurn('r1', '0.1'),
+      (_) async => _patchTurn(envRestore, 'r1', '0.1'),
       (_) async => _turn(text: '已修正并通过复测'),
     ]);
     final restoreController = envRestore.controller(restoreAdapter);
@@ -836,8 +830,6 @@ void main() {
     final compressedSummary = envRestore.workspace.contextSummary!;
     expect(compressedSummary, contains('[保留原句索引]'));
     expect(compressedSummary, contains('凯尔希：先确认状态'));
-    expect(compressedSummary, contains('[保留活跃约束]'));
-    expect(compressedSummary, contains('开场等待不得超过 0.5 秒'));
     final compressedCount = envRestore.workspace.compressedMessageCount;
     expect(compressedCount, greaterThan(0));
     expect(restoreController.messages.length, originalCount);
@@ -887,7 +879,6 @@ void main() {
       restored.originalSentences.any((entry) => entry.id == 'orig-1'),
       isTrue,
     );
-    expect(restored.constraints.any((item) => item.id == 'con-1'), isTrue);
     expect(workspace2.revision, revisionAfterOpen);
     expect(workspace2.revision, revisionBefore);
     expect(revisionBefore, greaterThan(0));
@@ -976,7 +967,7 @@ void main() {
   test('10. 消息展示语义：用户提示、自动试播回传与工具消息带 turnId 和 displayKind', () async {
     final env = await _openEnv(delay: '0.9');
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('p1', '0.1'),
+      (_) async => _patchTurn(env, 'p1', '0.1'),
       (_) async => _turn(text: '已完成核对'),
     ]);
     final controller = env.controller(adapter);
@@ -1018,7 +1009,7 @@ void main() {
     String? patchSummary;
     BuiltinAgentTurnSummary? completedSummary;
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('p1', '0.1'),
+      (_) async => _patchTurn(env, 'p1', '0.1'),
       (_) async => _turn(text: '已修正并通过复测'),
     ]);
     final controller = env.controller(
@@ -1052,7 +1043,7 @@ void main() {
   test('11b. 补丁落盘前提交钩子推动版本递增并触发 REVISION_CONFLICT', () async {
     final env = await _openEnv(delay: '0.1');
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('p1', '0.9'),
+      (_) async => _patchTurn(env, 'p1', '0.9'),
       (_) async => _turn(text: '检测到用户手改，先读取最新版本'),
     ]);
     var hookCalls = 0;
@@ -1245,7 +1236,7 @@ void main() {
   test('14. clearConversation 清空消息、轮次摘要与持久化，不撤销已保存修改', () async {
     final env = await _openEnv(delay: '0.1');
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('p1', '0.1'),
+      (_) async => _patchTurn(env, 'p1', '0.1'),
       (_) async => _turn(text: '已修正并通过复测'),
     ]);
     final controller = env.controller(adapter);
@@ -2061,7 +2052,7 @@ void main() {
     final markdown = '**已完成**\n\n| 项目 | 结果 |\n| --- | --- |\n| 背景 | 完成 |';
     final passEnv = await _openEnv(delay: '0.9');
     final passAdapter = _FakeAdapter([
-      (_) async => _patchTurn('sum-patch', '0.1'),
+      (_) async => _patchTurn(passEnv, 'sum-patch', '0.1'),
       (_) async => _turn(text: markdown),
     ]);
     final passController = passEnv.controller(passAdapter);
@@ -2085,7 +2076,7 @@ void main() {
 
     final failEnv = await _openEnv(project: _missingAssetProject());
     final failAdapter = _FakeAdapter([
-      (_) async => _patchTurn('fail-patch', '0.1'),
+      (_) async => _patchTurn(failEnv, 'fail-patch', '0.1'),
       (_) async => _turn(text: markdown),
       (_) async => _turn(text: markdown),
     ]);
@@ -2104,7 +2095,7 @@ void main() {
     final markdown = '**已完成**\n\n| 项目 | 结果 |\n| --- | --- |\n| 背景 | 完成 |';
     final env = await _openEnv(project: _missingAssetProject());
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('warn-patch', '0.1'),
+      (_) async => _patchTurn(env, 'warn-patch', '0.1'),
       (_) async => _turn(text: markdown),
       (_) async => _turn(text: markdown),
     ]);
@@ -2270,10 +2261,11 @@ void main() {
       frameRenderer: StagePreviewFrameRenderer.basic(),
     );
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('nr-1', '0.1'),
+      (_) async => _patchTurn(env, 'nr-1', '0.1'),
       (_) async => _turn(
         toolCalls: [
           _call('nr-2', 'story_patch', {
+            'baseRevision': env.workspace.revision,
             'operations': [
               {'op': 'set_metadata', 'title': '时间检查二'},
             ],
@@ -2311,10 +2303,11 @@ void main() {
   test('29. 早停 break 为同轮未执行工具补齐 PAUSED_FOR_EARLY_STOP 响应', () async {
     final env = await _openEnv(delay: '0.1');
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('es-1', '0.9'),
+      (_) async => _patchTurn(env, 'es-1', '0.9'),
       (_) async => _turn(
         toolCalls: [
           _call('es-2', 'story_patch', {
+            'baseRevision': 1,
             'operations': [
               {
                 'op': 'update_args',
@@ -2375,6 +2368,7 @@ void main() {
       (_) async => _turn(
         toolCalls: [
           _call('dry-1', 'story_patch', {
+            'baseRevision': env.workspace.revision,
             'dryRun': true,
             'operations': [
               {'op': 'set_metadata', 'title': '预演标题'},
@@ -2533,8 +2527,8 @@ void main() {
   test('33. 早停终止时落盘可见说明消息，重开会话仍可看到原因与可恢复版本', () async {
     final env = await _openEnv(delay: '0.1');
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('term-1', '0.9'),
-      (_) async => _patchTurn('term-2', '0.85'),
+      (_) async => _patchTurn(env, 'term-1', '0.9'),
+      (_) async => _patchTurn(env, 'term-2', '0.85'),
     ]);
     final controller = env.controller(adapter);
     controller.attachSession(_writeSession(env));
@@ -2916,7 +2910,7 @@ void main() {
   test('41. 默认采样帧 label 使用稳定 commandRef 而非扁平下标', () async {
     final env = await _openEnv(delay: '0.1');
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('smp-1', '0.1'),
+      (_) async => _patchTurn(env, 'smp-1', '0.1'),
       (_) async => _turn(text: '完成'),
     ]);
     final controller = env.controller(adapter);
@@ -3171,6 +3165,7 @@ void main() {
       (_) async => _turn(
         toolCalls: [
           _call('tr-1', 'story_patch', {
+            'baseRevision': env.workspace.revision,
             'operations': [
               {'op': 'insert_commands', 'beatRef': 'b1', 'commands': cmds},
             ],
@@ -3208,7 +3203,7 @@ void main() {
   test('45. 继续发送新消息时会清空上一轮交付摘要与变更摘要', () async {
     final env = await _openEnv(delay: '0.9');
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('clr-1', '0.1'),
+      (_) async => _patchTurn(env, 'clr-1', '0.1'),
       (_) async => _turn(text: '第一轮完成'),
       (_) async => _turn(text: '第二轮仅回复'),
     ]);
@@ -3310,9 +3305,9 @@ void main() {
     final env = await _openEnv(delay: '0.1');
     final userImageBytes = base64Decode(_tinyPngBase64);
     final adapter = _FakeAdapter([
-      (_) async => _patchTurn('p1', '0.9'),
-      (_) async => _patchTurn('p2', '0.85'),
-      (_) async => _patchTurn('p3', '0.1'),
+      (_) async => _patchTurn(env, 'p1', '0.9'),
+      (_) async => _patchTurn(env, 'p2', '0.85'),
+      (_) async => _patchTurn(env, 'p3', '0.1'),
       (_) async => _turn(text: '已完成核对，依据帧 f001。'),
     ]);
     final controller = env.controller(

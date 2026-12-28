@@ -2646,7 +2646,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
   Widget _agentPanelPane() {
     final bridge = _ensureAgentBridge();
     final c = AkControlTheme.colorsOf(context);
-    final checklistCount = bridge.checklist.length;
     final panel = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2670,19 +2669,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                       color: c.fg,
                     ),
                   ),
-                ),
-                AkButton(
-                  key: const Key('editor-agent-checklist'),
-                  tooltip: '约束清单',
-                  variant: AkButtonVariant.ghost,
-                  size: AkControlSize.xs,
-                  selected: _agentChecklistExpanded,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  onPressed: () => setState(
-                    () => _agentChecklistExpanded = !_agentChecklistExpanded,
-                  ),
-                  icon: Icons.checklist,
-                  label: '$checklistCount',
                 ),
                 const SizedBox(width: 2),
                 AkIconButton(
@@ -2756,13 +2742,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                   isRunning: bridge.isRunning,
                   isWorking: bridge.isWorking,
                   statusLabel: bridge.statusLabel,
-                  checklist: bridge.checklist,
-                  checklistExpanded: _agentChecklistExpanded,
-                  onChecklistExpansionChanged: (expanded) {
-                    if (_agentChecklistExpanded != expanded) {
-                      setState(() => _agentChecklistExpanded = expanded);
-                    }
-                  },
                   onLinkTap: _openExternalAgentLink,
                   messages: bridge.messageViews,
                   proposalActions: bridge.proposalActions,

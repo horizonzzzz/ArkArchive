@@ -164,34 +164,6 @@ class AgentAttachmentUsageActions {
   final VoidCallback? onReject;
 }
 
-/// 约束清单条目类型。
-enum AgentShotChecklistKind {
-  hardRequirement,
-  preference,
-  inference;
-
-  String get label => switch (this) {
-    hardRequirement => '硬要求',
-    preference => '偏好',
-    inference => '推断',
-  };
-}
-
-/// 分镜与约束清单条目。
-class AgentShotChecklistItem {
-  const AgentShotChecklistItem({
-    required this.id,
-    required this.label,
-    required this.kind,
-    this.completed = false,
-  });
-
-  final String id;
-  final String label;
-  final AgentShotChecklistKind kind;
-  final bool completed;
-}
-
 /// 对话消息展示模型。
 enum AgentChatRole {
   user,
@@ -349,10 +321,6 @@ class AgentChatPanel extends StatefulWidget {
     this.isRunning = false,
     this.isWorking,
     this.statusLabel,
-    this.checklist = const [],
-    this.checklistExpanded = false,
-    this.onChecklistExpansionChanged,
-    this.checklistInitiallyExpanded = false,
     this.messages = const [],
     this.proposalActions = const AgentProposalActions(),
     this.deliverySummary,
@@ -398,12 +366,6 @@ class AgentChatPanel extends StatefulWidget {
   final bool? isWorking;
   final String? statusLabel;
   final VoidCallback onStop;
-  final List<AgentShotChecklistItem> checklist;
-  final bool checklistExpanded;
-  final ValueChanged<bool>? onChecklistExpansionChanged;
-
-  /// 旧版参数，保留用于向后兼容；与 [checklistExpanded] 任一为 true 即展开。
-  final bool checklistInitiallyExpanded;
   final List<AgentChatMessageView> messages;
   final AgentProposalActions proposalActions;
   final AgentDeliverySummary? deliverySummary;
@@ -652,10 +614,6 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (widget.checklist.isNotEmpty) ...[
-                    _buildChecklist(context),
-                    const SizedBox(height: AkSpacing.s2),
-                  ],
                   ..._buildMessages(context),
                   if (_isWorking) ...[
                     const SizedBox(height: AkSpacing.s2),
@@ -777,58 +735,6 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       ),
     );
   }
-
-  Widget _buildChecklist(BuildContext context) {
-    final c = AkControlTheme.colorsOf(context);
-    return AkAccordion(
-      title: '分镜与约束清单',
-      subtitle: '${widget.checklist.length} 项',
-      initiallyExpanded:
-          widget.checklistExpanded || widget.checklistInitiallyExpanded,
-      onExpansionChanged: widget.onChecklistExpansionChanged,
-      children: [
-        for (final item in widget.checklist)
-          Padding(
-            padding: const EdgeInsets.only(bottom: AkSpacing.s1),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  item.completed
-                      ? Icons.check_circle_outline
-                      : Icons.radio_button_unchecked,
-                  size: 15,
-                  color: item.completed ? c.success : c.fgMuted,
-                ),
-                const SizedBox(width: AkSpacing.s1),
-                AkTag(item.kind.label, tone: _checklistTone(item.kind)),
-                const SizedBox(width: AkSpacing.s1),
-                Expanded(
-                  child: Text(
-                    item.label,
-                    style: TextStyle(
-                      fontFamily: AkTypography.sans,
-                      color: item.completed ? c.fgSecondary : c.fg,
-                      fontSize: AkTypography.sm,
-                      height: 1.4,
-                      decoration: item.completed
-                          ? TextDecoration.lineThrough
-                          : null,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-
-  AkTagTone _checklistTone(AgentShotChecklistKind kind) => switch (kind) {
-    AgentShotChecklistKind.hardRequirement => AkTagTone.dangerSoft,
-    AgentShotChecklistKind.preference => AkTagTone.accentSoft,
-    AgentShotChecklistKind.inference => AkTagTone.subtle,
-  };
 
   List<Widget> _buildMessages(BuildContext context) {
     if (widget.messages.isEmpty) {

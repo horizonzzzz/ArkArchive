@@ -58,8 +58,6 @@ AgentChatPanel _panel({
   String? statusLabel,
   EditorActiveContext? activeContext,
   List<AgentChatMessageView> messages = const [],
-  List<AgentShotChecklistItem> checklist = const [],
-  bool checklistExpanded = false,
   AgentTurnChangeSummary? turnSummary,
   AgentDeliverySummary? deliverySummary,
   List<AgentAttachmentDraft> draftAttachments = const [],
@@ -104,8 +102,6 @@ AgentChatPanel _panel({
     statusLabel: statusLabel,
     activeContext: activeContext,
     messages: messages,
-    checklist: checklist,
-    checklistExpanded: checklistExpanded,
     turnSummary: turnSummary,
     deliverySummary: deliverySummary,
     draftAttachments: draftAttachments,
@@ -1010,13 +1006,6 @@ void main() {
             playheadTimeMs: 125000,
             commandRefs: ['cmd:1', 'cmd:2', 'cmd:3'],
           ),
-          checklist: const [
-            AgentShotChecklistItem(
-              id: 'c1',
-              label: '保持角色语气一致并延续上一幕的紧张氛围',
-              kind: AgentShotChecklistKind.hardRequirement,
-            ),
-          ],
           messages: [
             const AgentChatMessageView(
               id: 'u1',
@@ -1036,13 +1025,13 @@ void main() {
               body: '已修改 **第二镜对白**，并保留 `rain_loop` 背景音。',
               activityGroup: AgentActivityGroup(
                 id: 'g1',
-                summary: '读取分镜并检查约束后完成修改',
+                summary: '读取分镜后完成修改',
                 durationMs: 2800,
                 hasWarning: true,
                 steps: [
                   AgentActivityStep(
                     id: 's1',
-                    label: '读取当前分镜与约束清单',
+                    label: '读取当前分镜',
                     durationMs: 800,
                     detailJson: '{"tool":"read_beat","beat":"b2","ok":true}',
                     frameBytes: _pngBytes,

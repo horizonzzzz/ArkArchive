@@ -80,15 +80,17 @@ ChatTurnResult _turn({
 AgentToolCall _call(String id, String name, Map<String, Object?> args) =>
     AgentToolCall(id: id, name: name, arguments: args);
 
-AgentToolCall _patchDelay(String id, String time) => _call(id, 'story_patch', {
-  'operations': [
-    {
-      'op': 'update_args',
-      'commandRef': 'c2',
-      'args': {'time': time},
-    },
-  ],
-});
+AgentToolCall _patchDelay(String id, String time, int baseRevision) =>
+    _call(id, 'story_patch', {
+      'baseRevision': baseRevision,
+      'operations': [
+        {
+          'op': 'update_args',
+          'commandRef': 'c2',
+          'args': {'time': time},
+        },
+      ],
+    });
 
 Future<AiSettingsRepository> _settingsRepository(AssetStore store) async {
   final repo = AiSettingsRepository(
@@ -278,10 +280,13 @@ void main() {
     final hanging = Completer<ChatTurnResult>();
     final adapter = _FakeChatAdapter([
       (_) async => _turn(
-        toolCalls: [_patchDelay('call-1', '3'), _patchDelay('call-2', '4')],
+        toolCalls: [
+          _patchDelay('call-1', '3', 0),
+          _patchDelay('call-2', '4', 1),
+        ],
       ),
       (_) async => _turn(text: '已改两次'),
-      (_) async => _turn(toolCalls: [_patchDelay('call-3', '6')]),
+      (_) async => _turn(toolCalls: [_patchDelay('call-3', '6', 4)]),
       (_) async => _turn(text: '已改为 6 秒'),
       (_) => hanging.future,
     ]);

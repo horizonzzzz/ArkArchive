@@ -27,7 +27,6 @@ class OriginalSentenceEntry {
   final String note;
   final DateTime? createdAt;
 
-
   Map<String, Object?> toJson() => {
     'id': id,
     'text': text,
@@ -49,71 +48,17 @@ class OriginalSentenceEntry {
       text: text,
       sceneRef: raw['sceneRef'] is String ? raw['sceneRef'] as String : null,
       beatRef: raw['beatRef'] is String ? raw['beatRef'] as String : null,
-      commandRef:
-          raw['commandRef'] is String ? raw['commandRef'] as String : null,
+      commandRef: raw['commandRef'] is String
+          ? raw['commandRef'] as String
+          : null,
       sourceRevision: raw['sourceRevision'] is int
           ? raw['sourceRevision'] as int
           : 0,
-      originalText:
-          raw['originalText'] is String ? raw['originalText'] as String : null,
+      originalText: raw['originalText'] is String
+          ? raw['originalText'] as String
+          : null,
       note: raw['note'] is String ? raw['note'] as String : '',
       createdAt: DateTime.tryParse(raw['createdAt']?.toString() ?? ''),
-    );
-  }
-}
-
-/// 已确认约束的类型。推断类约束只能作为建议，不能当作用户硬要求执行。
-enum ConstraintKind { hardRequirement, preference, inference }
-
-const _constraintNames = {
-  ConstraintKind.hardRequirement: 'hardRequirement',
-  ConstraintKind.preference: 'preference',
-  ConstraintKind.inference: 'inference',
-};
-
-ConstraintKind _constraintKindOf(Object? raw) => switch (raw) {
-  'hardRequirement' => ConstraintKind.hardRequirement,
-  'preference' => ConstraintKind.preference,
-  _ => ConstraintKind.inference,
-};
-
-/// 用户已确认的约束。
-class ConfirmedConstraint {
-  const ConfirmedConstraint({
-    required this.id,
-    required this.text,
-    required this.kind,
-    this.source = '',
-    this.createdAt,
-    this.active = true,
-  });
-
-  final String id, text;
-  final ConstraintKind kind;
-  final String source;
-  final DateTime? createdAt;
-  final bool active;
-
-  Map<String, Object?> toJson() => {
-    'id': id,
-    'text': text,
-    'kind': _constraintNames[kind],
-    'source': source,
-    'createdAt': createdAt?.toIso8601String(),
-    'active': active,
-  };
-
-  static ConfirmedConstraint? fromJson(Object? raw) {
-    if (raw is! Map) return null;
-    final id = raw['id'], text = raw['text'];
-    if (id is! String || text is! String) return null;
-    return ConfirmedConstraint(
-      id: id,
-      text: text,
-      kind: _constraintKindOf(raw['kind']),
-      source: raw['source'] is String ? raw['source'] as String : '',
-      createdAt: DateTime.tryParse(raw['createdAt']?.toString() ?? ''),
-      active: raw['active'] != false,
     );
   }
 }
@@ -343,7 +288,6 @@ class AgentProjectSessionData {
     this.schemaVersion = 1,
     List<Map<String, Object?>>? messages,
     List<OriginalSentenceEntry>? originalSentences,
-    List<ConfirmedConstraint>? constraints,
     Map<String, RequestRecord>? requestRecords,
     List<UnknownBillingRecord>? unknownBilling,
     List<PendingCandidate>? pendingCandidates,
@@ -355,7 +299,6 @@ class AgentProjectSessionData {
     this.workingProjectJson,
   }) : messages = messages ?? [],
        originalSentences = originalSentences ?? [],
-       constraints = constraints ?? [],
        requestRecords = requestRecords ?? {},
        unknownBilling = unknownBilling ?? [],
        pendingCandidates = pendingCandidates ?? [],
@@ -369,7 +312,6 @@ class AgentProjectSessionData {
   /// 对话消息列表（结构化 JSON，字段由上层 Agent 约定）。
   final List<Map<String, Object?>> messages;
   final List<OriginalSentenceEntry> originalSentences;
-  final List<ConfirmedConstraint> constraints;
   final Map<String, RequestRecord> requestRecords;
   final List<UnknownBillingRecord> unknownBilling;
   final List<PendingCandidate> pendingCandidates;
@@ -397,7 +339,6 @@ class AgentProjectSessionData {
     'contextSummary': contextSummary,
     'compressedMessageCount': compressedMessageCount,
     'originalSentences': [for (final item in originalSentences) item.toJson()],
-    'constraints': [for (final item in constraints) item.toJson()],
     'requestRecords': {
       for (final entry in requestRecords.entries)
         entry.key: entry.value.toJson(),
@@ -456,10 +397,6 @@ class AgentProjectSessionData {
       originalSentences: [
         for (final item in json['originalSentences'] as List? ?? const [])
           ?OriginalSentenceEntry.fromJson(item),
-      ],
-      constraints: [
-        for (final item in json['constraints'] as List? ?? const [])
-          ?ConfirmedConstraint.fromJson(item),
       ],
       requestRecords: requestRecords,
       unknownBilling: [

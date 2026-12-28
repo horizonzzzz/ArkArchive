@@ -528,8 +528,6 @@ class BuiltinAgentController extends ChangeNotifier {
   Set<String> get rejectedProposalIds => Set.unmodifiable(_rejectedProposalIds);
   List<OriginalSentenceEntry> get originalSentences =>
       List.unmodifiable(workspace.originalSentences);
-  List<ConfirmedConstraint> get constraints =>
-      List.unmodifiable(workspace.constraints);
   Map<String, RequestRecord> get requestRecords =>
       Map.unmodifiable(workspace.requestRecords);
   List<UnknownBillingRecord> get unknownBilling =>
@@ -577,11 +575,6 @@ class BuiltinAgentController extends ChangeNotifier {
     for (final item in data.originalSentences) {
       if (!workspace.originalSentences.any((entry) => entry.id == item.id)) {
         workspace.originalSentences.add(item);
-      }
-    }
-    for (final item in data.constraints) {
-      if (!workspace.constraints.any((entry) => entry.id == item.id)) {
-        workspace.constraints.add(item);
       }
     }
     for (final item in data.pendingCandidates) {
@@ -1433,7 +1426,7 @@ class BuiltinAgentController extends ChangeNotifier {
               'attach_asset 通过 assetRef 引用已导入/暂存素材键（或改用 base64 提供字节），name 缺少扩展名时会自动按真实格式补齐；不要使用 asset_import 导入 local_* 键。'
               'insert_commands 的 commands 推荐传 {tag, args} 结构化对象；字符串条目仅当能解析为已知可执行指令且无未知参数/空值时允许，否则直接报错拒绝；确需原样保存文本时必须显式传 {raw: "..."}。'
               'insert_commands 提供 after/before 指令锚点时可省略 beatRef。',
-          required: const ['operations'],
+          required: const ['operations', 'baseRevision'],
           properties: {
             'baseRevision': {
               'type': 'integer',
@@ -2303,7 +2296,14 @@ class BuiltinAgentController extends ChangeNotifier {
       operations.add(item.map((key, value) => MapEntry(key.toString(), value)));
     }
     final dryRun = args['dryRun'] == true;
-    final baseRevision = _int(args['baseRevision']) ?? workspace.revision;
+    final baseRevision = _int(args['baseRevision']);
+    if (baseRevision == null) {
+      // 不回退当前版本号：漏传时拿最新版本提交旧计划会绕过冲突检测，静默覆盖用户手改。
+      return _toolError(
+        'INVALID_OPERATION',
+        'story_patch 必须携带 baseRevision（从 story_read 获取的当前作品版本号）。',
+      );
+    }
     final requestId = _str(args['requestId']);
 
     // 先把编辑器未失焦的手改提交到工作区，再按已记录的 baseRevision 落盘，
@@ -4519,10 +4519,6 @@ class BuiltinAgentController extends ChangeNotifier {
 
   AgentChatMessage _systemMessage(AiSettings settings) {
     final session = _session;
-    final activeConstraints = [
-      for (final constraint in workspace.constraints)
-        if (constraint.active) '${constraint.kind.name}: ${constraint.text}',
-    ];
     final sentences = [
       for (final entry in workspace.originalSentences)
         '${entry.id}: ${entry.text}',
@@ -4534,12 +4530,6 @@ class BuiltinAgentController extends ChangeNotifier {
     if (sentences.isNotEmpty) {
       buffer.writeln('[原句索引（压缩历史时必须保留）]');
       for (final item in sentences) {
-        buffer.writeln('- $item');
-      }
-    }
-    if (activeConstraints.isNotEmpty) {
-      buffer.writeln('[活跃约束（压缩历史时必须保留）]');
-      for (final item in activeConstraints) {
         buffer.writeln('- $item');
       }
     }
@@ -4665,10 +4655,6 @@ class BuiltinAgentController extends ChangeNotifier {
       for (final entry in workspace.originalSentences)
         '${entry.id}: ${entry.text}',
     ];
-    final activeConstraints = [
-      for (final constraint in workspace.constraints)
-        if (constraint.active) '${constraint.kind.name}: ${constraint.text}',
-    ];
     final buffer = StringBuffer()..writeln('【历史压缩摘要】已压缩 $cut 条早期消息。');
     final previous = _contextSummary?.trim();
     if (previous != null && previous.isNotEmpty) {
@@ -4692,9 +4678,6 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     if (sentences.isNotEmpty) {
       buffer.writeln('[保留原句索引] ${sentences.join(' ; ')}');
-    }
-    if (activeConstraints.isNotEmpty) {
-      buffer.writeln('[保留活跃约束] ${activeConstraints.join(' ; ')}');
     }
     _contextSummary = buffer.toString().trim();
     _compressedMessageCount = cut;

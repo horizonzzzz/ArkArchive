@@ -210,7 +210,6 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   final _drafts = <String, EditorProject>{};
   EditorAgentBridge? _agentBridge;
   bool _agentPanelOpen = false;
-  bool _agentChecklistExpanded = false;
   bool _rightDockAgent = true;
   final bool _agentFollowEnabled = true;
   bool? _structureCollapsedBeforeAgent;

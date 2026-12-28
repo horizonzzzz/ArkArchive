@@ -40,20 +40,6 @@ void main() {
             createdAt: DateTime.utc(2026, 12, 22),
           ),
         ],
-        constraints: const [
-          ConfirmedConstraint(
-            id: 'con-1',
-            text: '台词一字不改',
-            kind: ConstraintKind.hardRequirement,
-            source: 'user',
-          ),
-          ConfirmedConstraint(
-            id: 'con-2',
-            text: '第四格保持安静',
-            kind: ConstraintKind.inference,
-            source: 'assistant',
-          ),
-        ],
         requestRecords: const {
           'edit-001': RequestRecord(
             requestId: 'edit-001',
@@ -89,7 +75,11 @@ void main() {
       );
 
       await store.write(projectA, data);
-      await store.writeTemp(projectA, 'cand_1.png', Uint8List.fromList([1, 2, 3, 4]));
+      await store.writeTemp(
+        projectA,
+        'cand_1.png',
+        Uint8List.fromList([1, 2, 3, 4]),
+      );
 
       // 验证存储路径位于独立 agent_sessions 与 agent_temp 子目录，不混入 assets/<id>/
       expect(
@@ -104,8 +94,6 @@ void main() {
       final restored = await reopened.read(projectA);
       expect(restored.messages.length, 2);
       expect(restored.originalSentences.single.text, '外面下雨了。');
-      expect(restored.constraints.length, 2);
-      expect(restored.constraints.first.kind, ConstraintKind.hardRequirement);
       expect(restored.requestRecords['edit-001']?.revision, 2);
       expect(restored.unknownBilling.single.requestId, 'img-009');
       expect(restored.pendingCandidates.single.payload['proposalId'], 'prop-1');
@@ -158,21 +146,18 @@ void main() {
       expect(restored.contextSummary, '压缩摘要');
       expect(restored.compressedMessageCount, 12);
 
-      final legacy = AgentProjectSessionData.fromJson(
-        {'projectId': projectA, 'messages': []},
-        projectId: projectA,
-      );
+      final legacy = AgentProjectSessionData.fromJson({
+        'projectId': projectA,
+        'messages': [],
+      }, projectId: projectA);
       expect(legacy.contextSummary, isNull);
       expect(legacy.compressedMessageCount, 0);
 
-      final negative = AgentProjectSessionData.fromJson(
-        {
-          'projectId': projectA,
-          'contextSummary': 123,
-          'compressedMessageCount': -5,
-        },
-        projectId: projectA,
-      );
+      final negative = AgentProjectSessionData.fromJson({
+        'projectId': projectA,
+        'contextSummary': 123,
+        'compressedMessageCount': -5,
+      }, projectId: projectA);
       expect(negative.contextSummary, isNull);
       expect(negative.compressedMessageCount, 0);
     });

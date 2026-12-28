@@ -1254,26 +1254,6 @@ class EditorAgentBridge extends ChangeNotifier {
     _ => '内部步骤',
   };
 
-  List<AgentShotChecklistItem> get checklist {
-    final controller = _controller;
-    if (controller == null) return const [];
-    return [
-      for (final constraint in controller.constraints)
-        if (constraint.active)
-          AgentShotChecklistItem(
-            id: constraint.id,
-            label: constraint.text,
-            kind: switch (constraint.kind) {
-              ConstraintKind.hardRequirement =>
-                AgentShotChecklistKind.hardRequirement,
-              ConstraintKind.preference => AgentShotChecklistKind.preference,
-              ConstraintKind.inference => AgentShotChecklistKind.inference,
-            },
-            completed: false,
-          ),
-    ];
-  }
-
   AgentDeliverySummary? get deliverySummary {
     if (_controller?.lastTurnSummary == null) return null;
     final delivery = _controller?.lastDelivery;
