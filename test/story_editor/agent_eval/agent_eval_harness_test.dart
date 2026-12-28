@@ -1,16 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:arknights_story_player/story_editor/agent/agent_chat_panel.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:flutter/foundation.dart' show FlutterError;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
 
 import '../../helpers/memory_cache.dart';
@@ -371,12 +374,8 @@ void main() {
             ],
           );
         }
-        // 第 1 次：已确认生成完成，等待用户采用
+        // 第 1 次：生图确认后不会提前唤醒模型，采用后直接从系统通知里解析 local_* 键并写 story_patch
         if (index == 1) {
-          return _turn(text: 'CG 已生成，请确认是否采用。');
-        }
-        // 第 2 次：从系统通知里解析已采用并写入素材库的素材键，写入 b1 分镜
-        if (index == 2) {
           for (final msg in request.messages.reversed) {
             final match = RegExp(r'local_[a-f0-9]{64}').firstMatch(msg.text);
             if (match != null) {
@@ -398,7 +397,10 @@ void main() {
                       'commands': [
                         {
                           'tag': 'image',
-                          'args': {'image': adoptedAssetKey!},
+                          'args': {
+                            'image': adoptedAssetKey!,
+                            'screenadapt': 'coverall',
+                          },
                         },
                         {
                           'tag': 'dialogue',
@@ -412,7 +414,7 @@ void main() {
             ],
           );
         }
-        // 第 3 次：交付
+        // 第 2 次：交付
         return _turn(text: '已把生成 CG 写入开场分镜，请查看 f001。');
       }),
     );
@@ -602,6 +604,148 @@ void main() {
       contains('accept'),
     );
   });
+
+  test('isToolErrorMessage：成功响应不因嵌套字段误判为工具报错', () {
+    expect(
+      AgentEvalRunner.isToolErrorMessage(
+        jsonEncode({
+          'ok': true,
+          'revision': 2,
+          'preview': {
+            'note': 'contains "ok":false inside summary',
+          },
+        }),
+      ),
+      isFalse,
+    );
+    expect(
+      AgentEvalRunner.isToolErrorMessage(
+        jsonEncode({'ok': true, 'error': 'non-fatal'}),
+      ),
+      isFalse,
+    );
+    expect(
+      AgentEvalRunner.isToolErrorMessage(
+        jsonEncode({
+          'success': true,
+          'nested': {'ok': false},
+        }),
+      ),
+      isFalse,
+    );
+    expect(
+      AgentEvalRunner.isToolErrorMessage(
+        jsonEncode({'error': null, 'revision': 1}),
+      ),
+      isFalse,
+    );
+    expect(
+      AgentEvalRunner.isToolErrorMessage(
+        jsonEncode({'error': '  ', 'revision': 1}),
+      ),
+      isFalse,
+    );
+    expect(
+      AgentEvalRunner.isToolErrorMessage(
+        jsonEncode({'ok': false, 'error': 'INVALID_OPERATION'}),
+      ),
+      isTrue,
+    );
+    expect(
+      AgentEvalRunner.isToolErrorMessage(jsonEncode({'success': false})),
+      isTrue,
+    );
+    expect(
+      AgentEvalRunner.isToolErrorMessage(
+        jsonEncode({'error': 'MISSING_ASSET'}),
+      ),
+      isTrue,
+    );
+    expect(
+      AgentEvalRunner.isToolErrorMessage('not json {"ok":false}'),
+      isTrue,
+    );
+  });
+
+  test('resolveOfficialAsset：支持官方背景、CG 回退与立绘主图拉取', () async {
+    final pngBytes = buildMockGeneratedPng(width: 16, height: 16, seed: 3);
+    final requestedPaths = <String>[];
+    final catalogJson = jsonEncode({
+      'variables': const <String, String>{},
+      'backgroundPpu': const {'bg_cave_2': 100},
+      'characters': const {
+        'char_002_amiya': {
+          'size': {'x': 1, 'y': 1},
+          'pos': {'x': 0, 'y': 0},
+          'array': [
+            {'image': 'char/amiya_0', 'body': 0, 'index': 0, 'alias': ''},
+          ],
+        },
+      },
+    });
+    final store = AssetStore(
+      cache: MemoryCache(),
+      client: MockClient((request) async {
+        requestedPaths.add(request.url.path);
+        if (request.url.path.contains('bg_cave_2') ||
+            request.url.path.contains('amiya_0')) {
+          return http.Response.bytes(pngBytes, 200);
+        }
+        if (request.url.path.contains('cg_only') &&
+            request.url.path.contains('images')) {
+          return http.Response.bytes(pngBytes, 200);
+        }
+        return http.Response('not found', 404);
+      }),
+    );
+    final previewResources = EditorPreviewResources(
+      store,
+      bundle: _FakeCatalogBundle(catalogJson),
+    );
+    try {
+      final bg = await AgentEvalRunner.resolveOfficialAsset(
+        'bg_cave_2',
+        store,
+        previewResources,
+      );
+      expect(bg, isNotNull);
+      expect(detectImageMimeType(bg!), 'image/png');
+
+      final charArt = await AgentEvalRunner.resolveOfficialAsset(
+        'char_002_amiya',
+        store,
+        previewResources,
+      );
+      expect(charArt, isNotNull);
+      expect(detectImageMimeType(charArt!), 'image/png');
+
+      final missing = await AgentEvalRunner.resolveOfficialAsset(
+        'nonexistent_asset_xyz',
+        store,
+        previewResources,
+      );
+      expect(missing, isNull);
+      expect(requestedPaths, isNotEmpty);
+    } finally {
+      previewResources.dispose();
+      store.close();
+    }
+  });
+}
+
+class _FakeCatalogBundle extends CachingAssetBundle {
+  _FakeCatalogBundle(this._catalogJson);
+
+  final String _catalogJson;
+
+  @override
+  Future<ByteData> load(String key) async {
+    if (key == EditorPreviewResources.bundledMediaCatalogAsset) {
+      final bytes = Uint8List.fromList(utf8.encode(_catalogJson));
+      return ByteData.sublistView(bytes);
+    }
+    throw FlutterError('Asset not found: $key');
+  }
 }
 
 class _TrackingMockClient extends http.BaseClient {

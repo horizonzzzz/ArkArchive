@@ -1343,9 +1343,62 @@ class EditorWorkspaceService {
   }) async {
     final session = sessionId == null ? null : _requireSession(sessionId);
     final query = (keyword ?? '').trim().toLowerCase();
+    final tokens = query.isEmpty
+        ? const <String>[]
+        : {
+            for (final part in query.split(RegExp(r'[\s,，、;；/|]+')))
+              if (part.isNotEmpty) part,
+          }.toList(growable: false);
     final normalizedType = (type ?? '').trim().toLowerCase();
-    bool matches(String value) =>
-        query.isEmpty || value.toLowerCase().contains(query);
+    ({
+      int exactMatch,
+      int allMatch,
+      int hitCount,
+      int primaryExact,
+      int primaryPrefix,
+      int primaryContains,
+      int primaryHitCount,
+    })?
+    scoreCandidate({
+      required String key,
+      required String name,
+      String subtitle = '',
+      String searchText = '',
+    }) {
+      if (tokens.isEmpty) {
+        return (
+          exactMatch: 0,
+          allMatch: 0,
+          hitCount: 0,
+          primaryExact: 0,
+          primaryPrefix: 0,
+          primaryContains: 0,
+          primaryHitCount: 0,
+        );
+      }
+      final lowerKey = key.toLowerCase();
+      final lowerName = name.toLowerCase();
+      final primaryText = '$lowerKey $lowerName';
+      final fullText = '$primaryText $subtitle $searchText'.toLowerCase();
+      var hitCount = 0;
+      var primaryHitCount = 0;
+      for (final token in tokens) {
+        if (fullText.contains(token)) hitCount++;
+        if (primaryText.contains(token)) primaryHitCount++;
+      }
+      // 单词仍要求整词命中；多词只要至少命中 1 个词元即进入候选，再按相关度排序。
+      if (hitCount == 0) return null;
+      return (
+        exactMatch: fullText.contains(query) ? 0 : 1,
+        allMatch: hitCount == tokens.length ? 0 : 1,
+        hitCount: hitCount,
+        primaryExact: (lowerKey == query || lowerName == query) ? 0 : 1,
+        primaryPrefix:
+            (lowerKey.startsWith(query) || lowerName.startsWith(query)) ? 0 : 1,
+        primaryContains: primaryText.contains(query) ? 0 : 1,
+        primaryHitCount: primaryHitCount,
+      );
+    }
     bool kindMatches(String kind) => switch (normalizedType) {
       '' => true,
       'background' || 'cg' || 'character' => kind == 'image',
@@ -1355,11 +1408,25 @@ class EditorWorkspaceService {
     };
     final seenKeys = <String>{};
     final items = <AssetCandidate>[];
+    final scores =
+        <
+          ({
+            int exactMatch,
+            int allMatch,
+            int hitCount,
+            int primaryExact,
+            int primaryPrefix,
+            int primaryContains,
+            int primaryHitCount,
+          })
+        >[];
     for (final asset in _project.assets.values) {
       final kind = asset.isImage ? 'image' : 'audio';
       if (!kindMatches(kind)) continue;
-      if (!matches('${asset.key} ${asset.name}')) continue;
+      final score = scoreCandidate(key: asset.key, name: asset.name);
+      if (score == null) continue;
       if (!seenKeys.add(asset.key)) continue;
+      scores.add(score);
       items.add(
         AssetCandidate(
           key: asset.key,
@@ -1377,8 +1444,10 @@ class EditorWorkspaceService {
     for (final asset in _stagedAssets.values) {
       final kind = asset.isImage ? 'image' : 'audio';
       if (!kindMatches(kind)) continue;
-      if (!matches('${asset.key} ${asset.name}')) continue;
+      final score = scoreCandidate(key: asset.key, name: asset.name);
+      if (score == null) continue;
       if (!seenKeys.add(asset.key)) continue;
+      scores.add(score);
       items.add(
         AssetCandidate(
           key: asset.key,
@@ -1400,8 +1469,10 @@ class EditorWorkspaceService {
       }
       final kind = attachment.isImage ? 'image' : 'audio';
       if (!kindMatches(kind)) continue;
-      if (!matches('${attachment.ref} ${attachment.name}')) continue;
+      final score = scoreCandidate(key: attachment.ref, name: attachment.name);
+      if (score == null) continue;
       if (!seenKeys.add(attachment.ref)) continue;
+      scores.add(score);
       items.add(
         AssetCandidate(
           key: attachment.ref,
@@ -1434,9 +1505,11 @@ class EditorWorkspaceService {
                 : '';
             if (kind.isEmpty) continue;
             if (!kindMatches(kind)) continue;
-            if (!matches(name)) continue;
+            final score = scoreCandidate(key: '', name: name);
+            if (score == null) continue;
             if (!seenKeys.add(entity.path)) continue;
             final size = await entity.length();
+            scores.add(score);
             items.add(
               AssetCandidate(
                 key: entity.path,
@@ -1482,12 +1555,17 @@ class EditorWorkspaceService {
                 const {},
               );
         for (final item in materialItems) {
-          if (!matches(
-            '${item.key} ${item.label} ${item.subtitle} ${item.searchText}',
-          )) {
+          final score = scoreCandidate(
+            key: item.key,
+            name: item.label,
+            subtitle: item.subtitle,
+            searchText: item.searchText,
+          );
+          if (score == null) {
             continue;
           }
           if (!seenKeys.add(item.key)) continue;
+          scores.add(score);
           final kind = switch (category) {
             'character' => 'character',
             'music' || 'sound' => 'audio',
@@ -1541,6 +1619,25 @@ class EditorWorkspaceService {
     };
     final order = List<int>.generate(items.length, (index) => index)
       ..sort((a, b) {
+        if (tokens.isNotEmpty) {
+          final sa = scores[a];
+          final sb = scores[b];
+          final byExact = sa.exactMatch.compareTo(sb.exactMatch);
+          if (byExact != 0) return byExact;
+          final byAll = sa.allMatch.compareTo(sb.allMatch);
+          if (byAll != 0) return byAll;
+          final byHits = sb.hitCount.compareTo(sa.hitCount);
+          if (byHits != 0) return byHits;
+          final byPrimaryExact = sa.primaryExact.compareTo(sb.primaryExact);
+          if (byPrimaryExact != 0) return byPrimaryExact;
+          final byPrimaryPrefix = sa.primaryPrefix.compareTo(sb.primaryPrefix);
+          if (byPrimaryPrefix != 0) return byPrimaryPrefix;
+          final byPrimaryContains =
+              sa.primaryContains.compareTo(sb.primaryContains);
+          if (byPrimaryContains != 0) return byPrimaryContains;
+          final byPrimaryHits = sb.primaryHitCount.compareTo(sa.primaryHitCount);
+          if (byPrimaryHits != 0) return byPrimaryHits;
+        }
         final byPriority = priority(items[a]).compareTo(priority(items[b]));
         return byPriority != 0 ? byPriority : a.compareTo(b);
       });

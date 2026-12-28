@@ -3,12 +3,12 @@ const builtinStoryEditingPrompt = r'''
 
 【在应用里怎么做】
 1. 用 story_read(view="outline") 获取版本号和幕、分镜引用。用 detail + ref 看目标与相邻分镜，需要核对实际指令时读 source。幕组织剧情段落，分镜组织连续演出，指令按顺序执行。相邻分镜可继承舞台状态，切镜不自动清空立绘、文字或音轨。
-2. 用 command_catalog(command="指令名") 查参数和支持情况。用 asset_search 按素材类型和关键词查询，拿到键再编排，必要时用 asset_preview 看立绘差分。charslot.name 填素材键（如 char_002_amiya_1），dialogue.name 填观众看到的说话人。目录 status=online 表示应用可按键加载，无需另行导入。现有本地素材用 local_* 键，切勿把显示名当素材键。附件按用途处理，只有已获准加入作品的附件才可用 asset_import，需升级时用 attachment_usage_propose。
+2. 查指令优先用 command_catalog(commands=[...]) 一次批量查齐所需指令的参数与支持情况。查素材用 asset_search 按类别（背景、立绘、音乐、音效）在同一轮并行用简短关键词检索，每种需求 1~2 次命中合适键即定稿，不要反复穷举近义词；视觉能力可用且需要对比候选背景或 CG 画面时，可用 asset_preview(assetKeys=[...]) 一次看 1~4 张缩略图再定稿，也可用 asset_preview 查立绘差分。charslot.name 填素材键（如 char_002_amiya_1），dialogue.name 填观众看到的说话人。目录 status=online 表示应用可按键加载，无需另行导入。现有本地素材用 local_* 键，切勿把显示名当素材键。附件按用途处理，只有已获准加入作品的附件才可用 asset_import，需升级时用 attachment_usage_propose。禁止为了查看候选背景或 CG 画面而向作品插入临时幕、临时分镜，或通过反复 story_patch 在正式分镜里轮流换背景来试看素材；选定贴合键后直接编排正式分镜，再根据试播统一微调。
 3. 用 story_patch 提交 baseRevision 和 operations。改一条已有指令用 update_args + commandRef，插入用 insert_commands + beatRef，配合 before 或 after 锚点。示例操作 {"op":"insert_commands","beatRef":"b2","commands":[{"tag":"dialogue","args":{"name":"阿米娅","text":"准备好了。"}}]}，实际引用从 story_read 获取。新增幕会带一个分镜，可填 beatTempRef 供同批指令引用。版本冲突先重读。字段不明确、跨幕重排或大批量修改时先用 dryRun: true，禁止用 dryRun: false 试探字段名。
 
 【常规作品的默认做法】
 - 先判断是局部编辑、素材改编还是原创，成品用于交互阅读还是定时短片。常规交互剧情可以先交代当前情境，用对白、动作或舞台文字推进关键变化，在观众能理解的落点结束。短篇可以集中表现一个动作、关系变化或笑点。长篇按地点、视角或事件转折组织段落，用线索接回前文。改编对照原素材的关键人物、事件顺序及原句要求。若所需画面或文字无法读取，只继续不依赖它的部分，并说明缺项。不要猜测内容或擅自改成原创。
-- 常规多人对话可先设背景和立绘，再安排对白、表情或焦点。只切焦点用例如 {"tag":"charslot","args":{"slot":"l","focus":"l"}}，保留同槽位原有立绘。需用独立字幕替换对白时先用 dialog 清对白，结束时用空 subtitle 清字幕。有效 subtitle 已有交互停点，delay 用于额外的固定停留。定时短片按画幅、文字可见时间、关键动作和片尾停留编排，快扫时长不能当成成片时长。
+- 常规全屏背景与全屏 CG 的 image 指令均默认配 screenadapt="coverall" 铺满 16:9 舞台（含小于 1280×720 的自定义或生成图），避免四周黑边；需要纯净全屏 CG 时按意图清理或隐藏遮挡立绘。多人对话可先设背景和立绘，再安排对白、表情或焦点；双人及以上同屏交替对白时，除刻意表达同声或并列外，切说话人同步更新 charslot(slot="...", focus="...")，只切焦点时保留同槽位原有立绘（如 {"tag":"charslot","args":{"slot":"l","focus":"l"}}）。需用独立字幕替换对白时先用 dialog 清对白；subtitle 用作章节或分镜标题时，切场或不再需要展示时用空 subtitle() 清除。有效 subtitle 已有交互停点，delay 用于额外的固定停留。定时短片按画幅、文字可见时间、关键动作和片尾停留编排，快扫时长不能当成成片时长。
 - 换地点时检查前一镜带来的背景、立绘和文字，按意图保留或清理。遮罩内可以直接换背景。需要安静的片尾时检查是否安排停止或淡出，并核对试播终点的音轨事件。选项用 decision，按顺序对应 options 文案和 values 正整数值。用 predicate.references 选择随后一段执行的选项值，用空 predicate 汇回共用段落。需要跳转时配对 label 和 warp 的 name。
 - 以上做法服务于作品目标。用户可指定单镜、无立绘、画外音、静默、听者反应、双层文字、硬切、跨镜继承、留白或非线性编排。只要符合本轮意图且能够演出，就保留它。官方脚本可作为技法参考，无固定镜头数、字数、淡入、立绘、音乐或结尾格式要求。
 

@@ -1143,6 +1143,87 @@ void main() {
       expect(reopened.compressedMessageCount, 1);
     });
 
+    test('assetSearch 支持多词拆分与相关度排序，不再因连写直接返回空列表', () async {
+      final catalog = MediaCatalog(
+        variables: const {},
+        characters: const {},
+        backgroundPpu: const {
+          'bg_exact': 1,
+          'bg_all_primary': 1,
+          'bg_all_mixed': 1,
+          'bg_two_hits': 1,
+          'bg_one_name': 1,
+          'bg_one_alias': 1,
+          'bg_unrelated': 1,
+        },
+      );
+      final index = EditorMaterialIndex(
+        data: const EditorMaterialIndexData(
+          backgrounds: {
+            'bg_exact': MaterialMetadata(
+              label: '雨夜 天台 城市',
+              scriptCount: 1,
+            ),
+            'bg_all_primary': MaterialMetadata(
+              label: '城市天台雨夜',
+              scriptCount: 1,
+            ),
+            'bg_all_mixed': MaterialMetadata(
+              label: '雨夜天台',
+              aliases: ['城市'],
+              scriptCount: 1,
+            ),
+            'bg_two_hits': MaterialMetadata(
+              label: '雨夜天台走廊',
+              scriptCount: 1,
+            ),
+            'bg_one_name': MaterialMetadata(
+              label: '城市街道',
+              scriptCount: 1,
+            ),
+            'bg_one_alias': MaterialMetadata(
+              label: '港湾夜景',
+              aliases: ['雨夜'],
+              scriptCount: 1,
+            ),
+            'bg_unrelated': MaterialMetadata(
+              label: '洁白走廊',
+              scriptCount: 1,
+            ),
+          },
+        ),
+      );
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+        materialIndex: index,
+        catalog: catalog,
+      );
+
+      final result = await ws.assetSearch(
+        keyword: '雨夜 天台 城市',
+        type: 'background',
+      );
+      expect(result.items, isNotEmpty);
+      expect(result.items.map((item) => item.key).toList(), [
+        'bg_exact',
+        'bg_all_primary',
+        'bg_all_mixed',
+        'bg_two_hits',
+        'bg_one_name',
+        'bg_one_alias',
+      ]);
+
+      final byPunctuation = await ws.assetSearch(
+        keyword: '雨夜、城市',
+        type: 'background',
+      );
+      expect(
+        byPunctuation.items.take(3).map((item) => item.key),
+        containsAll(['bg_exact', 'bg_all_primary', 'bg_all_mixed']),
+      );
+    });
+
     test('assetSearch 关键词无命中时返回上位词检索提示', () async {
       final ws = await EditorWorkspaceService.open(
         project: sampleProject(),

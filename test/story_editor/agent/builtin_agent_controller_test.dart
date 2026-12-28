@@ -15,6 +15,7 @@ import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 
 const _tinyPngBase64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg==';
@@ -156,6 +157,7 @@ class _Env {
     Future<String?> Function()? chatApiKeyProvider,
     Future<String?> Function()? imageApiKeyProvider,
     EditorActiveContext? Function()? activeContextProvider,
+    Future<Uint8List?> Function(String assetKey)? assetThumbnailLoader,
     Duration Function(int attempt)? retryDelay,
     void Function(PatchOutcome, String, String)? onPatchCommitted,
     Future<void> Function()? onBeforeFirstWriteInSession,
@@ -171,6 +173,7 @@ class _Env {
     chatApiKeyProvider: chatApiKeyProvider ?? () async => 'chat-key',
     imageApiKeyProvider: imageApiKeyProvider ?? () async => 'image-key',
     activeContextProvider: activeContextProvider,
+    assetThumbnailLoader: assetThumbnailLoader,
     budget: budget,
     retryDelay: retryDelay,
     onPatchCommitted: onPatchCommitted,
@@ -3257,5 +3260,390 @@ void main() {
     );
     expect(feedback.text, contains('固定停留'));
     expect(feedback.text, contains('预计阅读时长'));
+  });
+
+  test('47. 同轮多次试播仅向模型发送最新一次 previewFeedback 图片，保留用户附件图与内存历史缩略图', () async {
+    final env = await _openEnv(delay: '0.1');
+    final userImageBytes = base64Decode(_tinyPngBase64);
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn('p1', '0.9'),
+      (_) async => _patchTurn('p2', '0.85'),
+      (_) async => _patchTurn('p3', '0.1'),
+      (_) async => _turn(text: '已完成核对，依据帧 f001。'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(visionOk: true),
+      budget: const BuiltinAgentBudget(maxUnchangedVerdicts: 5),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage(
+      '参考这张图调整三轮',
+      attachments: [
+        UserMessageAttachmentInput(
+          id: 'att-ref',
+          name: 'reference.png',
+          bytes: userImageBytes,
+          mimeType: 'image/png',
+          usages: {UserAttachmentUsage.understand},
+        ),
+      ],
+    );
+
+    // 第 4 次请求（adapter.requests[3]）处于同一轮内，且已累计 3 条 previewFeedback。
+    final latestRequest = adapter.requests[3];
+    final reqUserPrompt = latestRequest.messages.firstWhere(
+      (m) => m.displayKind == AgentMessageDisplayKind.userPrompt,
+    );
+    expect(reqUserPrompt.images, hasLength(1));
+    expect(reqUserPrompt.images.single.bytes, equals(userImageBytes));
+
+    final reqPreviews = latestRequest.messages
+        .where((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
+        .toList();
+    expect(reqPreviews, hasLength(3));
+    for (var i = 0; i < reqPreviews.length - 1; i++) {
+      expect(reqPreviews[i].images, isEmpty, reason: '更早的同轮试播 feedback 必须剥离图片');
+      expect(reqPreviews[i].text, contains('更早版本的试播帧图片已省略'));
+    }
+    expect(reqPreviews.last.images, isNotEmpty, reason: '最新试播 feedback 必须保留图片');
+
+    // 检查不会重复追加省略说明。
+    final prevPreviews = adapter.requests[2].messages
+        .where((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
+        .toList();
+    expect(prevPreviews, hasLength(2));
+    final note = '更早版本的试播帧图片已省略';
+    expect(
+      note.allMatches(reqPreviews.first.text),
+      hasLength(1),
+    );
+
+    // 内存中的 _messages 仍完整保留全部试播反馈缩略图，供 UI 历史活动条展示。
+    final storedPreviews = controller.messages
+        .where((m) => m.displayKind == AgentMessageDisplayKind.previewFeedback)
+        .toList();
+    expect(storedPreviews, hasLength(3));
+    for (final preview in storedPreviews) {
+      expect(preview.images, isNotEmpty);
+      expect(preview.text, isNot(contains('更早版本的试播帧图片已省略')));
+    }
+  });
+
+  test('48. command_catalog 工具支持批量 commands 查询并返回完整定义与未知项', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('cat-batch', 'command_catalog', {
+            'commands': ['background', 'charslot', 'no_such_cmd'],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已查齐指令定义'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('批量查询指令');
+
+    final catalogSpec = adapter.requests.first.tools.firstWhere(
+      (tool) => tool.name == 'command_catalog',
+    );
+    final properties = catalogSpec.inputSchema['properties'] as Map;
+    expect(properties['commands'], isA<Map>());
+    expect((properties['commands'] as Map)['type'], 'array');
+
+    final toolMsg = _toolMessages(controller).singleWhere(
+      (m) => m.toolCallId == 'cat-batch',
+    );
+    final decoded = jsonDecode(toolMsg.text) as Map<String, Object?>;
+    final commands = (decoded['commands'] as List).cast<Map<String, Object?>>();
+    expect(
+      commands.map((c) => c['name']).toList(),
+      ['background', 'charslot'],
+    );
+    expect(commands.first['arguments'], isA<List>());
+    expect(commands.first['examples'], isA<List>());
+    expect(decoded['unknownCommands'], ['no_such_cmd']);
+  });
+
+  test('49. confirmPendingProposal(continueRun: true) 成功产出候选图时不提前唤醒模型，采用后才继续；失败时有排队提议不抢跑', () async {
+    var generationCalls = 0;
+    final imageService = ImageGenService(
+      clientFactory: () => MockClient((request) async {
+        generationCalls++;
+        if (generationCalls == 1) {
+          return http.Response(
+            jsonEncode({
+              'data': [
+                {'b64_json': _tinyPngBase64},
+              ],
+            }),
+            200,
+            headers: const {'content-type': 'application/json'},
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'error': {'code': 'bad_request', 'message': 'rejected'},
+          }),
+          400,
+          headers: const {'content-type': 'application/json'},
+        );
+      }),
+    );
+    final env = await _openEnv(imageGenService: imageService);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-p0-1', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '雪夜街景',
+            'usage': 'cg',
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已收到采用后的素材键并继续完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(imageEnabled: true),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成一张雪夜 CG');
+
+    final proposal = controller.pendingImageProposal!;
+    final result = await controller.confirmPendingProposal(
+      confirmationFingerprint: proposal.confirmationFingerprint,
+      requestId: 'req-p0-1',
+      continueRun: true,
+    );
+    expect(result.success, isTrue);
+    expect(result.images, hasLength(1));
+    expect(generationCalls, 1);
+    // 关键回归断言：有候选图时不得提前唤醒模型空转。
+    expect(adapter.callCount, 1);
+    expect(controller.state, BuiltinAgentRunState.idle);
+    expect(controller.activeImageProposal?.proposalId, proposal.proposalId);
+    expect(
+      controller.activeImageProposal?.status,
+      ImageProposalStatus.completed,
+    );
+    expect(controller.lastGeneratedImages, hasLength(1));
+
+    final adopted = await controller.adoptGeneratedImage(
+      proposalId: proposal.proposalId,
+      imageIndex: 0,
+      continueRun: true,
+    );
+    expect(adopted, isNotNull);
+    expect(adapter.callCount, 2);
+    expect(controller.state, BuiltinAgentRunState.completed);
+
+    // 失败分支：同轮仍有排队提议时，confirmPendingProposal(continueRun: true) 不抢先唤醒模型。
+    final queuedEnv = await _openEnv(
+      imageGenService: ImageGenService(
+        clientFactory: () => MockClient((request) async {
+          return http.Response(
+            jsonEncode({
+              'error': {'code': 'bad_request', 'message': 'rejected'},
+            }),
+            400,
+            headers: const {'content-type': 'application/json'},
+          );
+        }),
+      ),
+    );
+    final queuedAdapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('q-1', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '图一',
+            'usage': 'background',
+          }),
+          _call('q-2', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '图二',
+            'usage': 'background',
+          }),
+        ],
+      ),
+    ]);
+    final queuedController = queuedEnv.controller(
+      queuedAdapter,
+      settings: _settings(imageEnabled: true),
+    );
+    queuedController.attachSession(_writeSession(queuedEnv));
+    await queuedController.sendUserMessage('生成两张图');
+
+    final firstQueued = queuedController.pendingImageProposal!;
+    final failedQueued = await queuedController.confirmPendingProposal(
+      confirmationFingerprint: firstQueued.confirmationFingerprint,
+      requestId: 'req-q-fail',
+      continueRun: true,
+    );
+    expect(failedQueued.success, isFalse);
+    expect(queuedAdapter.callCount, 1);
+    expect(queuedController.state, BuiltinAgentRunState.idle);
+  });
+
+  test('50. asset_preview(assetKeys) 视觉模式下在 tool 消息后回传轻量缩略图，失败降级且非视觉模式不外发', () async {
+    final wideImage = img.Image(width: 960, height: 540);
+    img.fill(wideImage, color: img.ColorRgb8(40, 120, 200));
+    final widePng = Uint8List.fromList(img.encodePng(wideImage));
+
+    final catalog = MediaCatalog(
+      variables: const {'bgm_1': 'sound_beta_2/bgm/test'},
+      characters: const {
+        'char_002_amiya': {
+          'size': {'x': 1, 'y': 1},
+          'pos': {'x': 0, 'y': 0},
+          'array': [
+            {'image': 'char/0', 'body': 0, 'index': 0, 'alias': ''},
+          ],
+        },
+      },
+      backgroundPpu: const {'bg_cave_2': 100, 'bg_room': 100},
+    );
+    final materialIndex = EditorMaterialIndex(
+      data: const EditorMaterialIndexData(
+        backgrounds: {
+          'bg_cave_2': MaterialMetadata(label: '洞窟二号', scriptCount: 2),
+          'bg_room': MaterialMetadata(label: '房间', scriptCount: 3),
+        },
+        cgs: {
+          'cg_fail': MaterialMetadata(label: '失败插图', scriptCount: 1),
+        },
+        audio: {
+          'bgm_1': MaterialMetadata(label: '测试曲目', scriptCount: 1),
+        },
+      ),
+    );
+    final loadedKeys = <String>[];
+    final env = await _openEnv(
+      catalog: catalog,
+      materialIndex: materialIndex,
+    );
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('ap-batch', 'asset_preview', {
+            'assetKeys': [
+              'bg_cave_2',
+              'bg_cave_2',
+              'cg_fail',
+              'char_002_amiya',
+              'bgm_1',
+              'bg_room',
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已看过缩略图并选定 bg_cave_2'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      settings: _settings(visionOk: true),
+      assetThumbnailLoader: (key) async {
+        loadedKeys.add(key);
+        if (key == 'cg_fail') {
+          throw StateError('network failed');
+        }
+        return widePng;
+      },
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('对比几个候选背景和立绘');
+
+    final previewSpec = adapter.requests.first.tools.firstWhere(
+      (tool) => tool.name == 'asset_preview',
+    );
+    final previewProps = previewSpec.inputSchema['properties'] as Map;
+    expect((previewProps['assetKeys'] as Map)['type'], 'array');
+
+    final toolMsg = _toolMessages(controller).singleWhere(
+      (m) => m.toolCallId == 'ap-batch',
+    );
+    final decoded = jsonDecode(toolMsg.text) as Map<String, Object?>;
+    expect(decoded['ok'], isTrue);
+    // 去重后上限 4 个键（bg_cave_2, cg_fail, char_002_amiya, bgm_1），bg_room 被截断。
+    final items = (decoded['items'] as List).cast<Map<String, Object?>>();
+    expect(items.map((e) => e['requestedKey']).toList(), [
+      'bg_cave_2',
+      'cg_fail',
+      'char_002_amiya',
+      'bgm_1',
+    ]);
+    // 音频不请求缩略图，cg_fail 失败优雅降级，剩余 2 张成功入队。
+    expect(loadedKeys, containsAll(['bg_cave_2', 'cg_fail', 'char_002_amiya']));
+    expect(loadedKeys, isNot(contains('bgm_1')));
+    expect(decoded['visualThumbnailsQueued'], 2);
+
+    // 验证第二次模型请求消息顺序：assistant(toolCalls) -> tool -> user(previewFeedback images)
+    final reqMessages = adapter.requests[1].messages;
+    final assistantIndex = reqMessages.indexWhere(
+      (m) =>
+          m.role == AgentMessageRole.assistant &&
+          m.toolCalls.any((c) => c.id == 'ap-batch'),
+    );
+    final toolIndex = reqMessages.indexWhere(
+      (m) => m.role == AgentMessageRole.tool && m.toolCallId == 'ap-batch',
+    );
+    final previewIndex = reqMessages.indexWhere(
+      (m) =>
+          m.role == AgentMessageRole.user &&
+          m.displayKind == AgentMessageDisplayKind.previewFeedback &&
+          m.images.isNotEmpty,
+    );
+    expect(assistantIndex, greaterThanOrEqualTo(0));
+    expect(toolIndex, assistantIndex + 1);
+    expect(previewIndex, toolIndex + 1);
+    final thumbImages = reqMessages[previewIndex].images;
+    expect(thumbImages, hasLength(2));
+    for (final imgAtt in thumbImages) {
+      expect(imgAtt.mimeType, 'image/jpeg');
+      final decodedJpg = img.decodeJpg(imgAtt.bytes);
+      expect(decodedJpg, isNotNull);
+      expect(decodedJpg!.width, 480);
+      expect(decodedJpg.height, 270);
+    }
+
+    // 非视觉模式：绝不加载也不外发图片。
+    final textOnlyLoaded = <String>[];
+    final textOnlyEnv = await _openEnv(
+      catalog: catalog,
+      materialIndex: materialIndex,
+    );
+    final textOnlyAdapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('ap-novision', 'asset_preview', {
+            'assetKeys': ['bg_cave_2', 'char_002_amiya'],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '纯文本完成'),
+    ]);
+    final textOnlyController = textOnlyEnv.controller(
+      textOnlyAdapter,
+      settings: _settings(visionOk: false),
+      assetThumbnailLoader: (key) async {
+        textOnlyLoaded.add(key);
+        return widePng;
+      },
+    );
+    textOnlyController.attachSession(_writeSession(textOnlyEnv));
+    await textOnlyController.sendUserMessage('非视觉对比素材');
+    expect(textOnlyLoaded, isEmpty);
+    expect(
+      textOnlyAdapter.requests[1].messages.every((m) => m.images.isEmpty),
+      isTrue,
+    );
+    final novisionTool = _toolMessages(textOnlyController).singleWhere(
+      (m) => m.toolCallId == 'ap-novision',
+    );
+    final novisionJson = jsonDecode(novisionTool.text) as Map<String, Object?>;
+    expect(novisionJson['visualThumbnailsQueued'], 0);
   });
 }

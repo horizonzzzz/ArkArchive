@@ -237,12 +237,13 @@ class CommandCatalog {
 
   /// 查询指令与配方。
   ///
-  /// [commandName] 优先于其他筛选；未知名称会进入 [CommandQueryResult.unknownCommands]。
+  /// [commandName] 与 [commandNames] 会合并去重并优先于其他筛选；未知名称会进入 [CommandQueryResult.unknownCommands]。
   /// [compact] 为 null 时，无任何过滤条件返回紧凑索引，有过滤条件返回完整定义。
   CommandQueryResult query({
     String? keyword,
     String? category,
     String? commandName,
+    List<String>? commandNames,
     bool includeExamples = true,
     bool? compact,
   }) {
@@ -251,18 +252,27 @@ class CommandCatalog {
     final term = keyword?.trim().toLowerCase() ?? '';
     final categoryTerm = category?.trim() ?? '';
     final nameTerm = commandName?.trim() ?? '';
+    final requestedNames = <String>{
+      if (nameTerm.isNotEmpty) nameTerm.toLowerCase(),
+      if (commandNames != null)
+        for (final raw in commandNames)
+          if (raw.trim().isNotEmpty) raw.trim().toLowerCase(),
+    };
+    final hasNameFilter = requestedNames.isNotEmpty;
     final effectiveCompact =
         compact ??
-        (term.isEmpty && categoryTerm.isEmpty && nameTerm.isEmpty);
-    if (nameTerm.isNotEmpty) {
-      final name = nameTerm.toLowerCase();
-      final match = _commands[name];
-      if (match == null) {
-        unknown.add(name);
-        commands = <CommandDefinition>[];
-      } else {
-        commands = [match];
+        (term.isEmpty && categoryTerm.isEmpty && !hasNameFilter);
+    if (hasNameFilter) {
+      final matched = <CommandDefinition>[];
+      for (final name in requestedNames) {
+        final match = _commands[name];
+        if (match == null) {
+          unknown.add(name);
+        } else {
+          matched.add(match);
+        }
       }
+      commands = matched;
     } else {
       if (term.isNotEmpty) {
         commands = commands.where((command) => _matches(command, term)).toList();
@@ -280,10 +290,10 @@ class CommandCatalog {
         for (final command in commands)
           if (includeExamples) command else command.withoutExamples(),
       ],
-      recipes: nameTerm.isEmpty ? _recipes : const [],
+      recipes: !hasNameFilter ? _recipes : const [],
       unknownCommands: unknown,
       note: effectiveCompact
-          ? '当前为紧凑索引；传 command、keyword 或 category 可获取完整参数语义与示例。\n$unknownCommandNote'
+          ? '当前为紧凑索引；传 commands、command、keyword 或 category 可获取完整参数语义与示例。\n$unknownCommandNote'
           : unknownCommandNote,
       compact: effectiveCompact,
     );
@@ -366,8 +376,9 @@ class CommandCatalog {
         '命令队列在此停住，等待玩家点击或自动播放推进；text 为空时只隐藏对白框并结束等待。',
     'dialog': '无参数，立即隐藏对白框、清空说话人并从所有幕间窗格撤下语音，不等待输入。',
     'background':
-        '按 fadetime 交叉淡化到新背景；image 留空时淡出并移除现有背景。省略 block 时不等待过渡结束。',
-    'image': '与 background 同构，但作用于插图 / CG 图层，可多张叠加。',
+        '按 fadetime 交叉淡化到新背景；image 留空时淡出并移除现有背景。常规全屏背景建议传 screenadapt="coverall" 铺满 16:9 舞台，省略时按原图比例显示可能出现四周黑边。省略 block 时不等待过渡结束。',
+    'image':
+        '与 background 同构，但作用于插图 / CG 图层，可多张叠加。全屏 CG（含尺寸小于 1280×720 的自定义或生成图）建议传 screenadapt="coverall" 铺满 16:9 舞台；需要纯净全屏 CG 时可先清理或隐藏遮挡立绘。',
     'character':
         '旧版双人立绘指令：name 为空串按 charslot 处理；fadetime 默认 0.15 秒，过渡在继续前完成，没有 block 开关。',
     'charslot':
@@ -477,6 +488,10 @@ class CommandCatalog {
     'charslot.ato': '必须与 afrom 同时填写，只写一个不会生效。',
     'charslot.bstart': '顶部黑化起点，-1 关闭该效果。',
     'charslot.bend': '顶部黑化终点，大于 0 才生效。',
+    'background.screenadapt':
+        '常规全屏背景建议传 coverall 铺满 16:9 舞台；省略时按原图比例显示，比例不匹配时可能出现四周黑边。',
+    'image.screenadapt':
+        '全屏 CG（含尺寸小于 1280×720 的自定义或生成图）建议传 coverall 铺满 16:9 舞台；省略时按原图比例显示可能留边。需要纯净全屏 CG 时可先清理或隐藏遮挡立绘。',
     'blocker.a': '不透明度省略时保持 1（覆盖画面），写 a=0 才撤除遮罩。',
     'blocker.afrom': '显式给出起始不透明度时从该值过渡到 a。',
     'blocker.inverse': '仅 style=slider / verticalslider 时有效。',
@@ -608,8 +623,12 @@ class CommandCatalog {
   static const _examples = <String, List<String>>{
     'dialogue': ['[dialogue name="阿米娅" text="你终于到了。"]'],
     'dialog': ['[dialog]'],
-    'background': ['[background image="bg_corridor" fadetime=0.4 block=true]'],
-    'image': ['[image image="cg_001" fadetime=0.3 block=true]'],
+    'background': [
+      '[background image="bg_corridor" screenadapt="coverall" fadetime=0.4 block=true]',
+    ],
+    'image': [
+      '[image image="cg_001" screenadapt="coverall" fadetime=0.3 block=true]',
+    ],
     'charslot': [
       '[charslot slot=l name="char_002_amiya_1" action=move posfrom="0.2,0.5" posto="0.3,0.5" duration=0.4 isblock=true]',
     ],

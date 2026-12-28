@@ -106,6 +106,11 @@ final List<Map<String, dynamic>> kArkarchiveTools = <Map<String, dynamic>>[
           'type': 'string',
           'description': '精确指令名，如 dialog、stopmusic、delay',
         },
+        'commands': <String, dynamic>{
+          'type': 'array',
+          'items': <String, dynamic>{'type': 'string'},
+          'description': '批量精确指令名列表，一次查齐多条指令完整定义',
+        },
         'includeExamples': <String, dynamic>{
           'type': 'boolean',
           'description': '是否附带示例源码与短配方',

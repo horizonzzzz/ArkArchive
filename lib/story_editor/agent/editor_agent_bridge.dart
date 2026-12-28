@@ -527,6 +527,58 @@ class EditorAgentBridge extends ChangeNotifier {
     _bindTimeoutTimer = null;
   }
 
+  Future<Uint8List?> _loadOfficialAssetThumbnail(
+    String refId, {
+    required MediaCatalog? loadedCatalog,
+    required int generation,
+  }) async {
+    final resources = _previewResources;
+    final trimmed = refId.trim();
+    if (resources == null ||
+        trimmed.isEmpty ||
+        _disposed ||
+        generation != _bindGeneration) {
+      return null;
+    }
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    Duration remaining() => deadline.difference(DateTime.now());
+    MediaCatalog? catalog = loadedCatalog;
+    if (catalog == null) {
+      final left = remaining();
+      if (left <= Duration.zero) return null;
+      try {
+        catalog = await resources.pickerCatalog().timeout(left);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (_disposed || generation != _bindGeneration) return null;
+    final candidates = <Uri>[];
+    final characterBody = catalog.character(trimmed)?.body;
+    if (characterBody != null) {
+      candidates.add(characterBody);
+    } else if (catalog.backgroundPpu.containsKey(trimmed.toLowerCase())) {
+      candidates.add(catalog.image(trimmed, cg: false));
+    } else {
+      candidates.add(catalog.image(trimmed, cg: false));
+      candidates.add(catalog.image(trimmed, cg: true));
+    }
+    for (final uri in candidates) {
+      if (_disposed || generation != _bindGeneration) return null;
+      final left = remaining();
+      if (left <= Duration.zero) return null;
+      try {
+        final bytes = await resources.store.loadTransient(uri).timeout(left);
+        if (bytes.isNotEmpty && detectImageMimeType(bytes) != null) {
+          return bytes;
+        }
+      } catch (_) {
+        // 单个候选失败或超时时继续尝试下一候选，最终返回 null 优雅降级。
+      }
+    }
+    return null;
+  }
+
   Future<void> bindProject(EditorProject project) async {
     final generation = ++_bindGeneration;
     _cancelBindTimeout();
@@ -570,6 +622,13 @@ class EditorAgentBridge extends ChangeNotifier {
       chatApiKeyProvider: _settingsRepository.readChatApiKey,
       imageApiKeyProvider: _settingsRepository.readImageApiKey,
       activeContextProvider: () => _activeContextProvider(),
+      assetThumbnailLoader: _previewResources == null
+          ? null
+          : (key) => _loadOfficialAssetThumbnail(
+              key,
+              loadedCatalog: loaded[1] as MediaCatalog?,
+              generation: generation,
+            ),
       onBeforeFirstWriteInSession: () async {
         try {
           await workspace.saveRollbackSnapshot(label: 'session_start');

@@ -1252,10 +1252,20 @@ class McpIpcHost extends ChangeNotifier {
   }
 
   Map<String, Object?> _commandCatalog(Map<String, Object?> params) {
+    final rawCommands = params['commands'];
+    final commandNames = rawCommands is List
+        ? [
+            for (final item in rawCommands)
+              if (item is String && item.trim().isNotEmpty) item.trim(),
+          ]
+        : null;
     final result = CommandCatalog.instance.query(
       keyword: _stringParam(params, 'keyword'),
       category: _stringParam(params, 'category'),
-      commandName: _stringParam(params, 'commandName'),
+      commandName:
+          _stringParam(params, 'command') ??
+          _stringParam(params, 'commandName'),
+      commandNames: commandNames,
       includeExamples: _boolParam(params, 'includeExamples') ?? true,
     );
     return _envelope(structured: result.toJson());

@@ -21,6 +21,19 @@ Uint8List? _encodePreviewJpeg(Uint8List png) {
   }
 }
 
+Uint8List? _encodeAssetThumbnailJpeg(Uint8List bytes) {
+  try {
+    final decoded = image.decodeImage(bytes);
+    if (decoded == null) return null;
+    final resized = decoded.width > 480
+        ? image.copyResize(decoded, width: 480)
+        : decoded;
+    return image.encodeJpg(resized, quality: 72);
+  } catch (_) {
+    return null;
+  }
+}
+
 /// 内置对话 Agent 外层循环的运行状态。
 enum BuiltinAgentRunState {
   idle,
@@ -205,6 +218,7 @@ class BuiltinAgentController extends ChangeNotifier {
     required this.chatApiKeyProvider,
     this.imageApiKeyProvider,
     this.activeContextProvider,
+    this.assetThumbnailLoader,
     this.budget = const BuiltinAgentBudget(),
     this.retryDelay,
     this.previewChecksProvider,
@@ -222,6 +236,9 @@ class BuiltinAgentController extends ChangeNotifier {
   final Future<String?> Function() chatApiKeyProvider;
   final Future<String?> Function()? imageApiKeyProvider;
   final EditorActiveContext? Function()? activeContextProvider;
+
+  /// 为 `asset_preview` 加载官方背景、CG 或立绘主图字节，本地无图时调用。
+  final Future<Uint8List?> Function(String assetKey)? assetThumbnailLoader;
   final BuiltinAgentBudget budget;
   final Duration Function(int attempt)? retryDelay;
 
@@ -271,6 +288,10 @@ class BuiltinAgentController extends ChangeNotifier {
   int? _lastValidateRevision;
   final Set<String> _scopeViolations = {};
   PreviewReport? _pendingPreviewFeedback;
+  final List<AgentImageAttachment> _pendingAssetPreviewImages =
+      <AgentImageAttachment>[];
+  static const int _maxAssetPreviewThumbnails = 4;
+  static const Duration _assetPreviewThumbnailTimeout = Duration(seconds: 6);
 
   int _previewRunCount = 0;
   String? _lastPreviewSignature;
@@ -428,6 +449,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _lastGeneratedImages = const [];
     _generatedImages.clear();
     _attachmentsById.clear();
+    _pendingAssetPreviewImages.clear();
     _turnModelContexts.clear();
     _turnAttachmentSummaries.clear();
     _turnAttachmentInputs.clear();
@@ -587,6 +609,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _activeImageCancelToken?.cancel();
     _activeImageCancelToken = null;
     _pendingAttachmentUsageProposal = null;
+    _pendingAssetPreviewImages.clear();
   }
 
   AgentChatMessage _buildUserMessage(
@@ -956,6 +979,31 @@ class BuiltinAgentController extends ChangeNotifier {
         notifyListeners();
         return;
       }
+      if (_pendingAssetPreviewImages.isNotEmpty) {
+        final previewImages = List<AgentImageAttachment>.of(
+          _pendingAssetPreviewImages,
+        );
+        _pendingAssetPreviewImages.clear();
+        if (_canSendImages(settings)) {
+          final labels = previewImages
+              .map((item) => item.label)
+              .whereType<String>()
+              .where((label) => label.isNotEmpty)
+              .join('、');
+          // 放在全部 tool 响应之后，严格维持 assistant(toolCalls) -> tool... -> user(images) 协议顺序；
+          // 标记为 previewFeedback 以便后续新试播或下一轮对话自动剥离旧缩略图。
+          final previewMessage = AgentChatMessage.user(
+            '素材视觉预览缩略图：$labels（仅作选图参考，请结合画面选定素材键；后续新试播或下一轮对话会自动剥离这些缩略图）。',
+            images: previewImages,
+            displayKind: AgentMessageDisplayKind.previewFeedback,
+            turnId: _currentTurnId,
+          );
+          _messages.add(previewMessage);
+          await _persistMessage(previewMessage);
+          if (!_isActive(generation)) return;
+          notifyListeners();
+        }
+      }
       if (_pendingPreviewFeedback != null) {
         final report = _pendingPreviewFeedback!;
         _pendingPreviewFeedback = null;
@@ -1086,11 +1134,16 @@ class BuiltinAgentController extends ChangeNotifier {
       ),
       _spec(
         'command_catalog',
-        '查询受支持指令目录、参数键名与示例。常用指令：dialogue(args: name, text)、delay(args: time)、background(args: image)、character(args: name)。无过滤参数时返回紧凑索引，传入 command / keyword / category 可获取完整参数语义与示例。',
+        '查询受支持指令目录、参数键名与示例。常用指令：dialogue(args: name, text)、delay(args: time)、background(args: image)、character(args: name)。无过滤参数时返回紧凑索引，传入 commands / command / keyword / category 可获取完整参数语义与示例，多条指令优先用 commands 一次批量查齐。',
         properties: const {
           'keyword': {'type': 'string', 'description': '关键词模糊检索'},
           'category': {'type': 'string', 'description': '分类过滤'},
           'command': {'type': 'string', 'description': '精确指令 tag 名'},
+          'commands': {
+            'type': 'array',
+            'items': {'type': 'string'},
+            'description': '批量精确指令 tag 名列表，一次查齐多条指令完整定义',
+          },
         },
       ),
       _spec(
@@ -1112,9 +1165,14 @@ class BuiltinAgentController extends ChangeNotifier {
       ),
       _spec(
         'asset_preview',
-        '查看单个素材详情；人物立绘同时返回可用形象、差分键与用法提示（默认搜索官方素材目录）',
+        '查看单个或最多 4 个素材详情；人物立绘同时返回可用形象、差分键与用法提示。视觉模式下会回传候选背景、CG 或立绘的轻量缩略图便于选图（默认搜索官方素材目录）',
         properties: const {
           'assetKey': {'type': 'string', 'description': '素材键'},
+          'assetKeys': {
+            'type': 'array',
+            'items': {'type': 'string'},
+            'description': '批量素材键列表，去重后最多一次预览 4 个；视觉模式下会自动回传轻量缩略图便于选图',
+          },
           'keyword': {'type': 'string', 'description': '素材名称关键词'},
           'includeMaterials': {
             'type': 'boolean',
@@ -1443,12 +1501,20 @@ class BuiltinAgentController extends ChangeNotifier {
         case 'story_read':
           return await _toolStoryRead(call.arguments);
         case 'command_catalog':
+          final rawCommands = call.arguments['commands'];
+          final commandNames = rawCommands is List
+              ? [
+                  for (final item in rawCommands)
+                    if (item is String && item.trim().isNotEmpty) item.trim(),
+                ]
+              : null;
           final query = CommandCatalog.instance.query(
             keyword: _str(call.arguments['keyword']),
             category: _str(call.arguments['category']),
             commandName:
                 _str(call.arguments['command']) ??
                 _str(call.arguments['commandName']),
+            commandNames: commandNames,
           );
           return jsonEncode(query.toJson());
         case 'asset_search':
@@ -1466,7 +1532,7 @@ class BuiltinAgentController extends ChangeNotifier {
             'nextCursor': result.nextCursor,
           });
         case 'asset_preview':
-          return await _toolAssetPreview(call.arguments);
+          return await _toolAssetPreview(call.arguments, generation, settings);
         case 'story_validate':
           final result = await workspace.storyValidate(sessionId: _session?.id);
           _lastValidate = result;
@@ -1577,15 +1643,154 @@ class BuiltinAgentController extends ChangeNotifier {
     });
   }
 
-  Future<String> _toolAssetPreview(Map<String, Object?> args) async {
+  static bool _isImageAssetKind(Object? kind) {
+    final normalized = kind is String ? kind.trim().toLowerCase() : '';
+    return normalized == 'image' ||
+        normalized == 'background' ||
+        normalized == 'cg' ||
+        normalized == 'character';
+  }
+
+  Future<int> _queueAssetPreviewThumbnails(
+    List<String> keys,
+    int generation,
+  ) async {
+    final remainingSlots =
+        _maxAssetPreviewThumbnails - _pendingAssetPreviewImages.length;
+    if (keys.isEmpty || remainingSlots <= 0 || !_isActive(generation)) {
+      return 0;
+    }
+    final uniqueKeys = <String>[];
+    for (final raw in keys) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty || uniqueKeys.contains(trimmed)) continue;
+      if (_pendingAssetPreviewImages.any((img) => img.label == trimmed)) {
+        continue;
+      }
+      uniqueKeys.add(trimmed);
+      if (uniqueKeys.length >= remainingSlots) break;
+    }
+    if (uniqueKeys.isEmpty) return 0;
+
+    final deadline = DateTime.now().add(_assetPreviewThumbnailTimeout);
+    final loaded = await Future.wait<AgentImageAttachment?>(
+      uniqueKeys.map((key) async {
+        try {
+          final localAsset =
+              workspace.project.assets[key] ?? workspace.stagedAssets[key];
+          Uint8List? rawBytes;
+          if (localAsset != null) {
+            if (!localAsset.isImage || localAsset.bytes.isEmpty) return null;
+            rawBytes = localAsset.bytes;
+          } else if (assetThumbnailLoader != null) {
+            final remaining = deadline.difference(DateTime.now());
+            if (remaining <= Duration.zero) return null;
+            rawBytes = await assetThumbnailLoader!(key).timeout(remaining);
+          }
+          if (rawBytes == null || rawBytes.isEmpty) return null;
+          final jpeg = await compute(_encodeAssetThumbnailJpeg, rawBytes);
+          if (jpeg == null || jpeg.isEmpty) return null;
+          return AgentImageAttachment(
+            bytes: jpeg,
+            mimeType: 'image/jpeg',
+            label: key,
+          );
+        } catch (_) {
+          // 单张缩略图加载超时、失败或解码失败时降级为纯文本元数据。
+          return null;
+        }
+      }),
+    );
+    if (!_isActive(generation)) return 0;
+    var queued = 0;
+    for (final item in loaded) {
+      if (item == null) continue;
+      if (_pendingAssetPreviewImages.length >= _maxAssetPreviewThumbnails) {
+        break;
+      }
+      _pendingAssetPreviewImages.add(item);
+      queued++;
+    }
+    return queued;
+  }
+
+  Future<String> _toolAssetPreview(
+    Map<String, Object?> args,
+    int generation,
+    AiSettings settings,
+  ) async {
+    final includeMaterials = args['includeMaterials'] != false;
+    final canVisual = _canSendImages(settings);
+    final rawKeys = args['assetKeys'];
+    final batchKeys = <String>[];
+    var truncated = false;
+    if (rawKeys is List) {
+      for (final item in rawKeys) {
+        final trimmed = _str(item);
+        if (trimmed == null || batchKeys.contains(trimmed)) continue;
+        if (batchKeys.length >= _maxAssetPreviewThumbnails) {
+          truncated = true;
+          break;
+        }
+        batchKeys.add(trimmed);
+      }
+    }
+    if (batchKeys.isNotEmpty) {
+      final items = <Map<String, Object?>>[];
+      final imageCandidateKeys = <String>[];
+      for (final key in batchKeys) {
+        final preview = await workspace.assetPreview(
+          sessionId: _session?.id,
+          assetKey: key,
+          includeMaterials: includeMaterials,
+        );
+        items.add({'requestedKey': key, ...preview});
+        if (canVisual &&
+            preview.containsKey('key') &&
+            _isImageAssetKind(preview['kind'])) {
+          imageCandidateKeys.add(key);
+        }
+      }
+      final queued = canVisual
+          ? await _queueAssetPreviewThumbnails(imageCandidateKeys, generation)
+          : 0;
+      return jsonEncode({
+        'ok': true,
+        'items': items,
+        'visualThumbnailsQueued': queued,
+        if (truncated) 'note': '每次最多预览 4 个素材键，超出部分已忽略。',
+      });
+    }
+
     final key = _str(args['assetKey']) ?? _str(args['ref']);
     final keyword = _str(args['keyword']);
     final result = await workspace.assetPreview(
       sessionId: _session?.id,
       assetKey: key,
       keyword: keyword,
-      includeMaterials: args['includeMaterials'] != false,
+      includeMaterials: includeMaterials,
     );
+    var queued = 0;
+    if (canVisual) {
+      final candidateKeys = <String>[];
+      if (result.containsKey('key') && _isImageAssetKind(result['kind'])) {
+        candidateKeys.add(key ?? '${result['key']}');
+      } else if (key == null && result['items'] is List) {
+        for (final item in result['items'] as List) {
+          if (item is Map && _isImageAssetKind(item['kind'])) {
+            final itemKey = _str(item['key']);
+            if (itemKey != null && !candidateKeys.contains(itemKey)) {
+              candidateKeys.add(itemKey);
+              if (candidateKeys.length >= _maxAssetPreviewThumbnails) break;
+            }
+          }
+        }
+      }
+      queued = await _queueAssetPreviewThumbnails(candidateKeys, generation);
+    }
+    if (queued > 0) {
+      return jsonEncode({...result, 'visualThumbnailsQueued': queued});
+    }
     return jsonEncode(result);
   }
 
@@ -3120,8 +3325,11 @@ class BuiltinAgentController extends ChangeNotifier {
       await _persistMessage(message);
       _state = BuiltinAgentRunState.idle;
       notifyListeners();
-      // 若同轮仍有排队提议，先保留当前结果卡片供用户采用或放弃，避免被下一张提议覆盖。
-      if (continueRun && _queuedImageProposals.isEmpty) {
+      // 若已产出候选图，保持 idle 等待用户点击「采用」或「放弃」，避免提前唤醒模型空转；
+      // 若同轮仍有排队提议，同样不提前恢复循环。
+      if (continueRun &&
+          result.images.isEmpty &&
+          _queuedImageProposals.isEmpty) {
         await _continueLoop();
       }
       return result;
@@ -3168,7 +3376,7 @@ class BuiltinAgentController extends ChangeNotifier {
     await _persistMessage(notice);
     _state = BuiltinAgentRunState.idle;
     notifyListeners();
-    if (continueRun) {
+    if (continueRun && _queuedImageProposals.isEmpty) {
       final latest = settingsProvider();
       if (latest.chat.enabled &&
           latest.chat.baseUrl.trim().isNotEmpty &&
@@ -3662,6 +3870,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _lastImageGenResult = null;
     _lastGeneratedImages = const [];
     _generatedImages.clear();
+    _pendingAssetPreviewImages.clear();
     _state = BuiltinAgentRunState.stopped;
     _pendingAttachmentUsageProposal = null;
     final stopSummary = _lastNotice ?? '已停止当前运行。';
@@ -3708,11 +3917,13 @@ class BuiltinAgentController extends ChangeNotifier {
     _lastGeneratedImages = const [];
     _generatedImages.clear();
     _attachmentsById.clear();
+    _pendingAssetPreviewImages.clear();
     _turnModelContexts.clear();
     _turnAttachmentSummaries.clear();
     _turnAttachmentInputs.clear();
     _pendingAttachmentUsageProposal = null;
     _pendingPreviewFeedback = null;
+    _pendingAssetPreviewImages.clear();
     _turnSummaries.clear();
     _lastTurnSummary = null;
     _currentTurnId = null;
@@ -3756,8 +3967,23 @@ class BuiltinAgentController extends ChangeNotifier {
     if (safeCompressedCount < _messages.length) {
       source.addAll(_messages.sublist(safeCompressedCount));
     }
+    // 同轮多次自动试播只向模型发送最新一次 previewFeedback 的图片，避免历史帧叠加放大请求体积。
+    const omittedPreviewImageNote =
+        '\n（更早版本的试播帧图片已省略，保留帧号与文字摘要，最新画面见后续试播反馈。）';
+    var latestPreviewImageIndex = -1;
+    if (canVisual) {
+      for (var i = source.length - 1; i >= 0; i--) {
+        final candidate = source[i];
+        if (candidate.displayKind == AgentMessageDisplayKind.previewFeedback &&
+            candidate.images.isNotEmpty) {
+          latestPreviewImageIndex = i;
+          break;
+        }
+      }
+    }
     final sanitized = <AgentChatMessage>[];
-    for (final message in source) {
+    for (var i = 0; i < source.length; i++) {
+      final message = source[i];
       var outgoing = message;
       final turnId = message.turnId;
       if (message.role == AgentMessageRole.user &&
@@ -3779,12 +4005,30 @@ class BuiltinAgentController extends ChangeNotifier {
           );
         }
       }
-      if (outgoing.images.isEmpty || canVisual) {
+      if (outgoing.images.isEmpty) {
         sanitized.add(outgoing);
         continue;
       }
-      // 当前模型不支持图片输入时，历史里任何图片字节都不得再次发出。
-      sanitized.add(_stripImages(outgoing));
+      if (!canVisual) {
+        // 当前模型不支持图片输入时，历史里任何图片字节都不得再次发出。
+        sanitized.add(_stripImages(outgoing));
+        continue;
+      }
+      if (outgoing.displayKind == AgentMessageDisplayKind.previewFeedback &&
+          i != latestPreviewImageIndex) {
+        final nextText = outgoing.text.contains(omittedPreviewImageNote)
+            ? outgoing.text
+            : '${outgoing.text}$omittedPreviewImageNote';
+        sanitized.add(
+          AgentChatMessage.user(
+            nextText,
+            displayKind: outgoing.displayKind,
+            turnId: outgoing.turnId,
+          ),
+        );
+        continue;
+      }
+      sanitized.add(outgoing);
     }
     return [_systemMessage(settings), ...sanitized];
   }

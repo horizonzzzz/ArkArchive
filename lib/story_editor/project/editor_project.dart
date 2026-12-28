@@ -1718,6 +1718,7 @@ const editorFields = <String, (String, List<EditorField>)>{
       _y,
       _xScale,
       _yScale,
+      _adapt,
       _fade,
       _block,
     ],

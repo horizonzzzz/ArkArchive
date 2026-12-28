@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/builtin_agent_controller.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
@@ -14,6 +14,7 @@ import 'package:arknights_story_player/story_editor/project/editor_project.dart'
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/file_cache.dart';
+import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 
 import '../../helpers/editor_storage_fake.dart';
 import '../../helpers/memory_cache.dart';
@@ -491,7 +492,7 @@ class AgentEvalRunner {
     final mockImageRecords = <EvalMockImageGenRecord>[];
     final imageGenService = imageGenServiceFactory != null
         ? imageGenServiceFactory!(scenario, mockImageRecords)
-        : _createImageGenService(mockImageRecords);
+        : _createImageGenService(mockImageRecords, store, previewResources);
     final innerAdapter = chatModelAdapterFactory != null
         ? chatModelAdapterFactory!(scenario)
         : const DartanticChatModelAdapter();
@@ -706,7 +707,7 @@ class AgentEvalRunner {
         if (message.role != AgentMessageRole.tool) continue;
         final name = message.toolName ?? 'unknown';
         toolCallCounts[name] = (toolCallCounts[name] ?? 0) + 1;
-        final isErr = _isToolErrorMessage(message.text);
+        final isErr = isToolErrorMessage(message.text);
         if (isErr) {
           toolErrorCounts[name] = (toolErrorCounts[name] ?? 0) + 1;
           if (toolErrorSamples.length < 20) {
@@ -902,15 +903,58 @@ class AgentEvalRunner {
     );
   }
 
+  /// 按官方素材键解析参考图字节（复用评估跑道的 `AssetStore` 与 `MediaCatalog`）。
+  @visibleForTesting
+  static Future<Uint8List?> resolveOfficialAsset(
+    String refId,
+    AssetStore store,
+    EditorPreviewResources previewResources,
+  ) async {
+    final trimmed = refId.trim();
+    if (trimmed.isEmpty) return null;
+    MediaCatalog catalog;
+    try {
+      catalog = await previewResources.pickerCatalog();
+    } catch (_) {
+      return null;
+    }
+    final candidates = <Uri>[];
+    final characterBody = catalog.character(trimmed)?.body;
+    if (characterBody != null) {
+      candidates.add(characterBody);
+    } else if (catalog.backgroundPpu.containsKey(trimmed.toLowerCase())) {
+      candidates.add(catalog.image(trimmed, cg: false));
+    } else {
+      candidates.add(catalog.image(trimmed, cg: false));
+      candidates.add(catalog.image(trimmed, cg: true));
+    }
+    for (final uri in candidates) {
+      try {
+        final bytes = await store.loadTransient(uri);
+        if (bytes.isNotEmpty && detectImageMimeType(bytes) != null) {
+          return bytes;
+        }
+      } catch (_) {
+        // 单个候选失败时继续尝试下一候选，最终由生图服务统一返回 REFERENCE_FETCH_FAILED。
+      }
+    }
+    return null;
+  }
+
   ImageGenService _createImageGenService(
     List<EvalMockImageGenRecord> mockRecords,
+    AssetStore store,
+    EditorPreviewResources previewResources,
   ) {
+    Future<Uint8List?> resolver(String refId) =>
+        resolveOfficialAsset(refId, store, previewResources);
     if (config.imageMode == EvalImageMode.mock) {
       return ImageGenService(
         clientFactory: () => EvalMockImageGenClient(records: mockRecords),
+        resolveOfficialAsset: resolver,
       );
     }
-    return ImageGenService();
+    return ImageGenService(resolveOfficialAsset: resolver);
   }
 
   Future<void> _configureSettings(AiSettingsRepository repo) async {
@@ -1527,16 +1571,25 @@ class AgentEvalRunner {
     return EvalCaseStatus.passed;
   }
 
-  static bool _isToolErrorMessage(String raw) {
+  @visibleForTesting
+  static bool isToolErrorMessage(String raw) {
     final trimmed = raw.trim();
     if (trimmed.startsWith('{')) {
       try {
         final decoded = jsonDecode(trimmed);
         if (decoded is Map) {
+          // 显式成功响应不再落入文本匹配，避免嵌套 preview/校验字段被误判为工具报错。
+          if (decoded['ok'] == true || decoded['success'] == true) {
+            return false;
+          }
           if (decoded['ok'] == false || decoded['success'] == false) {
             return true;
           }
-          if (decoded['error'] != null) return true;
+          final error = decoded['error'];
+          if (error != null && (error is! String || error.trim().isNotEmpty)) {
+            return true;
+          }
+          return false;
         }
       } catch (_) {
         // 回退文本匹配。

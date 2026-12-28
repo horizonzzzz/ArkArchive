@@ -181,6 +181,54 @@ void main() {
       expect(catalog.query(category: '音频').compact, isFalse);
     });
 
+    test('批量 commandNames 查询支持混合已知与未知指令并合并 commandName', () {
+      final result = catalog.query(
+        commandName: 'background',
+        commandNames: ['BACKGROUND', 'charslot', 'unknown_cmd', 'charslot'],
+      );
+      expect(result.compact, isFalse);
+      expect(result.recipes, isEmpty);
+      expect(
+        result.commands.map((command) => command.name).toList(),
+        ['background', 'charslot'],
+      );
+      expect(result.unknownCommands, ['unknown_cmd']);
+      expect(result.commands.first.examples, isNotEmpty);
+      final json = result.toJson();
+      final jsonCommands = (json['commands'] as List).cast<Map<String, Object?>>();
+      expect(jsonCommands.first['arguments'], isA<List>());
+      expect(json['unknownCommands'], ['unknown_cmd']);
+    });
+
+    test('background 与 image 明确说明 screenadapt="coverall" 用法并更新示例', () {
+      final background = catalog.command('background')!;
+      expect(background.runtimeSummary, contains('screenadapt="coverall"'));
+      expect(background.runtimeSummary, contains('16:9'));
+      final screenadapt = background.arguments.firstWhere(
+        (arg) => arg.key == 'screenadapt',
+      );
+      expect(screenadapt.runtimeNote, contains('coverall'));
+      expect(screenadapt.runtimeNote, contains('黑边'));
+      expect(
+        background.examples.single,
+        '[background image="bg_corridor" screenadapt="coverall" fadetime=0.4 block=true]',
+      );
+
+      final image = catalog.command('image')!;
+      expect(image.runtimeSummary, contains('screenadapt="coverall"'));
+      expect(image.runtimeSummary, contains('1280×720'));
+      expect(image.runtimeSummary, contains('立绘'));
+      final imageScreenadapt = image.arguments.firstWhere(
+        (arg) => arg.key == 'screenadapt',
+      );
+      expect(imageScreenadapt.runtimeNote, contains('coverall'));
+      expect(imageScreenadapt.runtimeNote, contains('1280×720'));
+      expect(
+        image.examples.single,
+        '[image image="cg_001" screenadapt="coverall" fadetime=0.3 block=true]',
+      );
+    });
+
     test('常见演出配方齐全且不包含未知指令', () {
       final recipes = catalog.query(compact: false).recipes;
       expect(
