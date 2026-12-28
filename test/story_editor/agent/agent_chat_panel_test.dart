@@ -1382,14 +1382,15 @@ void main() {
     );
 
     expect(find.byKey(const Key('agent-chat-model-switcher')), findsOneWidget);
-    expect(find.text('OpenAI · GPT-4.1'), findsOneWidget);
+    expect(find.text('GPT-4.1'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('agent-chat-model-switcher')));
     await tester.pumpAndSettle();
-    expect(find.text('Anthropic · Claude Sonnet（缺密钥）'), findsOneWidget);
+    expect(find.text('OpenAI'), findsOneWidget);
     expect(find.text('Anthropic'), findsOneWidget);
+    expect(find.text('Claude Sonnet（缺密钥）'), findsOneWidget);
 
-    await tester.tap(find.text('Anthropic · Claude Sonnet（缺密钥）'));
+    await tester.tap(find.text('Claude Sonnet（缺密钥）'));
     await tester.pumpAndSettle();
     expect(picked?.value, 'anthropic:claude');
     expect(picked?.providerId, 'anthropic');

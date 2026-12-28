@@ -1632,33 +1632,73 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
     }
     final disabled = widget.isRunning;
     final fg = disabled ? c.fgSubtle : c.fgSecondary;
-    final triggerLabel = selected == null
-        ? '选择模型'
-        : '${selected.providerLabel} · ${selected.modelLabel}';
+    final triggerLabel = selected == null ? '选择模型' : selected.modelLabel;
+    final selectedProtocol = selected == null
+        ? null
+        : _modelSwitchAnnotation(selected);
+    final triggerTooltip = selected == null
+        ? '切换对话模型'
+        : [
+            selected.providerLabel,
+            selected.modelLabel,
+            if (selectedProtocol != null &&
+                selectedProtocol.toLowerCase() !=
+                    selected.providerLabel.trim().toLowerCase())
+              selectedProtocol,
+          ].join(' · ');
+
+    // 按供应商分组展示：避免长供应商名和协议名挤掉模型 ID。
+    final grouped = <String, List<AgentModelSwitchOption>>{};
+    for (final option in options) {
+      grouped.putIfAbsent(option.providerId, () => []).add(option);
+    }
+
     final menu = AkMenuButton<String>(
       key: const Key('agent-chat-model-switcher'),
-      tooltip: '切换对话模型',
+      tooltip: triggerTooltip,
       mobileSheetTitle: '切换对话模型',
       size: AkControlSize.xs,
-      itemBuilder: (_) => [
-        for (final option in options)
-          AkMenuEntry<String>(
-            value: option.value,
-            label:
-                '${option.providerLabel} · ${option.modelLabel}'
-                '${option.hasApiKey ? '' : '（缺密钥）'}',
-            shortcutLabel: _modelSwitchAnnotation(option),
-            selected: option.value == widget.activeModelSwitchValue,
-          ),
-        if (widget.onManageModels != null) ...[
-          const AkMenuEntry<String>.divider(),
-          const AkMenuEntry<String>(
-            value: _manageModelsMenuValue,
-            label: '管理模型配置…',
-            icon: Icons.settings_outlined,
-          ),
-        ],
-      ],
+      itemBuilder: (_) {
+        final entries = <AkMenuEntry<String>>[];
+        var groupIndex = 0;
+        for (final group in grouped.values) {
+          if (group.isEmpty) continue;
+          if (groupIndex > 0) entries.add(const AkMenuEntry<String>.divider());
+          final first = group.first;
+          final protocol = _modelSwitchAnnotation(first);
+          final headerLabel = protocol == null ||
+                  protocol.toLowerCase() ==
+                      first.providerLabel.trim().toLowerCase()
+              ? first.providerLabel
+              : '${first.providerLabel} · $protocol';
+          entries.add(AkMenuEntry<String>.header(headerLabel));
+          for (final option in group) {
+            entries.add(
+              AkMenuEntry<String>(
+                value: option.value,
+                label:
+                    '${option.modelLabel}'
+                    '${option.hasApiKey ? '' : '（缺密钥）'}',
+                selected: option.value == widget.activeModelSwitchValue,
+              ),
+            );
+          }
+          groupIndex++;
+        }
+        if (widget.onManageModels != null) {
+          if (entries.isNotEmpty) {
+            entries.add(const AkMenuEntry<String>.divider());
+          }
+          entries.add(
+            const AkMenuEntry<String>(
+              value: _manageModelsMenuValue,
+              label: '管理模型配置…',
+              icon: Icons.settings_outlined,
+            ),
+          );
+        }
+        return entries;
+      },
       onSelected: (value) {
         if (disabled) return;
         if (value == _manageModelsMenuValue) {
@@ -1699,7 +1739,7 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
       ),
     );
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 168),
+      constraints: const BoxConstraints(maxWidth: 210),
       child: Opacity(
         opacity: disabled ? 0.5 : 1,
         child: IgnorePointer(ignoring: disabled, child: menu),
