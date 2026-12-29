@@ -32,6 +32,7 @@ import 'package:arknights_story_player/app/collections/collections_store.dart';
 import 'package:arknights_story_player/app/export/export_job.dart';
 import 'package:arknights_story_player/app/export/story_export_page.dart';
 import 'package:arknights_story_player/app/story_index/asset_bundle_reader.dart';
+import 'package:arknights_story_player/app/story_index/app_lore_provider.dart';
 import 'package:arknights_story_player/app/story_index/story_fulltext_panel.dart';
 import 'package:arknights_story_player/app/story_index/story_index_format.dart';
 import 'package:arknights_story_player/app/story_index/story_line_replay.dart';
@@ -80,6 +81,12 @@ class _StoryLauncherState extends State<StoryLauncher> {
       : null;
   late final StoryRepository _repository =
       widget.repository ?? StoryRepository(_ownedAssets!);
+  late final CharacterRepository _characterRepository = CharacterRepository();
+  late final AppLoreProvider _loreProvider = AppLoreProvider(
+    storyEngineLoader: _loadStorySearchEngine,
+    characterRepository: _characterRepository,
+    storyRepository: _repository,
+  );
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
   final _categoryPageController = PageController();
@@ -1538,7 +1545,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
     if (mounted) setState(() {});
 
     try {
-      _characterIndex ??= CharacterRepository().loadIndex();
+      _characterIndex ??= _characterRepository.loadIndex();
       final characters = await _characterIndex;
       if (characters == null) return;
       for (final group in groups) {
@@ -2479,6 +2486,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                             _aiSettingsRepository,
                                         chatModelAdapter: _chatModelAdapter,
                                         imageGenService: _imageGenService,
+                                        loreProvider: _loreProvider,
                                         agentSessionStore: _agentSessionStore,
                                       ),
                                     )
