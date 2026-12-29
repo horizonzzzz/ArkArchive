@@ -8,10 +8,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 
-/// AI 设置持久化记录地址，仅保存非敏感配置，绝不写入明文 API Key。
-final Uri aiSettingsRecordUri = Uri.parse(
-  'https://local.invalid/story-editor-ai-settings-v1',
-);
+/// 保留编辑器原有的公开名称，记录地址与清理策略由 AssetStore 统一维护。
+final Uri aiSettingsRecordUri = AssetStore.aiSettingsRecordUri;
 
 /// 服务地址校验结果。
 class EndpointValidationResult {

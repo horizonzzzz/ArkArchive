@@ -43,9 +43,10 @@ class EditorStorageFake extends EditorStorage {
   }
 
   @override
-  Future<EditorProject?> importProject() async =>
-      roundTripJsonImport && exported.isNotEmpty
-      ? EditorProject.decode(exported.last.$3)
+  Future<EditorProject?> importProject({
+    int assetLimit = maxProjectBytes,
+  }) async => roundTripJsonImport && exported.isNotEmpty
+      ? EditorProject.decode(exported.last.$3, assetLimit: assetLimit)
       : null;
 
   @override

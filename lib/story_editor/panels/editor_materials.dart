@@ -38,6 +38,7 @@ class EditorMaterialPicker extends StatefulWidget {
     required this.current,
     required this.resources,
     required this.assets,
+    this.embeddedBytes = 0,
     required this.storage,
   });
 
@@ -45,6 +46,7 @@ class EditorMaterialPicker extends StatefulWidget {
   final String current;
   final EditorPreviewResources resources;
   final Map<String, EditorAsset> assets;
+  final int embeddedBytes;
   final EditorStorage storage;
 
   @override
@@ -434,15 +436,17 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
         _choose(asset.key, asset.key, asset);
         return;
       }
+      final limit =
+          widget.resources.store.playbackSettings.editorAssetLimitBytes;
       final used = widget.assets.values.fold<int>(
-        0,
+        widget.embeddedBytes,
         (sum, item) => sum + item.bytes.length,
       );
-      if (used + asset.bytes.length > maxProjectBytes) {
+      if (used + asset.bytes.length > limit) {
         if (mounted) {
           AkToast.show(
             context,
-            '作品素材已达 96 MiB 上限，请先在作品素材管理中清理未引用素材',
+            assetLimitMessage(limit),
             tone: AkToastTone.danger,
           );
         }

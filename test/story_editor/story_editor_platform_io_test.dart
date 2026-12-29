@@ -60,7 +60,7 @@ void main() {
     expect(await media.exists(), isFalse);
     expect(await File('$drafts/${project.id}.position').exists(), isFalse);
   });
-  test('超限草稿保存前拒绝且保留原有草稿', () async {
+  test('超限草稿保存前拒绝且保留原有草稿，调低上限后仍可编辑文字', () async {
     final root = await Directory.systemTemp.createTemp(
       'story-editor-limit-test',
     );
@@ -74,11 +74,12 @@ void main() {
     });
 
     final project = EditorProject.create('原始草稿');
-    final storage = EditorStorage();
+    var limit = 2;
+    final storage = EditorStorage(assetLimitProvider: () => limit);
     await storage.save(project);
     final file = File('${root.path}/story-editor-v1/${project.id}.json');
     final original = await file.readAsBytes();
-    final blob = Uint8List(32 * 1024 * 1024);
+    final blob = Uint8List.fromList([1]);
     final prtsAssets = {
       for (var i = 0; i < 3; i++)
         Uri.parse(
@@ -89,9 +90,7 @@ void main() {
           ),
           kind: 'image',
           sourceKey: 'bg_$i',
-          sha256: '0'.padLeft(64, '0'),
-          bytes: blob,
-        ),
+        ).withBytes(blob),
     };
 
     await expectLater(
@@ -100,5 +99,19 @@ void main() {
     );
     expect(await file.readAsBytes(), original);
     expect((await storage.list()).single.title, '原始草稿');
+
+    limit = 3;
+    await storage.save(project.copyWith(prtsAssets: prtsAssets));
+    limit = 1;
+    final reopened = EditorStorage(assetLimitProvider: () => limit);
+    final existing = (await reopened.list()).single;
+    expect(existing.assetBytes, 3);
+    await reopened.save(existing.copyWith(title: '保留原素材'));
+    final extra = EditorAsset.create('a.mp3', blob);
+    await expectLater(
+      reopened.save(existing.copyWith(assets: {extra.key: extra})),
+      throwsFormatException,
+    );
+    expect((await reopened.list()).single.title, '保留原素材');
   });
 }

@@ -65,6 +65,7 @@ class EditorAgentBridge extends ChangeNotifier {
   }) : _previewService = previewService,
        _previewResources = previewResources,
        _storage = storage,
+       _assetLimit = (() => store.playbackSettings.editorAssetLimitBytes),
        _activeContextProvider = activeContextProvider,
        _onProjectMerged = onProjectMerged,
        _onProjectSavedAsNew = onProjectSavedAsNew,
@@ -97,6 +98,7 @@ class EditorAgentBridge extends ChangeNotifier {
   }
 
   final EditorStorage _storage;
+  final int Function() _assetLimit;
   final EditorActiveContext Function() _activeContextProvider;
   final void Function(EditorProject project) _onProjectMerged;
   final void Function(EditorProject project) _onProjectSavedAsNew;
@@ -143,6 +145,7 @@ class EditorAgentBridge extends ChangeNotifier {
   int _manualSyncEpoch = 0;
   bool _disposed = false;
   bool _busy = false;
+  bool _preparingSend = false;
   String? _lastActionMessage;
   bool _lastActionIsError = false;
   String? _lastErrorText;
@@ -168,6 +171,10 @@ class EditorAgentBridge extends ChangeNotifier {
   /// 素材索引或目录加载失败的诊断信息；正常时为空。
   String? get materialsDiagnostic => _materialsDiagnostic;
   bool get isBusy => _busy;
+  bool get canManageConversations =>
+      !_busy &&
+      !_preparingSend &&
+      (_controller?.canManageConversations ?? false);
   bool get hasRollbackSnapshot => _hasRollbackSnapshot;
   String? get lastActionMessage => _lastActionMessage;
   bool get lastActionIsError => _lastActionIsError;
@@ -202,7 +209,7 @@ class EditorAgentBridge extends ChangeNotifier {
         ],
         activeConversationId: activeConversationId,
         maxConversations: maxConversationsPerProject,
-        isBusy: _busy,
+        isBusy: !canManageConversations,
       );
 
   void dismissStaleProjectRevisionNotice() {
@@ -647,6 +654,7 @@ class EditorAgentBridge extends ChangeNotifier {
     final workspace = await EditorWorkspaceService.open(
       project: project,
       sessionStore: _sessionStore,
+      assetLimitProvider: _assetLimit,
       repository: EditorStorageWorkspaceRepository(_storage),
       materialIndex: loaded[0] as EditorMaterialIndex?,
       catalog: loaded[1] as MediaCatalog?,
@@ -1548,6 +1556,7 @@ class EditorAgentBridge extends ChangeNotifier {
       _setNotice('尚未配置对话模型，请先在 AI 设置中填写服务地址与模型', isError: true);
       return;
     }
+    if (!canManageConversations) return;
     final trimmed = text.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
     if (_activeWriterSession() == null &&
@@ -1557,8 +1566,19 @@ class EditorAgentBridge extends ChangeNotifier {
     }
     _lastErrorText = null;
     // 发送前先提交编辑器里未失焦的手改，避免模型基于旧画面规划修改。
-    await _onBeforePatchApply?.call();
-    if (_disposed) return;
+    _preparingSend = true;
+    notifyListeners();
+    try {
+      await _onBeforePatchApply?.call();
+    } finally {
+      _preparingSend = false;
+      if (!_disposed) notifyListeners();
+    }
+    if (_disposed ||
+        !identical(_controller, controller) ||
+        !canManageConversations) {
+      return;
+    }
     final converted = _toControllerAttachments(attachments);
     final beforeCount = controller.messages.length;
     final future = controller.sendUserMessage(trimmed, attachments: converted);
@@ -1591,6 +1611,7 @@ class EditorAgentBridge extends ChangeNotifier {
   }
 
   Future<void> startNewConversation() async {
+    if (!canManageConversations) return;
     _draftAttachments.clear();
     _highlightedBeatRefs.clear();
     _lastErrorText = null;
@@ -1606,6 +1627,7 @@ class EditorAgentBridge extends ChangeNotifier {
   }
 
   Future<bool> switchConversation(String conversationId) async {
+    if (!canManageConversations) return false;
     final controller = _controller;
     if (controller == null) return false;
     var switched = false;
@@ -1627,6 +1649,7 @@ class EditorAgentBridge extends ChangeNotifier {
     String conversationId,
     String newTitle,
   ) async {
+    if (!canManageConversations) return false;
     final controller = _controller;
     if (controller == null) return false;
     var renamed = false;
@@ -1640,6 +1663,7 @@ class EditorAgentBridge extends ChangeNotifier {
   }
 
   Future<void> deleteConversation(String conversationId) async {
+    if (!canManageConversations) return;
     final controller = _controller;
     if (controller == null) return;
     final deletingActive = controller.activeConversationId == conversationId;
@@ -1657,6 +1681,7 @@ class EditorAgentBridge extends ChangeNotifier {
   }
 
   Future<void> clearAllConversations() async {
+    if (!canManageConversations) return;
     final controller = _controller;
     if (controller != null) {
       try {
@@ -1672,6 +1697,7 @@ class EditorAgentBridge extends ChangeNotifier {
   }
 
   Future<void> clearConversation() async {
+    if (!canManageConversations) return;
     final controller = _controller;
     if (controller != null) {
       try {

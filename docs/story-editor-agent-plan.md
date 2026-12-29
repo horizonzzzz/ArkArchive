@@ -1,11 +1,10 @@
-# 剧情编辑器 AI 创作方案与代码审查清单：内置对话 Agent 与桌面 MCP 服务
+# 剧情编辑器 AI 创作方案与代码审查清单（历史方案与审查记录）
 
-本文定义「方舟档案室」剧情编辑器的两套 AI 创作架构、工具与安全契约、离屏试播校验标准，以及基于 `feat/story-editor-agent` 分支（提交 `6164b0d`，2026-12-28）的第二轮全量代码审查结果与待修复项。手动编辑、试播和打开已保存作品不依赖任何模型服务或模型上下文协议（MCP）；两个 AI 入口默认关闭，可独立启用。
+本文记录「方舟档案室」剧情编辑器内置对话 Agent 的创作架构、工具与安全契约、离屏试播校验标准，以及基于 `feat/story-editor-agent` 分支（提交 `6164b0d`，2026-12-28）的第二轮全量代码审查结果与待修复项。手动编辑、试播和打开已保存作品不依赖任何模型服务；桌面外部 Agent 的模型上下文协议（MCP）入口已于 `d790fb5` 全量移除，相关章节仅保留历史设计语境，内置剧情助手默认关闭、可独立启用。
 
 | 入口 | 目标平台 | 用户配置项 | 职责边界 |
 | --- | --- | --- | --- |
 | 内置剧情助手 | Windows、macOS、Linux、Android | 对话模型服务 URL 与 API Key；需要生图时独立配置生图服务 URL 与 API Key | 应用管理对话循环、实时直改当前作品、离屏试播与统一撤销栈；生图与附件用途升级须经用户在应用内二次确认 |
-| 外部 Agent（MCP） | Windows、macOS、Linux | 在桌面端启用 MCP，将 `stdio` 配置写入外部客户端并在应用内授权作品 | 外部客户端管理模型、上下文与费用；桌面应用仅开放获准的作品范围、受控工具与试播证据，不暴露应用密钥 |
 
 ---
 
@@ -18,16 +17,10 @@
    - `1040px <= W < 1440px`（常规桌面）：自动临时折叠结构树（关闭助手时恢复），右侧槽位由「属性」与「剧情助手」互斥停靠，保证中间舞台与指令区获得 `680–1080px` 宽度。
    - `700px <= W < 1040px`（中窄屏）：助手以右侧 `360px` 覆盖抽屉打开，不挤压底层工作台。
    - `W < 700px`（窄屏与移动端）：编辑视图与剧情助手整屏切换。
-2. **纯净对话流与折叠活动条**：面板采用单层 `40px` 顶栏（左侧脉冲状态灯 `AkPulseDot` 与标题，右侧仅保留「新对话」「关闭」）。主对话流只展示纯净用户输入（隐藏内部编辑器上下文与附件 ID 尾注）、受控 Markdown 助手正文（基于 `markdown` GFM AST 与 `Ak*` 组件渲染，禁止原始 HTML 与远程图片请求）以及待确认卡片。内部工具调用与自动试播反馈统一聚合为默认折叠的「执行活动条」，支持两级展开查看中文步骤、试播缩略图与脱敏 JSON；流式生成期间按 `60ms` 节流刷新正文，底部工作横幅通过 `AkScanBar` 与实时工具名反馈进度。
+2. **纯净对话流与折叠活动条**：面板采用单层 `40px` 顶栏（左侧脉冲状态灯 `AkPulseDot` 与标题，右侧提供「历史对话」「新对话」「关闭」）。每部作品同一时间只运行一个对话。从发送到任务结束或手动停止，包括等待用户确认期间，历史和新建入口均禁用。恢复历史期间也不能发送新消息。主对话流只展示纯净用户输入（隐藏内部编辑器上下文与附件 ID 尾注）、受控 Markdown 助手正文（基于 `markdown` GFM AST 与 `Ak*` 组件渲染，禁止原始 HTML 与远程图片请求）以及待确认卡片。内部工具调用与自动试播反馈统一聚合为默认折叠的「执行活动条」，支持两级展开查看中文步骤、试播缩略图与脱敏 JSON；流式生成期间按 `60ms` 节流刷新正文，底部工作横幅通过 `AkScanBar` 与实时工具名反馈进度。
 3. **一体式输入区与多选附件**：底部输入区支持多选添加最多 6 个本地文件（PNG/JPEG/WebP 图片、MP3/WAV/M4A/OGG 音频、TXT/MD 剧本，单项上限 `32 MiB`），允许无文字纯附件发送。图片默认标为「理解参考」，音频默认标为「加入作品」，支持在附件芯片上切换「理解参考 / 生图参考 / 加入作品」。输入区底部提供当前模型的思考强度快捷切换器（仅开启思考且已配置候选档位时显示）以及单一双态「发送 / 停止」主按钮；桌面端支持 `Enter` 发送、`Shift+Enter` 换行（需保护中文输入法组合态）和运行中按 `Esc` 停止。
 4. **二元暂停确认**：凡需暂停等待用户决策的卡片（生图请求确认、生图结果采用、附件从「理解参考」升级为「加入作品」确认），底部主操作统一收敛为 **「接受」** 与 **「拒绝」** 两个按钮。
 5. **实时直改与轻量摘要**：每次 `story_patch` 成功后立即同步更新当前打开的 `EditorProject`、舞台画面与结构树高亮（温和自动跟随在用户未聚焦输入框时生效），并按「单次 `story_patch` 一步」压入编辑器左上角统一撤销栈（`Ctrl/Cmd+Z`）。首次产生 AI 写入前，应用在 `agent_temp/<projectId>/` 静默保存会话前快照（最多保留 5 份）。仅当本轮实际修改了作品时，末尾才展示可关闭的轻量「本轮变更摘要」卡（提供「播放」与一键回退同 `turnId` 连续步骤的「撤回本轮」）。
-
-### 1.2 外部客户端通过桌面 MCP 创作
-
-1. 用户在桌面端「系统设置 → 创作设置 → 外部 Agent（MCP）」启用本机服务，复制随包 `arkarchive-mcp` 的 `stdio` 配置到外部客户端。
-2. 客户端启动 `arkarchive-mcp` 子进程并通过本机套接字握手后，用户在应用内选择作品并授权可读/可写范围、允许导入的本地目录和是否允许返回图片（`allowImageReturn`）。
-3. 外部 Agent 调用受控工具读取结构、导入授权目录素材、提交 `story_patch` 并轮询 `story_preview` / `story_job` 获取执行轨迹与关键帧。用户可随时在应用内「停止并接管」，使旧会话写许可立即失效。
 
 ---
 
@@ -51,16 +44,14 @@
 ### 2.3 平台差异、局域网放行与会话存储
 
 - **HTTPS 默认与局域网明文开关**：默认要求 HTTPS；对话与生图设置各自提供显式开启的本地/局域网 `http://` 放行开关（仅限回环与私网地址，展示明文传输风险警告，严禁明文 HTTP 访问公网或云元数据地址）。`GuardedAiHttpClient` 对对话请求强制校验同源并拒绝任何重定向。
-- **作品级会话存储**：非敏感 AI 设置保存在 `aiSettingsRecordUri`（`https://local.invalid/story-editor-ai-settings-v1`，清空媒体缓存时保留）。每个作品的对话历史、原句索引、约束、`requestId` 幂等记录、「结果未知，可能已计费」记录、待处理候选和压缩快照独立保存在 `story-editor-v1/agent_sessions/<projectId>.json` 与 `agent_temp/<projectId>/`，不计入 `96 MiB` 作品资源上限，不进入远程备份或导出作品包；随作品 30 天回收站保留，彻底删除作品时一并清除。
+- **作品级会话存储**：非敏感 AI 设置保存在 `aiSettingsRecordUri`（`https://local.invalid/story-editor-ai-settings-v1`，清空媒体缓存时保留）。每部作品的索引和工作区状态保存在 `agent_sessions/<projectId>.json`，每条对话保存在 `agent_sessions/<projectId>/<conversationId>.json`，临时附件位于 `agent_temp/<projectId>/`。普通附件和对话历史不计入作品素材上限，不进入远程备份或导出作品包；随作品 30 天回收站保留，彻底删除作品时一并清除。
 
 ---
 
 ## 3. 核心架构与模块职责
 
 ```text
-手动编辑 (_change) ─────────┐
-内置对话 ↔ Dartantic 适配层 ─┼─▶ 权限与版本检查 ─▶ 编辑事务 (EditorPatch) ─▶ 单一作品状态源 + 统一撤销栈
-外部 Agent ↔ arkarchive-mcp ┘                                              │
+手动编辑 (_change) / 内置对话 ↔ Dartantic 适配层 ─▶ 权限与版本检查 ─▶ 编辑事务 (EditorPatch) ─▶ 单一作品状态源 + 统一撤销栈
                                                                            ▼
 内置生图 ─▶ 参考图解析/拉取 ─▶ 用户二次确认 ─▶ 生图接口 ─▶ 去底/采用 ──▶ 静态校验 + 真实纹理离屏试播
 ```
@@ -68,14 +59,12 @@
 | 模块路径 | 核心职责 |
 | --- | --- |
 | [`lib/story_editor/shared/`](../lib/story_editor/shared/) | `EditorWorkspaceService`、`EditorPatch` 批量编辑事务、`EditorRefTable` 稳定引用表、`SessionPermission` 权限与写租约、`CommandCatalog` 指令目录（支持紧凑索引）、`EditorMediaProbe` 魔数探测、`AgentSessionStore` 会话文件仓储 |
-| [`lib/story_editor/preview_runner/`](../lib/story_editor/preview_runner/) | `StoryPreviewService` 离屏试播与检查报告、`PreviewStagePreparer` 按需准备真实纹理舞台、`StoryEngineObserver` 运行时指令与动画结束观察器、`AudioFeatureExtractor` 音频声学特征提取 |
+| [`lib/story_editor/preview_runner/`](../lib/story_editor/preview_runner/) | `StoryPreviewService` 离屏试播与检查报告、`PreviewStagePreparer` 按需准备真实纹理舞台、执行观察者 `StoryEngineObserver` 定义在播放器层 `lib/story_player/runtime/`、`AudioFeatureExtractor` 音频声学特征提取 |
 | [`lib/story_editor/agent/`](../lib/story_editor/agent/) | `BuiltinAgentController` 工具循环与压缩控制、`DartanticChatModelAdapter` / `GuardedAiHttpClient`（含流式 SSE 重复 `tool_call.id` 规范化与 `reasoning_effort` 注入）、`ImageGenService`、`SpriteMatting`、`EditorAgentBridge` 页面桥接及全部 `Ak*` 界面组件 |
-| [`lib/story_editor/mcp/`](../lib/story_editor/mcp/) | `McpIpcHost` 桌面应用内 AF_UNIX 域套接字宿主、`McpSessionAuth` 配对令牌与目录边界校验、14 工具分发与试播任务队列 |
-| [`tool/arkarchive_mcp/`](../tool/arkarchive_mcp/) | 零第三方依赖的纯 Dart MCP `2025-11-25` `stdio` 服务进程与本机 AF_UNIX IPC 客户端；随 Windows/macOS/Linux 发行包同目录分发，Android 不打包 |
 
 ### 3.1 写租约、双向同步与循环控制
 
-- **写租约与接管**：同一作品允许多个只读会话，同时仅允许一个写入者（`manual` / `builtinAgent` / `mcp`）。接管或撤权立即递增代际并作废旧会话写许可，即使 `baseRevision` 未变也拒绝迟到写入。
+- **写租约与接管**：同一作品允许多个只读会话，同时仅允许一个写入者（`manual` / `builtinAgent`）。接管或撤权立即递增代际并作废旧会话写许可，即使 `baseRevision` 未变也拒绝迟到写入。
 - **双向版本同步**：作者手动编辑、撤销或重做通过 `syncExternalProject` 推进 `workspace.revision` 并使旧试播报告失效；AI 写入前比对 `baseRevision`，不一致时返回 `REVISION_CONFLICT` 驱动模型重新 `story_read`。运行中用户触发左上角撤回时，先自动停止当前 AI 运行再执行回退。
 - **无固定轮次上限与增量 Token 压缩**：内置循环不设硬编码窄轮次上限，保留无工具调用自然结束、用户停止、鉴权失败即停、瞬断有界退避，以及同一阻断问题最多修订 3 次 / 连续判定无变化早停。上下文接近 `compressTriggerTokens` 时，优先依据服务端 `promptTokens` 加增量估算触发压缩：**会话文件 `messages` 永久保留完整原文**，压缩摘要与已压缩水位独立保存，仅在构造模型请求时替换早期历史，并确保切分点不拆散同轮 `assistant(toolCalls)` 与配对的 `tool` 响应。
 - **试播帧跨轮瘦身与多生图排队**：内置助手回传给视觉模型的试播帧在后台编码为质量 `80` 的 JPEG（失败回退 PNG）；开启新一轮用户对话时自动剥离历史轮次 `previewFeedback` 中的图片字节（保留帧号、时间码与摘要，不影响用户上传的原始图片附件）。同一轮若模型连续发起多个 `image_propose`，进入 `_queuedImageProposals` 队列逐张确认、预览与采用（全作品写权限下采用后自动执行 `attach_asset` 落入作品素材库）。
@@ -93,14 +82,13 @@
 | 共享 | `command_catalog` | `command`、`keyword`、`category`、`compact`、`includeExamples` | 无过滤时默认返回紧凑索引（约 `6.8 KB`）；指定指令或关键词时返回完整字段定义、单位、省略语义与短配方 |
 | 共享 | `asset_search` | `type`、`keyword`、`includeMaterials`（默认 `true`）、`cursor`、`limit` | 统一检索作品自定义素材、已登记附件、授权导入目录与官方素材库（背景、角色立绘与差分、CG、BGM、音效），返回分页对象与 `local/cached/online/unavailable` 状态（官方 `online` 资源可直接按原键写入指令播放） |
 | 共享 | `asset_preview` | `assetKey` / `assetRef`、`keyword` | 返回角色多形象与表情差分键列表、图片缩略尺寸信息或音频声学特征摘要 |
-| 共享 | `asset_import` | 已登记「加入作品」附件引用、授权目录条目引用或已采用生成图引用 | 校验文件魔数、尺寸（图片 `<= 8192px`）与配额（单项 `<= 32 MiB`、作品 `<= 96 MiB`），暂存并返回 `assetRef` |
+| 共享 | `asset_import` | 已登记「加入作品」附件引用、授权目录条目引用或已采用生成图引用 | 校验文件魔数、尺寸（图片 `<= 8192px`）与配额（单项 `<= 32 MiB`、作品默认 1 GiB，可在缓存设置中修改，含内嵌和暂存素材并按键去重），暂存并返回 `assetRef` |
 | 共享 | `story_patch` | `baseRevision`、`requestId`、`operations`、`dryRun` | 预演或提交结构、指令与素材修改，支持 `requestId` 幂等去重，返回新版本号、稳定引用与影响范围 |
 | 共享 | `story_validate` | 范围、路线 | 检查编译语法、分支标签可达性、本地与官方素材键有效性及可移植包体积 |
 | 共享 | `story_preview` | `range`、`route`、`profile`、`samples`、`checks` | 固定播放参数执行离屏虚拟时钟试播，返回 `reportId`、三口径时长、轨迹摘要、演出提示与关键帧 |
 | 共享 | `evidence_read` | `reportId`、时间区间、`frameId`、`commandRef`、`beatRef` | 按稳定引用或时间窗调取局部完整轨迹、单帧图片与音轨事件 |
 | 内置专用 | `image_propose` | `targetBeatRef`、`usage`、`prompt`、`size`、`count`、`references` | 仅在生图已配置且有写权限时暴露；`references` 仅接受受控附件、`assetRef` 或官方资源键（自动拉取瞬态缓存校验），仅创建本地提议等待用户「接受 / 拒绝」 |
 | 内置专用 | `attachment_usage_propose` | `attachmentRef`、`targetUsage`、`targetBeatRef`、`reason` | 当用户忘记将上传附件勾选「加入作品」却在对话中要求放入某镜时，弹出二元确认卡请求升级用途 |
-| MCP 专用 | `story_status` / `story_open` / `story_job` / `story_undo` / `story_focus` | 会话号、任务号、`baseRevision`、目标引用 | 诊断连接状态、打开已授权作品会话、轮询/取消异步试播任务、仅撤回本会话最近一次提交批次、温和请求编辑器定位高亮 |
 
 ### 4.2 `story_patch` 操作集合
 
@@ -169,7 +157,7 @@
 
 5. ~~**`assetSearch` 的 `type=character/image` 过滤把官方立绘全部滤掉**~~ **复核为误报（不成立）**：`kindMatches` 仅过滤本地素材源，官方素材循环走独立的 `categories` 映射（`character` → `['character']`，`image` → `['background', 'character', 'cg']`），官方立绘检索正常。
 6. ~~**`open()` 恢复引用表失败时静默回退为基线编号**~~ **已修复（`0b4347d`、`ddf51ba`）**。
-7. **待修（第二批）｜共享内核复合项（上一轮 P1#4 / P1#5 / P1#10）**：`syncExternalProject` 仅比数量不比内容（引用漂移）；`applyPatch` 先改内存再落盘、`FileAgentSessionStore` 固定 `.tmp` 且 `read()` 未捕获 `TypeError`；`replace_asset` 漏 `character.name2` 且继承作用域未补覆盖指令；`storyValidate` 缺单文件 `32 MiB` 与暂存口径、导入/导出 `96 MiB` 口径偏差；`assetPreview` 音频预览未接 `AudioFeatureExtractor`。
+7. **待修（第二批）｜共享内核复合项（上一轮 P1#4 / P1#5 / P1#10）**：`syncExternalProject` 仅比数量不比内容（引用漂移）；`applyPatch` 先改内存再落盘、`FileAgentSessionStore` 固定 `.tmp` 且 `read()` 未捕获 `TypeError`；`replace_asset` 漏 `character.name2` 且继承作用域未补覆盖指令；`assetPreview` 音频预览未接 `AudioFeatureExtractor`。
 
 **内置 Agent 运行时**
 
@@ -185,32 +173,32 @@
 
 **试播与播放引擎**
 
-14. **待修（第三批）｜播放内核反向依赖编辑器模块**：[`story_engine.dart:15`](../lib/story_player/runtime/story_engine.dart#L15) 引用 `preview_runner`，[`asset_store.dart:8`](../lib/story_player/data/asset_store.dart#L8) 与 [`ai_settings.dart:9`](../lib/story_editor/agent/ai_settings.dart#L9) 循环 import；拟将 `StoryEngineObserver` 下沉至 `story_player/runtime/`、`aiSettingsRecordUri` 由调用方传入或下沉。
+14. ~~**播放内核反向依赖编辑器模块**~~ **已修复（2026-12-29）**：`StoryEngineObserver` 已移至 `lib/story_player/runtime/story_engine_observer.dart`，`aiSettingsRecordUri` 与清空缓存保留集合归 `lib/story_player/data/asset_store.dart`，`lib/story_player/` 不再导入 `lib/story_editor/`；引用与测试同步迁移到 `test/story_player/runtime/story_engine_observer_test.dart`。
 15. **待修（第二/三批）｜`autoSweepMs` 与 `totalDurationMs` 同值及 `_reports` 无界增长**：[`story_preview_service.dart:927-929`](../lib/story_editor/preview_runner/story_preview_service.dart#L927-L929) 与 `:1217` 需统一口径并为 `_reports` 增加容量上限。
 
 **MCP 与打包 CI（全部清零 / 作废）**
 
 16. ~~**MCP 宿主与 CLI 协议问题**~~ **已随 `d790fb5` 全量移除 MCP 而作废**。
 17. ~~**MCP 全局图片外发开关与版本协商**~~ **已随 `d790fb5` 全量移除 MCP 而作废**。
-18. ~~**Linux AppImage `/opt/...` 硬编码与 macOS `lipo` 后未 `codesign`**~~ **已随 `d790fb5` 移除 `arkarchive-mcp` 打包逻辑而自动失效**（仅 `docs/settings-and-updates.md:95` 残留一行旧文档描述，第三批顺手清理）。
+18. ~~**Linux AppImage `/opt/...` 硬编码与 macOS `lipo` 后未 `codesign`**~~ **已随 `d790fb5` 移除 `arkarchive-mcp` 打包逻辑而自动失效**（旧文档中的残留说明已于 2026-12-29 清理）。
 19. ~~**CI 无静态分析与测试门禁**~~ **已修复（`88265f0`）**：`.github/workflows/build.yml` 已增加 `check` job 跑 `flutter analyze` 与 `flutter test`，所有构建与发布任务依赖 `check` 通过。
 
 ### 7.3 P2 边界问题收口进度
 
 - **本轮新增已修复（`88265f0`、`00a057d`、`e3b418f`、`e86c911`）**：
   - 指令目录 5 处默认值与播放引擎对齐（`delay.time=0`、`playmusic.crossfade=0.4`、`backgroundtween`/`imagetween.duration=0`、`focusout.duration=0`、`cameraeffect.keep=false`）；
-  - `AkAccordion` 补 `didUpdateWidget` 并在面板双向同步顶栏「约束清单」展开态；
   - `AgentChatPanel` 将输入法 `composing` 判断前置至 `Shift+Enter` 之前，保护中文拼音候选框；
   - `AgentMarkdown` 接线 `onLinkTap` 白名单外链（仅 `http`/`https` 且非空 `host`）；
   - `_history` 在 `redo` 执行前同样先停止运行中的助手；
   - `sprite_matting` 边缘采样优化为四边 `O(W+H)`，`SpriteMattingDialog` 滑块重算增加 120ms 防抖并在点击「采用去底结果」时即时刷清未落盘防抖结果；
   - 删除死代码 `_handleAiTestAndSave` / `AiSettingsPanel.onTestAndSave`；
   - `tagger.dart` 已使用 `${target.path}.tmp.$pid`，固定临时文件问题已不存在。
-- **剩余待修 P2（归入第二/三批）**：`EditorWorkspaceService._snapshots` 淘汰条件 `if (oldest != 0)` 恒假及 `requestRecords`/`_batches` 无上限；`attach_asset` 绕过 `96 MiB` 总量校验；官方素材目录缺 `fx` 分类与 `_resolveOfficialAsset` 缺 `cutin` 分支；`SessionPermission.allowsImportPath` 未防 `..` 与 Windows 盘符大小写；`/images/edits` 未设 `contentType` 与 `stripImageMetadata` 未清 WebP / JPEG EXIF 转正；3 处过时文档（`docs/settings-and-updates.md:92-95`、`docs/code-structure.md:26`、`AGENTS.md` 漏列 `docs/story-editor.md`）。
+  - 清理过时 MCP 发行/已删能力说明、重复 Windows 说明，并补充编辑器维护入口（2026-12-29）；
+- **剩余待修 P2（归入第二/三批）**：`EditorWorkspaceService._snapshots` 淘汰条件 `if (oldest != 0)` 恒假及 `requestRecords`/`_batches` 无上限；官方素材目录缺 `fx` 分类与 `_resolveOfficialAsset` 缺 `cutin` 分支；`SessionPermission.allowsImportPath` 未防 `..` 与 Windows 盘符大小写；`/images/edits` 未设 `contentType` 与 `stripImageMetadata` 未清 WebP / JPEG EXIF 转正。
 
 ### 7.4 合入结论与后续批次（截至 `e86c911`，2026-12-28）
 
 **状态：阻断项、数据安全项、核心交互缺陷与 CI 门禁已全部清零，全量分析 0 问题、1220 项测试全绿，已满足合入 `main` 的质量基线。** 后续可按需继续推进剩余两批非阻断改进：
 
-1. **第二批（稳定性与安全加固）**：Agent 无进展熔断（#8）、用户附图瘦身（#9）、清空对话写盘竞态与 `command_catalog` 上限（#11）、生图下载安全 5 项与 `toBytes()` 上限（#12）及 `/images/edits` `contentType` / EXIF 转正、共享内核 #7a~f 与 `_snapshots`/`_batches`/`requestRecords`/`_reports` 容量上限、96 MiB 统一校验。
-2. **第三批（架构卫生与文档清理）**：拆开 `story_player` 对 `story_editor` 的反向依赖（#14）、`autoSweepMs` 口径整理（#15）、离线打标保留人工标注（#13），以及 3 处过时文档清理。
+1. **第二批（稳定性与安全加固）**：Agent 无进展熔断（#8）、用户附图瘦身（#9）、清空对话写盘竞态与 `command_catalog` 上限（#11）、生图下载安全 5 项与 `toBytes()` 上限（#12）及 `/images/edits` `contentType` / EXIF 转正、共享内核 #7a~f 与 `_snapshots`/`_batches`/`requestRecords`/`_reports` 容量上限。
+2. **第三批**包括 `autoSweepMs` 口径整理（#15）和离线打标保留人工标注（#13）。

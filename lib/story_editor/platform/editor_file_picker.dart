@@ -5,7 +5,10 @@ import 'package:file_selector/file_selector.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 
 /// image 为 null 时选择作品文件，否则选择相应类型的本地素材。
-Future<(String, Uint8List)?> pickEditorFile({bool? image}) async {
+Future<(String, Uint8List)?> pickEditorFile({
+  bool? image,
+  int assetLimit = maxProjectBytes,
+}) async {
   final types = switch (image) {
     true => const XTypeGroup(
       label: '图片',
@@ -37,8 +40,11 @@ Future<(String, Uint8List)?> pickEditorFile({bool? image}) async {
   };
   final file = await openFile(acceptedTypeGroups: [types]);
   if (file == null) return null;
-  if (await file.length() > (image == null ? maxProjectBytes : maxAssetBytes)) {
-    throw FormatException(image == null ? '作品文件超过 96 MB' : '单个素材超过 32 MB');
+  if (await file.length() >
+      (image == null ? portableFileLimit(assetLimit) : maxAssetBytes)) {
+    throw FormatException(
+      image == null ? '作品文件过大，请检查素材上限和剧本大小' : '单个素材超过 32 MiB',
+    );
   }
   return (file.name, await file.readAsBytes());
 }

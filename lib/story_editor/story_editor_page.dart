@@ -540,6 +540,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   bool _isProjectMutating(String? id) =>
       id != null && _mutatingProjectIds.contains(id);
 
+  int get _assetLimit => widget.settings.editorAssetLimitBytes;
+
   void _change(
     EditorProject next, {
     int? sceneIndex,
@@ -550,6 +552,13 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     TrackAddress? timelineSource,
   }) {
     if (_isProjectMutating(next.id) || _isProjectMutating(_project?.id)) {
+      return;
+    }
+    // 时间轴拖入、最近素材等入口可能在选择文件后才实际加入作品。
+    if (!identical(next.assets, project.assets) &&
+        next.assetBytes > _assetLimit &&
+        next.assetBytes > project.assetBytes) {
+      _toast(assetLimitMessage(_assetLimit));
       return;
     }
     if (typing == null || _typing != typing) {
@@ -1423,6 +1432,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         current: command!.value(field.key),
         resources: _resources,
         assets: project.assets,
+        embeddedBytes: project.embeddedPrtsBytes,
         storage: widget.storage,
       ),
     );

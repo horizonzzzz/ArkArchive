@@ -84,9 +84,11 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
                 materialIndex: materialIndex,
               ),
             )
-          : await widget.storage.importProject();
+          : await widget.storage.importProject(assetLimit: _assetLimit);
       if (next == null || !mounted) return;
       _open(kind ? next : next.copyWith(id: newProjectId()), save: true);
+    } on FormatException catch (error) {
+      if (mounted) _message(error.message);
     } catch (_) {
       if (mounted) _message('导入失败，请确认文件完整后重试');
     }
@@ -542,6 +544,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       final bytes = current.export(
         prtsManifest: selected.assets,
         embedPrts: selected.embed,
+        assetLimit: _assetLimit,
       );
       if (selected.embed && _project?.id == current.id) {
         final bundled = {
@@ -549,18 +552,9 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
           for (final asset in selected.assets)
             if (asset.bytes != null) asset.uri: asset,
         };
-        final draftBytes =
-            project.assets.values.fold<int>(
-              0,
-              (sum, a) => sum + a.bytes.length,
-            ) +
-            bundled.values.fold<int>(
-              0,
-              (sum, a) => sum + (a.bytes?.length ?? 0),
-            );
-        if (draftBytes <= maxProjectBytes &&
+        final next = project.copyWith(prtsAssets: bundled);
+        if (next.assetBytes <= _assetLimit &&
             selected.assets.any((a) => a.bytes != null)) {
-          final next = project.copyWith(prtsAssets: bundled);
           if (mounted) setState(() => _project = next);
           _queueSave(next);
         }
@@ -591,18 +585,11 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       ),
     );
     if (!mounted) return null;
-    final localBytes = current.assets.values.fold<int>(
-      0,
-      (n, a) => n + a.bytes.length,
-    );
-    final localEncoded = current.assets.values.fold<int>(
-      0,
-      (n, a) => n + base64Size(a.bytes.length),
-    );
+    final localBytes = current.localAssetBytes;
     final ready = cached.where((n) => n > 0).length;
-    final readyEncoded = cached
+    final readyBytes = cached
         .where((n) => n <= maxPrtsAssetBytes)
-        .fold<int>(0, (sum, n) => sum + base64Size(n));
+        .fold<int>(0, (sum, n) => sum + n);
     String mib(int size) => (size / (1024 * 1024)).toStringAsFixed(1);
     var embed = widget.settings.editorExportEmbedPrts && assets.isNotEmpty;
     var packing = false;
@@ -610,7 +597,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     var done = 0;
 
     var failures = 0;
-    var encoded = localEncoded;
+    var packedBytes = localBytes;
     final bundled = <PrtsAsset>[];
     const notice =
         '打包内嵌的 PRTS 官方素材仅供同人衍生作品的私人点对点分享与个人跨设备迁移，'
@@ -653,7 +640,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
                             tooLarge = false;
                             done = 0;
                             failures = 0;
-                            encoded = localEncoded;
+                            packedBytes = localBytes;
                             bundled.clear();
                           }),
                   ),
@@ -661,7 +648,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
                   const Text(notice),
                   const SizedBox(height: 6),
                   Text(
-                    '素材编码体积预估：${mib(done == 0 ? localEncoded + (embed ? readyEncoded : 0) : encoded)} MiB'
+                    '素材原始大小预估：${mib(done == 0 ? localBytes + (embed ? readyBytes : 0) : packedBytes)} MiB'
                     '${embed && ready < assets.length && done == 0 ? '（不含待拉取项）' : ''}',
                   ),
                   if (packing) ...[
@@ -675,9 +662,8 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
                   if (!packing && failures > 0 && !tooLarge)
                     Text('$failures 项未能打包，接收方仍需联网。'),
                   if (tooLarge ||
-                      localEncoded + (embed ? readyEncoded : 0) >
-                          maxProjectBytes)
-                    const Text('作品文件超过 96 MiB，请关闭打包或减少素材。'),
+                      localBytes + (embed ? readyBytes : 0) > _assetLimit)
+                    Text(assetLimitMessage(_assetLimit)),
                 ],
               ),
             ),
@@ -694,8 +680,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
                 onPressed:
                     packing ||
                         tooLarge ||
-                        localEncoded + (embed ? readyEncoded : 0) >
-                            maxProjectBytes
+                        localBytes + (embed ? readyBytes : 0) > _assetLimit
                     ? null
                     : () async {
                         if (!embed || done == assets.length) {
@@ -722,15 +707,15 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
                             failures++;
                           }
                           if (!dialog.mounted) return;
-                          encoded += base64Size(entry.bytes?.length ?? 0);
-                          if (encoded > maxProjectBytes) {
+                          packedBytes += entry.bytes?.length ?? 0;
+                          if (packedBytes > _assetLimit) {
                             refresh(() {
                               tooLarge = true;
                               packing = false;
                               bundled.clear();
                               done = 0;
                               failures = 0;
-                              encoded = localEncoded;
+                              packedBytes = localBytes;
                             });
                             return;
                           }
@@ -1003,6 +988,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
                                   current: '',
                                   resources: _resources,
                                   assets: current.assets,
+                                  embeddedBytes: current.embeddedPrtsBytes,
                                   storage: widget.storage,
                                 ),
                               );

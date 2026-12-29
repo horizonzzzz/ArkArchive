@@ -55,6 +55,54 @@ void main() {
     expect(settings.lightTheme, isFalse);
     expect(Theme.of(tester.element(toggle)).brightness, Brightness.dark);
   });
+  testWidgets('缓存设置可自定义每部作品的素材上限，拦截无效值并恢复默认', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var settings = const PlaybackSettings();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsPage(
+            concurrency: 4,
+            onConcurrencyChanged: (_) {},
+            isMobile: true,
+            isDesktop: false,
+            caching: false,
+            onOpenDirectory: () {},
+            onMoveDirectory: () {},
+            onClearCache: () {},
+            directoryBusy: false,
+            onSettingsChanged: (value) => settings = value,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('缓存设置'));
+    await tester.pumpAndSettle();
+    final row = find.text('每部作品的素材上限');
+    await tester.ensureVisible(row);
+    expect(find.text('1024 MiB'), findsOneWidget);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    for (final invalid in ['0', '3.5', '4097']) {
+      await tester.enterText(find.byType(AkInput), invalid);
+      await tester.pumpAndSettle();
+      expect(find.text('请输入 1 到 4096 之间的整数'), findsOneWidget);
+      expect(settings.editorAssetLimitMiB, 1024);
+    }
+    await tester.enterText(find.byType(AkInput), '1536');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.text('1536 MiB'), findsOneWidget);
+    expect(settings.editorAssetLimitBytes, 1536 * 1024 * 1024);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('恢复默认（1024 MiB）'));
+    await tester.pumpAndSettle();
+    expect(settings.editorAssetLimitMiB, 1024);
+  });
+
   for (final platform in TargetPlatform.values) {
     testWidgets('$platform 仅显示当前平台可用的缓存设置', (tester) async {
       final store = AssetStore();

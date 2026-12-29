@@ -11,6 +11,12 @@ enum StoryOpenMode { theater, script }
 enum ReaderBranchExpandMode { first, all, collapsed }
 
 class PlaybackSettings {
+  static const defaultEditorAssetLimitMiB = 1024;
+  static const maxEditorAssetLimitMiB = 4096;
+
+  static bool validEditorAssetLimit(Object? value) =>
+      value is int && value >= 1 && value <= maxEditorAssetLimitMiB;
+
   static const defaultDoctorName = '博士';
   static const maxDoctorNameLength = 16;
   static const double minReaderFontSize = 13;
@@ -56,6 +62,7 @@ class PlaybackSettings {
     this.editorStageSnap = true,
     this.editorExpandAdvanced = false,
     this.editorExportEmbedPrts = false,
+    this.editorAssetLimitMiB = defaultEditorAssetLimitMiB,
     this.editorBoardTimelineRatio = 0.60,
     this.editorTimelinePanelWidth,
     this.editorTimelinePanelCollapsed = false,
@@ -94,6 +101,10 @@ class PlaybackSettings {
   final bool editorExpandAdvanced;
   final bool editorExportEmbedPrts;
 
+  /// 单部作品的本地及内嵌素材总量，不含离线剧情缓存。
+  final int editorAssetLimitMiB;
+  int get editorAssetLimitBytes => editorAssetLimitMiB * 1024 * 1024;
+
   /// 编排台故事板与可视化轨道的纵向高度比例（故事板占比，范围 0.18–0.82）。
   final double editorBoardTimelineRatio;
 
@@ -130,6 +141,7 @@ class PlaybackSettings {
     bool? editorStageSnap,
     bool? editorExpandAdvanced,
     bool? editorExportEmbedPrts,
+    int? editorAssetLimitMiB,
     double? editorBoardTimelineRatio,
     double? editorTimelinePanelWidth,
     bool clearEditorTimelinePanelWidth = false,
@@ -163,6 +175,9 @@ class PlaybackSettings {
     editorStageSnap: editorStageSnap ?? this.editorStageSnap,
     editorExpandAdvanced: editorExpandAdvanced ?? this.editorExpandAdvanced,
     editorExportEmbedPrts: editorExportEmbedPrts ?? this.editorExportEmbedPrts,
+    editorAssetLimitMiB: validEditorAssetLimit(editorAssetLimitMiB)
+        ? editorAssetLimitMiB!
+        : this.editorAssetLimitMiB,
     editorBoardTimelineRatio:
         editorBoardTimelineRatio ?? this.editorBoardTimelineRatio,
     editorTimelinePanelWidth: clearEditorTimelinePanelWidth
@@ -199,6 +214,7 @@ class PlaybackSettings {
     'editorStageSnap': editorStageSnap,
     'editorExpandAdvanced': editorExpandAdvanced,
     'editorExportEmbedPrts': editorExportEmbedPrts,
+    'editorAssetLimitMiB': editorAssetLimitMiB,
     'editorBoardTimelineRatio': editorBoardTimelineRatio,
     'editorTimelinePanelWidth': ?editorTimelinePanelWidth,
     'editorTimelinePanelCollapsed': editorTimelinePanelCollapsed,
@@ -275,6 +291,9 @@ class PlaybackSettings {
           : true,
       editorExpandAdvanced: json['editorExpandAdvanced'] == true,
       editorExportEmbedPrts: json['editorExportEmbedPrts'] == true,
+      editorAssetLimitMiB: validEditorAssetLimit(json['editorAssetLimitMiB'])
+          ? json['editorAssetLimitMiB'] as int
+          : defaultEditorAssetLimitMiB,
       editorBoardTimelineRatio: value(
         'editorBoardTimelineRatio',
         0.60,

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -283,6 +284,70 @@ void main() {
         expect(validation.sizes['withinAssetLimit'], isTrue);
       },
     );
+
+    test('助手按实时配额检查暂存、直接挂载和替换，同一素材只占一份', () async {
+      final first = pngBytes(32, 32);
+      final second = pngBytes(64, 64);
+      var limit = first.length;
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+        assetLimitProvider: () => limit,
+      );
+      final session = ws.openSession(
+        ownerKind: EditorSessionOwnerKind.builtinAgent,
+        permission: const SessionPermission.readWrite(),
+      );
+      Future<AssetImportResult> stage(Uint8List bytes) => ws.assetImport(
+        sessionId: session.id,
+        leaseToken: session.leaseToken!,
+        bytes: bytes,
+        name: 'bg.png',
+      );
+      Future<PatchOutcome> apply(Map<String, Object?> op) => ws.applyPatch(
+        sessionId: session.id,
+        leaseToken: session.leaseToken!,
+        baseRevision: ws.revision,
+        operations: [op],
+      );
+      final over = throwsA(
+        isA<EditorToolError>().having(
+          (e) => e.code,
+          'code',
+          EditorToolError.quotaExceeded,
+        ),
+      );
+      final staged = await stage(first);
+      final sizes = (await ws.storyValidate()).sizes;
+      expect(sizes['stagedBytes'], first.length);
+      expect(sizes['assetBytes'], first.length);
+      await expectLater(stage(second), over);
+      final direct = {
+        'op': 'attach_asset',
+        'name': 'b.png',
+        'base64': base64Encode(second),
+      };
+      await expectLater(apply(direct), over);
+      expect(ws.revision, 0);
+      await apply({
+        'op': 'attach_asset',
+        'name': 'a.png',
+        'key': staged.assetKey,
+      });
+      expect(ws.stagedAssets, isEmpty);
+      expect(ws.project.assetBytes, first.length);
+      limit--;
+      expect((await ws.storyValidate()).sizes['withinProjectLimit'], isFalse);
+      await expectLater(
+        apply({...direct, 'op': 'replace_asset', 'oldKey': staged.assetKey}),
+        over,
+      );
+      limit = first.length + second.length;
+      await apply(direct);
+      await apply(direct);
+      expect(ws.project.assetBytes, limit);
+      expect((await ws.storyValidate()).sizes['withinProjectLimit'], isTrue);
+    });
 
     test('assetImport 魔数与尺寸校验、暂存隔离及授权边界', () async {
       final base = sampleProject();

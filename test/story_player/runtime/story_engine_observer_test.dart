@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:arknights_story_player/story_editor/preview_runner/story_engine_observer.dart';
+import 'package:arknights_story_player/story_player/runtime/story_engine_observer.dart';
 import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 import 'package:flutter_test/flutter_test.dart';

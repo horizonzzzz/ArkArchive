@@ -397,6 +397,7 @@ class EditorWorkspaceService {
     required List<UnknownBillingRecord> unknownBilling,
     required List<PendingCandidate> pendingCandidates,
     required List<EditorAttachment> attachments,
+    required this.assetLimitProvider,
     required Map<String, EditorAsset> stagedAssets,
     String? activeConversationId,
     List<AgentConversationSummary> conversations = const [],
@@ -437,6 +438,7 @@ class EditorWorkspaceService {
     required EditorProject project,
     required AgentSessionStore sessionStore,
     EditorWorkspaceRepository? repository,
+    int Function()? assetLimitProvider,
     List<EditorAttachment> attachments = const [],
     EditorMaterialIndex? materialIndex,
     MediaCatalog? catalog,
@@ -506,6 +508,7 @@ class EditorWorkspaceService {
       unknownBilling: data.unknownBilling,
       pendingCandidates: data.pendingCandidates,
       attachments: List<EditorAttachment>.of(attachments),
+      assetLimitProvider: assetLimitProvider,
       stagedAssets: staged,
       materialIndex: materialIndex,
       catalog: catalog,
@@ -530,6 +533,8 @@ class EditorWorkspaceService {
   String _baseFingerprint;
   DateTime? _baseUpdatedAt;
   final Map<int, ({EditorProject project, EditorRefTable refs})> _snapshots;
+  final int Function()? assetLimitProvider;
+  int get _assetLimit => assetLimitProvider?.call() ?? maxProjectBytes;
   final Map<String, EditorAsset> _stagedAssets;
   final Map<String, EditorSession> _sessions = {};
   final List<BatchUndoEntry> _batches = [];
@@ -735,6 +740,8 @@ class EditorWorkspaceService {
       operations: operations,
       dryRun: dryRun,
       scope: session.scope,
+      assetLimit: _assetLimit,
+      stagedAssets: _stagedAssets,
       availableAssets: available,
       attachmentAssetKeys: attachmentKeys,
     );
@@ -1949,23 +1956,18 @@ class EditorWorkspaceService {
         height: asset.height,
       );
     }
-    final existingBytes = _project.assets.values.fold<int>(
-      0,
-      (sum, item) => sum + item.bytes.length,
-    );
-    final stagedBytes = _stagedAssets.values.fold<int>(
-      0,
-      (sum, item) => sum + item.bytes.length,
-    );
-    if (existingBytes + stagedBytes + asset.bytes.length > maxProjectBytes) {
+    final existingBytes = _project.assetBytes;
+    final stagedBytes = _project.additionalAssetBytes(_stagedAssets);
+    final limit = _assetLimit;
+    if (existingBytes + stagedBytes + asset.bytes.length > limit) {
       throw EditorToolError(
         code: EditorToolError.quotaExceeded,
-        message: '作品素材总量将超过 96 MiB',
+        message: assetLimitMessage(limit),
         details: {
           'existingBytes': existingBytes,
           'stagedBytes': stagedBytes,
           'incomingBytes': asset.bytes.length,
-          'limit': maxProjectBytes,
+          'limit': limit,
         },
         suggestedAction: '删除不用的素材或压缩图片后再导入',
       );
@@ -2122,32 +2124,39 @@ class EditorWorkspaceService {
     final structureBytes = utf8
         .encode(jsonEncode(_project.toJson(inlineAssets: false)))
         .length;
-    final assetBytes = _project.assets.values.fold<int>(
-      0,
-      (sum, asset) => sum + asset.bytes.length,
-    );
-    final portable = utf8.encode(
-      jsonEncode(_project.toJson(inlineAssets: true)),
-    );
-    final portableBytes = portable.length;
+    final stagedBytes = _project.additionalAssetBytes(_stagedAssets);
+    final assetBytes = _project.assetBytes + stagedBytes;
+    final portableBytes = _project.portableSize();
+    final limit = _assetLimit;
+    final oversized = [
+      for (final asset in [..._project.assets.values, ..._stagedAssets.values])
+        if (asset.bytes.length > maxAssetBytes) asset.name,
+      for (final asset in _project.prtsAssets.values)
+        if ((asset.bytes?.length ?? 0) > maxAssetBytes) asset.sourceKey,
+    ];
     final sizes = <String, Object?>{
       'structureBytes': structureBytes,
       'assetBytes': assetBytes,
+      'stagedBytes': stagedBytes,
       'portableBytes': portableBytes,
-      'projectLimit': maxProjectBytes,
+      'projectLimit': limit,
       'assetLimit': maxAssetBytes,
-      'withinProjectLimit': portableBytes <= maxProjectBytes,
-      'withinAssetLimit': assetBytes <= maxProjectBytes,
-      'note': 'structureBytes 为结构草稿大小；portableBytes 为内嵌 Base64 素材的可移植 JSON 大小。',
+      'withinProjectLimit': assetBytes <= limit,
+      'withinAssetLimit': oversized.isEmpty,
+      'note': 'assetBytes 含已内嵌和暂存素材，按原始字节计算。portableBytes 为不打包 PRTS 的导出大小。',
     };
-    if (portableBytes > maxProjectBytes) {
+    if (assetBytes > limit) {
+      issues.add({'message': assetLimitMessage(limit), 'severity': 'error'});
+    }
+    if (oversized.isNotEmpty) {
       issues.add({
-        'message': '可移植 JSON 超过 96 MiB，无法导出或上传',
+        'message': '单项素材超过 32 MiB：${oversized.join('、')}',
         'severity': 'error',
       });
     }
-    if (sizes['withinAssetLimit'] != true) {
-      issues.add({'message': '素材总量超过 96 MiB', 'severity': 'error'});
+    if (structureBytes > maxDraftMetadataBytes ||
+        portableBytes > portableFileLimit(limit)) {
+      issues.add({'message': '作品文件过大，请精简剧本或减少素材', 'severity': 'error'});
     }
     return StoryValidateResult(
       ok: issues.isEmpty && missingAssets.isEmpty,
@@ -2352,7 +2361,7 @@ class EditorWorkspaceService {
     final bytes = await sessionStore.readTemp(projectId, name);
     if (bytes == null) return null;
     try {
-      return EditorProject.decode(bytes);
+      return EditorProject.decode(bytes, assetLimit: maxStoredAssetBytes);
     } on FormatException {
       return null;
     } on TypeError {

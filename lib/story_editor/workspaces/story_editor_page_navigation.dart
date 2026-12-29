@@ -375,6 +375,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
         current: current.value(field),
         resources: _resources,
         assets: original.assets,
+        embeddedBytes: original.embeddedPrtsBytes,
         storage: widget.storage,
       ),
     );
@@ -401,6 +402,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
         current: '',
         resources: _resources,
         assets: original.assets,
+        embeddedBytes: original.embeddedPrtsBytes,
         storage: widget.storage,
       ),
     );
@@ -521,6 +523,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
                 current: current.value(field.key),
                 resources: _resources,
                 assets: original.assets,
+                embeddedBytes: original.embeddedPrtsBytes,
                 storage: widget.storage,
               ),
             );

@@ -5,7 +5,6 @@ import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 
 import 'cache_control.dart';
 import 'file_cache.dart';
@@ -52,6 +51,11 @@ class AssetStore {
   );
   static final backupSecretFallbackUri = Uri.parse(
     'https://local.invalid/story-backup-secrets-fallback-v1',
+  );
+
+  /// 仅保存非敏感配置，清空媒体缓存时保留。
+  static final aiSettingsRecordUri = Uri.parse(
+    'https://local.invalid/story-editor-ai-settings-v1',
   );
   static final collectionsUri = Uri.parse(
     'https://local.invalid/story-collections-v1',

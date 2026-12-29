@@ -1719,6 +1719,65 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<void> _editAssetLimit() async {
+    const max = PlaybackSettings.maxEditorAssetLimitMiB;
+    const fallback = PlaybackSettings.defaultEditorAssetLimitMiB;
+    int? value;
+    final result = await showAkDialog<int>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, refresh) => AkDialog(
+          title: '每部作品的素材上限',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('按本地上传和已内嵌的素材合计，单个文件最多 32 MiB。调低上限不会删除已有素材。'),
+                const SizedBox(height: 12),
+                AkInput(
+                  autofocus: true,
+                  keyboardType: TextInputType.number,
+                  hintText: '当前 ${_settings.editorAssetLimitMiB} MiB',
+                  suffix: const Text('MiB'),
+                  errorText:
+                      value != null &&
+                          !PlaybackSettings.validEditorAssetLimit(value)
+                      ? '请输入 1 到 $max 之间的整数'
+                      : null,
+                  onChanged: (text) => refresh(() {
+                    value = int.tryParse(text.trim(), radix: 10) ?? 0;
+                  }),
+                  onSubmitted: (_) {
+                    if (PlaybackSettings.validEditorAssetLimit(value)) {
+                      Navigator.pop(dialog, value);
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            AkButton(
+              variant: AkButtonVariant.ghost,
+              label: '恢复默认（$fallback MiB）',
+              onPressed: () => Navigator.pop(dialog, fallback),
+            ),
+            AkButton(
+              label: '保存',
+              onPressed: PlaybackSettings.validEditorAssetLimit(value)
+                  ? () => Navigator.pop(dialog, value)
+                  : null,
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && result != null && result != _settings.editorAssetLimitMiB) {
+      _changeSettings(_settings.copyWith(editorAssetLimitMiB: result));
+    }
+  }
+
   Widget _storage(bool wide) {
     final c = AkControlTheme.colorsOf(context);
     return _section([
@@ -1811,6 +1870,13 @@ class _SettingsPageState extends State<SettingsPage> {
           icon: Icons.delete_outline,
           label: '清空素材缓存',
         ),
+      ),
+      const AkDivider(spacing: 10),
+      AkListItem(
+        padding: EdgeInsets.zero,
+        title: const Text('每部作品的素材上限'),
+        trailing: Text('${_settings.editorAssetLimitMiB} MiB'),
+        onTap: _editAssetLimit,
       ),
     ]);
   }

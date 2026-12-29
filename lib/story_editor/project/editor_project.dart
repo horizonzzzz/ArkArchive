@@ -4,12 +4,24 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
 
 const maxAssetBytes = 32 * 1024 * 1024;
-const maxProjectBytes = 96 * 1024 * 1024;
+const maxProjectBytes =
+    PlaybackSettings.defaultEditorAssetLimitMiB * 1024 * 1024;
+const maxStoredAssetBytes =
+    PlaybackSettings.maxEditorAssetLimitMiB * 1024 * 1024;
+
+// 结构和脚本单独限制大小，Base64 膨胀不占用户的素材配额。
+const maxDraftMetadataBytes = 96 * 1024 * 1024;
+int portableFileLimit(int assetLimit) =>
+    base64Size(assetLimit) + maxDraftMetadataBytes;
+
+String assetLimitMessage(int limit) =>
+    '作品素材超过 ${limit ~/ (1024 * 1024)} MiB 上限，请减少素材或在「缓存设置」中调整。';
 
 const imageFormats = {
   'png': 'image/png',
@@ -554,6 +566,22 @@ class EditorProject {
   final String id, title;
   final List<EditorScene> scenes;
   final Map<String, EditorAsset> assets;
+
+  int get localAssetBytes =>
+      assets.values.fold<int>(0, (total, asset) => total + asset.bytes.length);
+
+  int get embeddedPrtsBytes => prtsAssets.values.fold<int>(
+    0,
+    (total, asset) => total + (asset.bytes?.length ?? 0),
+  );
+
+  int get assetBytes => localAssetBytes + embeddedPrtsBytes;
+
+  /// 暂存素材转入作品时，同一个内容键只占用一次配额。
+  int additionalAssetBytes(Map<String, EditorAsset> staged) => staged.values
+      .where((asset) => !assets.containsKey(asset.key))
+      .fold<int>(0, (total, asset) => total + asset.bytes.length);
+
   final DateTime updatedAt;
   final String? derivedFrom;
 
@@ -1036,18 +1064,43 @@ class EditorProject {
     if (recentMaterials.isNotEmpty) 'recentMaterials': recentMaterials,
   };
 
+  /// 只计算 Base64 长度，避免助手每次检查都复制整部作品的素材。
+  int portableSize() {
+    final data = copyWith(assets: const {}, updatedAt: updatedAt).toJson();
+    data['assets'] = [
+      for (final asset in assets.values)
+        {...asset.toJson(inline: false), 'data': ''},
+    ];
+    data['script'] = compile().source;
+    return utf8.encode(jsonEncode(data)).length +
+        assets.values.fold<int>(
+          0,
+          (total, asset) => total + base64Size(asset.bytes.length),
+        );
+  }
+
   Uint8List export({
     Iterable<PrtsAsset>? prtsManifest,
     bool embedPrts = false,
+    int assetLimit = maxProjectBytes,
   }) {
+    final embeddedBytes = embedPrts
+        ? (prtsManifest ?? prtsAssets.values).fold<int>(
+            0,
+            (sum, asset) => sum + (asset.bytes?.length ?? 0),
+          )
+        : 0;
+    if (localAssetBytes + embeddedBytes > assetLimit) {
+      throw FormatException(assetLimitMessage(assetLimit));
+    }
     final bytes = utf8.encode(
       jsonEncode({
         ...toJson(prtsManifest: prtsManifest, embedPrts: embedPrts),
         'script': compile().source,
       }),
     );
-    if (bytes.length > maxProjectBytes) {
-      throw const FormatException('作品文件超过 96 MiB');
+    if (bytes.length > portableFileLimit(assetLimit)) {
+      throw const FormatException('作品文件过大，请减少素材或精简剧本');
     }
     return bytes;
   }
@@ -1065,55 +1118,60 @@ class EditorProject {
     }
   }
 
-  Uint8List encodeDraft() {
+  Uint8List encodeDraft({int assetLimit = maxProjectBytes}) {
     final bytes = utf8.encode(jsonEncode(toJson(inlineAssets: false)));
-    validateDraftSize(metadataBytes: bytes.length);
+    validateDraftSize(metadataBytes: bytes.length, assetLimit: assetLimit);
     return bytes;
   }
 
-  void validateDraftSize({required int metadataBytes}) =>
-      validateDraftByteSizes(
-        metadataBytes: metadataBytes,
-        assetBytes: [
-          for (final asset in assets.values) asset.bytes.length,
-          for (final asset in prtsAssets.values)
-            if (asset.bytes != null) asset.bytes!.length,
-        ],
-      );
+  void validateDraftSize({
+    required int metadataBytes,
+    int assetLimit = maxProjectBytes,
+  }) => validateDraftByteSizes(
+    metadataBytes: metadataBytes,
+    assetLimit: assetLimit,
+    assetBytes: [
+      for (final asset in assets.values) asset.bytes.length,
+      for (final asset in prtsAssets.values)
+        if (asset.bytes != null) asset.bytes!.length,
+    ],
+  );
 
   static void validateDraftByteSizes({
     required int metadataBytes,
     required Iterable<int> assetBytes,
+    int assetLimit = maxProjectBytes,
   }) {
-    if (metadataBytes > maxProjectBytes) {
-      throw const FormatException('作品文件超过 96 MB');
+    if (metadataBytes > maxDraftMetadataBytes) {
+      throw const FormatException('草稿结构超过 96 MiB');
     }
-    var totalBytes = metadataBytes;
-    for (final assetBytes in assetBytes) {
-      totalBytes = _addDraftAssetBytes(totalBytes, assetBytes);
+    var total = 0;
+    for (final size in assetBytes) {
+      total = _addDraftAssetBytes(total, size, assetLimit);
     }
   }
 
-  static int _addDraftAssetBytes(int totalBytes, int assetBytes) {
-    if (assetBytes > maxAssetBytes ||
-        totalBytes + assetBytes > maxProjectBytes) {
-      throw const FormatException('作品素材超过体积限制（单项 32 MB，总量 96 MB）');
+  static int _addDraftAssetBytes(int total, int size, int limit) {
+    if (size > maxAssetBytes) {
+      throw const FormatException('单项素材超过 32 MiB');
     }
-    return totalBytes + assetBytes;
+    if (total + size > limit) throw FormatException(assetLimitMessage(limit));
+    return total + size;
   }
 
   static final _assetKey = RegExp(r'^local_[a-f0-9]{64}$');
 
   static Future<EditorProject> decodeDraft(
     Uint8List bytes,
-    Future<Uint8List?> Function(String key) loadAsset,
-  ) async {
-    if (bytes.length > maxProjectBytes) {
-      throw const FormatException('作品文件超过 96 MB');
+    Future<Uint8List?> Function(String key) loadAsset, {
+    int assetLimit = maxProjectBytes,
+  }) async {
+    if (bytes.length > maxDraftMetadataBytes) {
+      throw const FormatException('草稿结构超过 96 MiB');
     }
     final data = jsonDecode(utf8.decode(bytes));
     if (data is! Map<String, dynamic> || data['draftAssets'] != 1) {
-      return decode(bytes);
+      return decode(bytes, assetLimit: assetLimit);
     }
     final draftId = data['id'];
     if (draftId is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(draftId)) {
@@ -1122,7 +1180,7 @@ class EditorProject {
     final assets = data['assets'];
     if (assets is! List) throw const FormatException('草稿素材列表无效');
     final blobs = <String, Uint8List>{};
-    var totalBytes = bytes.length;
+    var totalBytes = 0;
     for (final value in assets) {
       if (value is! Map<String, dynamic>) {
         throw const FormatException('草稿素材结构无效');
@@ -1135,7 +1193,7 @@ class EditorProject {
       if (blob == null) {
         throw FormatException('草稿素材缺失或超过体积限制：$key');
       }
-      totalBytes = _addDraftAssetBytes(totalBytes, blob.length);
+      totalBytes = _addDraftAssetBytes(totalBytes, blob.length, assetLimit);
       blobs[key] = blob;
     }
     final seen = <String>{};
@@ -1150,25 +1208,29 @@ class EditorProject {
       if (blob == null) {
         throw FormatException('草稿素材缺失或超过体积限制：$key');
       }
-      totalBytes = _addDraftAssetBytes(totalBytes, blob.length);
+      totalBytes = _addDraftAssetBytes(totalBytes, blob.length, assetLimit);
       blobs[key] = blob;
     }
-    return _decodeJson(data, blobs: blobs);
+    return _decodeJson(data, blobs: blobs, assetLimit: assetLimit);
   }
 
-  static EditorProject decode(Uint8List bytes) {
-    if (bytes.length > maxProjectBytes) {
-      throw const FormatException('作品文件超过 96 MB');
+  static EditorProject decode(
+    Uint8List bytes, {
+    int assetLimit = maxProjectBytes,
+  }) {
+    if (bytes.length > portableFileLimit(assetLimit)) {
+      throw const FormatException('作品文件过大，请检查素材上限和剧本大小');
     }
     final data = jsonDecode(utf8.decode(bytes));
     if (data is! Map<String, dynamic>) {
       throw const FormatException('作品文件结构无效');
     }
-    return _decodeJson(data);
+    return _decodeJson(data, assetLimit: assetLimit);
   }
 
   static EditorProject _decodeJson(
     Map<String, dynamic> data, {
+    required int assetLimit,
     Map<String, Uint8List> blobs = const {},
   }) {
     try {
@@ -1177,6 +1239,7 @@ class EditorProject {
       if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(id)) {
         throw const FormatException('作品标识无效');
       }
+      var total = 0;
       final assets = <String, EditorAsset>{};
       for (final value in data['assets'] as List) {
         final assetData = value as Map<String, dynamic>;
@@ -1187,6 +1250,7 @@ class EditorProject {
         if (assets.containsKey(asset.key)) {
           throw const FormatException('作品包含重复素材');
         }
+        total = _addDraftAssetBytes(total, asset.bytes.length, assetLimit);
         assets[asset.key] = asset;
       }
       final prtsAssets = <Uri, PrtsAsset>{};
@@ -1200,6 +1264,11 @@ class EditorProject {
         if (prtsAssets.containsKey(uri)) {
           throw const FormatException('作品包含重复 PRTS 素材');
         }
+        total = _addDraftAssetBytes(
+          total,
+          asset.bytes?.length ?? 0,
+          assetLimit,
+        );
         prtsAssets[uri] = asset;
       }
       String title(dynamic value, {bool allowEmpty = false}) {
@@ -2777,8 +2846,8 @@ EditorRawDraft parseEditorRawDraft(
   Uint8List bytes, {
   Uint8List? positionBytes,
 }) {
-  if (bytes.length > maxProjectBytes) {
-    throw const FormatException('作品文件超过 96 MB');
+  if (bytes.length > maxDraftMetadataBytes) {
+    throw const FormatException('草稿结构超过 96 MiB');
   }
   final decoded = jsonDecode(utf8.decode(bytes));
   if (decoded is! Map<String, dynamic>) {

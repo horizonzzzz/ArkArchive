@@ -34,7 +34,7 @@ void main() {
     expect(restored.prtsAssets[asset.uri]!.sha256, asset.sha256);
   });
 
-  test('draft size validation counts metadata and all persisted blobs', () {
+  test('素材配额按原始字节统计本地和内嵌素材，草稿结构单独校验', () {
     final local = EditorAsset.create(
       'local.png',
       Uint8List.fromList([1]),
@@ -49,28 +49,45 @@ void main() {
     final project = EditorProject.create('容量校验')
         .copyWith(assets: {local.key: local}, prtsAssets: {prts.uri: prts});
 
-    expect(
-      () => project.validateDraftSize(metadataBytes: maxProjectBytes - 2),
-      returnsNormally,
+    expect(maxProjectBytes, 1024 * 1024 * 1024);
+    expect(project.assetBytes, 2);
+    project.validateDraftSize(
+      metadataBytes: maxDraftMetadataBytes,
+      assetLimit: 2,
     );
     expect(
-      () => project.validateDraftSize(metadataBytes: maxProjectBytes - 1),
+      () => project.validateDraftSize(metadataBytes: 0, assetLimit: 1),
       throwsFormatException,
     );
+    expect(
+      () => project.validateDraftSize(metadataBytes: maxDraftMetadataBytes + 1),
+      throwsFormatException,
+    );
+    final files = List.filled(32, maxAssetBytes);
+    EditorProject.validateDraftByteSizes(metadataBytes: 1, assetBytes: files);
     expect(
       () => EditorProject.validateDraftByteSizes(
         metadataBytes: 0,
-        assetBytes: [maxAssetBytes, maxAssetBytes, maxAssetBytes],
-      ),
-      returnsNormally,
-    );
-    expect(
-      () => EditorProject.validateDraftByteSizes(
-        metadataBytes: 1,
-        assetBytes: [maxAssetBytes, maxAssetBytes, maxAssetBytes],
+        assetBytes: [...files, 1],
       ),
       throwsFormatException,
     );
+    EditorProject.validateDraftByteSizes(
+      metadataBytes: 1,
+      assetBytes: [...files, 1],
+      assetLimit: maxProjectBytes * 2,
+    );
+    final bytes = project.export(embedPrts: true, assetLimit: 2);
+    expect(EditorProject.decode(bytes, assetLimit: 2).assetBytes, 2);
+    expect(
+      () => EditorProject.decode(bytes, assetLimit: 1),
+      throwsFormatException,
+    );
+    expect(
+      () => project.export(embedPrts: true, assetLimit: 1),
+      throwsFormatException,
+    );
+    expect(project.portableSize(), project.export(assetLimit: 1).length);
     expect(
       () => EditorProject.validateDraftByteSizes(
         metadataBytes: 0,

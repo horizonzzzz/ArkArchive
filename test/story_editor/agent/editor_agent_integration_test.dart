@@ -1859,7 +1859,7 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('运行中新建与切换历史对话前弹出确认保护', (tester) async {
+  testWidgets('运行时禁用历史和新对话，完成或停止后可恢复，迟到回复不会串入', (tester) async {
     final storage = EditorStorageFake();
     final project = sampleProject(title: '保护作品');
     storage.projects[project.id] = project;
@@ -1893,46 +1893,37 @@ void main() {
     await _pumpFrames(tester);
     expect(find.text('慢任务一'), findsWidgets);
 
-    await tester.tap(find.byKey(const Key('editor-agent-new')));
-    await _pumpFrames(tester);
-    expect(find.text('开始新对话'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('editor-agent-interrupt-cancel')));
-    await _pumpFrames(tester);
-    expect(find.text('开始新对话'), findsNothing);
-    expect(find.text('慢任务一'), findsWidgets);
+    final history = find.byKey(const Key('editor-agent-history'));
+    final create = find.byKey(const Key('editor-agent-new'));
+    void checkActions(bool enabled) {
+      for (final finder in [history, create]) {
+        expect(tester.widget<AkIconButton>(finder).onPressed != null, enabled);
+      }
+    }
 
-    await tester.tap(find.byKey(const Key('editor-agent-new')));
-    await _pumpFrames(tester);
-    await tester.tap(find.byKey(const Key('editor-agent-interrupt-confirm')));
-    await _pumpFrames(tester, count: 10);
-    expect(find.text('慢任务一'), findsNothing);
-    if (!gate1.isCompleted) gate1.complete(_turn(text: '旧任务已停止'));
-    await _pumpFrames(tester);
-
+    checkActions(false);
+    gate1.complete(_turn(text: '第一轮已经完成'));
+    await tester.pumpAndSettle();
+    checkActions(true);
+    await tester.tap(create);
+    await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('agent-chat-input')), '慢任务二');
     await tester.pump();
     await tester.ensureVisible(find.byKey(const Key('agent-chat-send')));
     await tester.tap(find.byKey(const Key('agent-chat-send')));
     await _pumpFrames(tester);
-    expect(find.text('慢任务二'), findsWidgets);
-
-    await tester.tap(find.byKey(const Key('editor-agent-history')));
-    await _pumpFrames(tester);
+    checkActions(false);
+    await tester.tap(find.byKey(const Key('agent-chat-stop')));
+    await tester.pumpAndSettle();
+    checkActions(true);
+    await tester.tap(history);
+    await tester.pumpAndSettle();
     await tester.tap(_historyItemByTitle('慢任务一'));
+    await tester.pumpAndSettle();
+    gate2.complete(_turn(text: '第二轮迟到回复'));
     await _pumpFrames(tester);
-    expect(find.text('切换历史对话'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('editor-agent-interrupt-cancel')));
-    await _pumpFrames(tester);
-    expect(find.text('切换历史对话'), findsNothing);
-    expect(find.byKey(const Key('agent-history-close')), findsOneWidget);
-
-    await tester.tap(_historyItemByTitle('慢任务一'));
-    await _pumpFrames(tester);
-    await tester.tap(find.byKey(const Key('editor-agent-interrupt-confirm')));
-    await _pumpFrames(tester, count: 10);
     expect(find.byKey(const Key('agent-history-close')), findsNothing);
-    expect(find.text('慢任务一'), findsWidgets);
-    if (!gate2.isCompleted) gate2.complete(_turn(text: '任务已停止'));
-    await _pumpFrames(tester);
+    expect(find.textContaining('第一轮已经完成'), findsOneWidget);
+    expect(find.textContaining('第二轮迟到回复'), findsNothing);
   });
 }

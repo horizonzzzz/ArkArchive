@@ -1,4 +1,5 @@
-import '../../story_player/script.dart';
+import '../script.dart';
+
 /// 剧情引擎执行观察者：供离线试播服务与导出后端记录精确的执行轨迹。
 ///
 /// 所有回调均为可选；默认空实现，不改变 [StoryEngine] 的任何调度或输出行为。

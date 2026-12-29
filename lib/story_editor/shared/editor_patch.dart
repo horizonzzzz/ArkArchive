@@ -355,6 +355,8 @@ class EditorPatch {
     required Object? operations,
     bool dryRun = false,
     EditorScope? scope,
+    int assetLimit = maxProjectBytes,
+    Map<String, EditorAsset> stagedAssets = const {},
     Map<String, EditorAsset> availableAssets = const {},
     Map<String, String> attachmentAssetKeys = const {},
   }) {
@@ -363,6 +365,8 @@ class EditorPatch {
       project: project,
       refs: refs.clone(),
       scope: scope,
+      assetLimit: assetLimit,
+      stagedAssets: stagedAssets,
       availableAssets: availableAssets,
       attachmentAssetKeys: attachmentAssetKeys,
     );
@@ -433,6 +437,8 @@ class _Draft {
     required this.project,
     required this.refs,
     required this.scope,
+    required this.assetLimit,
+    required this.stagedAssets,
     required this.availableAssets,
     required this.attachmentAssetKeys,
   }) : title = project.title,
@@ -450,6 +456,10 @@ class _Draft {
   final EditorProject project;
   final EditorRefTable refs;
   final EditorScope? scope;
+  final int assetLimit;
+  final Map<String, EditorAsset> stagedAssets;
+  late int _usedBytes =
+      project.assetBytes + project.additionalAssetBytes(stagedAssets);
   final Map<String, EditorAsset> availableAssets;
   final Map<String, String> attachmentAssetKeys;
   String title;
@@ -1699,11 +1709,27 @@ class _Draft {
       );
     }
     final asset = _resolveAssetSource(op, name.trim());
-    assets[asset.key] = asset;
-    attachedAssets[asset.key] = asset;
+    _registerAsset(asset);
     _lastOpRefs
       ..clear()
       ..add(asset.key);
+  }
+
+  void _registerAsset(EditorAsset asset) {
+    if (!assets.containsKey(asset.key)) {
+      if (!stagedAssets.containsKey(asset.key)) {
+        _usedBytes += asset.bytes.length;
+      }
+      if (_usedBytes > assetLimit) {
+        throw EditorToolError(
+          code: EditorToolError.quotaExceeded,
+          message: assetLimitMessage(assetLimit),
+          details: {'limit': assetLimit, 'totalBytes': _usedBytes},
+        );
+      }
+    }
+    assets[asset.key] = asset;
+    attachedAssets[asset.key] = asset;
   }
 
   EditorAsset _resolveAssetSource(Map<String, Object?> op, String name) {
@@ -1834,8 +1860,7 @@ class _Draft {
         message: '限定范围会话执行 replace_asset 时必须指定 scopeRef',
       );
     }
-    assets[newAsset.key] = newAsset;
-    attachedAssets[newAsset.key] = newAsset;
+    _registerAsset(newAsset);
 
     final boundScene =
         scopeRef != null && refs.sceneIndex(scopeRef) != null;

@@ -2,5 +2,5 @@
 library;
 
 export 'audio_feature_extractor.dart';
-export 'story_engine_observer.dart';
+export '../../story_player/runtime/story_engine_observer.dart';
 export 'story_preview_service.dart';

@@ -346,10 +346,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           final c = AkControlTheme.colorsOf(context);
           final usage = _assetUsage(current);
           final unused = usage.values.where((count) => count == 0).length;
-          final totalBytes = current.assets.values.fold<int>(
-            0,
-            (sum, asset) => sum + asset.bytes.length,
-          );
+          final totalBytes = current.assetBytes;
           final usedMiB = totalBytes / 1024 / 1024;
           void apply(EditorProject next) {
             current = next;
@@ -370,7 +367,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                       Expanded(
                         child: Text(
                           '已用 ${usedMiB.toStringAsFixed(1)} MiB / '
-                          '${maxProjectBytes ~/ (1024 * 1024)} MiB 作品上限'
+                          '${widget.settings.editorAssetLimitMiB} MiB 作品上限'
                           '${current.assets.isEmpty ? '' : ' · ${current.assets.length} 项'}',
                           style: TextStyle(
                             fontFamily: AkTypography.sans,
@@ -404,7 +401,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                   ),
                   const SizedBox(height: 6),
                   AkProgress(
-                    value: totalBytes / maxProjectBytes,
+                    value: (totalBytes / _assetLimit).clamp(0.0, 1.0),
                     height: 4,
                     semanticsLabel: '作品素材用量',
                   ),
@@ -477,12 +474,8 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       _toast('该文件已在作品素材中');
       return;
     }
-    final used = current.assets.values.fold<int>(
-      0,
-      (sum, item) => sum + item.bytes.length,
-    );
-    if (used + asset.bytes.length > maxProjectBytes) {
-      _toast('作品素材已达 96 MiB 上限，请先清理未引用素材');
+    if (current.assetBytes + asset.bytes.length > _assetLimit) {
+      _toast(assetLimitMessage(_assetLimit));
       return;
     }
     apply(current.copyWith(assets: {...current.assets, asset.key: asset}));
@@ -621,11 +614,9 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           return;
         }
         if (!current.assets.containsKey(next.key)) {
-          final remaining = current.assets.values
-              .where((item) => item.key != asset.key)
-              .fold<int>(0, (sum, item) => sum + item.bytes.length);
-          if (remaining + next.bytes.length > maxProjectBytes) {
-            _toast('替换后作品素材将超过 96 MiB 上限');
+          final delta = next.bytes.length - asset.bytes.length;
+          if (delta > 0 && current.assetBytes + delta > _assetLimit) {
+            _toast(assetLimitMessage(_assetLimit));
             return;
           }
         }
@@ -2361,51 +2352,14 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     _navigateTo(location.scene, location.beat, commandIndex: commandIndex);
   }
 
-  Future<bool> _confirmInterruptActiveAgentRun({
-    required String title,
-    required String message,
-  }) async {
-    final bridge = _ensureAgentBridge();
-    if (!bridge.isRunning) return true;
-    final confirmed = await showAkDialog<bool>(
-      context: context,
-      builder: (dialog) => AkDialog(
-        title: title,
-        size: AkDialogSize.sm,
-        content: Text(message),
-        actions: [
-          AkButton(
-            key: const Key('editor-agent-interrupt-cancel'),
-            size: AkControlSize.sm,
-            label: '取消',
-            onPressed: () => Navigator.of(dialog).pop(false),
-          ),
-          AkButton(
-            key: const Key('editor-agent-interrupt-confirm'),
-            size: AkControlSize.sm,
-            variant: AkButtonVariant.primary,
-            label: '继续',
-            onPressed: () => Navigator.of(dialog).pop(true),
-          ),
-        ],
-      ),
-    );
-    return confirmed == true && mounted;
-  }
-
   Future<bool> _startNewAgentConversation() async {
     final bridge = _ensureAgentBridge();
+    if (!bridge.canManageConversations) return false;
     if (bridge.activeConversationId == null &&
         bridge.messageViews.isEmpty &&
-        bridge.draftAttachments.isEmpty &&
-        !bridge.isRunning) {
+        bridge.draftAttachments.isEmpty) {
       return true;
     }
-    final confirmed = await _confirmInterruptActiveAgentRun(
-      title: '开始新对话',
-      message: '当前对话仍在运行或等待确认。开始新对话将先停止当前任务并保留已有记录，是否继续？',
-    );
-    if (!confirmed) return false;
     await bridge.startNewConversation();
     if (!mounted) return true;
     setState(() => _aiHighlightedBeatRefs.clear());
@@ -2414,12 +2368,8 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
 
   Future<bool> _switchAgentConversation(String conversationId) async {
     final bridge = _ensureAgentBridge();
+    if (!bridge.canManageConversations) return false;
     if (conversationId == bridge.activeConversationId) return true;
-    final confirmed = await _confirmInterruptActiveAgentRun(
-      title: '切换历史对话',
-      message: '当前对话仍在运行或等待确认。切换将先停止当前任务并保留已有记录，是否继续？',
-    );
-    if (!confirmed) return false;
     final ok = await bridge.switchConversation(conversationId);
     if (ok && mounted) {
       setState(() => _aiHighlightedBeatRefs.clear());
@@ -2429,6 +2379,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
 
   Future<void> _openAgentConversationHistory() async {
     final bridge = _ensureAgentBridge();
+    if (!bridge.canManageConversations) return;
     final notifier = ValueNotifier<AgentConversationHistoryViewState>(
       bridge.conversationHistoryState,
     );
@@ -2743,7 +2694,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                   key: const Key('editor-agent-history'),
                   tooltip: '历史对话',
                   size: AkControlSize.xs,
-                  onPressed: bridge.isReady
+                  onPressed: bridge.canManageConversations
                       ? () => unawaited(_openAgentConversationHistory())
                       : null,
                   icon: Icons.history,
@@ -2753,7 +2704,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                   key: const Key('editor-agent-new'),
                   tooltip: '新对话',
                   size: AkControlSize.xs,
-                  onPressed: bridge.isReady
+                  onPressed: bridge.canManageConversations
                       ? () => unawaited(_startNewAgentConversation())
                       : null,
                   icon: Icons.add_comment_outlined,
@@ -2854,8 +2805,10 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                   onDismissStaleProjectNotice:
                       bridge.dismissStaleProjectRevisionNotice,
                   onStop: bridge.stop,
-                  onSend: (text, attachments) =>
-                      unawaited(bridge.sendMessage(text, attachments)),
+                  onSend: bridge.canManageConversations
+                      ? (text, attachments) =>
+                            unawaited(bridge.sendMessage(text, attachments))
+                      : null,
                   onPlay: () => unawaited(bridge.playWorkingCopy()),
                   onCompareBeforeAfter: bridge.compareBeforeAfter,
                   onLocateIssue: bridge.locateIssue,

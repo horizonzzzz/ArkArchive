@@ -14,7 +14,7 @@ import '../../story_player/ui/stage_frame_painter.dart';
 import '../export_video/audio_timeline_recorder.dart';
 import '../project/editor_project.dart';
 import 'audio_feature_extractor.dart';
-import 'story_engine_observer.dart';
+import '../../story_player/runtime/story_engine_observer.dart';
 
 /// 试播档案的播放配置：用于区分「播放器实际观感」和「导出成片」。
 enum PreviewProfile { playback, export }

@@ -791,6 +791,31 @@ void main() {
     expect(lieController.lastReport?.verdict, PreviewVerdict.failed);
   });
 
+  test('发送后立刻新建对话不会抢在首条消息写入前切走', () async {
+    final env = await _openEnv();
+    final gate = Completer<ChatTurnResult>();
+    final adapter = _FakeAdapter([(_) => gate.future]);
+    final controller = env.controller(adapter);
+    final running = controller.sendUserMessage('保留本轮');
+    final id = controller.activeConversationId;
+    expect(id, isNotNull);
+    // 不等待下一轮事件循环，模拟首次落盘还未结束时触发历史操作。
+    await controller.startNewConversation();
+    expect(await controller.switchConversation('other'), isFalse);
+    await controller.restoreFromStore();
+    await controller.deleteConversation(id!);
+    await controller.clearAllConversations();
+    gate.complete(_turn(text: '写入完成'));
+    await running;
+    expect(adapter.callCount, 1);
+    expect(controller.activeConversationId, id);
+    expect(controller.messages.first.text, contains('保留本轮'));
+    final saved = await env.store.read(env.workspace.projectId);
+    expect(saved.activeConversationId, id);
+    await controller.startNewConversation();
+    expect(controller.activeConversationId, isNull);
+  });
+
   test('8. stop 与外部接管阻断迟到写入；持久化恢复不重放且压缩保留原句索引', () async {
     final env = await _openEnv(delay: '0.9');
     final gate = Completer<ChatTurnResult>();
@@ -2035,7 +2060,7 @@ void main() {
     expect(discardedResult.proposal?.proposalId, discardProposal.proposalId);
   });
 
-  test('23. stop 与 clearConversation 清空 activeImageProposal', () async {
+  test('23. 等待确认时禁止清空对话，停止后可清空', () async {
     final stopEnv = await _openEnv();
     final stopAdapter = _FakeAdapter([
       (_) async => _turn(
@@ -2077,6 +2102,10 @@ void main() {
     clearController.attachSession(_writeSession(stopEnv));
     await clearController.sendUserMessage('生成待确认清空图');
     expect(clearController.activeImageProposal, isNotNull);
+    await clearController.clearConversation();
+    expect(clearController.activeImageProposal, isNotNull);
+    expect(clearController.canManageConversations, isFalse);
+    clearController.stop();
     await clearController.clearConversation();
     expect(clearController.activeImageProposal, isNull);
     expect(clearController.messages, isEmpty);
@@ -4430,7 +4459,11 @@ void main() {
     await controller.sendUserMessage('第二段开场');
     final secondId = controller.activeConversationId!;
 
-    final switched = await controller.switchConversation(firstId);
+    final switching = controller.switchConversation(firstId);
+    expect(controller.canManageConversations, isFalse);
+    await controller.sendUserMessage('切换期间不能发送到另一条对话');
+    final switched = await switching;
+    expect(controller.canManageConversations, isTrue);
     expect(switched, isTrue);
     expect(controller.activeConversationId, firstId);
     expect(controller.contextSummary, firstCompressed);

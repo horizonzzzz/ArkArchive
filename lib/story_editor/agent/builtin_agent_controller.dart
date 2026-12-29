@@ -428,7 +428,12 @@ class BuiltinAgentController extends ChangeNotifier {
   String? _activeConversationId;
   AgentConversationSummary? _activeConversationSummary;
   bool _hasExternalProjectChange = false;
-  int _conversationSwitchGeneration = 0;
+  bool _managingHistory = false;
+  bool _disposed = false;
+
+  bool get canManageConversations =>
+      !_disposed && !_hasActiveRun && !_managingHistory;
+
   int _conversationSeq = 0;
   int? _lastPromptTokens;
   int _messagesCountAtLastUsage = 0;
@@ -567,17 +572,32 @@ class BuiltinAgentController extends ChangeNotifier {
     notifyListeners();
   }
 
+  // 历史操作跨越文件和索引读写。期间拒绝新的发送与切换，不排队到另一条对话中执行。
+  Future<T> _manageHistory<T>(T blocked, Future<T> Function() action) async {
+    if (!canManageConversations) return blocked;
+    _managingHistory = true;
+    notifyListeners();
+    try {
+      return await action();
+    } finally {
+      _managingHistory = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   /// 从持久化存储恢复本作品的当前活跃对话、原句索引与约束等。
   ///
   /// 恢复只用于展示与续聊，绝不自动重放任何未确认的写操作或生图请求。
-  Future<void> restoreFromStore() async {
-    final gen = ++_conversationSwitchGeneration;
+  Future<void> restoreFromStore() =>
+      _manageHistory<void>(null, _restoreFromStore);
+
+  Future<void> _restoreFromStore() async {
     _resetConversationMemoryState();
     _activeConversationId = null;
     _activeConversationSummary = null;
     _hasExternalProjectChange = false;
     final data = await sessionStore.read(workspace.projectId);
-    if (gen != _conversationSwitchGeneration) return;
+    if (_disposed) return;
     for (final item in data.originalSentences) {
       if (!workspace.originalSentences.any((entry) => entry.id == item.id)) {
         workspace.originalSentences.add(item);
@@ -605,7 +625,7 @@ class BuiltinAgentController extends ChangeNotifier {
         workspace.projectId,
         activeId,
       );
-      if (gen != _conversationSwitchGeneration) return;
+      if (_disposed) return;
       if (conversation != null) {
         _applyConversationData(conversation);
         _hasExternalProjectChange =
@@ -617,14 +637,15 @@ class BuiltinAgentController extends ChangeNotifier {
       }
     }
     _state = BuiltinAgentRunState.idle;
-    notifyListeners();
   }
 
   /// 无损新建空白草稿对话；旧对话保留在历史列表中，未发送首条消息前不落盘空条目。
-  Future<void> startNewConversation() async {
-    ++_conversationSwitchGeneration;
+  Future<void> startNewConversation() =>
+      _manageHistory<void>(null, _startNewConversation);
+
+  Future<void> _startNewConversation() async {
     final shouldSeal = _activeConversationId != null && _messages.isNotEmpty;
-    _haltExecution(clearSession: _hasActiveRun);
+    _invalidatePreviousRun();
     if (shouldSeal) {
       await _persistActiveConversation(
         touchUpdatedAt: false,
@@ -640,30 +661,31 @@ class BuiltinAgentController extends ChangeNotifier {
     } catch (_) {
       // 索引落盘失败不应阻断切换为空白草稿态。
     }
-    notifyListeners();
   }
 
   /// 切换到指定历史对话；损坏或缺失时自动清理失效索引并提示用户。
-  Future<bool> switchConversation(String conversationId) async {
+  Future<bool> switchConversation(String conversationId) =>
+      _manageHistory<bool>(false, () => _switchConversation(conversationId));
+
+  Future<bool> _switchConversation(String conversationId) async {
     if (conversationId == _activeConversationId &&
         _activeConversationSummary != null) {
       return true;
     }
-    final gen = ++_conversationSwitchGeneration;
     final shouldSeal = _activeConversationId != null && _messages.isNotEmpty;
-    _haltExecution(clearSession: _hasActiveRun);
+    _invalidatePreviousRun();
     if (shouldSeal) {
       await _persistActiveConversation(
         touchUpdatedAt: false,
         stripPreviewFrames: true,
       );
-      if (gen != _conversationSwitchGeneration) return false;
+      if (_disposed) return false;
     }
     final data = await sessionStore.readConversation(
       workspace.projectId,
       conversationId,
     );
-    if (gen != _conversationSwitchGeneration) return false;
+    if (_disposed) return false;
     if (data == null) {
       try {
         await workspace.removeConversationSummary(conversationId);
@@ -682,13 +704,18 @@ class BuiltinAgentController extends ChangeNotifier {
     } catch (_) {
       // 激活指针落盘失败仍保留已切换的内存状态。
     }
-    if (gen != _conversationSwitchGeneration) return false;
-    notifyListeners();
+    if (_disposed) return false;
     return true;
   }
 
   /// 重命名指定对话；保持原 `updatedAt` 不变，且后续消息不再覆盖自定义标题。
-  Future<bool> renameConversation(
+  Future<bool> renameConversation(String conversationId, String newTitle) =>
+      _manageHistory(
+        false,
+        () => _renameConversation(conversationId, newTitle),
+      );
+
+  Future<bool> _renameConversation(
     String conversationId,
     String newTitle,
   ) async {
@@ -712,7 +739,6 @@ class BuiltinAgentController extends ChangeNotifier {
       // 活跃对话先同步更新内存摘要再统一落盘，避免与进行中的消息写入产生标题回写竞态。
       _activeConversationSummary = updated;
       await _persistActiveConversation(touchUpdatedAt: false);
-      notifyListeners();
       return true;
     }
     try {
@@ -738,17 +764,18 @@ class BuiltinAgentController extends ChangeNotifier {
     } catch (_) {
       return false;
     }
-    notifyListeners();
     return true;
   }
 
   /// 删除指定对话；若删除的是当前活跃对话，则自动切换到最新剩余对话或回到空白草稿。
-  Future<void> deleteConversation(String conversationId) async {
-    final gen = ++_conversationSwitchGeneration;
+  Future<void> deleteConversation(String conversationId) =>
+      _manageHistory<void>(null, () => _deleteConversation(conversationId));
+
+  Future<void> _deleteConversation(String conversationId) async {
     final isDeletingActive = conversationId == _activeConversationId;
     final candidates = <String>[];
     if (isDeletingActive) {
-      _haltExecution(clearSession: _hasActiveRun);
+      _invalidatePreviousRun();
       _resetConversationMemoryState();
       _activeConversationId = null;
       _activeConversationSummary = null;
@@ -767,12 +794,12 @@ class BuiltinAgentController extends ChangeNotifier {
     if (isDeletingActive && candidates.isNotEmpty) {
       var restored = false;
       for (final candidateId in candidates) {
-        if (gen != _conversationSwitchGeneration) return;
+        if (_disposed) return;
         final nextData = await sessionStore.readConversation(
           workspace.projectId,
           candidateId,
         );
-        if (gen != _conversationSwitchGeneration) return;
+        if (_disposed) return;
         if (nextData != null) {
           _applyConversationData(nextData);
           _hasExternalProjectChange =
@@ -797,13 +824,14 @@ class BuiltinAgentController extends ChangeNotifier {
         _hasExternalProjectChange = false;
       }
     }
-    notifyListeners();
   }
 
   /// 清空本作品全部历史对话，不撤销作品已保存修改，也不清理作品级计费/请求记录。
-  Future<void> clearAllConversations() async {
-    ++_conversationSwitchGeneration;
-    _haltExecution(clearSession: _hasActiveRun);
+  Future<void> clearAllConversations() =>
+      _manageHistory<void>(null, _clearAllConversations);
+
+  Future<void> _clearAllConversations() async {
+    _invalidatePreviousRun();
     _resetConversationMemoryState();
     _activeConversationId = null;
     _activeConversationSummary = null;
@@ -814,7 +842,6 @@ class BuiltinAgentController extends ChangeNotifier {
     } catch (_) {
       // 持久化失败不应阻断清空当前内存状态。
     }
-    notifyListeners();
   }
 
   // ---------------------------------------------------------------------------
@@ -829,9 +856,8 @@ class BuiltinAgentController extends ChangeNotifier {
     List<UserMessageAttachmentInput> attachments =
         const <UserMessageAttachmentInput>[],
   }) async {
-    if (_state == BuiltinAgentRunState.running ||
-        _state == BuiltinAgentRunState.awaitingImageConfirmation ||
-        _state == BuiltinAgentRunState.awaitingAttachmentConfirmation) {
+    if (_disposed || _managingHistory) return;
+    if (_hasActiveRun) {
       _rejectNotice('当前已有运行中的任务，请先等待完成或停止。');
       return;
     }
@@ -911,13 +937,15 @@ class BuiltinAgentController extends ChangeNotifier {
         lastProjectRevision: workspace.revision,
       );
     }
-    await _persistMessage(userMessage);
+    // 首条消息落盘期间也属于本轮，避免快速切换或重复发送抢占对话。
     _runGeneration++;
     _stopRequested = false;
     final gen = _runGeneration;
     _cancelToken = AiCancelToken();
     _state = BuiltinAgentRunState.running;
     notifyListeners();
+    await _persistMessage(userMessage);
+    if (!_isActive(gen)) return;
     await _driveLoop(gen);
   }
 
@@ -4547,9 +4575,11 @@ class BuiltinAgentController extends ChangeNotifier {
   }
 
   /// 清空并删除当前这一条对话后进入空白草稿态，保留其余历史对话。
-  Future<void> clearConversation() async {
-    ++_conversationSwitchGeneration;
-    _haltExecution(clearSession: _hasActiveRun);
+  Future<void> clearConversation() =>
+      _manageHistory<void>(null, _clearConversation);
+
+  Future<void> _clearConversation() async {
+    _invalidatePreviousRun();
     final activeId = _activeConversationId;
     _resetConversationMemoryState();
     _activeConversationId = null;
@@ -4569,7 +4599,6 @@ class BuiltinAgentController extends ChangeNotifier {
     } catch (_) {
       // 持久化失败不应阻断清空当前内存状态。
     }
-    notifyListeners();
   }
 
   bool get _hasActiveRun =>
@@ -4577,20 +4606,12 @@ class BuiltinAgentController extends ChangeNotifier {
       _state == BuiltinAgentRunState.awaitingImageConfirmation ||
       _state == BuiltinAgentRunState.awaitingAttachmentConfirmation;
 
-  void _haltExecution({required bool clearSession}) {
-    if (_hasActiveRun) {
-      stop();
-    } else {
-      _runGeneration++;
-      _stopRequested = true;
-      _cancelToken?.cancel();
-      _activePreviewToken?.cancel();
-      _activeImageCancelToken?.cancel();
-    }
-    if (clearSession) {
-      _session = null;
-      _boundLease = null;
-    }
+  void _invalidatePreviousRun() {
+    _runGeneration++;
+    _stopRequested = true;
+    _cancelToken?.cancel();
+    _activePreviewToken?.cancel();
+    _activeImageCancelToken?.cancel();
   }
 
   void _resetConversationMemoryState() {
@@ -4996,6 +5017,10 @@ class BuiltinAgentController extends ChangeNotifier {
     );
     try {
       await sessionStore.writeConversation(workspace.projectId, data);
+      if (conversationId != _activeConversationId ||
+          !identical(summary, _activeConversationSummary)) {
+        return;
+      }
       await workspace.upsertConversationSummary(summary, setActive: true);
     } catch (_) {
       // 持久化失败不应中断当前对话，但不会伪造成功状态。
@@ -5178,6 +5203,7 @@ class BuiltinAgentController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _cancelStreamNotifyTimer();
     super.dispose();
   }

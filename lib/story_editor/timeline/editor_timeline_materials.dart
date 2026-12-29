@@ -142,6 +142,7 @@ class _TimelineMaterialBoxState extends State<TimelineMaterialBox> {
         current: '',
         resources: widget.resources,
         assets: widget.project.assets,
+        embeddedBytes: widget.project.embeddedPrtsBytes,
         storage: widget.storage,
       ),
     );

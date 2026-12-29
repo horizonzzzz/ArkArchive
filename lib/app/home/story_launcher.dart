@@ -113,7 +113,12 @@ class _StoryLauncherState extends State<StoryLauncher> {
   int _page = 0;
   bool _editorOpened = false;
   EditorProject? _editorIncoming;
-  late final _editorStorage = widget.editorStorage ?? EditorStorage();
+  late final _editorStorage =
+      widget.editorStorage ??
+      EditorStorage(
+        assetLimitProvider: () =>
+            _repository.store.playbackSettings.editorAssetLimitBytes,
+      );
   late final _aiSettingsRepository = AiSettingsRepository(
     store: _repository.store,
   );

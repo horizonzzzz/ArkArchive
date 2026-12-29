@@ -5,11 +5,32 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/cache_control.dart';
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 
 import '../../helpers/memory_cache.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('作品素材上限在清理缓存并重启后保留，旧偏好和异常值回退到 1 GiB', () async {
+    final cache = MemoryCache();
+    final store = AssetStore(cache: cache);
+    addTearDown(store.close);
+    await store.setPlaybackSettings(
+      store.playbackSettings.copyWith(editorAssetLimitMiB: 768),
+    );
+    await store.clearCache();
+    final restored = AssetStore(cache: cache);
+    addTearDown(restored.close);
+    await restored.loadSettings();
+    expect(restored.playbackSettings.editorAssetLimitMiB, 768);
+    for (final raw in [null, 0, -1, 4097, '1024', 1.5]) {
+      final settings = PlaybackSettings.fromJson({
+        'editorAssetLimitMiB': ?raw,
+      });
+      expect(settings.editorAssetLimitMiB, 1024);
+    }
+  });
 
   test('暂停丢弃已中断资源结果，恢复后继续，删除时唤醒等待任务', () async {
     final firstStarted = Completer<void>();

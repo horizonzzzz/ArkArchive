@@ -15,6 +15,11 @@ Future<Uint8List> _encodeDraft(Map<String, Object> metadata) =>
     Isolate.run(() => utf8.encode(jsonEncode(metadata)));
 
 class EditorStorage {
+  EditorStorage({this.assetLimitProvider});
+
+  final int Function()? assetLimitProvider;
+  final _savedAssetBytes = <String, int>{};
+
   static final _validId = RegExp(r'^[a-f0-9]{32}$');
   final _savedAssetKeys = <String>{};
   final _savedPrtsDigests = <String, String?>{};
@@ -73,7 +78,10 @@ class EditorStorage {
       return null;
     }
     final file = File('${(await _assetsRoot(parts.first)).path}/${parts.last}');
-    return await file.exists() ? file.readAsBytes() : null;
+    if (!await file.exists() || await file.length() > maxAssetBytes) {
+      return null;
+    }
+    return file.readAsBytes();
   }
 
   /// 按需读取单个作品的素材字节（用于备份上传）。
@@ -96,7 +104,7 @@ class EditorStorage {
     var skippedCorrupted = 0;
     for (final file in files) {
       try {
-        if (await file.length() > maxProjectBytes) {
+        if (await file.length() > maxDraftMetadataBytes) {
           skippedCorrupted++;
           continue;
         }
@@ -156,6 +164,7 @@ class EditorStorage {
     } else if (await posFile.exists()) {
       await posFile.delete();
     }
+    _savedAssetBytes.remove(id);
     _savedAssetKeys.removeWhere((key) => key.startsWith('$id/'));
     _savedPrtsDigests.removeWhere((key, _) => key.startsWith('$id/'));
   }
@@ -173,11 +182,14 @@ class EditorStorage {
     final result = <EditorProject>[];
     for (final (file, _) in dated) {
       try {
-        if (await file.length() <= maxProjectBytes) {
+        if (await file.length() <= maxDraftMetadataBytes) {
           final project = await EditorProject.decodeDraft(
             await file.readAsBytes(),
             _loadAsset,
+            // 调低新增素材的配额后，已有草稿仍须可读写。
+            assetLimit: maxStoredAssetBytes,
           );
+          _savedAssetBytes[project.id] = project.assetBytes;
           result.add(await _restorePosition(project));
         }
       } on FormatException {
@@ -227,7 +239,13 @@ class EditorStorage {
   Future<void> save(EditorProject project) async {
     final metadata = project.toJson(inlineAssets: false);
     final bytes = await _encodeDraft(metadata);
-    project.validateDraftSize(metadataBytes: bytes.length);
+    final limit = assetLimitProvider?.call() ?? maxProjectBytes;
+    final previous = _savedAssetBytes[project.id] ?? 0;
+    // 允许超出新配额的旧稿修改文本或缩减素材，禁止继续增加占用。
+    project.validateDraftSize(
+      metadataBytes: bytes.length,
+      assetLimit: previous > limit ? previous : limit,
+    );
     final assets = await _assetsRoot(project.id);
     for (final asset in project.assets.values) {
       final cacheKey = '${project.id}/${asset.key}';
@@ -251,6 +269,7 @@ class EditorStorage {
     final temp = File('${file.path}.tmp');
     await temp.writeAsBytes(bytes, flush: true);
     await temp.rename(file.path);
+    _savedAssetBytes[project.id] = project.assetBytes;
   }
 
   Future<void> delete(String id) async {
@@ -262,16 +281,19 @@ class EditorStorage {
     if (await position.exists()) await position.delete();
     final assets = Directory('${root.path}/assets/$id');
     if (await assets.exists()) await assets.delete(recursive: true);
+    _savedAssetBytes.remove(id);
     _savedAssetKeys.removeWhere((key) => key.startsWith('$id/'));
     _savedPrtsDigests.removeWhere((key, _) => key.startsWith('$id/'));
   }
 
   Future<Uint8List?> pickScriptFile() => pickEditorScriptFile();
 
-  Future<EditorProject?> importProject() async {
-    final file = await pickEditorFile();
+  Future<EditorProject?> importProject({
+    int assetLimit = maxProjectBytes,
+  }) async {
+    final file = await pickEditorFile(assetLimit: assetLimit);
     if (file == null) return null;
-    return EditorProject.decode(file.$2);
+    return EditorProject.decode(file.$2, assetLimit: assetLimit);
   }
 
   Future<(String, Uint8List)?> pickMedia({required bool image}) =>

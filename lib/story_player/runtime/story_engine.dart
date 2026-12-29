@@ -12,7 +12,7 @@ import '../fx/fx_simulation.dart';
 import 'story_audio.dart';
 import 'story_video.dart';
 import 'playback_checkpoint.dart';
-import '../../story_editor/preview_runner/story_engine_observer.dart';
+import 'story_engine_observer.dart';
 
 part 'story_engine_scene_commands.dart';
 part 'story_engine_character_commands.dart';
