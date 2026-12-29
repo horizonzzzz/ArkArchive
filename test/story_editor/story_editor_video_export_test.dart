@@ -18,6 +18,7 @@ import 'package:arknights_story_player/story_editor/export_video/video_export_di
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/cache_control.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
@@ -2217,5 +2218,8 @@ class _EmptyAudioAssetStore extends AssetStore {
     Uri uri, {
     String? story,
     List<Uri> alternates = const [],
+    CacheControl? control,
+    Duration? timeout,
+    bool skipCache = false,
   }) async => Uint8List(0);
 }

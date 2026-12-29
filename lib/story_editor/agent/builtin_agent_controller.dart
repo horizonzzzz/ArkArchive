@@ -11,6 +11,7 @@ import 'package:crypto/crypto.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/builtin_story_editing_prompt.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
+import 'package:arknights_story_player/story_editor/agent/editor_lore_provider.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/agent/sprite_matting_dialog.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
@@ -384,6 +385,7 @@ class BuiltinAgentController extends ChangeNotifier {
     this.onBeforeFirstWriteInSession,
     this.onBeforePatchApply,
     this.onTurnCompleted,
+    this.loreProvider,
   });
 
   final EditorWorkspaceService workspace;
@@ -412,6 +414,9 @@ class BuiltinAgentController extends ChangeNotifier {
   final FutureOr<void> Function()? onBeforePatchApply;
   final void Function(String turnId, BuiltinAgentTurnSummary summary)?
   onTurnCompleted;
+
+  /// 剧情与人物档案的只读检索提供者；未注入时不暴露 lore 工具。
+  final EditorLoreProvider? loreProvider;
 
   BuiltinAgentRunState _state = BuiltinAgentRunState.idle;
   EditorSession? _session;
@@ -464,6 +469,7 @@ class BuiltinAgentController extends ChangeNotifier {
   final List<_PendingAssetPreviewVisual> _pendingAssetPreviewVisuals =
       <_PendingAssetPreviewVisual>[];
   final Set<String> _previewedAssetKeysInTurn = <String>{};
+  final Map<String, int> _loreCallCountsInTurn = <String, int>{};
   static const int _maxAssetPreviewThumbnails = 9;
   static const Duration _assetPreviewThumbnailTimeout = Duration(seconds: 10);
 
@@ -1016,6 +1022,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _pendingAttachmentUsageProposal = null;
     _pendingAssetPreviewVisuals.clear();
     _previewedAssetKeysInTurn.clear();
+    _loreCallCountsInTurn.clear();
   }
 
   AgentChatMessage _buildUserMessage(
@@ -1644,6 +1651,79 @@ class BuiltinAgentController extends ChangeNotifier {
         },
       ),
     ];
+    if (loreProvider != null) {
+      specs.addAll([
+        _spec(
+          'lore_search',
+          '检索明日方舟原作剧情、人物档案与台词（只读）。用于查证原作剧情、人物设定、台词口吻或官方演出参考；不读取当前作品（用 story_read），也不查素材键（用 asset_search）。query 与 chapter/groupType/speaker/personId 至少填一项。',
+          properties: const {
+            'scope': {
+              'type': 'string',
+              'enum': ['all', 'dialogue', 'story', 'character'],
+              'description': '检索范围，默认 all',
+            },
+            'query': {'type': 'string', 'description': '关键词'},
+            'chapter': {'type': 'string', 'description': '章节过滤'},
+            'groupType': {'type': 'string', 'description': '剧情分组类型过滤'},
+            'speaker': {'type': 'string', 'description': '说话人过滤'},
+            'personId': {'type': 'string', 'description': '人物 ID 过滤'},
+            'lineTypes': {
+              'type': 'array',
+              'items': {'type': 'string'},
+              'description': '台词/行类型过滤列表',
+            },
+            'sort': {
+              'type': 'string',
+              'enum': ['relevance', 'storyOrder'],
+              'description': '排序方式，默认 relevance',
+            },
+            'limit': {'type': 'integer', 'description': '返回条数上限，默认 8，上限 20'},
+            'maxHitsPerStory': {
+              'type': 'integer',
+              'description': '每篇剧情最多命中数，默认 3，上限 5',
+            },
+          },
+        ),
+        _spec(
+          'lore_read',
+          '展开读取原作剧情文本/原始脚本或人物档案（只读）。target="story" 读取 storyPath 对应剧情：view="text" 查看正文与台词，view="raw" 查看官方的分镜、运镜、转场、音轨节奏或核对原始指令；target="character" 读取人物档案与出场片段。',
+          required: const ['target'],
+          properties: const {
+            'target': {
+              'type': 'string',
+              'enum': ['story', 'character'],
+              'description': '读取目标：story 或 character',
+            },
+            'storyPath': {'type': 'string', 'description': 'target=story 时的剧情路径'},
+            'view': {
+              'type': 'string',
+              'enum': ['text', 'raw'],
+              'description': '剧情读取视图，默认 text',
+            },
+            'anchorCommandIndex': {
+              'type': 'integer',
+              'description': 'raw 视图锚点指令序号',
+            },
+            'anchorLineIndex': {'type': 'integer', 'description': 'text 视图锚点行号'},
+            'before': {'type': 'integer', 'description': 'raw 视图前文行数，默认 20，上限 60'},
+            'after': {'type': 'integer', 'description': 'raw 视图后文行数，默认 40，上限 80'},
+            'startIndex': {'type': 'integer', 'description': 'text 视图起始行，默认 0'},
+            'startCommandIndex': {
+              'type': 'integer',
+              'description': 'raw 视图起始指令序号，默认 0',
+            },
+            'limit': {'type': 'integer', 'description': '返回上限：text 默认 40、上限 100；raw 默认 60、上限 120；character 默认 20、上限 50'},
+            'personId': {'type': 'string', 'description': 'target=character 时的人物 ID'},
+            'section': {
+              'type': 'string',
+              'enum': ['all', 'profile', 'appearances'],
+              'description': '人物档案读取范围，默认 all',
+            },
+            'cursor': {'type': 'integer', 'description': '人物出场分页游标，默认 0'},
+          },
+        ),
+      ]);
+    }
     if (session?.canWrite == true) {
       specs.add(
         _spec(
@@ -1981,6 +2061,10 @@ class BuiltinAgentController extends ChangeNotifier {
           return await _toolStoryPreview(call.arguments, generation);
         case 'evidence_read':
           return _toolEvidenceRead(call.arguments);
+        case 'lore_search':
+          return await _toolLoreSearch(call.arguments, generation);
+        case 'lore_read':
+          return await _toolLoreRead(call.arguments, generation);
         case 'asset_import':
           return await _toolAssetImport(call.arguments, generation);
         case 'attachment_usage_propose':
@@ -2011,11 +2095,312 @@ class BuiltinAgentController extends ChangeNotifier {
         'revision': workspace.revision,
         'exampleOperation': ?example,
       });
+    } on LoreProviderException catch (error) {
+      return _toolError(error.code, error.message);
     } on ImageGenException catch (error) {
       return _toolError(error.code, error.message);
     } catch (error) {
       return _toolError('TOOL_FAILED', '$error');
     }
+  }
+
+  static const int _loreResultBudget = 16000;
+
+  Future<String> _toolLoreSearch(
+    Map<String, Object?> args,
+    int generation,
+  ) async {
+    final provider = loreProvider;
+    if (provider == null) {
+      return _toolError('NOT_AUTHORIZED', 'lore_search 未配置本地档案检索。');
+    }
+    final rawScope = args['scope'];
+    final scope = rawScope == null
+        ? LoreSearchScope.all
+        : switch (_str(rawScope)) {
+            'all' => LoreSearchScope.all,
+            'dialogue' => LoreSearchScope.dialogue,
+            'story' => LoreSearchScope.story,
+            'character' => LoreSearchScope.character,
+            _ => null,
+          };
+    if (scope == null) {
+      return _toolError(
+        'INVALID_OPERATION',
+        'scope 仅支持 all / dialogue / story / character。',
+      );
+    }
+    final rawLineTypes = args['lineTypes'];
+    if (rawLineTypes != null && rawLineTypes is! List) {
+      return _toolError('INVALID_OPERATION', 'lineTypes 必须是字符串数组。');
+    }
+    final lineTypes = rawLineTypes is List
+        ? <String>[
+            for (final item in rawLineTypes)
+              if (item is String && item.trim().isNotEmpty) item.trim(),
+          ]
+        : const <String>[];
+    final sort = args['sort'] == null ? 'relevance' : _str(args['sort']);
+    if (sort != 'relevance' && sort != 'storyOrder') {
+      return _toolError(
+        'INVALID_OPERATION',
+        'sort 仅支持 relevance / storyOrder。',
+      );
+    }
+    final query = _str(args['query']) ?? '';
+    final chapter = _str(args['chapter']);
+    final groupType = _str(args['groupType']);
+    final speaker = _str(args['speaker']);
+    final personId = _str(args['personId']);
+    if (query.isEmpty &&
+        chapter == null &&
+        groupType == null &&
+        speaker == null &&
+        personId == null) {
+      return _toolError(
+        'INVALID_OPERATION',
+        'lore_search 至少需要 query、chapter、groupType、speaker 或 personId 之一。',
+      );
+    }
+    final limit = math.min(20, math.max(1, _int(args['limit']) ?? 8));
+    final maxHitsPerStory = math.min(
+      5,
+      math.max(1, _int(args['maxHitsPerStory']) ?? 3),
+    );
+    final request = LoreSearchRequest(
+      scope: scope,
+      query: query,
+      chapter: chapter,
+      groupType: groupType,
+      speaker: speaker,
+      personId: personId,
+      lineTypes: lineTypes,
+      sort: sort!,
+      limit: limit,
+      maxHitsPerStory: maxHitsPerStory,
+    );
+    final dedupeKey = _loreDedupeKey('lore_search', args);
+    final duplicate = _duplicateLoreNotice('lore_search', dedupeKey);
+    if (duplicate != null) return duplicate;
+    return _executeLoreCall(generation, dedupeKey, (token) async {
+      final result = await provider.search(request, cancelToken: token);
+      return result.toJson();
+    });
+  }
+
+  Future<String> _toolLoreRead(
+    Map<String, Object?> args,
+    int generation,
+  ) async {
+    final provider = loreProvider;
+    if (provider == null) {
+      return _toolError('NOT_AUTHORIZED', 'lore_read 未配置本地档案检索。');
+    }
+    final target = _str(args['target']);
+    if (target != 'story' && target != 'character') {
+      return _toolError('INVALID_OPERATION', 'target 必填，仅支持 story / character。');
+    }
+    if (target == 'story') {
+      final storyPath = _str(args['storyPath']);
+      if (storyPath == null) {
+        return _toolError('INVALID_OPERATION', 'target=story 时 storyPath 必填。');
+      }
+      final view = args['view'] == null
+          ? LoreStoryReadView.text
+          : switch (_str(args['view'])) {
+              'text' => LoreStoryReadView.text,
+              'raw' => LoreStoryReadView.raw,
+              _ => null,
+            };
+      if (view == null) {
+        return _toolError('INVALID_OPERATION', 'view 仅支持 text / raw。');
+      }
+      final limit = view == LoreStoryReadView.raw
+          ? math.min(120, math.max(1, _int(args['limit']) ?? 60))
+          : math.min(100, math.max(1, _int(args['limit']) ?? 40));
+      final before = math.min(60, math.max(0, _int(args['before']) ?? 20));
+      final after = math.min(80, math.max(0, _int(args['after']) ?? 40));
+      final startIndex = math.max(0, _int(args['startIndex']) ?? 0);
+      final startCommandIndex = math.max(
+        0,
+        _int(args['startCommandIndex']) ?? 0,
+      );
+      final request = LoreStoryReadRequest(
+        storyPath: storyPath,
+        view: view,
+        anchorCommandIndex: _int(args['anchorCommandIndex']),
+        anchorLineIndex: _int(args['anchorLineIndex']),
+        before: before,
+        after: after,
+        startIndex: startIndex,
+        startCommandIndex: startCommandIndex,
+        limit: limit,
+      );
+      final dedupeKey = _loreDedupeKey('lore_read', args);
+      final duplicate = _duplicateLoreNotice('lore_read', dedupeKey);
+      if (duplicate != null) return duplicate;
+      return _executeLoreCall(generation, dedupeKey, (token) async {
+        final result = await provider.readStory(request, cancelToken: token);
+        return result.toJson();
+      });
+    }
+    final personId = _str(args['personId']);
+    if (personId == null) {
+      return _toolError('INVALID_OPERATION', 'target=character 时 personId 必填。');
+    }
+    final section = args['section'] == null
+        ? LoreCharacterSection.all
+        : switch (_str(args['section'])) {
+            'all' => LoreCharacterSection.all,
+            'profile' => LoreCharacterSection.profile,
+            'appearances' => LoreCharacterSection.appearances,
+            _ => null,
+          };
+    if (section == null) {
+      return _toolError(
+        'INVALID_OPERATION',
+        'section 仅支持 all / profile / appearances。',
+      );
+    }
+    final cursor = math.max(0, _int(args['cursor']) ?? 0);
+    final limit = math.min(50, math.max(1, _int(args['limit']) ?? 20));
+    final request = LoreCharacterReadRequest(
+      personId: personId,
+      section: section,
+      cursor: cursor,
+      limit: limit,
+    );
+    final dedupeKey = _loreDedupeKey('lore_read', args);
+    final duplicate = _duplicateLoreNotice('lore_read', dedupeKey);
+    if (duplicate != null) return duplicate;
+    return _executeLoreCall(generation, dedupeKey, (token) async {
+      final result = await provider.readCharacter(request, cancelToken: token);
+      return result.toJson();
+    });
+  }
+
+  String _loreDedupeKey(String toolName, Map<String, Object?> args) =>
+      '$toolName|${_canonicalLoreValue(args)}';
+
+  String? _duplicateLoreNotice(String toolName, String key) {
+    final count = _loreCallCountsInTurn[key] ?? 0;
+    if (count < 1) return null;
+    _loreCallCountsInTurn[key] = count + 1;
+    return jsonEncode({
+      'ok': true,
+      'duplicate': true,
+      'notice':
+          '本轮已执行过完全相同的 $toolName 调用，请复用已有结果；如需更多内容请调整检索条件或分页参数。',
+    });
+  }
+
+  String _canonicalLoreValue(Object? value) {
+    if (value is Map) {
+      final entries = <String, Object?>{
+        for (final entry in value.entries) entry.key.toString(): entry.value,
+      };
+      final keys = entries.keys.toList()..sort();
+      return '{${keys.map((key) => '${jsonEncode(key)}:${_canonicalLoreValue(entries[key])}').join(',')}}';
+    }
+    if (value is List) {
+      return '[${value.map(_canonicalLoreValue).join(',')}]';
+    }
+    return jsonEncode(value);
+  }
+
+  Future<String> _executeLoreCall(
+    int generation,
+    String dedupeKey,
+    Future<Map<String, Object?>> Function(LoreCancelToken token) invoke,
+  ) async {
+    final token = LoreCancelToken();
+    void onCancel() => token.cancel();
+    final parentToken = _cancelToken;
+    parentToken?.addListener(onCancel);
+    try {
+      if (token.isCancelled || generation != _runGeneration) {
+        return _toolError('CANCELLED', '运行已停止，已取消档案读取。');
+      }
+      final payload = await invoke(token);
+      if (token.isCancelled || generation != _runGeneration) {
+        return _toolError('CANCELLED', '运行已停止，已取消档案读取。');
+      }
+      final encoded = _encodeLoreBounded(payload);
+      // 仅在调用成功返回后记入本轮去重计数，避免失败或取消后阻塞同参重试。
+      _loreCallCountsInTurn[dedupeKey] =
+          (_loreCallCountsInTurn[dedupeKey] ?? 0) + 1;
+      return encoded;
+    } finally {
+      parentToken?.removeListener(onCancel);
+    }
+  }
+
+  /// 把结果序列化为 JSON，超出预算时按列表尾部批量裁剪，始终保证 JSON 合法。
+  String _encodeLoreBounded(Map<String, Object?> payload) {
+    var encoded = jsonEncode(payload);
+    if (encoded.length <= _loreResultBudget) return encoded;
+    final decoded = jsonDecode(encoded) as Map;
+    final mutable = <String, Object?>{
+      for (final entry in decoded.entries) entry.key.toString(): entry.value,
+    };
+    mutable['truncated'] = true;
+    final notices = <String>[
+      for (final item in (mutable['notices'] as List?) ?? const [])
+        '$item',
+    ];
+    const notice = '返回内容超出 16000 字符预算，已按条目安全裁剪；请收窄范围或使用分页参数继续读取。';
+    if (!notices.contains(notice)) notices.add(notice);
+    mutable['notices'] = notices;
+    encoded = jsonEncode(mutable);
+    while (encoded.length > _loreResultBudget) {
+      if (!_trimLargestLoreList(mutable, encoded.length)) {
+        return _toolError(
+          'RESULT_TOO_LARGE',
+          '结果过大且无法安全裁剪，请收窄检索条件或分页读取。',
+        );
+      }
+      encoded = jsonEncode(mutable);
+    }
+    return encoded;
+  }
+
+  bool _trimLargestLoreList(Map<String, Object?> root, int currentLength) {
+    final candidates = <List<dynamic>>[];
+    void visit(Object? node, String? key) {
+      if (node is Map) {
+        for (final entry in node.entries) {
+          visit(entry.value, entry.key.toString());
+        }
+      } else if (node is List) {
+        if (key != 'notices' && node.isNotEmpty) {
+          candidates.add(node);
+        }
+        for (final item in node) {
+          visit(item, null);
+        }
+      }
+    }
+
+    visit(root, null);
+    if (candidates.isEmpty) return false;
+    List<dynamic>? best;
+    var bestLength = -1;
+    for (final list in candidates) {
+      final length = jsonEncode(list).length;
+      if (length > bestLength) {
+        best = list;
+        bestLength = length;
+      }
+    }
+    if (best == null || bestLength <= 0) return false;
+    final count = best.length;
+    final excess = currentLength - _loreResultBudget;
+    final drop = math.min(
+      count,
+      math.max(1, ((excess + 32) / bestLength * count).ceil()),
+    );
+    best.removeRange(count - drop, count);
+    return true;
   }
 
   Future<String> _toolSourceRead(Map<String, Object?> args) async {
@@ -4651,6 +5036,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _attachmentsById.clear();
     _pendingAssetPreviewVisuals.clear();
     _previewedAssetKeysInTurn.clear();
+    _loreCallCountsInTurn.clear();
     _turnModelContexts.clear();
     _turnAttachmentSummaries.clear();
     _turnAttachmentInputs.clear();

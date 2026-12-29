@@ -2094,6 +2094,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       imageGenService: widget.imageGenService,
       agentSessionStore: widget.agentSessionStore,
       previewService: widget.previewService,
+      loreProvider: widget.loreProvider,
       previewResources: _resources,
       materialIndexProvider: () => _resources.materialIndex,
       catalogProvider: () => _mediaCatalog,

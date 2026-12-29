@@ -9,6 +9,7 @@ import 'package:arknights_story_player/story_editor/agent/agent_conversation_his
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/builtin_agent_controller.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
+import 'package:arknights_story_player/story_editor/agent/editor_lore_provider.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_file_picker.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
@@ -61,6 +62,7 @@ class EditorAgentBridge extends ChangeNotifier {
     void Function(EditorProject restored)? onSnapshotRestored,
     void Function(List<String> beatRefs)? onLocateBeatRefs,
     VoidCallback? onTurnFinished,
+    EditorLoreProvider? loreProvider,
     this.onOpenAiSettings,
   }) : _previewService = previewService,
        _previewResources = previewResources,
@@ -91,6 +93,7 @@ class EditorAgentBridge extends ChangeNotifier {
        _ownsSettingsRepository = aiSettingsRepository == null,
        _modelAdapter = chatModelAdapter ?? const DartanticChatModelAdapter(),
        _imageGenService = imageGenService ?? ImageGenService(),
+       _loreProvider = loreProvider,
        _sessionStore = agentSessionStore ?? MemoryAgentSessionStore() {
     if (_ownsSettingsRepository) {
       unawaited(_loadSettingsSafely());
@@ -112,6 +115,7 @@ class EditorAgentBridge extends ChangeNotifier {
   final ChatModelAdapter _modelAdapter;
   final ImageGenService _imageGenService;
   final AgentSessionStore _sessionStore;
+  final EditorLoreProvider? _loreProvider;
   final StoryPreviewService? _previewService;
   final EditorPreviewResources? _previewResources;
   StageBundleResources? _bundleResources;
@@ -694,6 +698,7 @@ class EditorAgentBridge extends ChangeNotifier {
       imageGenService: _imageGenService,
       sessionStore: _sessionStore,
       modelAdapter: _modelAdapter,
+      loreProvider: _loreProvider,
       settingsProvider: () => _settingsRepository.current,
       chatApiKeyProvider: _settingsRepository.readChatApiKey,
       imageApiKeyProvider: _settingsRepository.readImageApiKey,
@@ -1276,6 +1281,8 @@ class EditorAgentBridge extends ChangeNotifier {
     'attachment_usage_propose' => '请求确认附件用途',
     'source_read' => '读取原始资料',
     'evidence_read' => '读取试播证据',
+    'lore_search' => '检索剧情与档案',
+    'lore_read' => '读取剧情与档案',
     _ => '执行内部步骤',
   };
 
@@ -1293,6 +1300,8 @@ class EditorAgentBridge extends ChangeNotifier {
     'attachment_usage_propose' => '附件确认',
     'source_read' => '读取资料',
     'evidence_read' => '试播证据',
+    'lore_search' => '检索档案',
+    'lore_read' => '读取档案',
     _ => '内部步骤',
   };
 

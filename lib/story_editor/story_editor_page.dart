@@ -15,6 +15,7 @@ import 'package:arknights_story_player/story_editor/agent/agent_conversation_his
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.dart';
+import 'package:arknights_story_player/story_editor/agent/editor_lore_provider.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/story_preview_service.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
@@ -163,6 +164,7 @@ class StoryEditorPage extends StatefulWidget {
     this.imageGenService,
     this.agentSessionStore,
     this.previewService,
+    this.loreProvider,
   });
   final EditorStorage storage;
   final AssetStore store;
@@ -183,6 +185,7 @@ class StoryEditorPage extends StatefulWidget {
   final ImageGenService? imageGenService;
   final AgentSessionStore? agentSessionStore;
   final StoryPreviewService? previewService;
+  final EditorLoreProvider? loreProvider;
 
   @override
   State<StoryEditorPage> createState() => _StoryEditorPageState();

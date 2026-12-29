@@ -641,24 +641,120 @@ class AssetStore {
     Uri uri, {
     String? story,
     List<Uri> alternates = const [],
+    CacheControl? control,
+    Duration? timeout,
+    bool skipCache = false,
   }) async {
+    if (control == null && timeout == null) {
+      return _loadTransient(
+        uri,
+        story: story,
+        alternates: alternates,
+        skipCache: skipCache,
+      );
+    }
+    if (timeout == null) {
+      await control!.checkpoint();
+      return runZoned(
+        () => _loadTransient(
+          uri,
+          story: story,
+          alternates: alternates,
+          skipCache: skipCache,
+        ),
+        zoneValues: {_cacheControlZone: control},
+      );
+    }
+    final external = control;
+    final scoped = CacheControl();
+    var timedOut = false;
+    StreamSubscription<void>? subscription;
+    if (external != null) {
+      final source = external;
+      subscription = source.interruptions.listen((_) {
+        if (source.cancelled) scoped.cancel();
+      });
+      if (source.cancelled) scoped.cancel();
+    }
+    Timer? timer;
+    try {
+      if (external != null && external.cancelled) scoped.cancel();
+      if (external != null) await external.checkpoint();
+      timer = Timer(timeout, () {
+        timedOut = true;
+        scoped.cancel();
+      });
+      return await runZoned(
+        () => _loadTransient(
+          uri,
+          story: story,
+          alternates: alternates,
+          skipCache: skipCache,
+        ),
+        zoneValues: {_cacheControlZone: scoped},
+      );
+    } on CacheCancelled {
+      if (external != null && external.cancelled) rethrow;
+      if (timedOut) throw TimeoutException('加载超时：$uri');
+      rethrow;
+    } catch (_) {
+      if (external != null && external.cancelled) {
+        throw const CacheCancelled();
+      }
+      if (timedOut) throw TimeoutException('加载超时：$uri');
+      rethrow;
+    } finally {
+      timer?.cancel();
+      await subscription?.cancel();
+    }
+  }
+
+  Future<Uint8List> _loadTransient(
+    Uri uri, {
+    String? story,
+    List<Uri> alternates = const [],
+    bool skipCache = false,
+  }) async {
+    final control = Zone.current[_cacheControlZone] as CacheControl?;
+    await control?.checkpoint();
     if (_movingCache) throw StateError('缓存目录迁移中');
     if (!['http', 'https'].contains(uri.scheme)) {
       throw FormatException('仅支持 HTTP(S) 资源：$uri');
     }
-    try {
-      if (story != null) {
-        final local = await _cache.read(uri, story: story, allowShared: false);
-        if (local != null && local.isNotEmpty) return local;
+    if (!skipCache) {
+      try {
+        if (story != null) {
+          for (final candidate in [uri, ...alternates]) {
+            await control?.checkpoint();
+            final local = await _cache.read(
+              candidate,
+              story: story,
+              allowShared: false,
+            );
+            if (local != null && local.isNotEmpty) {
+              await control?.checkpoint();
+              return local;
+            }
+          }
+        }
+        for (final candidate in [uri, ...alternates]) {
+          await control?.checkpoint();
+          final shared = await _cache.read(candidate);
+          if (shared != null && shared.isNotEmpty) {
+            await control?.checkpoint();
+            return shared;
+          }
+        }
+      } on CacheCancelled {
+        rethrow;
+      } catch (_) {
+        // 缓存不可读时继续走网络；失败在结果中报告。
       }
-      final shared = await _cache.read(uri);
-      if (shared != null && shared.isNotEmpty) return shared;
-    } catch (_) {
-      // 缓存不可读时继续走网络；失败在结果中报告。
     }
     Object? failure;
     for (final candidate in [uri, ...alternates]) {
       try {
+        await control?.checkpoint();
         return await _fetchValidated(candidate);
       } on http.ClientException catch (error) {
         if (error is http.RequestAbortedException) rethrow;

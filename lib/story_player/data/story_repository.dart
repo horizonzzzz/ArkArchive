@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -114,6 +115,20 @@ class CachedStory {
       entryType: map['entryType'] as String? ?? 'NONE',
     );
   }
+}
+
+enum RawScriptSource { storyCache, sharedCache, downloaded }
+
+class LoadedRawScript {
+  const LoadedRawScript({
+    required this.uri,
+    required this.source,
+    required this.document,
+  });
+
+  final Uri uri;
+  final RawScriptSource source;
+  final StoryDocument document;
 }
 
 class StoryRepository {
@@ -394,6 +409,78 @@ class StoryRepository {
       primary,
       for (final base in _storyMirrorBases) base.resolve('${entry.path}.txt'),
     ];
+  }
+
+  /// 瞬态读取原始剧情脚本，供剧情助手参考官方演出：只查本地缓存或联网，
+  /// 全程不读写 playbackScope，也不写入磁盘缓存与共享内存。
+  Future<LoadedRawScript> loadRawScriptTransient(
+    StoryEntry entry, {
+    CacheControl? control,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    await control?.checkpoint();
+    final candidates = _entryUriCandidates(entry);
+    for (final uri in candidates) {
+      await control?.checkpoint();
+      try {
+        final bytes = await store.readStoryCache(uri, entry.path);
+        if (bytes != null && bytes.isNotEmpty) {
+          return LoadedRawScript(
+            uri: uri,
+            source: RawScriptSource.storyCache,
+            document: _parseDocument(uri, bytes, title: entry.title),
+          );
+        }
+      } on CacheCancelled {
+        rethrow;
+      } catch (_) {
+        // 缓存损坏或不可读时继续尝试其他来源。
+      }
+    }
+    for (final uri in candidates) {
+      await control?.checkpoint();
+      try {
+        final bytes = await store.readCache(uri);
+        if (bytes != null && bytes.isNotEmpty) {
+          return LoadedRawScript(
+            uri: uri,
+            source: RawScriptSource.sharedCache,
+            document: _parseDocument(uri, bytes, title: entry.title),
+          );
+        }
+      } on CacheCancelled {
+        rethrow;
+      } catch (_) {
+        // 缓存损坏或不可读时继续尝试其他来源。
+      }
+    }
+    final stopwatch = Stopwatch()..start();
+    Object? failure;
+    for (final uri in candidates) {
+      await control?.checkpoint();
+      final remaining = timeout - stopwatch.elapsed;
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('加载超时：$uri');
+      }
+      try {
+        // 本地剧情层与共享层已全量校验，网络回退跳过磁盘缓存以免重读损坏缓存。
+        final bytes = await store.loadTransient(
+          uri,
+          control: control,
+          timeout: remaining,
+          skipCache: true,
+        );
+        return LoadedRawScript(
+          uri: uri,
+          source: RawScriptSource.downloaded,
+          document: _parseDocument(uri, bytes, title: entry.title),
+        );
+      } on http.ClientException catch (error) {
+        if (error is http.RequestAbortedException) rethrow;
+        failure ??= error;
+      }
+    }
+    throw failure ?? FormatException('资源为空：${candidates.first}');
   }
 
   Future<StoryDocument> loadEntry(StoryEntry entry) async {
