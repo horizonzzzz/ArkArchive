@@ -315,6 +315,7 @@ class BuiltinAgentBudget {
     this.maxAttachmentsPerMessage = 6,
     this.maxEstimatedPayloadBytes = 8 * 1024 * 1024,
     this.maxRetriesOnTransientError = 2,
+    this.progressReportIntervalTurns = 12,
   });
 
   final int maxRevisionsPerIssue;
@@ -322,6 +323,9 @@ class BuiltinAgentBudget {
   final int maxAttachmentsPerMessage;
   final int maxEstimatedPayloadBytes;
   final int maxRetriesOnTransientError;
+
+  /// 连续静默工具迭代达到该轮数后，在请求尾部临时提示模型先同步进度；`<= 0` 关闭。
+  final int progressReportIntervalTurns;
 }
 
 /// 交付结论：只有通过终检的写入才允许标记为 [PreviewVerdict.passed]。
@@ -446,6 +450,7 @@ class BuiltinAgentController extends ChangeNotifier {
 
   int _modelRequestCount = 0;
   int _outerTurnCount = 0;
+  int _silentToolTurns = 0;
   int _finalFeedbackCount = 0;
   bool _wroteThisRun = false;
   bool _earlyStopped = false;
@@ -529,6 +534,7 @@ class BuiltinAgentController extends ChangeNotifier {
   String? get lastPreviewError => _lastPreviewError;
   int get modelRequestCount => _modelRequestCount;
   int get outerTurnCount => _outerTurnCount;
+  int get silentToolTurns => _silentToolTurns;
   BuiltinAgentDelivery? get lastDelivery => _lastDelivery;
   PreviewReport? get lastReport => _lastReport;
   StoryValidateResult? get lastValidate => _lastValidate;
@@ -971,6 +977,7 @@ class BuiltinAgentController extends ChangeNotifier {
 
   /// 恢复当前暂停/空闲对话的模型循环（不重置本次运行统计）。
   Future<void> _continueLoop() async {
+    _silentToolTurns = 0;
     _runGeneration++;
     _stopRequested = false;
     final gen = _runGeneration;
@@ -983,6 +990,7 @@ class BuiltinAgentController extends ChangeNotifier {
   void _resetRunBudget() {
     _modelRequestCount = 0;
     _outerTurnCount = 0;
+    _silentToolTurns = 0;
     _finalFeedbackCount = 0;
     _wroteThisRun = false;
     _earlyStopped = false;
@@ -1247,6 +1255,11 @@ class BuiltinAgentController extends ChangeNotifier {
       _cancelStreamNotifyTimer();
       _streamingAssistantText = '';
       _outerTurnCount++;
+      if (result.text.trim().isNotEmpty) {
+        _silentToolTurns = 0;
+      } else if (result.toolCalls.isNotEmpty) {
+        _silentToolTurns++;
+      }
 
       final assistant = AgentChatMessage.assistant(
         result.text,
@@ -4618,6 +4631,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _clearTransientRunUi();
     _messages = [];
     _contextSummary = null;
+    _silentToolTurns = 0;
     _compressedMessageCount = 0;
     _lastPromptTokens = null;
     _messagesCountAtLastUsage = 0;
@@ -4765,6 +4779,34 @@ class BuiltinAgentController extends ChangeNotifier {
         continue;
       }
       sanitized.add(outgoing);
+    }
+    final interval = budget.progressReportIntervalTurns;
+    if (interval > 0 && _silentToolTurns >= interval) {
+      final reminderText =
+          '[进度同步提示] 你已连续执行了 $_silentToolTurns 轮内部工具操作且尚未向用户反馈。'
+          '请在本次回复的正文中先用 2~4 句简短中文告知用户目前完成了什么、当前进展或遇到的情况以及接下来要做什么，'
+          '然后在同一次回复中继续调用下一步所需工具（若全部工作已完成或确需用户先做决定，再停止调用工具）。'
+          '请自然表达，不要提及本提示本身。';
+      final last = sanitized.isEmpty ? null : sanitized.last;
+      // 合并到已有非用户 prompt 的 user 消息，避免出现两条相邻 user 消息破坏角色交替。
+      if (last != null &&
+          last.role == AgentMessageRole.user &&
+          last.displayKind != AgentMessageDisplayKind.userPrompt) {
+        sanitized[sanitized.length - 1] = AgentChatMessage.user(
+          last.text.isEmpty ? reminderText : '${last.text}\n\n$reminderText',
+          images: last.images,
+          displayKind: last.displayKind,
+          turnId: last.turnId,
+        );
+      } else {
+        sanitized.add(
+          AgentChatMessage.user(
+            reminderText,
+            displayKind: AgentMessageDisplayKind.systemNotice,
+            turnId: _currentTurnId,
+          ),
+        );
+      }
     }
     return [_systemMessage(settings), ...sanitized];
   }

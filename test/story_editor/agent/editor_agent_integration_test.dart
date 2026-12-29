@@ -1822,10 +1822,7 @@ void main() {
     await tester.tap(find.byKey(const Key('agent-history-rename-confirm')));
     await tester.pumpAndSettle();
     expect(
-      find.descendant(
-        of: find.byType(AkDialog),
-        matching: find.text('改名后的对话'),
-      ),
+      find.descendant(of: find.byType(AkDialog), matching: find.text('改名后的对话')),
       findsOneWidget,
     );
 
@@ -1836,10 +1833,7 @@ void main() {
     await tester.tap(find.byKey(const Key('agent-history-delete-confirm')));
     await tester.pumpAndSettle();
     expect(
-      find.descendant(
-        of: find.byType(AkDialog),
-        matching: find.text('第一段提问'),
-      ),
+      find.descendant(of: find.byType(AkDialog), matching: find.text('第一段提问')),
       findsNothing,
     );
 
@@ -1868,10 +1862,7 @@ void main() {
     final settings = await _settingsRepository(store);
     final gate1 = Completer<ChatTurnResult>();
     final gate2 = Completer<ChatTurnResult>();
-    final adapter = _FakeAdapter([
-      (_) => gate1.future,
-      (_) => gate2.future,
-    ]);
+    final adapter = _FakeAdapter([(_) => gate1.future, (_) => gate2.future]);
 
     await _pumpEditor(
       tester,
@@ -1925,5 +1916,82 @@ void main() {
     expect(find.byKey(const Key('agent-history-close')), findsNothing);
     expect(find.textContaining('第一轮已经完成'), findsOneWidget);
     expect(find.textContaining('第二轮迟到回复'), findsNothing);
+  });
+
+  test('桥接层：静默累计触发进度同步后渲染进度气泡与前后折叠活动条且不含瞬态提示', () async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '进度同步渲染');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final adapter = _FakeAdapter([
+      for (var i = 0; i < 12; i++)
+        (_) async => _turn(
+          toolCalls: [
+            _call('silent-$i', 'story_read', {'view': 'outline'}),
+          ],
+        ),
+      (_) async => _turn(
+        text: '已完成前半段结构检查，接下来继续核对末尾。',
+        toolCalls: [
+          _call('progress-tool', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(text: '全部完成'),
+    ]);
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: settings,
+      chatModelAdapter: adapter,
+      imageGenService: ImageGenService(),
+      agentSessionStore: MemoryAgentSessionStore(),
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+    );
+    addTearDown(bridge.dispose);
+    await bridge.bindProject(project);
+
+    await bridge.sendMessage('检查结构', const []);
+
+    expect(adapter.requests, hasLength(14));
+    expect(adapter.requests[12].messages.last.text, contains('[进度同步提示]'));
+    expect(
+      adapter.requests[13].messages.any((m) => m.text.contains('[进度同步提示]')),
+      isFalse,
+    );
+
+    final views = bridge.messageViews;
+    expect(views.any((view) => view.body.contains('[进度同步提示]')), isFalse);
+    for (final view in views) {
+      final group = view.activityGroup;
+      if (group == null) continue;
+      expect(group.summary, isNot(contains('[进度同步提示]')));
+      for (final step in group.steps) {
+        expect(step.label, isNot(contains('[进度同步提示]')));
+      }
+    }
+
+    final progressIndex = views.indexWhere(
+      (view) =>
+          view.role == AgentChatRole.assistant &&
+          view.body == '已完成前半段结构检查，接下来继续核对末尾。',
+    );
+    expect(progressIndex, greaterThan(0));
+    expect(views[progressIndex - 1].activityGroup, isNotNull);
+    expect(views[progressIndex + 1].activityGroup, isNotNull);
+    expect(
+      views.any(
+        (view) => view.role == AgentChatRole.assistant && view.body == '全部完成',
+      ),
+      isTrue,
+    );
   });
 }

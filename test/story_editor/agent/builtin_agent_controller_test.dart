@@ -4624,7 +4624,10 @@ void main() {
     // 删除非当前对话不影响当前活跃对话。
     await controller.deleteConversation(id1);
     expect(controller.activeConversationId, id3);
-    expect(await env.store.readConversation(env.workspace.projectId, id1), isNull);
+    expect(
+      await env.store.readConversation(env.workspace.projectId, id1),
+      isNull,
+    );
 
     // 删除当前对话自动切换到最新剩余对话。
     await controller.deleteConversation(id3);
@@ -4755,10 +4758,7 @@ void main() {
     expect(ctrlA.conversations.map((c) => c.title), ['作品A消息']);
     expect(ctrlB.conversations.map((c) => c.title), ['作品B消息']);
     expect(
-      await store.readConversation(
-        projectB.id,
-        ctrlA.activeConversationId!,
-      ),
+      await store.readConversation(projectB.id, ctrlA.activeConversationId!),
       isNull,
     );
 
@@ -4861,5 +4861,309 @@ void main() {
     // 再次切回对话一时，依然提示作品已有外部变更。
     expect(await controller.switchConversation(conv1Id), isTrue);
     expect(controller.hasExternalProjectChange, isTrue);
+  });
+
+  test('64. 静默工具迭代达到阈值时仅在请求尾部临时注入进度同步提示且不落盘', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('silent-1', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('silent-2', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(text: '检查完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      budget: const BuiltinAgentBudget(progressReportIntervalTurns: 2),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('检查结构');
+
+    const marker = '[进度同步提示]';
+    bool hasMarker(ChatTurnRequest request) =>
+        request.messages.any((m) => m.text.contains(marker));
+
+    expect(adapter.requests, hasLength(3));
+    expect(hasMarker(adapter.requests[0]), isFalse);
+    expect(hasMarker(adapter.requests[1]), isFalse);
+    expect(hasMarker(adapter.requests[2]), isTrue);
+
+    final systemFirst = adapter.requests[0].messages.firstWhere(
+      (m) => m.role == AgentMessageRole.system,
+    );
+    final systemLast = adapter.requests[2].messages.firstWhere(
+      (m) => m.role == AgentMessageRole.system,
+    );
+    expect(systemLast.text, systemFirst.text);
+    expect(systemLast.text, isNot(contains(marker)));
+
+    final tail = adapter.requests[2].messages.last;
+    expect(tail.role, AgentMessageRole.user);
+    expect(tail.displayKind, AgentMessageDisplayKind.systemNotice);
+    expect(tail.text, contains('2 轮内部工具操作'));
+
+    expect(controller.messages.any((m) => m.text.contains(marker)), isFalse);
+    final persisted = await env.store.readConversation(
+      env.workspace.projectId,
+      controller.activeConversationId!,
+    );
+    expect(persisted, isNotNull);
+    expect(jsonEncode(persisted!.messages), isNot(contains(marker)));
+  });
+
+  test('65. 同轮输出进度正文后静默轮数清零且下一轮不再携带提示并继续完成任务', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('s1', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('s2', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        text: '已完成结构检查，接下来核对分镜。',
+        toolCalls: [
+          _call('s3', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(text: '全部完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      budget: const BuiltinAgentBudget(progressReportIntervalTurns: 2),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('检查结构');
+
+    const marker = '[进度同步提示]';
+    expect(adapter.requests[2].messages.last.text, contains(marker));
+    expect(adapter.callCount, 4);
+    expect(
+      adapter.requests[3].messages.any((m) => m.text.contains(marker)),
+      isFalse,
+    );
+    expect(controller.silentToolTurns, 0);
+    expect(_toolMessages(controller), hasLength(3));
+    expect(controller.state, BuiltinAgentRunState.completed);
+    expect(controller.lastDelivery?.passed, isTrue);
+  });
+
+  test('66. 再次连续静默达到阈值时周期性重新注入提示', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('p1', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('p2', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        text: '先同步一次进度，继续操作。',
+        toolCalls: [
+          _call('p3', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('p4', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('p5', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(text: '完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      budget: const BuiltinAgentBudget(progressReportIntervalTurns: 2),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('检查结构');
+
+    const marker = '[进度同步提示]';
+    bool hasMarker(ChatTurnRequest request) =>
+        request.messages.any((m) => m.text.contains(marker));
+
+    expect(adapter.requests, hasLength(6));
+    expect(hasMarker(adapter.requests[2]), isTrue);
+    expect(hasMarker(adapter.requests[3]), isFalse);
+    expect(hasMarker(adapter.requests[4]), isFalse);
+    expect(hasMarker(adapter.requests[5]), isTrue);
+    expect(controller.state, BuiltinAgentRunState.completed);
+  });
+
+  test('67. 模型忽略提示继续静默调工具时提示轮数递增且不做硬截断', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('i1', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('i2', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('i3', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('i4', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(text: '完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      budget: const BuiltinAgentBudget(progressReportIntervalTurns: 2),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('检查结构');
+
+    expect(adapter.callCount, 5);
+    expect(adapter.requests[2].messages.last.text, contains('2 轮内部工具操作'));
+    expect(adapter.requests[3].messages.last.text, contains('3 轮内部工具操作'));
+    expect(adapter.requests[4].messages.last.text, contains('4 轮内部工具操作'));
+    expect(controller.state, BuiltinAgentRunState.completed);
+    expect(controller.lastError, isNull);
+  });
+
+  test('68. 请求末尾为带图 previewFeedback 时提示合并到其文本末尾并保留图片', () async {
+    final env = await _openEnv(delay: '0.1');
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn(env, 'pv1', '0.5'),
+      (_) async => _turn(text: '核对完成'),
+      (_) async => _turn(text: '核对完成，无其他改动'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      budget: const BuiltinAgentBudget(
+        progressReportIntervalTurns: 1,
+        maxUnchangedVerdicts: 5,
+      ),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('调整等待时间');
+
+    expect(adapter.requests.length, greaterThanOrEqualTo(2));
+    final request = adapter.requests[1];
+    final tail = request.messages.last;
+    expect(tail.role, AgentMessageRole.user);
+    expect(tail.displayKind, AgentMessageDisplayKind.previewFeedback);
+    expect(tail.images, isNotEmpty);
+    expect(tail.text, contains('[进度同步提示]'));
+    expect(tail.text, contains('1 轮内部工具操作'));
+    expect(
+      request.messages.where((m) => m.role == AgentMessageRole.user),
+      hasLength(2),
+    );
+    expect(
+      request.messages.any(
+        (m) => m.displayKind == AgentMessageDisplayKind.systemNotice,
+      ),
+      isFalse,
+    );
+    for (final message in controller.messages) {
+      expect(message.text, isNot(contains('[进度同步提示]')));
+    }
+  });
+
+  test('69. progressReportIntervalTurns 为 0 时关闭提示', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      for (var i = 0; i < 14; i++)
+        (_) async => _turn(
+          toolCalls: [
+            _call('off-$i', 'story_read', {'view': 'outline'}),
+          ],
+        ),
+      (_) async => _turn(text: '完成'),
+    ]);
+    final controller = env.controller(
+      adapter,
+      budget: const BuiltinAgentBudget(progressReportIntervalTurns: 0),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('连续读取');
+
+    expect(adapter.requests, hasLength(15));
+    for (final request in adapter.requests) {
+      expect(request.messages.any((m) => m.text.contains('[进度同步提示]')), isFalse);
+    }
+    expect(controller.state, BuiltinAgentRunState.completed);
+  });
+
+  test('70. 生图确认暂停并继续后静默轮数清零重新计数', () async {
+    final env = await _openEnv();
+    late BuiltinAgentController controller;
+    final sampledSilentTurns = <int>[];
+    final adapter = _FakeAdapter([
+      (_) async => _turn(
+        toolCalls: [
+          _call('r1', 'story_read', {'view': 'outline'}),
+        ],
+      ),
+      (_) async => _turn(
+        toolCalls: [
+          _call('img-pause', 'image_propose', {
+            'targetBeatRef': 'b1',
+            'prompt': '雨夜中的罗德岛甲板',
+            'usage': 'background',
+          }),
+        ],
+      ),
+      (_) async {
+        sampledSilentTurns.add(controller.silentToolTurns);
+        return _turn(
+          toolCalls: [
+            _call('r2', 'story_read', {'view': 'outline'}),
+          ],
+        );
+      },
+      (_) async {
+        sampledSilentTurns.add(controller.silentToolTurns);
+        return _turn(text: '完成');
+      },
+    ]);
+    controller = env.controller(
+      adapter,
+      settings: _settings(imageEnabled: true),
+      budget: const BuiltinAgentBudget(progressReportIntervalTurns: 2),
+    );
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('生成背景图并检查结构');
+
+    expect(controller.state, BuiltinAgentRunState.awaitingImageConfirmation);
+    expect(controller.silentToolTurns, 2);
+
+    await controller.rejectPendingProposal(reason: '不需要这张图');
+
+    expect(sampledSilentTurns, [0, 1]);
+    expect(
+      adapter.requests[2].messages.any((m) => m.text.contains('[进度同步提示]')),
+      isFalse,
+    );
+    expect(controller.silentToolTurns, 0);
+    expect(controller.state, BuiltinAgentRunState.completed);
   });
 }
