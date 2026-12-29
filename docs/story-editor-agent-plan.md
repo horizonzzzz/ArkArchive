@@ -1,6 +1,6 @@
 # 剧情编辑器 AI 创作方案与代码审查清单（历史方案与审查记录）
 
-本文记录「方舟档案室」剧情编辑器内置对话 Agent 的创作架构、工具与安全契约、离屏试播校验标准，以及基于 `feat/story-editor-agent` 分支（提交 `6164b0d`，2026-12-28）的第二轮全量代码审查结果与待修复项。手动编辑、试播和打开已保存作品不依赖任何模型服务；桌面外部 Agent 的模型上下文协议（MCP）入口已于 `d790fb5` 全量移除，相关章节仅保留历史设计语境，内置剧情助手默认关闭、可独立启用。
+本文记录「方舟档案室」剧情编辑器内置对话 Agent 的创作架构、工具与安全契约、离屏试播校验标准，以及基于 `feat/story-editor-agent` 分支的历轮全量代码审查结果与待修复项（最新第三轮复审截至 `a41e621`，2026-12-29）。手动编辑、试播和打开已保存作品不依赖任何模型服务；桌面外部 Agent 的模型上下文协议（MCP）入口已于 `d790fb5` 全量移除，相关章节仅保留历史设计语境，内置剧情助手默认关闭、可独立启用。
 
 | 入口 | 目标平台 | 用户配置项 | 职责边界 |
 | --- | --- | --- | --- |
@@ -87,6 +87,8 @@
 | 共享 | `story_validate` | 范围、路线 | 检查编译语法、分支标签可达性、本地与官方素材键有效性及可移植包体积 |
 | 共享 | `story_preview` | `range`、`route`、`profile`、`samples`、`checks` | 固定播放参数执行离屏虚拟时钟试播，返回 `reportId`、三口径时长、轨迹摘要、演出提示与关键帧 |
 | 共享 | `evidence_read` | `reportId`、时间区间、`frameId`、`commandRef`、`beatRef` | 按稳定引用或时间窗调取局部完整轨迹、单帧图片与音轨事件 |
+| 内置专用 | `lore_search` | `scope`、`query`、`chapter`、`groupType`、`speaker`、`personId`、`lineTypes`、`sort`、`limit`、`maxHitsPerStory` | 仅在注入 `EditorLoreProvider` 时暴露；离线检索随包剧情全文索引、幕次目录与人物档案元数据（不含图片 URL），支持取消与同轮同参去重 |
+| 内置专用 | `lore_read` | `target`（`story`/`character`）、`storyPath`/`personId`、`view`（`text`/`raw`）、锚点/分页参数 | 只读展开单篇剧情纯文本、人物档案正文与分页出场；`view=raw` 仅放行随包目录白名单 `storyPath`，按「内存 LRU → 本地缓存（不改 `playbackScope`）→ 瞬态下载（15s 总超时）」读取官方原始脚本并附带窗口前舞台基线、哈希重定位与未支持/旧版指令提醒，断网自动回退 `view=text` |
 | 内置专用 | `image_propose` | `targetBeatRef`、`usage`、`prompt`、`size`、`count`、`references` | 仅在生图已配置且有写权限时暴露；`references` 仅接受受控附件、`assetRef` 或官方资源键（自动拉取瞬态缓存校验），仅创建本地提议等待用户「接受 / 拒绝」 |
 | 内置专用 | `attachment_usage_propose` | `attachmentRef`、`targetUsage`、`targetBeatRef`、`reason` | 当用户忘记将上传附件勾选「加入作品」却在对话中要求放入某镜时，弹出二元确认卡请求升级用途 |
 
@@ -115,20 +117,21 @@
 
 ---
 
-## 6. 当前落地状态与验证基线（截至 `e86c911`，第一波 P0 与第二波高优先修复后）
+## 6. 当前落地状态与验证基线（截至 `a41e621`，第三轮合入复审）
 
-- **静态分析与测试基线（2026-12-28，Windows x64 实测，截至 `e86c911`）**：
+- **静态分析与测试基线（2026-12-29，Windows x64 实测，截至 `a41e621`）**：
   - 全仓 `flutter analyze`：**0 问题**。
-  - 全量 `flutter test`（含 story_player / story_editor / app 全部目录）：**1220 通过 / 3 跳过 / 0 失败**（较第一波 1192 项新增 28 项回归用例）。
+  - 全量 `flutter test`（含 story_player / story_editor / app 全部目录）：**1277 通过 / 3 跳过 / 0 失败**（较 `e86c911` 的 1220 项新增多会话/素材上限/静默提示等回归用例）。
   - 桌面 MCP 已全量移除（`d790fb5`，删减约 1.1 万行）：`lib/story_editor/mcp/`、`tool/arkarchive_mcp/`、`test/story_editor/mcp/` 及打包/协议遗留全部清除。
-- **CI 与打包基线**：`.github/workflows/build.yml` 已补充 `check` 门禁（`pull_request` / `push main` / `tags` 触发，执行 `flutter analyze` 与 `flutter test`），全部平台构建与发布任务均依赖 `check` 通过；`lipo` 与 AppImage MCP 探测遗留已随 `d790fb5` 清除。
+- **`e86c911` 之后新增内容（第三轮复审范围）**：`35b9e2d` 素材归属/共用键/NPC 归并、`2b4d8dc` `story_patch` 必填 `baseRevision` 并删除约束清单特性、`5c13762` 按作品多会话历史与弹窗恢复续聊、`350ef51` 同作品并行对话限制与自定义素材上限、`d98098a` 连续静默迭代进度提示、`a41e621` README 同步。新功能核心安全路径（写前钩子、baseRevision 冲突、orphan toolCalls 清洗、Key 隔离、单一真源）在恢复续聊场景均未被绕过；新发现 3 项 P1 见 7.2。
+- **CI 与打包基线**：`.github/workflows/build.yml` 已补充 `check` 门禁（`pull_request` / `push main` / `tags` 触发，执行 `flutter analyze` 与 `flutter test`），全部平台构建与发布任务均依赖 `check` 通过；`lipo` 与 AppImage MCP 探测遗留已随 `d790fb5` 清除。建议为 `check` job 补 `timeout-minutes`。
 - **尚未实机覆盖的平台边界**：macOS Universal 实机签名与运行、Linux `.deb` / `.tar.gz` / `AppImage` 实机接入、Android 真机多选附件与后台恢复、桌面端外链拉起浏览器尚未在对应硬件环境执行端到端冒烟。
 
 ---
 
-## 7. 代码审查结果与待修复清单（2026-12-28，更新至 `e86c911`）
+## 7. 代码审查结果与待修复清单（2026-12-29，第三轮复审更新至 `a41e621`）
 
-本节为对 `feat/story-editor-agent` 分支的**第二轮全量审查**与逐批收口记录（第一轮见 2026-12-25 `d3e16c1` 审查，历史详情见 `104a87c`）。截至 `e86c911`，7.1 的全部 P0 阻断与 5 项复审遗留、备份数据安全与自动 GC、AI 设置交互与生图卡片缺陷、核心 P2 体验缺陷及 CI 测试门禁均已修复并验证通过；剩余项均为非阻断的稳定性加固（第二批）与架构/文档整理（第三批）。
+本节为对 `feat/story-editor-agent` 分支的历轮全量审查与逐批收口记录（第一轮见 2026-12-25 `d3e16c1`，历史详情见 `104a87c`；第二轮至 `e86c911`）。截至 `e86c911`，7.1 的全部 P0 阻断与 5 项复审遗留、AI 设置交互与生图卡片缺陷、核心 P2 体验缺陷及 CI 测试门禁均已修复并经第三轮逐项核验确认；`assetSearch` 立绘过滤经复核为误报。**第三轮对新增功能与备份 GC 的深审新发现 3 项 P1（见 7.2 末尾），合入前建议先修复**；其余剩余项均为非阻断的稳定性加固（第二批）与架构/文档整理（第三批）。
 
 ### 7.1 P0 合入阻断与复审遗留（截至 `e86c911` 全部清零）
 
@@ -183,6 +186,13 @@
 18. ~~**Linux AppImage `/opt/...` 硬编码与 macOS `lipo` 后未 `codesign`**~~ **已随 `d790fb5` 移除 `arkarchive-mcp` 打包逻辑而自动失效**（旧文档中的残留说明已于 2026-12-29 清理）。
 19. ~~**CI 无静态分析与测试门禁**~~ **已修复（`88265f0`）**：`.github/workflows/build.yml` 已增加 `check` job 跑 `flutter analyze` 与 `flutter test`，所有构建与发布任务依赖 `check` 通过。
 
+**第三轮复审新发现（2026-12-29，HEAD `a41e621`，新增功能与 GC 深审，合入前建议修复）**
+
+20. **P1｜WebDAV GC 可把集合误判为文件并递归删除活备份**：[`webdav_client.dart:183-184`](../lib/app/backup/webdav_client.dart#L183-L184) 仅凭 href 尾斜杠区分目录，不解析 `resourcetype`；RFC4918 允许集合 href 不带尾斜杠，此类服务端会把分片目录 `objects/ab` 当作未引用对象（引用集只含完整文件路径，目录永不命中）→ 对集合发 DELETE 递归删整棵子树，**单设备即可毁掉唯一有效备份**。现有 GC 测试用扁平内存远端，未覆盖此情形。修复方向：解析 `resourcetype` 或只接受符合 sha 布局的文件路径。连带 P2：合规服务端 `Depth:1` 看不到两层深的 `objects/xx/sha`，列举式 GC 实为空操作、孤儿永不清理；前缀可配为空时共享桶下会误删非本应用文件；列举异常（含 403）静默吞掉无可观测提示。
+21. **P1｜GC 多设备竞态无保留期**：[`backup_service.dart:1334-1362`](../lib/app/backup/backup_service.dart#L1334-L1362) 删除一切不被「本机刚提交清单」引用的对象，包括他机更新清单引用的对象与他机已上传未提交清单的对象；旧快照零保留期立即删。manifest 本是 last-writer-wins，GC 把「旧对象仍在可恢复」的覆盖竞态升级为不可逆物理删除。修复方向：旧快照对象加保留宽限期，或引入条件写/设备租约。另：他机持旧清单恢复中途对象被删会失败（阶段一全量校验后才写本地，不会半恢复，属可用性问题）。
+22. **P1｜作品级会话索引 decode 未捕获 TypeError，类型损坏致助手永久绑定失败**：[`agent_session_store.dart:601-612`](../lib/story_editor/shared/agent_session_store.dart#L601-L612) 只捕获 `FormatException`，而 `fromJson` 四处裸 `as List?`（:633/637/642/646）在字段类型错误（合法 JSON 但如 `"conversations": "x"`）时抛 `TypeError`，穿透 `read()`→`open()`→`bindProject`（均无兜底）成为未处理异步错误；该作品助手永远停在「正在准备」，且 `_bindingProjectId` 滞留使手改无限缓冲。与对话明细级 decode（:484-488 同时捕获两类异常）不对称，:600 注释承诺未兑现。修复小：decode 补 `on TypeError` 回退空数据 + bindProject 对 open() 加兜底；补类型损坏测试。
+23. **记录｜明文密钥备份为知情 opt-in 产品决策，残余风险在案**：含 API Key 备份（cc-switch 风格）已确认为预期产品设计，默认关闭、开关副标题与恢复弹窗均明示「未加密明文存储于远端」。残余边界：远端 Key 非空时无条件写入并绑定远端 profile（`ai_settings.dart:2292,2305-2306`），若远端快照本身被篡改（baseUrl 改写、Key 保留），恢复仍会把旧 Key 绑到攻击者 URL；快照格式无 Key↔URL 绑定记录，客户端无法区分「他机合法改址」与「篡改」。另 S3 错误响应体仍完全不解析（仅状态码映射）、实体解码先 `&amp;` 后其余存在双重解码顺序缺陷（对 hex-sha 键无实害）。
+
 ### 7.3 P2 边界问题收口进度
 
 - **本轮新增已修复（`88265f0`、`00a057d`、`e3b418f`、`e86c911`）**：
@@ -195,10 +205,21 @@
   - `tagger.dart` 已使用 `${target.path}.tmp.$pid`，固定临时文件问题已不存在。
   - 清理过时 MCP 发行/已删能力说明、重复 Windows 说明，并补充编辑器维护入口（2026-12-29）；
 - **剩余待修 P2（归入第二/三批）**：`EditorWorkspaceService._snapshots` 淘汰条件 `if (oldest != 0)` 恒假及 `requestRecords`/`_batches` 无上限；官方素材目录缺 `fx` 分类与 `_resolveOfficialAsset` 缺 `cutin` 分支；`SessionPermission.allowsImportPath` 未防 `..` 与 Windows 盘符大小写；`/images/edits` 未设 `contentType` 与 `stripImageMetadata` 未清 WebP / JPEG EXIF 转正。
+- **第三轮新增 P2（2026-12-29，新功能审查）**：
+  - 会话 v1→v2 无迁移，旧单会话历史静默丢弃（v1 从未发布，仅影响跟踪特性分支的设备，建议合入说明明示或做一次性迁移）；
+  - 对话体积无上限且每条消息全量重写文件（附件 base64 永久落盘，长运行 I/O O(n²)，单作品可达数百 MiB；试播帧已有瘦身，附件图未纳入）；
+  - 跨版本续聊仅软提示，系统提示词暴露当前版本号，模型理论上可跳过 `story_read` 用当前 revision 提交基于旧内容理解的补丁（建议恢复陈旧对话后首轮注入请求级硬提示）；
+  - 重命名缺失明细文件的非活跃对话留幽灵索引（切换时才清理）；
+  - 桌面多开无跨进程互斥，同作品索引/明细 last-write-wins（进程内单实例架构已保证，建议文档注明限制或加目录锁）；
+  - 备份恢复超限草稿后、重新 `list()` 前的保存会被配额误拒（`writeRawDraft` 清 previous 所致，窗口窄）；
+  - 静默提示达阈值后每次请求重复注入（约百 token/请求）、计数不跨恢复持久化（设计取舍，记录在案）；
+  - `story_patch` 缺 `baseRevision` 的拒绝分支无直接单测（现有用例被更早的 NOT_AUTHORIZED/暂停分支拦截）；
+  - NPC `mergeInto` 语义正确性依赖人工核实（代码只防指向冲突，本轮已撤销「安东尼奥」同名异人反向映射，建议维护文档保留复核清单）。
 
-### 7.4 合入结论与后续批次（截至 `e86c911`，2026-12-28）
+### 7.4 合入结论与后续批次（第三轮复审，截至 `a41e621`，2026-12-29）
 
-**状态：阻断项、数据安全项、核心交互缺陷与 CI 门禁已全部清零，全量分析 0 问题、1220 项测试全绿，已满足合入 `main` 的质量基线。** 后续可按需继续推进剩余两批非阻断改进：
+**状态：接近合入。** 验证基线全绿（analyze 0 问题、1277 通过 / 3 跳过 / 0 失败）；第一/二轮全部 P0 与复审遗留、挑修项（bind 对账、baseRevision 必填、素材归属/共用键/NPC 归并、生图卡片 6 项、合并恢复密钥约束、保存入口收敛、includeSettings 安全迁移）经逐项核验确认有效；反向依赖已消除、CI 门禁有效、`assetSearch` 误报已澄清。但第三轮对新增功能与 GC 的深审新发现 **3 项 P1（#20 WebDAV GC 递归删活备份、#21 GC 多设备竞态、#22 会话索引 TypeError）**，均为小改动但涉及数据丢失/功能永久失效，**建议合入前先修复**（预估 0.5 天内）：
 
-1. **第二批（稳定性与安全加固）**：Agent 无进展熔断（#8）、用户附图瘦身（#9）、清空对话写盘竞态与 `command_catalog` 上限（#11）、生图下载安全 5 项与 `toBytes()` 上限（#12）及 `/images/edits` `contentType` / EXIF 转正、共享内核 #7a~f 与 `_snapshots`/`_batches`/`requestRecords`/`_reports` 容量上限。
-2. **第三批**包括 `autoSweepMs` 口径整理（#15）和离线打标保留人工标注（#13）。
+1. **合入前（第三波，约 0.5 天）**：#20 GC 只删符合 sha 布局的文件路径（或解析 resourcetype）；#21 旧快照对象加保留宽限期；#22 decode 补 `on TypeError` + bindProject 兜底 + 类型损坏测试。顺带补 baseRevision 缺失拒绝单测与 `check` job 超时。
+2. **第二批（稳定性与安全加固，可合入后）**：Agent 无进展熔断（#8）、用户附图瘦身（#9）、清空对话写盘竞态与 `command_catalog` 上限（#11）、生图下载安全 5 项与 `toBytes()` 上限（#12）及 `/images/edits` `contentType` / EXIF 转正、共享内核 #7a~f 与 `_snapshots`/`_batches`/`requestRecords`/`_reports` 容量上限、会话体积上限与跨版本续聊硬提示。
+3. **第三批**：`autoSweepMs` 口径整理（#15）、离线打标保留人工标注（#13）、跨进程互斥说明、v1 会话迁移说明。
