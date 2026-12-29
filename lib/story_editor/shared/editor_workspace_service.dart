@@ -398,9 +398,8 @@ class EditorWorkspaceService {
     required List<PendingCandidate> pendingCandidates,
     required List<EditorAttachment> attachments,
     required Map<String, EditorAsset> stagedAssets,
-    List<Map<String, Object?>> messages = const [],
-    String? contextSummary,
-    int compressedMessageCount = 0,
+    String? activeConversationId,
+    List<AgentConversationSummary> conversations = const [],
     EditorMaterialIndex? materialIndex,
     MediaCatalog? catalog,
     bool dirty = false,
@@ -419,13 +418,18 @@ class EditorWorkspaceService {
        _materialIndex = materialIndex,
        _catalog = catalog,
        _dirty = dirty {
-    _messages = [
-      for (final message in messages) Map<String, Object?>.from(message),
-    ];
-    _contextSummary = contextSummary;
-    _compressedMessageCount = compressedMessageCount < 0
-        ? 0
-        : compressedMessageCount;
+    _activeConversationId = activeConversationId;
+    _conversations = List.of(conversations);
+    _sortConversationsByUpdatedAt();
+  }
+
+  void _sortConversationsByUpdatedAt() {
+    final indexed = _conversations.indexed.toList();
+    indexed.sort((a, b) {
+      final byTime = b.$2.updatedAt.compareTo(a.$2.updatedAt);
+      return byTime != 0 ? byTime : a.$1.compareTo(b.$1);
+    });
+    _conversations = [for (final entry in indexed) entry.$2];
   }
 
   /// 打开工作区：优先恢复未交付的工作副本；无法恢复时以 [project] 为基线新建。
@@ -505,9 +509,8 @@ class EditorWorkspaceService {
       stagedAssets: staged,
       materialIndex: materialIndex,
       catalog: catalog,
-      messages: data.messages,
-      contextSummary: data.contextSummary,
-      compressedMessageCount: data.compressedMessageCount,
+      activeConversationId: data.activeConversationId,
+      conversations: data.conversations,
       dirty: dirty,
     );
   }
@@ -533,6 +536,9 @@ class EditorWorkspaceService {
   final EditorMaterialIndex? _materialIndex;
   final MediaCatalog? _catalog;
 
+  String? _activeConversationId;
+  List<AgentConversationSummary> _conversations = [];
+
   /// 当前会话快照；只读视图可回显给 Agent，避免它猜测用户正在看哪里。
   EditorActiveContext? activeContext;
 
@@ -553,6 +559,9 @@ class EditorWorkspaceService {
   Map<String, EditorAsset> get stagedAssets => Map.unmodifiable(_stagedAssets);
   List<String> get stagedAssetKeys => _stagedAssets.keys.toList()..sort();
   List<BatchUndoEntry> get batches => List.unmodifiable(_batches);
+  String? get activeConversationId => _activeConversationId;
+  List<AgentConversationSummary> get conversations =>
+      List.unmodifiable(_conversations);
 
   EditorSession? sessionFor(String sessionId) => _sessions[sessionId];
 
@@ -2351,30 +2360,74 @@ class EditorWorkspaceService {
     }
   }
 
-  Future<void> recordMessage(Map<String, Object?> message) async {
-    await _persistWithMessages([...originalSentencesMessages, message]);
-  }
-
-  /// 保存仅用于模型请求的压缩快照，不修改 `messages` 中的完整原文。
-  Future<void> saveCompressionSnapshot({
-    required String? summary,
-    required int compressedMessageCount,
-  }) async {
-    _contextSummary = summary;
-    _compressedMessageCount = compressedMessageCount < 0
-        ? 0
-        : compressedMessageCount;
+  /// 更新当前激活对话并落盘。
+  Future<void> setActiveConversationId(String? conversationId) async {
+    _activeConversationId = conversationId;
     await _persist();
   }
 
-  List<Map<String, Object?>> _messages = [];
-  List<Map<String, Object?>> get originalSentencesMessages => _messages;
+  /// 插入或更新对话索引摘要；超出 [maxConversations] 时淘汰最旧的非激活对话。
+  ///
+  /// 返回被淘汰并已删除明细文件的对话 id 列表。
+  Future<List<String>> upsertConversationSummary(
+    AgentConversationSummary summary, {
+    bool setActive = false,
+    int maxConversations = maxConversationsPerProject,
+  }) async {
+    if (setActive) _activeConversationId = summary.id;
+    final existingIndex = _conversations.indexWhere(
+      (item) => item.id == summary.id,
+    );
+    if (existingIndex >= 0 &&
+        _conversations[existingIndex].updatedAt == summary.updatedAt) {
+      // 时间戳未变化时（如重命名或封存）原地替换，避免同时间戳条目发生相对位置抖动。
+      _conversations[existingIndex] = summary;
+    } else {
+      if (existingIndex >= 0) _conversations.removeAt(existingIndex);
+      var index = _conversations.indexWhere(
+        (item) => item.updatedAt.isBefore(summary.updatedAt),
+      );
+      if (index == -1) index = _conversations.length;
+      _conversations.insert(index, summary);
+    }
 
-  String? _contextSummary;
-  int _compressedMessageCount = 0;
+    final evicted = <String>[];
+    final limit = maxConversations < 0 ? 0 : maxConversations;
+    while (_conversations.length > limit) {
+      final target = _conversations.lastIndexWhere(
+        (item) => item.id != _activeConversationId,
+      );
+      if (target == -1) break;
+      final removed = _conversations.removeAt(target);
+      evicted.add(removed.id);
+    }
+    for (final id in evicted) {
+      await sessionStore.deleteConversation(projectId, id);
+    }
+    await _persist();
+    return evicted;
+  }
 
-  String? get contextSummary => _contextSummary;
-  int get compressedMessageCount => _compressedMessageCount;
+  /// 移除指定对话索引摘要；可选同步切换激活对话。
+  Future<bool> removeConversationSummary(
+    String conversationId, {
+    String? nextActiveConversationId,
+    bool updateActive = false,
+  }) async {
+    final before = _conversations.length;
+    _conversations.removeWhere((item) => item.id == conversationId);
+    final removed = _conversations.length != before;
+    if (updateActive) _activeConversationId = nextActiveConversationId;
+    await _persist();
+    return removed;
+  }
+
+  /// 清空作品下的全部对话索引并落盘。
+  Future<void> clearConversationSummaries() async {
+    _conversations.clear();
+    _activeConversationId = null;
+    await _persist();
+  }
 
   Future<void> addOriginalSentence(OriginalSentenceEntry entry) async {
     originalSentences.add(entry);
@@ -2399,11 +2452,6 @@ class EditorWorkspaceService {
     await _persist();
   }
 
-  Future<void> _persistWithMessages(List<Map<String, Object?>> messages) async {
-    _messages = messages;
-    await _persist();
-  }
-
   Future<void> _persist() async {
     final meta = WorkingCopyMeta(
       copyId: '${projectId}_working',
@@ -2424,9 +2472,8 @@ class EditorWorkspaceService {
       projectId,
       AgentProjectSessionData(
         projectId: projectId,
-        messages: _messages,
-        contextSummary: _contextSummary,
-        compressedMessageCount: _compressedMessageCount,
+        activeConversationId: _activeConversationId,
+        conversations: List.of(_conversations),
         originalSentences: originalSentences,
         requestRecords: requestRecords,
         unknownBilling: unknownBilling,

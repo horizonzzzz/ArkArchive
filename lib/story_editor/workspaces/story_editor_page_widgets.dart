@@ -2361,37 +2361,105 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     _navigateTo(location.scene, location.beat, commandIndex: commandIndex);
   }
 
-  Future<void> _confirmNewAgentConversation() async {
+  Future<bool> _confirmInterruptActiveAgentRun({
+    required String title,
+    required String message,
+  }) async {
     final bridge = _ensureAgentBridge();
+    if (!bridge.isRunning) return true;
     final confirmed = await showAkDialog<bool>(
       context: context,
       builder: (dialog) => AkDialog(
-        title: '开始新对话',
+        title: title,
         size: AkDialogSize.sm,
-        content: const Text('将清空当前对话与附件草案，但不会撤回已写入作品的修改。是否继续？'),
+        content: Text(message),
         actions: [
           AkButton(
-            key: const Key('editor-agent-new-reject'),
+            key: const Key('editor-agent-interrupt-cancel'),
             size: AkControlSize.sm,
-            label: '拒绝',
+            label: '取消',
             onPressed: () => Navigator.of(dialog).pop(false),
           ),
           AkButton(
-            key: const Key('editor-agent-new-accept'),
+            key: const Key('editor-agent-interrupt-confirm'),
             size: AkControlSize.sm,
             variant: AkButtonVariant.primary,
-            label: '接受',
+            label: '继续',
             onPressed: () => Navigator.of(dialog).pop(true),
           ),
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-    await bridge.clearConversation();
-    if (!mounted) return;
-    setState(() => _aiHighlightedBeatRefs.clear());
+    return confirmed == true && mounted;
   }
 
+  Future<bool> _startNewAgentConversation() async {
+    final bridge = _ensureAgentBridge();
+    if (bridge.activeConversationId == null &&
+        bridge.messageViews.isEmpty &&
+        bridge.draftAttachments.isEmpty &&
+        !bridge.isRunning) {
+      return true;
+    }
+    final confirmed = await _confirmInterruptActiveAgentRun(
+      title: '开始新对话',
+      message: '当前对话仍在运行或等待确认。开始新对话将先停止当前任务并保留已有记录，是否继续？',
+    );
+    if (!confirmed) return false;
+    await bridge.startNewConversation();
+    if (!mounted) return true;
+    setState(() => _aiHighlightedBeatRefs.clear());
+    return true;
+  }
+
+  Future<bool> _switchAgentConversation(String conversationId) async {
+    final bridge = _ensureAgentBridge();
+    if (conversationId == bridge.activeConversationId) return true;
+    final confirmed = await _confirmInterruptActiveAgentRun(
+      title: '切换历史对话',
+      message: '当前对话仍在运行或等待确认。切换将先停止当前任务并保留已有记录，是否继续？',
+    );
+    if (!confirmed) return false;
+    final ok = await bridge.switchConversation(conversationId);
+    if (ok && mounted) {
+      setState(() => _aiHighlightedBeatRefs.clear());
+    }
+    return ok;
+  }
+
+  Future<void> _openAgentConversationHistory() async {
+    final bridge = _ensureAgentBridge();
+    final notifier = ValueNotifier<AgentConversationHistoryViewState>(
+      bridge.conversationHistoryState,
+    );
+    void sync() => notifier.value = bridge.conversationHistoryState;
+    bridge.addListener(sync);
+    try {
+      await showAgentConversationHistoryDialog(
+        context: context,
+        stateListenable: notifier,
+        onStartNew: _startNewAgentConversation,
+        onSelect: _switchAgentConversation,
+        onRename: (id, newTitle) async {
+          await bridge.renameConversation(id, newTitle);
+        },
+        onDelete: (id) async {
+          final wasActive = bridge.activeConversationId == id;
+          await bridge.deleteConversation(id);
+          if (wasActive && mounted) {
+            setState(() => _aiHighlightedBeatRefs.clear());
+          }
+        },
+        onClearAll: () async {
+          await bridge.clearAllConversations();
+          if (mounted) setState(() => _aiHighlightedBeatRefs.clear());
+        },
+      );
+    } finally {
+      bridge.removeListener(sync);
+      notifier.dispose();
+    }
+  }
   EditorActiveContext _buildAgentActiveContext() {
     final refs = _agentBridge?.workspace?.refs;
     final current = _project;
@@ -2659,7 +2727,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '剧情助手',
+                    bridge.activeConversationTitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -2672,10 +2740,22 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                 ),
                 const SizedBox(width: 2),
                 AkIconButton(
+                  key: const Key('editor-agent-history'),
+                  tooltip: '历史对话',
+                  size: AkControlSize.xs,
+                  onPressed: bridge.isReady
+                      ? () => unawaited(_openAgentConversationHistory())
+                      : null,
+                  icon: Icons.history,
+                ),
+                const SizedBox(width: 2),
+                AkIconButton(
                   key: const Key('editor-agent-new'),
                   tooltip: '新对话',
                   size: AkControlSize.xs,
-                  onPressed: () => unawaited(_confirmNewAgentConversation()),
+                  onPressed: bridge.isReady
+                      ? () => unawaited(_startNewAgentConversation())
+                      : null,
                   icon: Icons.add_comment_outlined,
                 ),
                 const SizedBox(width: 2),
@@ -2768,6 +2848,11 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
                       unawaited(bridge.switchActiveModel(option)),
                   onManageModels: bridge.onOpenAiSettings,
                   modelSwitchNotice: bridge.modelSwitchNotice,
+                  staleProjectNotice: bridge.hasStaleProjectRevisionNotice
+                      ? '作品自上次对话后已有新修改，继续对话时助手会按当前最新内容处理。'
+                      : null,
+                  onDismissStaleProjectNotice:
+                      bridge.dismissStaleProjectRevisionNotice,
                   onStop: bridge.stop,
                   onSend: (text, attachments) =>
                       unawaited(bridge.sendMessage(text, attachments)),

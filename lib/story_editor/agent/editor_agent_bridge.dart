@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 
 import 'package:arknights_story_player/story_editor/agent/agent_chat_panel.dart';
+import 'package:arknights_story_player/story_editor/agent/agent_conversation_history_dialog.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/builtin_agent_controller.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
@@ -174,6 +175,39 @@ class EditorAgentBridge extends ChangeNotifier {
       Set<String>.unmodifiable(_highlightedBeatRefs);
   List<AgentAttachmentDraft> get draftAttachments =>
       List<AgentAttachmentDraft>.unmodifiable(_draftAttachments);
+  List<AgentConversationSummary> get conversations =>
+      _controller?.conversations ?? const [];
+  String? get activeConversationId => _controller?.activeConversationId;
+  String get activeConversationTitle {
+    final title = _controller?.activeConversationSummary?.title.trim() ?? '';
+    return title.isNotEmpty ? title : '剧情助手';
+  }
+
+  bool get hasStaleProjectRevisionNotice =>
+      _controller?.hasExternalProjectChange ?? false;
+
+  AgentConversationHistoryViewState get conversationHistoryState =>
+      AgentConversationHistoryViewState(
+        items: [
+          for (final item in conversations)
+            AgentConversationHistoryItem(
+              id: item.id,
+              title: item.title.trim().isEmpty ? '新对话' : item.title,
+              updatedAt: item.updatedAt,
+              turnCount: item.turnCount,
+              messageCount: item.messageCount,
+              previewText: item.previewText,
+              hasCompressedHistory: item.hasCompressedHistory,
+            ),
+        ],
+        activeConversationId: activeConversationId,
+        maxConversations: maxConversationsPerProject,
+        isBusy: _busy,
+      );
+
+  void dismissStaleProjectRevisionNotice() {
+    _controller?.dismissExternalProjectChangeNotice();
+  }
 
   /// 是否已配置可用的对话模型；未配置时面板内给出引导。
   bool get isChatConfigured {
@@ -1518,8 +1552,7 @@ class EditorAgentBridge extends ChangeNotifier {
     if (trimmed.isEmpty && attachments.isEmpty) return;
     if (_activeWriterSession() == null &&
         workspace.currentWriter == null &&
-        controller.session != null &&
-        !controller.session!.canWrite) {
+        (controller.session == null || !controller.session!.canWrite)) {
       _attachWritableSession(workspace);
     }
     _lastErrorText = null;
@@ -1555,6 +1588,87 @@ class EditorAgentBridge extends ChangeNotifier {
     } catch (_) {
       // 同步失败不影响手动编辑本身，下一次助手写入会重新对齐引用。
     }
+  }
+
+  Future<void> startNewConversation() async {
+    _draftAttachments.clear();
+    _highlightedBeatRefs.clear();
+    _lastErrorText = null;
+    final controller = _controller;
+    if (controller != null) {
+      try {
+        await controller.startNewConversation();
+      } catch (_) {
+        // 新建失败时保留内存清理结果，不阻断用户继续操作。
+      }
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<bool> switchConversation(String conversationId) async {
+    final controller = _controller;
+    if (controller == null) return false;
+    var switched = false;
+    try {
+      switched = await controller.switchConversation(conversationId);
+    } catch (_) {
+      switched = false;
+    }
+    if (switched) {
+      _draftAttachments.clear();
+      _highlightedBeatRefs.clear();
+      _lastErrorText = null;
+    }
+    if (!_disposed) notifyListeners();
+    return switched;
+  }
+
+  Future<bool> renameConversation(
+    String conversationId,
+    String newTitle,
+  ) async {
+    final controller = _controller;
+    if (controller == null) return false;
+    var renamed = false;
+    try {
+      renamed = await controller.renameConversation(conversationId, newTitle);
+    } catch (_) {
+      renamed = false;
+    }
+    if (!_disposed) notifyListeners();
+    return renamed;
+  }
+
+  Future<void> deleteConversation(String conversationId) async {
+    final controller = _controller;
+    if (controller == null) return;
+    final deletingActive = controller.activeConversationId == conversationId;
+    try {
+      await controller.deleteConversation(conversationId);
+    } catch (_) {
+      // 删除失败时不抛出未捕获异常，保留当前列表状态供重试。
+      return;
+    }
+    if (deletingActive) {
+      _draftAttachments.clear();
+      _highlightedBeatRefs.clear();
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> clearAllConversations() async {
+    final controller = _controller;
+    if (controller != null) {
+      try {
+        await controller.clearAllConversations();
+      } catch (_) {
+        // 清空失败时保留后续提示，不阻断用户继续操作。
+      }
+    }
+    _draftAttachments.clear();
+    _highlightedBeatRefs.clear();
+    _lastErrorText = null;
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> clearConversation() async {

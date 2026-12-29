@@ -355,6 +355,8 @@ class AgentChatPanel extends StatefulWidget {
     this.onModelSwitchSelected,
     this.onManageModels,
     this.modelSwitchNotice,
+    this.staleProjectNotice,
+    this.onDismissStaleProjectNotice,
   });
 
   final String workingCopyName;
@@ -416,6 +418,10 @@ class AgentChatPanel extends StatefulWidget {
 
   /// 非空时在输入卡片正上方展示纯文本模型降级提示。
   final String? modelSwitchNotice;
+
+  /// 非空时在对话消息流上方展示可关闭的跨版本续聊提示。
+  final String? staleProjectNotice;
+  final VoidCallback? onDismissStaleProjectNotice;
 
   @override
   State<AgentChatPanel> createState() => _AgentChatPanelState();
@@ -607,6 +613,32 @@ class _AgentChatPanelState extends State<AgentChatPanel> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (widget.showHeader) _buildHeader(context),
+          if (widget.staleProjectNotice != null &&
+              widget.staleProjectNotice!.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AkSpacing.s3,
+                AkSpacing.s2,
+                AkSpacing.s3,
+                0,
+              ),
+              child: AkNotice(
+                key: const Key('agent-chat-stale-project-notice'),
+                text: widget.staleProjectNotice!.trim(),
+                tone: AkNoticeTone.info,
+                icon: Icons.info_outline,
+                trailing: widget.onDismissStaleProjectNotice == null
+                    ? null
+                    : AkIconButton(
+                        key: const Key('agent-chat-stale-project-notice-dismiss'),
+                        icon: Icons.close,
+                        size: AkControlSize.xs,
+                        iconSize: 14,
+                        tooltip: '关闭提示',
+                        onPressed: widget.onDismissStaleProjectNotice,
+                      ),
+              ),
+            ),
           Expanded(
             child: SingleChildScrollView(
               controller: _scroll,

@@ -1693,14 +1693,15 @@ class _StoryLauncherState extends State<StoryLauncher> {
   }
 
   Future<MediaCatalog?> _ensureOfficialMediaCatalog() {
-    return _officialMediaCatalogFuture ??= MediaCatalog.load(
-      _repository.store,
-      transient: true,
-    ).then<MediaCatalog?>((catalog) => catalog).catchError((Object _) {
-      // 网络或缓存瞬时失败时清空缓存，避免后续参考图解析永久失效。
-      _officialMediaCatalogFuture = null;
-      return null;
-    });
+    return _officialMediaCatalogFuture ??=
+        MediaCatalog.load(
+          _repository.store,
+          transient: true,
+        ).then<MediaCatalog?>((catalog) => catalog).catchError((Object _) {
+          // 网络或缓存瞬时失败时清空缓存，避免后续参考图解析永久失效。
+          _officialMediaCatalogFuture = null;
+          return null;
+        });
   }
 
   /// 为生图参考图按受控官方键拉取图片字节（复用本地缓存与瞬态拉取，不写死外部地址）。
@@ -3750,6 +3751,28 @@ class _LazyFileAgentSessionStore implements AgentSessionStore {
   @override
   Future<void> write(String projectId, AgentProjectSessionData data) async =>
       (await _resolve()).write(projectId, data);
+
+  @override
+  Future<AgentConversationData?> readConversation(
+    String projectId,
+    String conversationId,
+  ) async => (await _resolve()).readConversation(projectId, conversationId);
+
+  @override
+  Future<void> writeConversation(
+    String projectId,
+    AgentConversationData data,
+  ) async => (await _resolve()).writeConversation(projectId, data);
+
+  @override
+  Future<void> deleteConversation(
+    String projectId,
+    String conversationId,
+  ) async => (await _resolve()).deleteConversation(projectId, conversationId);
+
+  @override
+  Future<void> deleteAllConversations(String projectId) async =>
+      (await _resolve()).deleteAllConversations(projectId);
 
   @override
   Future<void> deleteForProject(String projectId) async =>

@@ -89,6 +89,8 @@ AgentChatPanel _panel({
   ValueChanged<AgentModelSwitchOption>? onModelSwitchSelected,
   VoidCallback? onManageModels,
   String? modelSwitchNotice,
+  String? staleProjectNotice,
+  VoidCallback? onDismissStaleProjectNotice,
 }) {
   return AgentChatPanel(
     key: key,
@@ -131,6 +133,8 @@ AgentChatPanel _panel({
     onModelSwitchSelected: onModelSwitchSelected,
     onManageModels: onManageModels,
     modelSwitchNotice: modelSwitchNotice,
+    staleProjectNotice: staleProjectNotice,
+    onDismissStaleProjectNotice: onDismissStaleProjectNotice,
   );
 }
 
@@ -968,6 +972,38 @@ void main() {
     await tester.tap(find.byKey(const Key('agent-chat-error-clear')));
     await tester.pump();
     expect(cleared, 1);
+  });
+
+  _testWidgets('跨版本续聊提示显示并可关闭', (tester) async {
+    _setSurface(tester);
+    var dismissed = 0;
+    await tester.pumpWidget(
+      _wrap(
+        _panel(
+          staleProjectNotice: '作品自上次对话后已有新修改',
+          onDismissStaleProjectNotice: () => dismissed++,
+        ),
+      ),
+    );
+    expect(
+      find.byKey(const Key('agent-chat-stale-project-notice')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('作品自上次对话后已有新修改'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const Key('agent-chat-stale-project-notice-dismiss')),
+    );
+    await tester.pump();
+    expect(dismissed, 1);
+  });
+
+  _testWidgets('跨版本续聊提示为空或空白时不渲染', (tester) async {
+    _setSurface(tester);
+    await tester.pumpWidget(_wrap(_panel(staleProjectNotice: '  ')));
+    expect(
+      find.byKey(const Key('agent-chat-stale-project-notice')),
+      findsNothing,
+    );
   });
 
   _testWidgets('320px 窄面板下密集内容 0 溢出', (tester) async {

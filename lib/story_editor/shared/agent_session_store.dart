@@ -281,46 +281,291 @@ class WorkingCopyMeta {
   }
 }
 
-/// 单个作品隔离的会话持久化数据。
-class AgentProjectSessionData {
-  AgentProjectSessionData({
-    required this.projectId,
-    this.schemaVersion = 1,
+/// 每作品最多保留的对话数量；超出时淘汰最旧的非激活对话。
+const int maxConversationsPerProject = 50;
+
+/// 单个对话的索引摘要，持久化在作品级 `<projectId>.json` 中。
+class AgentConversationSummary {
+  AgentConversationSummary({
+    required this.id,
+    this.title = '',
+    this.isCustomTitle = false,
+    required this.createdAt,
+    required this.updatedAt,
+    this.messageCount = 0,
+    this.turnCount = 0,
+    this.previewText = '',
+    this.hasCompressedHistory = false,
+    this.lastProjectRevision = 0,
+  });
+
+  final String id;
+  final String title;
+  final bool isCustomTitle;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+  final int messageCount;
+  final int turnCount;
+  final String previewText;
+  final bool hasCompressedHistory;
+  final int lastProjectRevision;
+
+  AgentConversationSummary copyWith({
+    String? id,
+    String? title,
+    bool? isCustomTitle,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+    int? messageCount,
+    int? turnCount,
+    String? previewText,
+    bool? hasCompressedHistory,
+    int? lastProjectRevision,
+  }) => AgentConversationSummary(
+    id: id ?? this.id,
+    title: title ?? this.title,
+    isCustomTitle: isCustomTitle ?? this.isCustomTitle,
+    createdAt: createdAt ?? this.createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+    messageCount: messageCount ?? this.messageCount,
+    turnCount: turnCount ?? this.turnCount,
+    previewText: previewText ?? this.previewText,
+    hasCompressedHistory: hasCompressedHistory ?? this.hasCompressedHistory,
+    lastProjectRevision: lastProjectRevision ?? this.lastProjectRevision,
+  );
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'title': title,
+    'isCustomTitle': isCustomTitle,
+    'createdAt': createdAt.toIso8601String(),
+    'updatedAt': updatedAt.toIso8601String(),
+    'messageCount': messageCount,
+    'turnCount': turnCount,
+    'previewText': previewText,
+    'hasCompressedHistory': hasCompressedHistory,
+    'lastProjectRevision': lastProjectRevision,
+  };
+
+  static AgentConversationSummary? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final id = raw['id'];
+    if (id is! String || id.isEmpty) return null;
+    final createdAt =
+        DateTime.tryParse(raw['createdAt']?.toString() ?? '') ??
+        DateTime.fromMillisecondsSinceEpoch(0);
+    final updatedAt =
+        DateTime.tryParse(raw['updatedAt']?.toString() ?? '') ?? createdAt;
+    return AgentConversationSummary(
+      id: id,
+      title: raw['title'] is String ? raw['title'] as String : '',
+      isCustomTitle: raw['isCustomTitle'] == true,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      messageCount: _nonNegativeInt(raw['messageCount']),
+      turnCount: _nonNegativeInt(raw['turnCount']),
+      previewText: raw['previewText'] is String
+          ? raw['previewText'] as String
+          : '',
+      hasCompressedHistory: raw['hasCompressedHistory'] == true,
+      lastProjectRevision: _nonNegativeInt(raw['lastProjectRevision']),
+    );
+  }
+}
+
+/// 某个回合附带的附件元信息，随对话明细一起持久化。
+class AgentPersistedTurnAttachment {
+  const AgentPersistedTurnAttachment({
+    required this.id,
+    required this.name,
+    required this.mimeType,
+    required this.sizeBytes,
+    this.usages = const [],
+    this.assetCategory,
+    this.targetBeatHint,
+  });
+
+  final String id;
+  final String name;
+  final String mimeType;
+  final int sizeBytes;
+  final List<String> usages;
+  final String? assetCategory;
+  final String? targetBeatHint;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'mimeType': mimeType,
+    'sizeBytes': sizeBytes,
+    'usages': usages,
+    'assetCategory': assetCategory,
+    'targetBeatHint': targetBeatHint,
+  };
+
+  static AgentPersistedTurnAttachment? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final id = raw['id'];
+    if (id is! String || id.isEmpty) return null;
+    return AgentPersistedTurnAttachment(
+      id: id,
+      name: raw['name'] is String ? raw['name'] as String : '',
+      mimeType: raw['mimeType'] is String ? raw['mimeType'] as String : '',
+      sizeBytes: _nonNegativeInt(raw['sizeBytes']),
+      usages: _stringList(raw['usages']),
+      assetCategory: raw['assetCategory'] is String
+          ? raw['assetCategory'] as String
+          : null,
+      targetBeatHint: raw['targetBeatHint'] is String
+          ? raw['targetBeatHint'] as String
+          : null,
+    );
+  }
+}
+
+/// 单条对话的明细文件数据，对应 `<projectId>/<conversationId>.json`。
+class AgentConversationData {
+  AgentConversationData({
+    required this.conversationId,
+    this.schemaVersion = 2,
+    required this.summary,
     List<Map<String, Object?>>? messages,
-    List<OriginalSentenceEntry>? originalSentences,
-    Map<String, RequestRecord>? requestRecords,
-    List<UnknownBillingRecord>? unknownBilling,
-    List<PendingCandidate>? pendingCandidates,
     this.contextSummary,
     int compressedMessageCount = 0,
-    this.workingCopy,
-    this.refTable,
-    this.activeContext,
-    this.workingProjectJson,
+    Map<String, List<AgentPersistedTurnAttachment>>? turnAttachments,
   }) : messages = messages ?? [],
-       originalSentences = originalSentences ?? [],
-       requestRecords = requestRecords ?? {},
-       unknownBilling = unknownBilling ?? [],
-       pendingCandidates = pendingCandidates ?? [],
        compressedMessageCount = compressedMessageCount < 0
            ? 0
-           : compressedMessageCount;
+           : compressedMessageCount,
+       turnAttachments = turnAttachments ?? {};
 
-  final String projectId;
+  final String conversationId;
   final int schemaVersion;
+  final AgentConversationSummary summary;
 
   /// 对话消息列表（结构化 JSON，字段由上层 Agent 约定）。
   final List<Map<String, Object?>> messages;
-  final List<OriginalSentenceEntry> originalSentences;
-  final Map<String, RequestRecord> requestRecords;
-  final List<UnknownBillingRecord> unknownBilling;
-  final List<PendingCandidate> pendingCandidates;
 
   /// 仅发送给模型的早期历史压缩摘要；`messages` 仍保留完整原文。
   final String? contextSummary;
 
   /// `messages` 开头已被 [contextSummary] 覆盖的消息条数。
   final int compressedMessageCount;
+
+  /// 以消息 id 为键的回合附件元信息。
+  final Map<String, List<AgentPersistedTurnAttachment>> turnAttachments;
+
+  Map<String, Object?> toJson() => {
+    'version': schemaVersion,
+    'conversationId': conversationId,
+    'summary': summary.toJson(),
+    'messages': messages,
+    'contextSummary': contextSummary,
+    'compressedMessageCount': compressedMessageCount,
+    'turnAttachments': {
+      for (final entry in turnAttachments.entries)
+        entry.key: [for (final item in entry.value) item.toJson()],
+    },
+  };
+
+  String encode() => jsonEncode(toJson());
+
+  static AgentConversationData? decode(
+    String source, {
+    required String conversationId,
+  }) {
+    try {
+      final raw = jsonDecode(source);
+      if (raw is! Map) return null;
+      return fromJson(
+        Map<String, dynamic>.from(raw),
+        conversationId: conversationId,
+      );
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  /// 解析对话明细；摘要缺失、对话 id 不匹配或结构损坏时返回 null。
+  static AgentConversationData? fromJson(
+    Map<String, dynamic> json, {
+    required String conversationId,
+  }) {
+    final summary = AgentConversationSummary.fromJson(json['summary']);
+    if (summary == null || summary.id != conversationId) return null;
+    final rawId = json['conversationId'];
+    if (rawId is String && rawId != conversationId) return null;
+    final messages = <Map<String, Object?>>[];
+    final rawMessages = json['messages'];
+    if (rawMessages is List) {
+      for (final item in rawMessages) {
+        if (item is Map) messages.add(Map<String, Object?>.from(item));
+      }
+    }
+    final attachments = <String, List<AgentPersistedTurnAttachment>>{};
+    final rawAttachments = json['turnAttachments'];
+    if (rawAttachments is Map) {
+      for (final entry in rawAttachments.entries) {
+        final values = entry.value;
+        if (values is! List) continue;
+        final list = <AgentPersistedTurnAttachment>[];
+        for (final item in values) {
+          final attachment = AgentPersistedTurnAttachment.fromJson(item);
+          if (attachment != null) list.add(attachment);
+        }
+        if (list.isNotEmpty) attachments[entry.key.toString()] = list;
+      }
+    }
+    return AgentConversationData(
+      conversationId: conversationId,
+      schemaVersion: json['version'] is int ? json['version'] as int : 2,
+      summary: summary,
+      messages: messages,
+      contextSummary: json['contextSummary'] is String
+          ? json['contextSummary'] as String
+          : null,
+      compressedMessageCount: _nonNegativeInt(json['compressedMessageCount']),
+      turnAttachments: attachments,
+    );
+  }
+}
+
+/// 单个作品隔离的会话持久化数据（作品级索引与工作副本状态）。
+class AgentProjectSessionData {
+  AgentProjectSessionData({
+    required this.projectId,
+    this.schemaVersion = 2,
+    this.activeConversationId,
+    List<AgentConversationSummary>? conversations,
+    List<OriginalSentenceEntry>? originalSentences,
+    Map<String, RequestRecord>? requestRecords,
+    List<UnknownBillingRecord>? unknownBilling,
+    List<PendingCandidate>? pendingCandidates,
+    this.workingCopy,
+    this.refTable,
+    this.activeContext,
+    this.workingProjectJson,
+  }) : conversations = conversations ?? [],
+       originalSentences = originalSentences ?? [],
+       requestRecords = requestRecords ?? {},
+       unknownBilling = unknownBilling ?? [],
+       pendingCandidates = pendingCandidates ?? [];
+
+  final String projectId;
+  final int schemaVersion;
+
+  /// 当前激活对话的 id；没有对话时为 null。
+  final String? activeConversationId;
+
+  /// 作品下所有对话的索引摘要，按 `updatedAt` 倒序维护。
+  final List<AgentConversationSummary> conversations;
+
+  final List<OriginalSentenceEntry> originalSentences;
+  final Map<String, RequestRecord> requestRecords;
+  final List<UnknownBillingRecord> unknownBilling;
+  final List<PendingCandidate> pendingCandidates;
 
   /// 工作副本元数据；没有未交付副本时为 null。
   final WorkingCopyMeta? workingCopy;
@@ -335,9 +580,8 @@ class AgentProjectSessionData {
   Map<String, Object?> toJson() => {
     'version': schemaVersion,
     'projectId': projectId,
-    'messages': messages,
-    'contextSummary': contextSummary,
-    'compressedMessageCount': compressedMessageCount,
+    'activeConversationId': activeConversationId,
+    'conversations': [for (final item in conversations) item.toJson()],
     'originalSentences': [for (final item in originalSentences) item.toJson()],
     'requestRecords': {
       for (final entry in requestRecords.entries)
@@ -371,10 +615,6 @@ class AgentProjectSessionData {
     Map<String, dynamic> json, {
     required String projectId,
   }) {
-    final messages = <Map<String, Object?>>[];
-    for (final item in json['messages'] as List? ?? const []) {
-      if (item is Map) messages.add(Map<String, Object?>.from(item));
-    }
     final requestRecords = <String, RequestRecord>{};
     final rawRecords = json['requestRecords'];
     if (rawRecords is Map) {
@@ -385,15 +625,14 @@ class AgentProjectSessionData {
     }
     return AgentProjectSessionData(
       projectId: projectId,
-      schemaVersion: json['version'] is int ? json['version'] as int : 1,
-      messages: messages,
-      contextSummary: json['contextSummary'] is String
-          ? json['contextSummary'] as String
+      schemaVersion: json['version'] is int ? json['version'] as int : 2,
+      activeConversationId: json['activeConversationId'] is String
+          ? json['activeConversationId'] as String
           : null,
-      compressedMessageCount: switch (json['compressedMessageCount']) {
-        final int value when value > 0 => value,
-        _ => 0,
-      },
+      conversations: [
+        for (final item in json['conversations'] as List? ?? const [])
+          ?AgentConversationSummary.fromJson(item),
+      ],
       originalSentences: [
         for (final item in json['originalSentences'] as List? ?? const [])
           ?OriginalSentenceEntry.fromJson(item),
@@ -421,12 +660,15 @@ class AgentProjectSessionData {
   }
 }
 
+int _nonNegativeInt(Object? raw) => raw is int && raw > 0 ? raw : 0;
+
 List<String> _stringList(Object? raw) => [
   for (final item in raw as List? ?? const [])
     if (item is String) item,
 ];
 
 final _projectIdPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$');
+final _conversationIdPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$');
 final _tempNamePattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$');
 
 /// 会话持久化抽象：默认文件实现，测试与未来 SQLite 可替换。
@@ -436,6 +678,21 @@ abstract class AgentSessionStore {
 
   /// 原子写入作品会话。
   Future<void> write(String projectId, AgentProjectSessionData data);
+
+  /// 读取单条对话明细；不存在或损坏时返回 null。
+  Future<AgentConversationData?> readConversation(
+    String projectId,
+    String conversationId,
+  );
+
+  /// 原子写入单条对话明细。
+  Future<void> writeConversation(String projectId, AgentConversationData data);
+
+  /// 删除单条对话明细。
+  Future<void> deleteConversation(String projectId, String conversationId);
+
+  /// 删除作品下的全部对话明细，不影响作品级会话文件与暂存目录。
+  Future<void> deleteAllConversations(String projectId);
 
   /// 彻底删除作品会话与临时暂存目录。
   Future<void> deleteForProject(String projectId);
@@ -469,6 +726,13 @@ String _requireProjectId(String projectId) {
   return projectId;
 }
 
+String _requireConversationId(String conversationId) {
+  if (!_conversationIdPattern.hasMatch(conversationId)) {
+    throw _InvalidStoreKey('conversationId 不合法：$conversationId');
+  }
+  return conversationId;
+}
+
 String _requireTempName(String name) {
   if (!_tempNamePattern.hasMatch(name) || name.contains('..')) {
     throw _InvalidStoreKey('暂存文件名不合法：$name');
@@ -476,7 +740,9 @@ String _requireTempName(String name) {
   return name;
 }
 
-/// 文件实现：`<root>/agent_sessions/<projectId>.json` 与 `<root>/agent_temp/<projectId>/`。
+/// 文件实现：`<root>/agent_sessions/<projectId>.json`、对话明细
+/// `<root>/agent_sessions/<projectId>/<conversationId>.json` 与
+/// `<root>/agent_temp/<projectId>/`。
 ///
 /// 只操作自己的目录，不触碰 `EditorStorage` 的 `assets/<id>/`，因此会话数据不会
 /// 计入作品素材配额，也不会被作品清理逻辑误删。
@@ -484,6 +750,7 @@ class FileAgentSessionStore implements AgentSessionStore {
   FileAgentSessionStore(this.rootDirectory);
 
   final Directory rootDirectory;
+  final Map<String, Future<void>> _queues = {};
 
   Directory get sessionsDirectory =>
       Directory('${rootDirectory.path}${Platform.pathSeparator}agent_sessions');
@@ -495,9 +762,30 @@ class FileAgentSessionStore implements AgentSessionStore {
     '${sessionsDirectory.path}${Platform.pathSeparator}${_requireProjectId(projectId)}.json',
   );
 
+  /// 作品对话明细目录；每作品独立目录，便于整目录删除。
+  Directory conversationsDirectory(String projectId) => Directory(
+    '${sessionsDirectory.path}${Platform.pathSeparator}${_requireProjectId(projectId)}',
+  );
+
+  File conversationFile(String projectId, String conversationId) => File(
+    '${conversationsDirectory(projectId).path}${Platform.pathSeparator}${_requireConversationId(conversationId)}.json',
+  );
+
   Directory tempDirectory(String projectId) => Directory(
     '${tempRoot.path}${Platform.pathSeparator}${_requireProjectId(projectId)}',
   );
+
+  /// 同一作品的写操作串行执行，避免多个 `.tmp` 写入互相覆盖。
+  Future<T> _enqueue<T>(String projectId, Future<T> Function() action) {
+    final previous = _queues[projectId] ?? Future<void>.value();
+    final result = previous.then((_) => action());
+    final tail = result.then<void>((_) {}, onError: (_) {});
+    _queues[projectId] = tail;
+    tail.whenComplete(() {
+      if (identical(_queues[projectId], tail)) _queues.remove(projectId);
+    });
+    return result;
+  }
 
   @override
   Future<AgentProjectSessionData> read(String projectId) async {
@@ -516,31 +804,102 @@ class FileAgentSessionStore implements AgentSessionStore {
   @override
   Future<void> write(String projectId, AgentProjectSessionData data) async {
     final file = sessionFile(projectId);
-    await sessionsDirectory.create(recursive: true);
-    final temp = File('${file.path}.tmp');
     final payload = data.encode();
-    try {
-      await temp.writeAsString(payload, flush: true);
-      await temp.rename(file.path);
-    } catch (_) {
-      if (await temp.exists()) {
-        try {
-          await temp.delete();
-        } on FileSystemException {
-          // 清理失败不覆盖原始异常。
+    return _enqueue(projectId, () async {
+      await sessionsDirectory.create(recursive: true);
+      final temp = File('${file.path}.tmp');
+      try {
+        await temp.writeAsString(payload, flush: true);
+        await temp.rename(file.path);
+      } catch (_) {
+        if (await temp.exists()) {
+          try {
+            await temp.delete();
+          } on FileSystemException {
+            // 清理失败不覆盖原始异常。
+          }
         }
+        rethrow;
       }
-      rethrow;
+    });
+  }
+
+  @override
+  Future<AgentConversationData?> readConversation(
+    String projectId,
+    String conversationId,
+  ) async {
+    final file = conversationFile(projectId, conversationId);
+    if (!await file.exists()) return null;
+    try {
+      final source = await file.readAsString();
+      return AgentConversationData.decode(
+        source,
+        conversationId: conversationId,
+      );
+    } on FileSystemException {
+      return null;
     }
+  }
+
+  @override
+  Future<void> writeConversation(
+    String projectId,
+    AgentConversationData data,
+  ) async {
+    final file = conversationFile(projectId, data.conversationId);
+    final payload = data.encode();
+    return _enqueue(projectId, () async {
+      await conversationsDirectory(projectId).create(recursive: true);
+      final temp = File('${file.path}.tmp');
+      try {
+        await temp.writeAsString(payload, flush: true);
+        await temp.rename(file.path);
+      } catch (_) {
+        if (await temp.exists()) {
+          try {
+            await temp.delete();
+          } on FileSystemException {
+            // 清理失败不覆盖原始异常。
+          }
+        }
+        rethrow;
+      }
+    });
+  }
+
+  @override
+  Future<void> deleteConversation(
+    String projectId,
+    String conversationId,
+  ) async {
+    final file = conversationFile(projectId, conversationId);
+    return _enqueue(projectId, () async {
+      if (await file.exists()) await file.delete();
+      final tmp = File('${file.path}.tmp');
+      if (await tmp.exists()) await tmp.delete();
+    });
+  }
+
+  @override
+  Future<void> deleteAllConversations(String projectId) async {
+    final dir = conversationsDirectory(projectId);
+    return _enqueue(projectId, () async {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    });
   }
 
   @override
   Future<void> deleteForProject(String projectId) async {
     final file = sessionFile(projectId);
-    if (await file.exists()) await file.delete();
-    final tmp = File('${file.path}.tmp');
-    if (await tmp.exists()) await tmp.delete();
-    await cleanupTempForProject(projectId);
+    final dir = conversationsDirectory(projectId);
+    return _enqueue(projectId, () async {
+      if (await file.exists()) await file.delete();
+      final tmp = File('${file.path}.tmp');
+      if (await tmp.exists()) await tmp.delete();
+      if (await dir.exists()) await dir.delete(recursive: true);
+      await cleanupTempForProject(projectId);
+    });
   }
 
   @override
@@ -621,6 +980,7 @@ class FileAgentSessionStore implements AgentSessionStore {
 /// 内存实现，供单元测试与异常路径演练使用。
 class MemoryAgentSessionStore implements AgentSessionStore {
   final Map<String, String> _sessions = {};
+  final Map<String, Map<String, String>> _conversations = {};
   final Map<String, Map<String, Uint8List>> _temp = {};
 
   @override
@@ -638,9 +998,48 @@ class MemoryAgentSessionStore implements AgentSessionStore {
   }
 
   @override
+  Future<AgentConversationData?> readConversation(
+    String projectId,
+    String conversationId,
+  ) async {
+    _requireProjectId(projectId);
+    _requireConversationId(conversationId);
+    final source = _conversations[projectId]?[conversationId];
+    if (source == null) return null;
+    return AgentConversationData.decode(source, conversationId: conversationId);
+  }
+
+  @override
+  Future<void> writeConversation(
+    String projectId,
+    AgentConversationData data,
+  ) async {
+    _requireProjectId(projectId);
+    _requireConversationId(data.conversationId);
+    (_conversations[projectId] ??= {})[data.conversationId] = data.encode();
+  }
+
+  @override
+  Future<void> deleteConversation(
+    String projectId,
+    String conversationId,
+  ) async {
+    _requireProjectId(projectId);
+    _requireConversationId(conversationId);
+    _conversations[projectId]?.remove(conversationId);
+  }
+
+  @override
+  Future<void> deleteAllConversations(String projectId) async {
+    _requireProjectId(projectId);
+    _conversations.remove(projectId);
+  }
+
+  @override
   Future<void> deleteForProject(String projectId) async {
     _requireProjectId(projectId);
     _sessions.remove(projectId);
+    _conversations.remove(projectId);
     _temp.remove(projectId);
   }
 

@@ -425,6 +425,11 @@ class BuiltinAgentController extends ChangeNotifier {
   DateTime? _lastStreamNotifyAt;
   String? _contextSummary;
   int _compressedMessageCount = 0;
+  String? _activeConversationId;
+  AgentConversationSummary? _activeConversationSummary;
+  bool _hasExternalProjectChange = false;
+  int _conversationSwitchGeneration = 0;
+  int _conversationSeq = 0;
   int? _lastPromptTokens;
   int _messagesCountAtLastUsage = 0;
   String? _lastContextModelId;
@@ -494,6 +499,20 @@ class BuiltinAgentController extends ChangeNotifier {
   BuiltinAgentRunState get state => _state;
   EditorSession? get session => _session;
   List<AgentChatMessage> get messages => List.unmodifiable(_messages);
+  String? get activeConversationId => _activeConversationId;
+  AgentConversationSummary? get activeConversationSummary =>
+      _activeConversationSummary;
+  List<AgentConversationSummary> get conversations => workspace.conversations;
+  bool get hasExternalProjectChange => _hasExternalProjectChange;
+  String? get contextSummary => _contextSummary;
+  int get compressedMessageCount => _compressedMessageCount;
+
+  /// 忽略「打开该历史对话后作品发生外部变更」提示条。
+  void dismissExternalProjectChangeNotice() {
+    if (!_hasExternalProjectChange) return;
+    _hasExternalProjectChange = false;
+    notifyListeners();
+  }
 
   /// 当前流式生成中的临时助手正文，仅用于 UI 实时展示，不落盘也不进入模型上下文。
   String get streamingAssistantText => _streamingAssistantText;
@@ -548,30 +567,17 @@ class BuiltinAgentController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 从持久化存储恢复本作品的历史消息、原句索引与约束等。
+  /// 从持久化存储恢复本作品的当前活跃对话、原句索引与约束等。
   ///
   /// 恢复只用于展示与续聊，绝不自动重放任何未确认的写操作或生图请求。
   Future<void> restoreFromStore() async {
-    _clearTransientRunUi();
+    final gen = ++_conversationSwitchGeneration;
+    _resetConversationMemoryState();
+    _activeConversationId = null;
+    _activeConversationSummary = null;
+    _hasExternalProjectChange = false;
     final data = await sessionStore.read(workspace.projectId);
-    _messages = [
-      for (final raw in data.messages) AgentChatMessage.fromJson(raw),
-    ];
-    _contextSummary = data.contextSummary;
-    _compressedMessageCount = data.compressedMessageCount.clamp(
-      0,
-      _messages.length,
-    );
-    _lastPromptTokens = null;
-    _messagesCountAtLastUsage = 0;
-    _lastContextModelId = null;
-    _lastCompressedCountAtUsage = -1;
-    // 同步工作区镜像，避免压缩快照落盘时用过期的消息列表覆盖完整原文。
-    workspace.originalSentencesMessages
-      ..clear()
-      ..addAll([
-        for (final raw in data.messages) Map<String, Object?>.from(raw),
-      ]);
+    if (gen != _conversationSwitchGeneration) return;
     for (final item in data.originalSentences) {
       if (!workspace.originalSentences.any((entry) => entry.id == item.id)) {
         workspace.originalSentences.add(item);
@@ -592,22 +598,222 @@ class BuiltinAgentController extends ChangeNotifier {
     for (final entry in data.requestRecords.entries) {
       workspace.requestRecords.putIfAbsent(entry.key, () => entry.value);
     }
-    // 恢复后不自动请求模型、不自动生成图片，也不进入 awaiting 状态。
-    _pendingProposal = null;
-    _activeImageProposal = null;
-    _queuedImageProposals.clear();
-    _activeImageCancelToken?.cancel();
-    _activeImageCancelToken = null;
-    _lastImageGenResult = null;
-    _lastGeneratedImages = const [];
-    _generatedImages.clear();
-    _attachmentsById.clear();
-    _pendingAssetPreviewVisuals.clear();
-    _previewedAssetKeysInTurn.clear();
-    _turnModelContexts.clear();
-    _turnAttachmentSummaries.clear();
-    _turnAttachmentInputs.clear();
+    final activeId =
+        workspace.activeConversationId ?? data.activeConversationId;
+    if (activeId != null && activeId.isNotEmpty) {
+      final conversation = await sessionStore.readConversation(
+        workspace.projectId,
+        activeId,
+      );
+      if (gen != _conversationSwitchGeneration) return;
+      if (conversation != null) {
+        _applyConversationData(conversation);
+        _hasExternalProjectChange =
+            workspace.revision > conversation.summary.lastProjectRevision;
+      } else {
+        _activeConversationId = null;
+        _activeConversationSummary = null;
+        _hasExternalProjectChange = false;
+      }
+    }
     _state = BuiltinAgentRunState.idle;
+    notifyListeners();
+  }
+
+  /// 无损新建空白草稿对话；旧对话保留在历史列表中，未发送首条消息前不落盘空条目。
+  Future<void> startNewConversation() async {
+    ++_conversationSwitchGeneration;
+    final shouldSeal = _activeConversationId != null && _messages.isNotEmpty;
+    _haltExecution(clearSession: _hasActiveRun);
+    if (shouldSeal) {
+      await _persistActiveConversation(
+        touchUpdatedAt: false,
+        stripPreviewFrames: true,
+      );
+    }
+    _resetConversationMemoryState();
+    _activeConversationId = null;
+    _activeConversationSummary = null;
+    _hasExternalProjectChange = false;
+    try {
+      await workspace.setActiveConversationId(null);
+    } catch (_) {
+      // 索引落盘失败不应阻断切换为空白草稿态。
+    }
+    notifyListeners();
+  }
+
+  /// 切换到指定历史对话；损坏或缺失时自动清理失效索引并提示用户。
+  Future<bool> switchConversation(String conversationId) async {
+    if (conversationId == _activeConversationId &&
+        _activeConversationSummary != null) {
+      return true;
+    }
+    final gen = ++_conversationSwitchGeneration;
+    final shouldSeal = _activeConversationId != null && _messages.isNotEmpty;
+    _haltExecution(clearSession: _hasActiveRun);
+    if (shouldSeal) {
+      await _persistActiveConversation(
+        touchUpdatedAt: false,
+        stripPreviewFrames: true,
+      );
+      if (gen != _conversationSwitchGeneration) return false;
+    }
+    final data = await sessionStore.readConversation(
+      workspace.projectId,
+      conversationId,
+    );
+    if (gen != _conversationSwitchGeneration) return false;
+    if (data == null) {
+      try {
+        await workspace.removeConversationSummary(conversationId);
+      } catch (_) {
+        // 清理失效索引失败不掩盖缺失提示。
+      }
+      _rejectNotice('该历史对话文件已损坏或不存在，已从列表移除。');
+      return false;
+    }
+    _resetConversationMemoryState();
+    _applyConversationData(data);
+    _hasExternalProjectChange =
+        workspace.revision > data.summary.lastProjectRevision;
+    try {
+      await workspace.setActiveConversationId(conversationId);
+    } catch (_) {
+      // 激活指针落盘失败仍保留已切换的内存状态。
+    }
+    if (gen != _conversationSwitchGeneration) return false;
+    notifyListeners();
+    return true;
+  }
+
+  /// 重命名指定对话；保持原 `updatedAt` 不变，且后续消息不再覆盖自定义标题。
+  Future<bool> renameConversation(
+    String conversationId,
+    String newTitle,
+  ) async {
+    final normalized = _truncateRunes(newTitle.trim(), 60);
+    if (normalized.isEmpty) return false;
+    AgentConversationSummary? target;
+    for (final item in workspace.conversations) {
+      if (item.id == conversationId) {
+        target = item;
+        break;
+      }
+    }
+    if (target == null &&
+        _activeConversationId == conversationId &&
+        _activeConversationSummary != null) {
+      target = _activeConversationSummary;
+    }
+    if (target == null) return false;
+    final updated = target.copyWith(title: normalized, isCustomTitle: true);
+    if (conversationId == _activeConversationId) {
+      // 活跃对话先同步更新内存摘要再统一落盘，避免与进行中的消息写入产生标题回写竞态。
+      _activeConversationSummary = updated;
+      await _persistActiveConversation(touchUpdatedAt: false);
+      notifyListeners();
+      return true;
+    }
+    try {
+      final detail = await sessionStore.readConversation(
+        workspace.projectId,
+        conversationId,
+      );
+      if (detail != null) {
+        await sessionStore.writeConversation(
+          workspace.projectId,
+          AgentConversationData(
+            conversationId: detail.conversationId,
+            schemaVersion: detail.schemaVersion,
+            summary: updated,
+            messages: detail.messages,
+            contextSummary: detail.contextSummary,
+            compressedMessageCount: detail.compressedMessageCount,
+            turnAttachments: detail.turnAttachments,
+          ),
+        );
+      }
+      await workspace.upsertConversationSummary(updated, setActive: false);
+    } catch (_) {
+      return false;
+    }
+    notifyListeners();
+    return true;
+  }
+
+  /// 删除指定对话；若删除的是当前活跃对话，则自动切换到最新剩余对话或回到空白草稿。
+  Future<void> deleteConversation(String conversationId) async {
+    final gen = ++_conversationSwitchGeneration;
+    final isDeletingActive = conversationId == _activeConversationId;
+    final candidates = <String>[];
+    if (isDeletingActive) {
+      _haltExecution(clearSession: _hasActiveRun);
+      _resetConversationMemoryState();
+      _activeConversationId = null;
+      _activeConversationSummary = null;
+      _hasExternalProjectChange = false;
+      for (final item in workspace.conversations) {
+        if (item.id != conversationId) candidates.add(item.id);
+      }
+    }
+    final initialNextId = candidates.isEmpty ? null : candidates.first;
+    await sessionStore.deleteConversation(workspace.projectId, conversationId);
+    await workspace.removeConversationSummary(
+      conversationId,
+      nextActiveConversationId: isDeletingActive ? initialNextId : null,
+      updateActive: isDeletingActive,
+    );
+    if (isDeletingActive && candidates.isNotEmpty) {
+      var restored = false;
+      for (final candidateId in candidates) {
+        if (gen != _conversationSwitchGeneration) return;
+        final nextData = await sessionStore.readConversation(
+          workspace.projectId,
+          candidateId,
+        );
+        if (gen != _conversationSwitchGeneration) return;
+        if (nextData != null) {
+          _applyConversationData(nextData);
+          _hasExternalProjectChange =
+              workspace.revision > nextData.summary.lastProjectRevision;
+          if (candidateId != initialNextId) {
+            await workspace.setActiveConversationId(candidateId);
+          }
+          restored = true;
+          break;
+        }
+        // 顺手移除已损坏的候选索引，继续尝试下一条可用历史对话。
+        await workspace.removeConversationSummary(
+          candidateId,
+          nextActiveConversationId: null,
+          updateActive: true,
+        );
+      }
+      if (!restored) {
+        await workspace.setActiveConversationId(null);
+        _activeConversationId = null;
+        _activeConversationSummary = null;
+        _hasExternalProjectChange = false;
+      }
+    }
+    notifyListeners();
+  }
+
+  /// 清空本作品全部历史对话，不撤销作品已保存修改，也不清理作品级计费/请求记录。
+  Future<void> clearAllConversations() async {
+    ++_conversationSwitchGeneration;
+    _haltExecution(clearSession: _hasActiveRun);
+    _resetConversationMemoryState();
+    _activeConversationId = null;
+    _activeConversationSummary = null;
+    _hasExternalProjectChange = false;
+    try {
+      await sessionStore.deleteAllConversations(workspace.projectId);
+      await workspace.clearConversationSummaries();
+    } catch (_) {
+      // 持久化失败不应阻断清空当前内存状态。
+    }
     notifyListeners();
   }
 
@@ -676,6 +882,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _turnSummaryRecorded = false;
     _lastDelivery = null;
     _lastTurnSummary = null;
+    _hasExternalProjectChange = false;
     final userMessage = _buildUserMessage(text, attachments, context, settings);
     _resetRunBudget();
     _registerAttachments(attachments);
@@ -686,6 +893,24 @@ class BuiltinAgentController extends ChangeNotifier {
 
     _stripHistoricalPreviewFrames();
     _messages.add(userMessage);
+    if (_activeConversationId == null) {
+      final now = DateTime.now();
+      final conversationId = _newConversationId();
+      final title = _deriveConversationTitle(text, attachments);
+      _activeConversationId = conversationId;
+      _activeConversationSummary = AgentConversationSummary(
+        id: conversationId,
+        title: title,
+        isCustomTitle: false,
+        createdAt: now,
+        updatedAt: now,
+        messageCount: _messages.length,
+        turnCount: _countUserTurns(),
+        previewText: _derivePreviewText(),
+        hasCompressedHistory: _hasCompressedHistory(),
+        lastProjectRevision: workspace.revision,
+      );
+    }
     await _persistMessage(userMessage);
     _runGeneration++;
     _stopRequested = false;
@@ -714,16 +939,6 @@ class BuiltinAgentController extends ChangeNotifier {
     }
     // 上一次请求的 token 统计包含已移除的图片，不能作为下一轮的估算基准。
     if (removed) _lastPromptTokens = null;
-    final history = workspace.originalSentencesMessages;
-    for (var i = 0; i < history.length; i++) {
-      final message = history[i];
-      if (message['displayKind'] ==
-              AgentMessageDisplayKind.previewFeedback.name &&
-          message.containsKey('images')) {
-        history[i] = {...message, 'text': '${message['text']}$note'}
-          ..remove('images');
-      }
-    }
   }
 
   /// 恢复当前暂停/空闲对话的模型循环（不重置本次运行统计）。
@@ -4331,16 +4546,40 @@ class BuiltinAgentController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 清空对话记录与轮次摘要，不撤销作品已保存的修改。
+  /// 清空并删除当前这一条对话后进入空白草稿态，保留其余历史对话。
   Future<void> clearConversation() async {
-    final active =
-        _state == BuiltinAgentRunState.running ||
-        _state == BuiltinAgentRunState.awaitingImageConfirmation ||
-        _state == BuiltinAgentRunState.awaitingAttachmentConfirmation;
-    if (active) {
+    ++_conversationSwitchGeneration;
+    _haltExecution(clearSession: _hasActiveRun);
+    final activeId = _activeConversationId;
+    _resetConversationMemoryState();
+    _activeConversationId = null;
+    _activeConversationSummary = null;
+    _hasExternalProjectChange = false;
+    try {
+      if (activeId != null) {
+        await sessionStore.deleteConversation(workspace.projectId, activeId);
+        await workspace.removeConversationSummary(
+          activeId,
+          nextActiveConversationId: null,
+          updateActive: true,
+        );
+      } else {
+        await workspace.setActiveConversationId(null);
+      }
+    } catch (_) {
+      // 持久化失败不应阻断清空当前内存状态。
+    }
+    notifyListeners();
+  }
+
+  bool get _hasActiveRun =>
+      _state == BuiltinAgentRunState.running ||
+      _state == BuiltinAgentRunState.awaitingImageConfirmation ||
+      _state == BuiltinAgentRunState.awaitingAttachmentConfirmation;
+
+  void _haltExecution({required bool clearSession}) {
+    if (_hasActiveRun) {
       stop();
-      _session = null;
-      _boundLease = null;
     } else {
       _runGeneration++;
       _stopRequested = true;
@@ -4348,9 +4587,15 @@ class BuiltinAgentController extends ChangeNotifier {
       _activePreviewToken?.cancel();
       _activeImageCancelToken?.cancel();
     }
-    _messages = [];
+    if (clearSession) {
+      _session = null;
+      _boundLease = null;
+    }
+  }
+
+  void _resetConversationMemoryState() {
     _clearTransientRunUi();
-    _lastDelivery = null;
+    _messages = [];
     _contextSummary = null;
     _compressedMessageCount = 0;
     _lastPromptTokens = null;
@@ -4383,20 +4628,33 @@ class BuiltinAgentController extends ChangeNotifier {
     _turnAffectedBeatRefs.clear();
     _turnSummaryRecorded = false;
     _firstWriteSnapshotDone = false;
+    _lastDelivery = null;
+    _lastReport = null;
+    _previewByRoute.clear();
+    _lastValidate = null;
+    _lastValidateRevision = null;
+    _scopeViolations.clear();
+    _sentFrameIds.clear();
+    _citedFrameIds.clear();
+    _rejectedProposalIds.clear();
     _state = BuiltinAgentRunState.idle;
-    try {
-      workspace.originalSentencesMessages.clear();
-      final data = await sessionStore.read(workspace.projectId);
-      data.messages.clear();
-      await sessionStore.write(workspace.projectId, data);
-      await workspace.saveCompressionSnapshot(
-        summary: null,
-        compressedMessageCount: 0,
-      );
-    } catch (_) {
-      // 持久化失败不应阻断清空当前内存状态。
-    }
-    notifyListeners();
+  }
+
+  void _applyConversationData(AgentConversationData data) {
+    _messages = [
+      for (final raw in data.messages) AgentChatMessage.fromJson(raw),
+    ];
+    _contextSummary = data.contextSummary;
+    _compressedMessageCount = data.compressedMessageCount.clamp(
+      0,
+      _messages.length,
+    );
+    _activeConversationId = data.conversationId;
+    _activeConversationSummary = data.summary;
+    final hydrated = _hydrateTurnAttachments(data.turnAttachments, _messages);
+    _turnAttachmentSummaries
+      ..clear()
+      ..addAll(hydrated);
   }
 
   List<AgentChatMessage> _buildRequestMessages(AiSettings settings) {
@@ -4537,8 +4795,208 @@ class BuiltinAgentController extends ChangeNotifier {
   }
 
   Future<void> _persistMessage(AgentChatMessage message) async {
+    await _persistActiveConversation();
+  }
+
+  String _newConversationId() =>
+      'conv_${DateTime.now().microsecondsSinceEpoch}_${_conversationSeq++}';
+
+  String _flattenWhitespace(String input) =>
+      input.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  String _truncateRunes(String input, int maxRunes) {
+    final runes = input.runes;
+    if (runes.length <= maxRunes) return input;
+    return String.fromCharCodes(runes.take(maxRunes));
+  }
+
+  String _deriveConversationTitle(
+    String text,
+    List<UserMessageAttachmentInput> attachments,
+  ) {
+    final normalized = _flattenWhitespace(text);
+    if (normalized.isNotEmpty) return _truncateRunes(normalized, 24);
+    if (attachments.isNotEmpty) {
+      final firstName = _flattenWhitespace(attachments.first.name);
+      if (firstName.isNotEmpty) {
+        return _truncateRunes('附件：$firstName', 24);
+      }
+    }
+    return '新对话';
+  }
+
+  String _derivePreviewText() {
+    for (var i = _messages.length - 1; i >= 0; i--) {
+      final message = _messages[i];
+      final visibleUser =
+          message.role == AgentMessageRole.user &&
+          (message.displayKind == AgentMessageDisplayKind.userPrompt ||
+              _isRealUserPrompt(message));
+      final visibleAssistant =
+          message.role == AgentMessageRole.assistant &&
+          (message.displayKind == AgentMessageDisplayKind.assistantText ||
+              message.displayKind == null);
+      if (!visibleUser && !visibleAssistant) continue;
+      final normalized = _flattenWhitespace(message.text);
+      if (normalized.isNotEmpty) return _truncateRunes(normalized, 80);
+    }
+    return '';
+  }
+
+  int _countUserTurns() {
+    var count = 0;
+    for (final message in _messages) {
+      if (message.role == AgentMessageRole.user &&
+          (message.displayKind == AgentMessageDisplayKind.userPrompt ||
+              _isRealUserPrompt(message))) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  bool _hasCompressedHistory() =>
+      _compressedMessageCount > 0 && (_contextSummary?.isNotEmpty ?? false);
+
+  Map<String, List<AgentPersistedTurnAttachment>> _serializeTurnAttachments() {
+    final result = <String, List<AgentPersistedTurnAttachment>>{};
+    for (final entry in _turnAttachmentSummaries.entries) {
+      if (entry.value.isEmpty) continue;
+      result[entry.key] = [
+        for (final item in entry.value)
+          AgentPersistedTurnAttachment(
+            id: item.id,
+            name: item.name,
+            mimeType: item.mimeType,
+            sizeBytes: item.sizeBytes,
+            usages: [for (final usage in item.usages) usage.name],
+            assetCategory: item.assetCategory,
+            targetBeatHint: item.targetBeatHint,
+          ),
+      ];
+    }
+    return result;
+  }
+
+  Map<String, List<AgentUserAttachmentSummary>> _hydrateTurnAttachments(
+    Map<String, List<AgentPersistedTurnAttachment>> persisted,
+    List<AgentChatMessage> messages,
+  ) {
+    final imagesByTurn = <String, List<AgentImageAttachment>>{};
+    for (final message in messages) {
+      final turnId = message.turnId;
+      if (turnId == null ||
+          message.role != AgentMessageRole.user ||
+          message.displayKind != AgentMessageDisplayKind.userPrompt ||
+          message.images.isEmpty) {
+        continue;
+      }
+      (imagesByTurn[turnId] ??= []).addAll(message.images);
+    }
+    final result = <String, List<AgentUserAttachmentSummary>>{};
+    for (final entry in persisted.entries) {
+      final images = imagesByTurn[entry.key] ?? const <AgentImageAttachment>[];
+      final restored = <AgentUserAttachmentSummary>[];
+      for (final item in entry.value) {
+        Uint8List? thumbnail;
+        if (item.mimeType.startsWith('image/')) {
+          for (final image in images) {
+            if (image.label == item.name) {
+              thumbnail = image.bytes;
+              break;
+            }
+          }
+        }
+        final usages = <UserAttachmentUsage>{};
+        for (final name in item.usages) {
+          for (final value in UserAttachmentUsage.values) {
+            if (value.name == name) {
+              usages.add(value);
+              break;
+            }
+          }
+        }
+        restored.add(
+          AgentUserAttachmentSummary(
+            id: item.id,
+            name: item.name,
+            mimeType: item.mimeType,
+            sizeBytes: item.sizeBytes,
+            usages: Set.unmodifiable(usages),
+            assetCategory: item.assetCategory,
+            targetBeatHint: item.targetBeatHint,
+            thumbnailBytes: thumbnail,
+          ),
+        );
+      }
+      if (restored.isNotEmpty) result[entry.key] = restored;
+    }
+    return result;
+  }
+
+  Future<void> _persistActiveConversation({
+    bool touchUpdatedAt = true,
+    bool stripPreviewFrames = false,
+  }) async {
+    final conversationId = _activeConversationId;
+    if (conversationId == null) return;
+    const strippedNote = '\n历史试播帧的图片已移除，保留帧号和文字摘要。';
+    final serializedMessages = <Map<String, Object?>>[];
+    for (final message in _messages) {
+      if (stripPreviewFrames &&
+          message.displayKind == AgentMessageDisplayKind.previewFeedback &&
+          message.images.isNotEmpty) {
+        final nextText = message.text.contains(strippedNote)
+            ? message.text
+            : '${message.text}$strippedNote';
+        serializedMessages.add(
+          AgentChatMessage.user(
+            nextText,
+            displayKind: message.displayKind,
+            turnId: message.turnId,
+          ).toJson(),
+        );
+      } else {
+        serializedMessages.add(message.toJson());
+      }
+    }
+    final now = DateTime.now();
+    final existing = _activeConversationSummary;
+    final createdAt = existing?.createdAt ?? now;
+    final updatedAt = touchUpdatedAt ? now : (existing?.updatedAt ?? now);
+    final isCustomTitle = existing?.isCustomTitle ?? false;
+    final title = (existing != null && existing.title.isNotEmpty)
+        ? existing.title
+        : '新对话';
+    // 仅在产生真实新消息/压缩时推进 lastProjectRevision；封存或重命名保留原版本，
+    // 避免用户仅查看旧对话后切走就把跨版本续聊提示静默消掉。
+    final lastProjectRevision = touchUpdatedAt
+        ? workspace.revision
+        : (existing?.lastProjectRevision ?? workspace.revision);
+    final summary = AgentConversationSummary(
+      id: conversationId,
+      title: title,
+      isCustomTitle: isCustomTitle,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      messageCount: _messages.length,
+      turnCount: _countUserTurns(),
+      previewText: _derivePreviewText(),
+      hasCompressedHistory: _hasCompressedHistory(),
+      lastProjectRevision: lastProjectRevision,
+    );
+    _activeConversationSummary = summary;
+    final data = AgentConversationData(
+      conversationId: conversationId,
+      summary: summary,
+      messages: serializedMessages,
+      contextSummary: _contextSummary,
+      compressedMessageCount: _compressedMessageCount,
+      turnAttachments: _serializeTurnAttachments(),
+    );
     try {
-      await workspace.recordMessage(message.toJson());
+      await sessionStore.writeConversation(workspace.projectId, data);
+      await workspace.upsertConversationSummary(summary, setActive: true);
     } catch (_) {
       // 持久化失败不应中断当前对话，但不会伪造成功状态。
     }
@@ -4682,14 +5140,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _contextSummary = buffer.toString().trim();
     _compressedMessageCount = cut;
     _lastPromptTokens = null;
-    try {
-      await workspace.saveCompressionSnapshot(
-        summary: _contextSummary,
-        compressedMessageCount: _compressedMessageCount,
-      );
-    } catch (_) {
-      // 压缩快照落盘失败不阻断对话，下一轮仍可用内存摘要继续请求。
-    }
+    await _persistActiveConversation();
     notifyListeners();
   }
 

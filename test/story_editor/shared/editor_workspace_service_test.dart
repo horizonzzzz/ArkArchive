@@ -718,11 +718,7 @@ void main() {
         project: sampleProject(),
         sessionStore: MemoryAgentSessionStore(),
         materialIndex: index,
-        catalog: MediaCatalog(
-          variables: {},
-          characters: {},
-          backgroundPpu: {},
-        ),
+        catalog: MediaCatalog(variables: {}, characters: {}, backgroundPpu: {}),
       );
 
       final all = await ws.assetSearch();
@@ -730,9 +726,7 @@ void main() {
       expect(all.categories['自然·野外'], 1);
       expect(all.categories['人物特写'], 1);
 
-      final study = all.items.firstWhere(
-        (item) => item.key == 'bg_room_study',
-      );
+      final study = all.items.firstWhere((item) => item.key == 'bg_room_study');
       expect(study.category, '室内·建筑');
       expect(study.summary, '一间木制书房');
       expect(study.tags, ['室内', '书房']);
@@ -864,10 +858,7 @@ void main() {
         repository: repo,
       );
       expect(reopened.project.title, '手改后的标题');
-      expect(
-        reopened.project.scenes[0].beats[0].commands[1].args['time'],
-        '2',
-      );
+      expect(reopened.project.scenes[0].beats[0].commands[1].args['time'], '2');
       expect(
         reopened.project.scenes[1].beats[0].commands[1].args['time'],
         '1.5',
@@ -892,10 +883,7 @@ void main() {
       );
       expect(next.applied, isTrue);
       expect(reopened.project.title, '手改后的标题');
-      expect(
-        reopened.project.scenes[0].beats[0].commands[1].args['time'],
-        '7',
-      );
+      expect(reopened.project.scenes[0].beats[0].commands[1].args['time'], '7');
       expect(
         reopened.project.scenes[1].beats[0].commands[1].args['time'],
         '1.5',
@@ -932,7 +920,15 @@ void main() {
       expect(reopened.project.title, '手动修改后的标题');
       expect(reopened.project.scenes.single.title, '手动幕');
       expect(
-        reopened.project.scenes.single.beats.single.commands.single.args['text'],
+        reopened
+            .project
+            .scenes
+            .single
+            .beats
+            .single
+            .commands
+            .single
+            .args['text'],
         '以手改内容为准。',
       );
       expect(reopened.refs.matches(reopened.project), isTrue);
@@ -1332,36 +1328,252 @@ void main() {
       expect((direct['variants'] as List).first['key'], 'char_002_amiya_1');
     });
 
-    test('saveCompressionSnapshot 独立持久化，不覆写 messages 且后续追加不丢失', () async {
+    test('会话索引持久化、重开恢复与激活对话切换', () async {
       final store = MemoryAgentSessionStore();
       final project = sampleProject();
       final ws = await EditorWorkspaceService.open(
         project: project,
         sessionStore: store,
       );
-      await ws.recordMessage({'role': 'user', 'text': '第一条'});
-      await ws.recordMessage({'role': 'assistant', 'text': '第二条'});
-      await ws.saveCompressionSnapshot(
-        summary: '早期历史摘要',
-        compressedMessageCount: 1,
-      );
-      await ws.recordMessage({'role': 'user', 'text': '第三条'});
+      expect(ws.activeConversationId, isNull);
+      expect(ws.conversations, isEmpty);
 
-      final stored = await store.read(project.id);
-      expect(stored.messages.length, 3);
-      expect(stored.messages.first['text'], '第一条');
-      expect(stored.contextSummary, '早期历史摘要');
-      expect(stored.compressedMessageCount, 1);
+      await ws.upsertConversationSummary(
+        AgentConversationSummary(
+          id: 'conv-old',
+          title: '较早对话',
+          createdAt: DateTime.utc(2026, 12, 20),
+          updatedAt: DateTime.utc(2026, 12, 21),
+        ),
+      );
+      await ws.upsertConversationSummary(
+        AgentConversationSummary(
+          id: 'conv-new',
+          title: '最新对话',
+          previewText: '预览',
+          messageCount: 4,
+          turnCount: 2,
+          isCustomTitle: true,
+          hasCompressedHistory: true,
+          lastProjectRevision: 3,
+          createdAt: DateTime.utc(2026, 12, 21),
+          updatedAt: DateTime.utc(2026, 12, 23),
+        ),
+        setActive: true,
+      );
+      expect(ws.activeConversationId, 'conv-new');
+      expect(ws.conversations.map((c) => c.id), ['conv-new', 'conv-old']);
+
+      await store.writeConversation(
+        project.id,
+        AgentConversationData(
+          conversationId: 'conv-new',
+          summary: ws.conversations.first,
+          messages: const [
+            {'id': 'm1', 'text': '你好'},
+          ],
+        ),
+      );
+
+      final refreshed = await store.read(project.id);
+      expect(refreshed.activeConversationId, 'conv-new');
+      expect(refreshed.conversations.length, 2);
+      expect(refreshed.conversations.first.title, '最新对话');
+      expect(refreshed.conversations.first.messageCount, 4);
+      expect(refreshed.conversations.first.turnCount, 2);
+      expect(refreshed.conversations.first.isCustomTitle, isTrue);
+      expect(refreshed.conversations.first.hasCompressedHistory, isTrue);
+      expect(refreshed.conversations.first.lastProjectRevision, 3);
+      expect(refreshed.conversations.first.previewText, '预览');
 
       final reopened = await EditorWorkspaceService.open(
         project: project,
         sessionStore: store,
       );
-      expect(reopened.originalSentencesMessages.length, 3);
-      expect(reopened.contextSummary, '早期历史摘要');
-      expect(reopened.compressedMessageCount, 1);
+      expect(reopened.activeConversationId, 'conv-new');
+      expect(reopened.conversations.map((c) => c.id), ['conv-new', 'conv-old']);
+      expect(await store.readConversation(project.id, 'conv-new'), isNotNull);
+
+      await reopened.setActiveConversationId('conv-old');
+      expect((await store.read(project.id)).activeConversationId, 'conv-old');
+
+      final removed = await reopened.removeConversationSummary(
+        'conv-old',
+        nextActiveConversationId: 'conv-new',
+        updateActive: true,
+      );
+      expect(removed, isTrue);
+      expect(reopened.activeConversationId, 'conv-new');
+      expect(reopened.conversations.map((c) => c.id), ['conv-new']);
+      final afterRemove = await store.read(project.id);
+      expect(afterRemove.conversations.map((c) => c.id), ['conv-new']);
+      expect(afterRemove.activeConversationId, 'conv-new');
+
+      expect(await reopened.removeConversationSummary('missing'), isFalse);
+
+      await reopened.clearConversationSummaries();
+      expect(reopened.activeConversationId, isNull);
+      expect(reopened.conversations, isEmpty);
+      final afterClear = await store.read(project.id);
+      expect(afterClear.activeConversationId, isNull);
+      expect(afterClear.conversations, isEmpty);
     });
 
+    test('upsertConversationSummary 按 updatedAt 倒序且同时间保持稳定顺序', () async {
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(),
+        sessionStore: MemoryAgentSessionStore(),
+      );
+      final sameTime = DateTime.utc(2026, 12, 22);
+      for (final id in ['a', 'b', 'c']) {
+        await ws.upsertConversationSummary(
+          AgentConversationSummary(
+            id: id,
+            createdAt: sameTime,
+            updatedAt: sameTime,
+          ),
+        );
+      }
+      expect(ws.conversations.map((c) => c.id), ['a', 'b', 'c']);
+
+      await ws.upsertConversationSummary(
+        AgentConversationSummary(
+          id: 'b',
+          title: '更新后的 b',
+          createdAt: sameTime,
+          updatedAt: DateTime.utc(2026, 12, 23),
+        ),
+      );
+      expect(ws.conversations.map((c) => c.id), ['b', 'a', 'c']);
+      expect(ws.conversations.first.title, '更新后的 b');
+    });
+
+    test('upsertConversationSummary 超过 50 条时淘汰最旧非激活对话并清理明细', () async {
+      final store = MemoryAgentSessionStore();
+      final project = sampleProject();
+      final ws = await EditorWorkspaceService.open(
+        project: project,
+        sessionStore: store,
+      );
+
+      final active = AgentConversationSummary(
+        id: 'conv-active',
+        title: '当前激活',
+        createdAt: DateTime.utc(2026, 1, 1),
+        updatedAt: DateTime.utc(2026, 1, 1),
+      );
+      await ws.upsertConversationSummary(active, setActive: true);
+      await store.writeConversation(
+        project.id,
+        AgentConversationData(conversationId: active.id, summary: active),
+      );
+
+      final evictedAll = <String>[];
+      for (var i = 0; i < 50; i++) {
+        final summary = AgentConversationSummary(
+          id: 'conv-$i',
+          createdAt: DateTime.utc(2026, 1, 2),
+          updatedAt: DateTime.utc(2026, 1, 2, 0, i),
+        );
+        await store.writeConversation(
+          project.id,
+          AgentConversationData(conversationId: summary.id, summary: summary),
+        );
+        evictedAll.addAll(await ws.upsertConversationSummary(summary));
+      }
+
+      expect(ws.conversations.length, maxConversationsPerProject);
+      expect(evictedAll, ['conv-0']);
+      expect(ws.activeConversationId, 'conv-active');
+      expect(ws.conversations.any((c) => c.id == 'conv-active'), isTrue);
+      expect(ws.conversations.any((c) => c.id == 'conv-0'), isFalse);
+      expect(
+        await store.readConversation(project.id, 'conv-active'),
+        isNotNull,
+      );
+      expect(await store.readConversation(project.id, 'conv-0'), isNull);
+      expect(await store.readConversation(project.id, 'conv-49'), isNotNull);
+
+      final stored = await store.read(project.id);
+      expect(stored.conversations.length, maxConversationsPerProject);
+      expect(stored.conversations.first.id, 'conv-49');
+    });
+
+    test('upsertConversationSummary 支持自定义 maxConversations，且不淘汰激活对话', () async {
+      final store = MemoryAgentSessionStore();
+      final project = sampleProject();
+      final ws = await EditorWorkspaceService.open(
+        project: project,
+        sessionStore: store,
+      );
+      final t0 = DateTime.utc(2026, 1, 1);
+      await ws.upsertConversationSummary(
+        AgentConversationSummary(id: 'active', createdAt: t0, updatedAt: t0),
+        setActive: true,
+      );
+
+      final evicted = await ws.upsertConversationSummary(
+        AgentConversationSummary(
+          id: 'newer',
+          createdAt: t0,
+          updatedAt: t0.add(const Duration(hours: 1)),
+        ),
+        maxConversations: 1,
+      );
+      // 激活对话虽更旧但受保护，只能淘汰非激活的新对话。
+      expect(evicted, ['newer']);
+      expect(ws.conversations.map((c) => c.id), ['active']);
+      expect(ws.activeConversationId, 'active');
+
+      final evicted2 = await ws.upsertConversationSummary(
+        AgentConversationSummary(
+          id: 'newest',
+          createdAt: t0,
+          updatedAt: t0.add(const Duration(hours: 2)),
+        ),
+        setActive: true,
+        maxConversations: 1,
+      );
+      expect(evicted2, ['active']);
+      expect(ws.conversations.map((c) => c.id), ['newest']);
+      expect(ws.activeConversationId, 'newest');
+    });
+
+    test('story_patch 写盘时保留现有会话索引不被覆盖', () async {
+      final store = MemoryAgentSessionStore();
+      final project = sampleProject();
+      final ws = await EditorWorkspaceService.open(
+        project: project,
+        sessionStore: store,
+      );
+      await ws.upsertConversationSummary(
+        AgentConversationSummary(
+          id: 'conv-1',
+          title: '保留的对话',
+          createdAt: DateTime.utc(2026, 12, 20),
+          updatedAt: DateTime.utc(2026, 12, 22),
+        ),
+        setActive: true,
+      );
+      final writer = ws.openSession(
+        ownerKind: EditorSessionOwnerKind.builtinAgent,
+        permission: const SessionPermission.readWrite(),
+      );
+      await ws.applyPatch(
+        sessionId: writer.id,
+        leaseToken: writer.leaseToken!,
+        baseRevision: 0,
+        operations: [
+          {'op': 'set_metadata', 'title': '改标题'},
+        ],
+      );
+
+      final stored = await store.read(project.id);
+      expect(stored.activeConversationId, 'conv-1');
+      expect(stored.conversations.single.title, '保留的对话');
+      expect(stored.workingCopy?.title, '改标题');
+      expect(stored.workingCopy?.revision, 1);
+    });
     test('assetSearch 支持多词拆分与相关度排序，不再因连写直接返回空列表', () async {
       final catalog = MediaCatalog(
         variables: const {},
@@ -1379,36 +1591,21 @@ void main() {
       final index = EditorMaterialIndex(
         data: const EditorMaterialIndexData(
           backgrounds: {
-            'bg_exact': MaterialMetadata(
-              label: '雨夜 天台 城市',
-              scriptCount: 1,
-            ),
-            'bg_all_primary': MaterialMetadata(
-              label: '城市天台雨夜',
-              scriptCount: 1,
-            ),
+            'bg_exact': MaterialMetadata(label: '雨夜 天台 城市', scriptCount: 1),
+            'bg_all_primary': MaterialMetadata(label: '城市天台雨夜', scriptCount: 1),
             'bg_all_mixed': MaterialMetadata(
               label: '雨夜天台',
               aliases: ['城市'],
               scriptCount: 1,
             ),
-            'bg_two_hits': MaterialMetadata(
-              label: '雨夜天台走廊',
-              scriptCount: 1,
-            ),
-            'bg_one_name': MaterialMetadata(
-              label: '城市街道',
-              scriptCount: 1,
-            ),
+            'bg_two_hits': MaterialMetadata(label: '雨夜天台走廊', scriptCount: 1),
+            'bg_one_name': MaterialMetadata(label: '城市街道', scriptCount: 1),
             'bg_one_alias': MaterialMetadata(
               label: '港湾夜景',
               aliases: ['雨夜'],
               scriptCount: 1,
             ),
-            'bg_unrelated': MaterialMetadata(
-              label: '洁白走廊',
-              scriptCount: 1,
-            ),
+            'bg_unrelated': MaterialMetadata(label: '洁白走廊', scriptCount: 1),
           },
         ),
       );

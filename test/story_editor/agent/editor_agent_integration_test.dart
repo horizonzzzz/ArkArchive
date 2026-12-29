@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/builtin_agent_controller.dart';
 import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.dart';
@@ -113,6 +114,50 @@ ChatTurnResult _turn({
 
 AgentToolCall _call(String id, String name, Map<String, Object?> args) =>
     AgentToolCall(id: id, name: name, arguments: args);
+Future<void> _pumpFrames(WidgetTester tester, {int count = 6}) async {
+  for (var i = 0; i < count; i++) {
+    await tester.pump(const Duration(milliseconds: 120));
+  }
+}
+
+Future<void> _sendEditorAgentMessage(WidgetTester tester, String text) async {
+  await tester.enterText(find.byKey(const Key('agent-chat-input')), text);
+  await tester.pump();
+  await tester.ensureVisible(find.byKey(const Key('agent-chat-send')));
+  await tester.tap(find.byKey(const Key('agent-chat-send')));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _waitForFinder(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 60 && finder.evaluate().isEmpty; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+  }
+  expect(finder, findsWidgets);
+}
+
+Finder _historyKeyPrefix(String prefix) => find.byWidgetPredicate(
+  (w) =>
+      w.key is ValueKey<String> &&
+      (w.key as ValueKey<String>).value.startsWith(prefix),
+);
+
+Finder _historyItemByTitle(String title) => find
+    .ancestor(
+      of: find.text(title),
+      matching: _historyKeyPrefix('agent-history-item-'),
+    )
+    .first;
+
+Future<void> _openHistoryItemMenu(WidgetTester tester, String title) async {
+  final item = _historyItemByTitle(title);
+  final menu = find.descendant(
+    of: item,
+    matching: _historyKeyPrefix('agent-history-menu-'),
+  );
+  await tester.tap(menu);
+  await tester.pumpAndSettle();
+}
 
 Future<AiSettingsRepository> _settingsRepository(AssetStore store) async {
   final repo = AiSettingsRepository(
@@ -844,16 +889,33 @@ void main() {
       newApiKey: 'chat-key',
     );
     final sessions = MemoryAgentSessionStore();
-    await sessions.write(
+    final legacySummary = AgentConversationSummary(
+      id: 'conv_legacy_meta',
+      title: '旧版消息正文',
+      createdAt: DateTime.utc(2026, 1, 1),
+      updatedAt: DateTime.utc(2026, 1, 1),
+      messageCount: 1,
+      turnCount: 1,
+    );
+    await sessions.writeConversation(
       project.id,
-      AgentProjectSessionData(
-        projectId: project.id,
+      AgentConversationData(
+        conversationId: legacySummary.id,
+        summary: legacySummary,
         messages: [
           AgentChatMessage.user(
             '[当前编辑器上下文]\nsceneRef: s1\nbeatRef: b1\nplayheadTimeMs: 0\n旧版消息正文\n[用户附件]\n- id=att-old name=a.png mime=image/png size=12 usages=understand\n附件用途说明：仅供理解',
             displayKind: AgentMessageDisplayKind.userPrompt,
           ).toJson(),
         ],
+      ),
+    );
+    await sessions.write(
+      project.id,
+      AgentProjectSessionData(
+        projectId: project.id,
+        activeConversationId: legacySummary.id,
+        conversations: [legacySummary],
       ),
     );
     final pngBytes = base64Decode(
@@ -1036,16 +1098,32 @@ void main() {
     addTearDown(store.close);
     final settings = await _settingsRepository(store);
     final sessions = MemoryAgentSessionStore();
-    await sessions.write(
+    final compressSummary = AgentConversationSummary(
+      id: 'conv_compress_notice',
+      title: '压缩测试',
+      createdAt: DateTime.utc(2026, 1, 1),
+      updatedAt: DateTime.utc(2026, 1, 1),
+      messageCount: 1,
+    );
+    await sessions.writeConversation(
       project.id,
-      AgentProjectSessionData(
-        projectId: project.id,
+      AgentConversationData(
+        conversationId: compressSummary.id,
+        summary: compressSummary,
         messages: [
           AgentChatMessage.system(
             '【历史压缩摘要】已压缩 2 条早期消息。\n'
             '涉及工具：asset_import（只接受本轮登记的附件）、image_propose（生图方案）',
           ).toJson(),
         ],
+      ),
+    );
+    await sessions.write(
+      project.id,
+      AgentProjectSessionData(
+        projectId: project.id,
+        activeConversationId: compressSummary.id,
+        conversations: [compressSummary],
       ),
     );
     final bridge = EditorAgentBridge(
@@ -1269,8 +1347,12 @@ void main() {
     expect(feedback.images.first.mimeType, 'image/jpeg');
     expect(feedback.images.first.bytes.take(3), [0xff, 0xd8, 0xff]);
     final frameId = feedback.images.first.frameId!;
+    final conv1 = (await sessionStore.readConversation(
+      project.id,
+      bridge.activeConversationId!,
+    ))!;
     expect(
-      (await sessionStore.read(project.id)).messages
+      conv1.messages
           .map(AgentChatMessage.fromJson)
           .singleWhere(
             (m) => m.displayKind == AgentMessageDisplayKind.previewFeedback,
@@ -1285,10 +1367,13 @@ void main() {
 
     expect(bridge.turnSummary, isNull);
     expect(bridge.deliverySummary, isNull);
+    final conv2 = (await sessionStore.readConversation(
+      project.id,
+      bridge.activeConversationId!,
+    ))!;
     for (final messages in [
       adapter.requests.last.messages,
-      (await sessionStore.read(project.id)).messages
-          .map(AgentChatMessage.fromJson),
+      conv2.messages.map(AgentChatMessage.fromJson),
     ]) {
       final history = messages.singleWhere(
         (m) => m.displayKind == AgentMessageDisplayKind.previewFeedback,
@@ -1561,5 +1646,293 @@ void main() {
     await bindFuture;
     expect(bridge.workspace, isNotNull);
     expect(bridge.workspace!.project.title, '加载窗口内手改标题');
+  });
+
+  test('桥接层多会话 API：状态透出、新建/切换/重命名/删除/清空与过期提示', () async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '桥接多会话');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final sessions = MemoryAgentSessionStore();
+    final adapter = _FakeAdapter([
+      (_) async => const ChatTurnResult(text: '第一段答复', modelId: 'fake'),
+      (_) async => const ChatTurnResult(text: '第二段答复', modelId: 'fake'),
+    ]);
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: settings,
+      chatModelAdapter: adapter,
+      imageGenService: ImageGenService(),
+      agentSessionStore: sessions,
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+    );
+    addTearDown(bridge.dispose);
+
+    await bridge.bindProject(project);
+    expect(bridge.activeConversationId, isNull);
+    expect(bridge.activeConversationTitle, '剧情助手');
+    expect(bridge.conversationHistoryState.items, isEmpty);
+    expect(bridge.conversationHistoryState.maxConversations, 50);
+
+    await bridge.sendMessage('第一段需求', const []);
+    final id1 = bridge.activeConversationId!;
+    expect(bridge.activeConversationTitle, '第一段需求');
+    expect(bridge.conversations, hasLength(1));
+    expect(bridge.conversationHistoryState.activeConversationId, id1);
+
+    await bridge.startNewConversation();
+    expect(bridge.activeConversationId, isNull);
+    expect(bridge.activeConversationTitle, '剧情助手');
+    expect(bridge.conversations, hasLength(1));
+
+    await bridge.sendMessage('第二段需求', const []);
+    final id2 = bridge.activeConversationId!;
+    expect(bridge.conversations, hasLength(2));
+
+    expect(await bridge.renameConversation(id1, '重命名对话一'), isTrue);
+    bridge.syncManualProject(project.copyWith(title: '外部改稿'));
+    expect(await bridge.switchConversation(id1), isTrue);
+    expect(bridge.activeConversationTitle, '重命名对话一');
+    expect(bridge.hasStaleProjectRevisionNotice, isTrue);
+    bridge.dismissStaleProjectRevisionNotice();
+    expect(bridge.hasStaleProjectRevisionNotice, isFalse);
+
+    await bridge.deleteConversation(id1);
+    expect(bridge.activeConversationId, id2);
+    expect(bridge.conversations, hasLength(1));
+
+    await bridge.clearAllConversations();
+    expect(bridge.activeConversationId, isNull);
+    expect(bridge.conversations, isEmpty);
+    expect(bridge.conversationHistoryState.items, isEmpty);
+  });
+
+  testWidgets('顶栏展示对话标题，历史弹窗支持恢复、跨版本提示、重命名、删除与清空', (tester) async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '多会话作品');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(text: '第一段历史回复'),
+      (_) async => _turn(
+        toolCalls: [
+          _call('call-1', 'story_patch', {
+            'baseRevision': 0,
+            'operations': [
+              {
+                'op': 'update_args',
+                'commandRef': 'c2',
+                'args': {'time': '5'},
+              },
+            ],
+          }),
+        ],
+      ),
+      (_) async => _turn(text: '已把等待改为 5 秒'),
+    ]);
+
+    await _pumpEditor(
+      tester,
+      storage: storage,
+      store: store,
+      aiSettings: settings,
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      adapter: adapter,
+      sessions: MemoryAgentSessionStore(),
+      incoming: project,
+    );
+    await tester.tap(find.byKey(const Key('editor-agent-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('剧情助手'), findsWidgets);
+
+    await _sendEditorAgentMessage(tester, '第一段提问');
+    await _waitForFinder(tester, find.textContaining('第一段历史回复'));
+    expect(find.text('第一段提问'), findsWidgets);
+
+    // 空闲态「新对话」免弹窗且无损保留旧对话。
+    await tester.tap(find.byKey(const Key('editor-agent-new')));
+    await tester.pumpAndSettle();
+    expect(find.text('开始新对话'), findsNothing);
+    expect(find.text('第一段提问'), findsNothing);
+    expect(find.textContaining('第一段历史回复'), findsNothing);
+
+    await _sendEditorAgentMessage(tester, '第二段提问');
+    await _waitForFinder(tester, find.textContaining('已把等待改为 5 秒'));
+    expect(find.text('第二段提问'), findsWidgets);
+
+    // 顶栏历史按钮打开独立弹窗并展示两条记录。
+    await tester.tap(find.byKey(const Key('editor-agent-history')));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AkDialog);
+    expect(dialog, findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.text('历史对话')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text('第一段提问')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: dialog, matching: find.text('第二段提问')),
+      findsOneWidget,
+    );
+
+    // 点击历史条目恢复对话，并因作品版本已前进给出跨版本续聊提示。
+    await tester.tap(_historyItemByTitle('第一段提问'));
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(find.textContaining('第一段历史回复'), findsOneWidget);
+    expect(
+      find.byKey(const Key('agent-chat-stale-project-notice')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const Key('agent-chat-stale-project-notice-dismiss')),
+    );
+    await tester.pump();
+    expect(
+      find.byKey(const Key('agent-chat-stale-project-notice')),
+      findsNothing,
+    );
+
+    // 重命名另一条对话。
+    await tester.tap(find.byKey(const Key('editor-agent-history')));
+    await tester.pumpAndSettle();
+    await _openHistoryItemMenu(tester, '第二段提问');
+    await tester.tap(find.text('重命名'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('agent-history-rename-input')),
+      '改名后的对话',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('agent-history-rename-confirm')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AkDialog),
+        matching: find.text('改名后的对话'),
+      ),
+      findsOneWidget,
+    );
+
+    // 删除当前对话。
+    await _openHistoryItemMenu(tester, '第一段提问');
+    await tester.tap(find.text('删除对话'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('agent-history-delete-confirm')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AkDialog),
+        matching: find.text('第一段提问'),
+      ),
+      findsNothing,
+    );
+
+    // 清空全部对话。
+    await tester.tap(find.byKey(const Key('agent-history-clear-all')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('agent-history-clear-confirm')));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AkDialog),
+        matching: find.text('还没有历史对话'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const Key('agent-history-close')));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('运行中新建与切换历史对话前弹出确认保护', (tester) async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '保护作品');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final gate1 = Completer<ChatTurnResult>();
+    final gate2 = Completer<ChatTurnResult>();
+    final adapter = _FakeAdapter([
+      (_) => gate1.future,
+      (_) => gate2.future,
+    ]);
+
+    await _pumpEditor(
+      tester,
+      storage: storage,
+      store: store,
+      aiSettings: settings,
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      adapter: adapter,
+      sessions: MemoryAgentSessionStore(),
+      incoming: project,
+    );
+    await tester.tap(find.byKey(const Key('editor-agent-toggle')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byKey(const Key('agent-chat-input')), '慢任务一');
+    await tester.pump();
+    await tester.ensureVisible(find.byKey(const Key('agent-chat-send')));
+    await tester.tap(find.byKey(const Key('agent-chat-send')));
+    await _pumpFrames(tester);
+    expect(find.text('慢任务一'), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('editor-agent-new')));
+    await _pumpFrames(tester);
+    expect(find.text('开始新对话'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('editor-agent-interrupt-cancel')));
+    await _pumpFrames(tester);
+    expect(find.text('开始新对话'), findsNothing);
+    expect(find.text('慢任务一'), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('editor-agent-new')));
+    await _pumpFrames(tester);
+    await tester.tap(find.byKey(const Key('editor-agent-interrupt-confirm')));
+    await _pumpFrames(tester, count: 10);
+    expect(find.text('慢任务一'), findsNothing);
+    if (!gate1.isCompleted) gate1.complete(_turn(text: '旧任务已停止'));
+    await _pumpFrames(tester);
+
+    await tester.enterText(find.byKey(const Key('agent-chat-input')), '慢任务二');
+    await tester.pump();
+    await tester.ensureVisible(find.byKey(const Key('agent-chat-send')));
+    await tester.tap(find.byKey(const Key('agent-chat-send')));
+    await _pumpFrames(tester);
+    expect(find.text('慢任务二'), findsWidgets);
+
+    await tester.tap(find.byKey(const Key('editor-agent-history')));
+    await _pumpFrames(tester);
+    await tester.tap(_historyItemByTitle('慢任务一'));
+    await _pumpFrames(tester);
+    expect(find.text('切换历史对话'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('editor-agent-interrupt-cancel')));
+    await _pumpFrames(tester);
+    expect(find.text('切换历史对话'), findsNothing);
+    expect(find.byKey(const Key('agent-history-close')), findsOneWidget);
+
+    await tester.tap(_historyItemByTitle('慢任务一'));
+    await _pumpFrames(tester);
+    await tester.tap(find.byKey(const Key('editor-agent-interrupt-confirm')));
+    await _pumpFrames(tester, count: 10);
+    expect(find.byKey(const Key('agent-history-close')), findsNothing);
+    expect(find.text('慢任务一'), findsWidgets);
+    if (!gate2.isCompleted) gate2.complete(_turn(text: '任务已停止'));
+    await _pumpFrames(tester);
   });
 }

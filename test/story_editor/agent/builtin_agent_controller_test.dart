@@ -246,6 +246,35 @@ Future<_Env> _openEnv({
   return env;
 }
 
+Future<String> _seedConversation(
+  _Env env,
+  List<Map<String, Object?>> messages, {
+  String conversationId = 'conv_seed_1',
+  String title = '种子对话',
+  DateTime? updatedAt,
+  int lastProjectRevision = 0,
+}) async {
+  final time = updatedAt ?? DateTime.utc(2026, 1, 1);
+  final summary = AgentConversationSummary(
+    id: conversationId,
+    title: title,
+    createdAt: time,
+    updatedAt: time,
+    messageCount: messages.length,
+    lastProjectRevision: lastProjectRevision,
+  );
+  await env.store.writeConversation(
+    env.workspace.projectId,
+    AgentConversationData(
+      conversationId: conversationId,
+      summary: summary,
+      messages: List<Map<String, Object?>>.from(messages),
+    ),
+  );
+  await env.workspace.upsertConversationSummary(summary, setActive: true);
+  return conversationId;
+}
+
 AiSettings _settings({
   bool toolsOk = true,
   bool visionOk = true,
@@ -827,17 +856,20 @@ void main() {
     expect(restoreController.lastDelivery?.passed, isTrue);
     final originalCount = restoreController.messages.length;
     await restoreController.compressHistory(keepRecent: 2);
-    final compressedSummary = envRestore.workspace.contextSummary!;
+    final compressedSummary = restoreController.contextSummary!;
     expect(compressedSummary, contains('[保留原句索引]'));
     expect(compressedSummary, contains('凯尔希：先确认状态'));
-    final compressedCount = envRestore.workspace.compressedMessageCount;
+    final compressedCount = restoreController.compressedMessageCount;
     expect(compressedCount, greaterThan(0));
     expect(restoreController.messages.length, originalCount);
     expect(restoreController.messages.first.role, AgentMessageRole.user);
-    final persisted = await envRestore.store.read(
+    final activeId = restoreController.activeConversationId!;
+    final persisted = await envRestore.store.readConversation(
       envRestore.workspace.projectId,
+      activeId,
     );
-    expect(persisted.messages.length, originalCount);
+    expect(persisted, isNotNull);
+    expect(persisted!.messages.length, originalCount);
     expect(persisted.contextSummary, compressedSummary);
     expect(persisted.compressedMessageCount, compressedCount);
     final revisionBefore = envRestore.workspace.revision;
@@ -883,8 +915,8 @@ void main() {
     expect(workspace2.revision, revisionBefore);
     expect(revisionBefore, greaterThan(0));
     expect(restored.state, BuiltinAgentRunState.idle);
-    expect(workspace2.contextSummary, compressedSummary);
-    expect(workspace2.compressedMessageCount, compressedCount);
+    expect(restored.contextSummary, compressedSummary);
+    expect(restored.compressedMessageCount, compressedCount);
     expect(restored.messages.length, originalCount);
   });
 
@@ -1247,22 +1279,27 @@ void main() {
     expect(controller.messages, isNotEmpty);
     expect(controller.turnSummaries, isNotEmpty);
     await controller.compressHistory(keepRecent: 1);
-    expect(env.workspace.contextSummary, isNotNull);
-    expect(env.workspace.compressedMessageCount, greaterThan(0));
+    expect(controller.contextSummary, isNotNull);
+    expect(controller.compressedMessageCount, greaterThan(0));
+    final clearedId = controller.activeConversationId!;
 
     await controller.clearConversation();
     expect(controller.messages, isEmpty);
     expect(controller.lastTurnSummary, isNull);
     expect(controller.turnSummaries, isEmpty);
     expect(controller.currentTurnId, isNull);
+    expect(controller.activeConversationId, isNull);
     expect(controller.state, BuiltinAgentRunState.idle);
     expect(env.workspace.revision, revisionBefore);
     final stored = await env.store.read(env.workspace.projectId);
-    expect(stored.messages, isEmpty);
-    expect(stored.contextSummary, isNull);
-    expect(stored.compressedMessageCount, 0);
-    expect(env.workspace.contextSummary, isNull);
-    expect(env.workspace.compressedMessageCount, 0);
+    expect(stored.activeConversationId, isNull);
+    expect(stored.conversations, isEmpty);
+    expect(
+      await env.store.readConversation(env.workspace.projectId, clearedId),
+      isNull,
+    );
+    expect(controller.contextSummary, isNull);
+    expect(controller.compressedMessageCount, 0);
   });
 
   test('15. story_read schema 与工作区视图一致，四种视图均可读取', () async {
@@ -1341,8 +1378,7 @@ void main() {
 
   test('17. compressHistory 跳过空白助手、过滤非用户提示并保留活跃轮次用户发言', () async {
     final env = await _openEnv();
-    final data = await env.store.read(env.workspace.projectId);
-    data.messages.addAll([
+    await _seedConversation(env, [
       AgentChatMessage.user(
         '真实历史需求',
         displayKind: AgentMessageDisplayKind.userPrompt,
@@ -1378,7 +1414,6 @@ void main() {
         displayKind: AgentMessageDisplayKind.toolInternal,
       ).toJson(),
     ]);
-    await env.store.write(env.workspace.projectId, data);
 
     final adapter = _FakeAdapter([(_) async => _turn(text: '当前轮次完成')]);
     final controller = env.controller(adapter);
@@ -1388,7 +1423,7 @@ void main() {
 
     await controller.compressHistory(keepRecent: 1);
 
-    final summaryText = env.workspace.contextSummary!;
+    final summaryText = controller.contextSummary!;
     final lines = summaryText.split('\n');
     expect(lines.first, startsWith('【历史压缩摘要】已压缩 '));
     expect(
@@ -2222,8 +2257,7 @@ void main() {
 
   test('27. compressHistory 无真实用户发言时不输出空“用户发言：”行', () async {
     final env = await _openEnv();
-    final data = await env.store.read(env.workspace.projectId);
-    data.messages.addAll([
+    await _seedConversation(env, [
       AgentChatMessage.tool(
         toolCallId: 'compress-tool-1',
         toolName: 'story_read',
@@ -2241,12 +2275,11 @@ void main() {
         displayKind: AgentMessageDisplayKind.assistantText,
       ).toJson(),
     ]);
-    await env.store.write(env.workspace.projectId, data);
     final controller = env.controller(_FakeAdapter([]));
     await controller.restoreFromStore();
     await controller.compressHistory(keepRecent: 1);
 
-    final summaryText = env.workspace.contextSummary!;
+    final summaryText = controller.contextSummary!;
     expect(summaryText, startsWith('【历史压缩摘要】已压缩 2 条早期消息。'));
     expect(summaryText, isNot(contains('用户发言：')));
     expect(summaryText, isNot(contains('助手结论：')));
@@ -2346,8 +2379,11 @@ void main() {
       isNot(AgentMessageRole.tool),
     );
 
-    final data = await env.store.read(env.workspace.projectId);
-    final persisted = data.messages.map(AgentChatMessage.fromJson).toList();
+    final data = await env.store.readConversation(
+      env.workspace.projectId,
+      controller.activeConversationId!,
+    );
+    final persisted = data!.messages.map(AgentChatMessage.fromJson).toList();
     final persistedAssistantIndex = persisted.indexWhere(
       (m) =>
           m.role == AgentMessageRole.assistant &&
@@ -2451,8 +2487,7 @@ void main() {
 
   test('32. compressHistory 对齐完整工具调用组并安全处理越界', () async {
     final env = await _openEnv();
-    final data = await env.store.read(env.workspace.projectId);
-    data.messages.addAll([
+    await _seedConversation(env, [
       AgentChatMessage.user(
         '旧需求',
         displayKind: AgentMessageDisplayKind.userPrompt,
@@ -2481,16 +2516,15 @@ void main() {
         displayKind: AgentMessageDisplayKind.assistantText,
       ).toJson(),
     ]);
-    await env.store.write(env.workspace.projectId, data);
     final controller = env.controller(_FakeAdapter([]));
     await controller.restoreFromStore();
     await controller.compressHistory(keepRecent: 2);
 
     expect(controller.messages.first.role, AgentMessageRole.user);
-    final summaryText = env.workspace.contextSummary!;
+    final summaryText = controller.contextSummary!;
     expect(summaryText, contains('已压缩 1 条早期消息'));
     expect(summaryText, contains('旧需求'));
-    expect(env.workspace.compressedMessageCount, 1);
+    expect(controller.compressedMessageCount, 1);
     expect(controller.messages[1].role, AgentMessageRole.assistant);
     expect(controller.messages[1].toolCalls.length, 2);
     expect(controller.messages[2].toolCallId, 'hist-call-1');
@@ -2498,8 +2532,7 @@ void main() {
     expect(controller.messages[4].text, '最新回复');
 
     final groupEnv = await _openEnv();
-    final groupData = await groupEnv.store.read(groupEnv.workspace.projectId);
-    groupData.messages.addAll([
+    await _seedConversation(groupEnv, [
       AgentChatMessage.assistant(
         '',
         toolCalls: [
@@ -2513,15 +2546,14 @@ void main() {
         displayKind: AgentMessageDisplayKind.toolInternal,
       ).toJson(),
     ]);
-    await groupEnv.store.write(groupEnv.workspace.projectId, groupData);
     final groupController = groupEnv.controller(_FakeAdapter([]));
     await groupController.restoreFromStore();
     await groupController.compressHistory(keepRecent: 1);
 
     expect(groupController.messages.first.role, AgentMessageRole.assistant);
     expect(groupController.messages[1].role, AgentMessageRole.tool);
-    expect(groupEnv.workspace.contextSummary, isNull);
-    expect(groupEnv.workspace.compressedMessageCount, 0);
+    expect(groupController.contextSummary, isNull);
+    expect(groupController.compressedMessageCount, 0);
   });
 
   test('33. 早停终止时落盘可见说明消息，重开会话仍可看到原因与可恢复版本', () async {
@@ -2544,8 +2576,11 @@ void main() {
     expect(lastMessage.text, contains('当前可恢复版本 v${env.workspace.revision}'));
     expect(lastMessage.text, isNot(contains('\n')));
 
-    final data = await env.store.read(env.workspace.projectId);
-    final persisted = data.messages.map(AgentChatMessage.fromJson).toList();
+    final data = await env.store.readConversation(
+      env.workspace.projectId,
+      controller.activeConversationId!,
+    );
+    final persisted = data!.messages.map(AgentChatMessage.fromJson).toList();
     expect(persisted.last.role, AgentMessageRole.assistant);
     expect(persisted.last.text, contains('提前停止'));
     expect(persisted.last.text, contains('当前可恢复版本 v${env.workspace.revision}'));
@@ -2594,8 +2629,7 @@ void main() {
 
   test('35. 超过 40 条短消息但未达 256K×85% 阈值时不触发压缩', () async {
     final env = await _openEnv();
-    final data = await env.store.read(env.workspace.projectId);
-    data.messages.addAll([
+    await _seedConversation(env, [
       for (var i = 0; i < 50; i++)
         (i.isEven
                 ? AgentChatMessage.user(
@@ -2608,15 +2642,14 @@ void main() {
                   ))
             .toJson(),
     ]);
-    await env.store.write(env.workspace.projectId, data);
     final adapter = _FakeAdapter([(_) async => _turn(text: '已完成')]);
     final controller = env.controller(adapter);
     await controller.restoreFromStore();
     controller.attachSession(_writeSession(env));
     await controller.sendUserMessage('继续');
 
-    expect(env.workspace.contextSummary, isNull);
-    expect(env.workspace.compressedMessageCount, 0);
+    expect(controller.contextSummary, isNull);
+    expect(controller.compressedMessageCount, 0);
     expect(controller.messages.length, 52);
     expect(
       adapter.requests.single.messages
@@ -2628,8 +2661,7 @@ void main() {
 
   test('36. 小上下文模型按本地估算达到阈值时触发压缩', () async {
     final env = await _openEnv();
-    final data = await env.store.read(env.workspace.projectId);
-    data.messages.addAll([
+    await _seedConversation(env, [
       for (var i = 0; i < 20; i++)
         (i.isEven
                 ? AgentChatMessage.user(
@@ -2642,7 +2674,6 @@ void main() {
                   ))
             .toJson(),
     ]);
-    await env.store.write(env.workspace.projectId, data);
     final adapter = _FakeAdapter([(_) async => _turn(text: '已完成')]);
     final controller = env.controller(
       adapter,
@@ -2656,8 +2687,8 @@ void main() {
     controller.attachSession(_writeSession(env));
     await controller.sendUserMessage('触发压缩');
 
-    expect(env.workspace.contextSummary, isNotNull);
-    expect(env.workspace.compressedMessageCount, greaterThan(0));
+    expect(controller.contextSummary, isNotNull);
+    expect(controller.compressedMessageCount, greaterThan(0));
     expect(controller.messages.length, 22);
     expect(
       adapter.requests.single.messages.any(
@@ -2671,8 +2702,7 @@ void main() {
 
   test('37. 小上下文模型按服务端 promptTokens 触发压缩', () async {
     final env = await _openEnv();
-    final data = await env.store.read(env.workspace.projectId);
-    data.messages.addAll([
+    await _seedConversation(env, [
       for (var i = 0; i < 11; i++)
         (i.isEven
                 ? AgentChatMessage.user(
@@ -2685,7 +2715,6 @@ void main() {
                   ))
             .toJson(),
     ]);
-    await env.store.write(env.workspace.projectId, data);
     final adapter = _FakeAdapter([
       (_) async =>
           _turn(text: '收到', usage: const ChatTokenUsage(promptTokens: 5000)),
@@ -2705,12 +2734,12 @@ void main() {
     await controller.restoreFromStore();
     controller.attachSession(_writeSession(env));
     await controller.sendUserMessage('第一条');
-    expect(env.workspace.contextSummary, isNull);
-    expect(env.workspace.compressedMessageCount, 0);
+    expect(controller.contextSummary, isNull);
+    expect(controller.compressedMessageCount, 0);
 
     await controller.sendUserMessage('第二条');
-    expect(env.workspace.contextSummary, isNotNull);
-    expect(env.workspace.compressedMessageCount, greaterThan(0));
+    expect(controller.contextSummary, isNotNull);
+    expect(controller.compressedMessageCount, greaterThan(0));
     expect(
       adapter.requests[1].messages.any(
         (message) =>
@@ -2723,8 +2752,7 @@ void main() {
 
   test('38. 压缩保留完整原文日志并独立持久化摘要，可恢复', () async {
     final env = await _openEnv();
-    final data = await env.store.read(env.workspace.projectId);
-    data.messages.addAll([
+    final seedId = await _seedConversation(env, [
       for (var i = 0; i < 15; i++)
         (i.isEven
                 ? AgentChatMessage.user(
@@ -2737,7 +2765,6 @@ void main() {
                   ))
             .toJson(),
     ]);
-    await env.store.write(env.workspace.projectId, data);
     final controller = env.controller(_FakeAdapter([]));
     await controller.restoreFromStore();
     final before = controller.messages
@@ -2745,8 +2772,8 @@ void main() {
         .toList(growable: false);
 
     await controller.compressHistory(keepRecent: 2);
-    final summary = env.workspace.contextSummary!;
-    final compressedCount = env.workspace.compressedMessageCount;
+    final summary = controller.contextSummary!;
+    final compressedCount = controller.compressedMessageCount;
     expect(summary, contains('【历史压缩摘要】已压缩 13 条早期消息。'));
     expect(summary, contains('历史标记0'));
     expect(compressedCount, 13);
@@ -2758,8 +2785,12 @@ void main() {
       before,
     );
 
-    final persisted = await env.store.read(env.workspace.projectId);
-    expect(persisted.messages.length, 15);
+    final persisted = await env.store.readConversation(
+      env.workspace.projectId,
+      seedId,
+    );
+    expect(persisted, isNotNull);
+    expect(persisted!.messages.length, 15);
     expect(
       persisted.messages
           .map((message) => jsonEncode(message))
@@ -2792,14 +2823,13 @@ void main() {
           .toList(growable: false),
       before,
     );
-    expect(workspace2.contextSummary, summary);
-    expect(workspace2.compressedMessageCount, compressedCount);
+    expect(restored.contextSummary, summary);
+    expect(restored.compressedMessageCount, compressedCount);
   });
 
   test('39. 请求消息插入摘要、保留活跃用户发言且不以孤立 tool 开头', () async {
     final env = await _openEnv();
-    final data = await env.store.read(env.workspace.projectId);
-    data.messages.addAll([
+    await _seedConversation(env, [
       for (var i = 0; i < 12; i++)
         (i.isEven
                 ? AgentChatMessage.user(
@@ -2812,7 +2842,6 @@ void main() {
                   ))
             .toJson(),
     ]);
-    await env.store.write(env.workspace.projectId, data);
     late final BuiltinAgentController controller;
     final adapter = _FakeAdapter([
       (_) async => _turn(
@@ -2842,7 +2871,7 @@ void main() {
     expect(request.messages[2].role, AgentMessageRole.user);
     expect(request.messages[2].text, contains('活跃用户原文'));
     expect(request.messages[3].role, isNot(AgentMessageRole.tool));
-    expect(env.workspace.contextSummary, isNot(contains('活跃用户原文')));
+    expect(controller.contextSummary, isNot(contains('活跃用户原文')));
     expect(controller.messages.length, 18);
     expect(controller.messages[12].text, '活跃用户原文');
   });
@@ -4294,5 +4323,510 @@ void main() {
     expect(failed.success, isFalse);
     expect(controller.pendingImageProposal?.prompt, '图二');
     expect(controller.state, BuiltinAgentRunState.awaitingImageConfirmation);
+  });
+
+  test('55. 多会话：首次发消息惰性创建、前24字自动命名（含换行清洗与纯附件开场）', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([
+      (_) async => _turn(text: '收到第一条'),
+      (_) async => _turn(text: '收到附件'),
+    ]);
+    final controller = env.controller(adapter);
+    await controller.restoreFromStore();
+    expect(controller.activeConversationId, isNull);
+    expect(controller.conversations, isEmpty);
+
+    await controller.sendUserMessage('  第一行\n\n   第二行😀一二三四五六七八九十一二三四五六七八九十  ');
+    final firstId = controller.activeConversationId!;
+    expect(firstId, matches(RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')));
+    expect(
+      controller.activeConversationSummary!.title,
+      String.fromCharCodes('第一行 第二行😀一二三四五六七八九十一二三四五六七八九十'.runes.take(24)),
+    );
+    expect(controller.activeConversationSummary!.isCustomTitle, isFalse);
+    expect(controller.activeConversationSummary!.turnCount, 1);
+
+    await controller.startNewConversation();
+    expect(controller.activeConversationId, isNull);
+    expect(controller.conversations, hasLength(1));
+
+    await controller.sendUserMessage(
+      '   ',
+      attachments: [
+        UserMessageAttachmentInput(
+          id: 'att-only-1',
+          name: '背景参考图_超长文件名测试一二三四五六七八九十.png',
+          bytes: base64Decode(_tinyPngBase64),
+          mimeType: 'image/png',
+        ),
+      ],
+    );
+    final secondSummary = controller.activeConversationSummary!;
+    expect(secondSummary.id, isNot(firstId));
+    expect(
+      secondSummary.title,
+      String.fromCharCodes('附件：背景参考图_超长文件名测试一二三四五六七八九十.png'.runes.take(24)),
+    );
+    expect(secondSummary.turnCount, 1);
+    expect(controller.conversations, hasLength(2));
+  });
+
+  test('56. 多会话：startNewConversation 无损保留旧对话且不生成空条目', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([(_) async => _turn(text: '旧对话回复')]);
+    final controller = env.controller(adapter);
+    await controller.startNewConversation();
+    expect(controller.conversations, isEmpty);
+    expect(controller.activeConversationId, isNull);
+
+    await controller.sendUserMessage('第一段剧情修改');
+    final firstId = controller.activeConversationId!;
+    expect(controller.conversations, hasLength(1));
+
+    await controller.startNewConversation();
+    await controller.startNewConversation();
+    expect(controller.activeConversationId, isNull);
+    expect(controller.messages, isEmpty);
+    expect(controller.conversations, hasLength(1));
+    expect(controller.conversations.single.id, firstId);
+    final saved = await env.store.readConversation(
+      env.workspace.projectId,
+      firstId,
+    );
+    expect(saved, isNotNull);
+    expect(saved!.messages, isNotEmpty);
+  });
+
+  test('57. 多会话：switchConversation 恢复消息、压缩摘要、附件缩略图与续聊上下文', () async {
+    final env = await _openEnv();
+    final pngBytes = base64Decode(_tinyPngBase64);
+    final adapter = _FakeAdapter([
+      (_) async => _turn(text: '第一轮答复'),
+      (_) async => _turn(text: '第二轮答复'),
+      (_) async => _turn(text: '另一段对话答复'),
+      (_) async => _turn(text: '回到第一段续聊'),
+    ]);
+    final controller = env.controller(adapter);
+    await controller.sendUserMessage(
+      '第一段开场',
+      attachments: [
+        UserMessageAttachmentInput(
+          id: 'att-img-1',
+          name: 'ref.png',
+          bytes: pngBytes,
+          mimeType: 'image/png',
+        ),
+      ],
+    );
+    final firstId = controller.activeConversationId!;
+    final firstTurnId = controller.messages.first.turnId!;
+    await controller.sendUserMessage('第一段追问');
+    await controller.compressHistory(keepRecent: 2);
+    final firstCompressed = controller.contextSummary;
+    final firstCompressedCount = controller.compressedMessageCount;
+    expect(firstCompressed, contains('第一段开场'));
+
+    await controller.startNewConversation();
+    await controller.sendUserMessage('第二段开场');
+    final secondId = controller.activeConversationId!;
+
+    final switched = await controller.switchConversation(firstId);
+    expect(switched, isTrue);
+    expect(controller.activeConversationId, firstId);
+    expect(controller.contextSummary, firstCompressed);
+    expect(controller.compressedMessageCount, firstCompressedCount);
+    final restoredAttachments = controller.attachmentsForTurn(firstTurnId);
+    expect(restoredAttachments, hasLength(1));
+    expect(restoredAttachments.single.name, 'ref.png');
+    expect(restoredAttachments.single.thumbnailBytes, pngBytes);
+    final rawPersisted = await env.store.readConversation(
+      env.workspace.projectId,
+      firstId,
+    );
+    expect(rawPersisted!.turnAttachments[firstTurnId], hasLength(1));
+
+    await controller.sendUserMessage('继续第一段');
+    expect(
+      adapter.requests[3].messages.any((m) => m.text.contains('【历史压缩摘要】')),
+      isTrue,
+    );
+    expect(
+      adapter.requests[3].messages.any((m) => m.text.contains('第一段开场')),
+      isTrue,
+    );
+    expect(
+      adapter.requests[3].messages.any((m) => m.text.contains('第一段追问')),
+      isTrue,
+    );
+    expect(
+      adapter.requests[3].messages.any((m) => m.text.contains('第二段开场')),
+      isFalse,
+    );
+    expect(controller.activeConversationId, firstId);
+
+    // 缺失文件时清理索引并提示，不影响当前对话。
+    await env.store.deleteConversation(env.workspace.projectId, secondId);
+    final badSwitch = await controller.switchConversation(secondId);
+    expect(badSwitch, isFalse);
+    expect(controller.lastNotice, contains('已从列表移除'));
+    expect(controller.conversations.any((c) => c.id == secondId), isFalse);
+  });
+
+  test('58. 多会话：恢复不重放未确认操作，跨版本变更标记并在续聊后清除', () async {
+    final env = await _openEnv();
+    final adapter = _FakeAdapter([(_) async => _turn(text: '已记录')]);
+    final controller = env.controller(adapter);
+    await controller.sendUserMessage('初版需求');
+    expect(controller.hasExternalProjectChange, isFalse);
+
+    // 模拟外部修改作品使 revision 前进。
+    env.workspace.syncExternalProject(
+      env.workspace.project.copyWith(title: '外部新版本'),
+      bumpRevision: true,
+    );
+    final noReplayAdapter = _FakeAdapter([(_) async => _turn(text: '已按新版续聊')]);
+    final restored = env.controller(noReplayAdapter);
+    await restored.restoreFromStore();
+    expect(noReplayAdapter.callCount, 0);
+    expect(restored.state, BuiltinAgentRunState.idle);
+    expect(restored.hasExternalProjectChange, isTrue);
+
+    restored.dismissExternalProjectChangeNotice();
+    expect(restored.hasExternalProjectChange, isFalse);
+
+    await restored.restoreFromStore();
+    expect(restored.hasExternalProjectChange, isTrue);
+    await restored.sendUserMessage('基于新版继续');
+    expect(restored.hasExternalProjectChange, isFalse);
+  });
+
+  test('59. 多会话：renameConversation 保持自定义标题且不打乱排序', () async {
+    final env = await _openEnv();
+    final oldSummary = AgentConversationSummary(
+      id: 'conv_old',
+      title: '旧标题',
+      createdAt: DateTime.utc(2026, 1, 1, 10),
+      updatedAt: DateTime.utc(2026, 1, 1, 10),
+      lastProjectRevision: 0,
+    );
+    final newSummary = AgentConversationSummary(
+      id: 'conv_new',
+      title: '新标题',
+      createdAt: DateTime.utc(2026, 1, 2, 10),
+      updatedAt: DateTime.utc(2026, 1, 2, 10),
+      lastProjectRevision: 0,
+    );
+    await env.store.writeConversation(
+      env.workspace.projectId,
+      AgentConversationData(
+        conversationId: oldSummary.id,
+        summary: oldSummary,
+        messages: [
+          AgentChatMessage.user(
+            '旧对话',
+            displayKind: AgentMessageDisplayKind.userPrompt,
+          ).toJson(),
+        ],
+      ),
+    );
+    await env.store.writeConversation(
+      env.workspace.projectId,
+      AgentConversationData(
+        conversationId: newSummary.id,
+        summary: newSummary,
+        messages: [
+          AgentChatMessage.user(
+            '新对话',
+            displayKind: AgentMessageDisplayKind.userPrompt,
+          ).toJson(),
+        ],
+      ),
+    );
+    await env.workspace.upsertConversationSummary(oldSummary);
+    await env.workspace.upsertConversationSummary(newSummary, setActive: true);
+
+    final adapter = _FakeAdapter([(_) async => _turn(text: '收到')]);
+    final controller = env.controller(adapter);
+    await controller.restoreFromStore();
+
+    final renamed = await controller.renameConversation('conv_old', '自定义剧情线');
+    expect(renamed, isTrue);
+    expect(controller.conversations.map((c) => c.id), ['conv_new', 'conv_old']);
+    final renamedSummary = controller.conversations.last;
+    expect(renamedSummary.title, '自定义剧情线');
+    expect(renamedSummary.isCustomTitle, isTrue);
+    expect(renamedSummary.updatedAt, oldSummary.updatedAt);
+
+    expect(await controller.switchConversation('conv_old'), isTrue);
+    await controller.sendUserMessage('继续改稿，不应覆盖标题');
+    expect(controller.activeConversationSummary!.title, '自定义剧情线');
+    expect(controller.activeConversationSummary!.isCustomTitle, isTrue);
+  });
+
+  test('60. 多会话：deleteConversation 与 clearAllConversations 保留作品级记录', () async {
+    final env = await _openEnv();
+    await env.workspace.recordUnknownBilling(
+      UnknownBillingRecord(requestId: 'bill-1', tool: 'image_generate'),
+    );
+    final adapter = _FakeAdapter([
+      (_) async => _patchTurn(env, 'd-1', '0.1'),
+      (_) async => _turn(text: '完成'),
+      (_) async => _turn(text: '第二条'),
+      (_) async => _turn(text: '第三条'),
+    ]);
+    final controller = env.controller(adapter);
+    controller.attachSession(_writeSession(env));
+    await controller.sendUserMessage('对话一');
+    final id1 = controller.activeConversationId!;
+    final revisionAfterPatch = env.workspace.revision;
+
+    await controller.startNewConversation();
+    await controller.sendUserMessage('对话二');
+    final id2 = controller.activeConversationId!;
+
+    await controller.startNewConversation();
+    await controller.sendUserMessage('对话三');
+    final id3 = controller.activeConversationId!;
+
+    // 删除非当前对话不影响当前活跃对话。
+    await controller.deleteConversation(id1);
+    expect(controller.activeConversationId, id3);
+    expect(await env.store.readConversation(env.workspace.projectId, id1), isNull);
+
+    // 删除当前对话自动切换到最新剩余对话。
+    await controller.deleteConversation(id3);
+    expect(controller.activeConversationId, id2);
+    expect(controller.messages.any((m) => m.text == '对话二'), isTrue);
+
+    // 清空全部保留作品级 unknownBilling 与已保存作品版本。
+    await controller.clearAllConversations();
+    expect(controller.activeConversationId, isNull);
+    expect(controller.conversations, isEmpty);
+    expect(controller.messages, isEmpty);
+    expect(env.workspace.revision, revisionAfterPatch);
+    expect(env.workspace.unknownBilling, hasLength(1));
+    expect(
+      (await env.store.read(env.workspace.projectId)).unknownBilling,
+      hasLength(1),
+    );
+  });
+
+  test('61. 多会话：超过 50 条自动淘汰最旧非活跃对话并删除文件', () async {
+    final env = await _openEnv();
+    for (var i = 0; i < 50; i++) {
+      final id = 'conv_cap_$i';
+      final t = DateTime.utc(2026, 1, 1).add(Duration(minutes: i));
+      final summary = AgentConversationSummary(
+        id: id,
+        title: '对话$i',
+        createdAt: t,
+        updatedAt: t,
+      );
+      await env.store.writeConversation(
+        env.workspace.projectId,
+        AgentConversationData(
+          conversationId: id,
+          summary: summary,
+          messages: [
+            AgentChatMessage.user(
+              '消息$i',
+              displayKind: AgentMessageDisplayKind.userPrompt,
+            ).toJson(),
+          ],
+        ),
+      );
+      await env.workspace.upsertConversationSummary(summary);
+    }
+    expect(env.workspace.conversations, hasLength(maxConversationsPerProject));
+
+    final adapter = _FakeAdapter([(_) async => _turn(text: '第51条答复')]);
+    final controller = env.controller(adapter);
+    await controller.sendUserMessage('第51条对话');
+
+    expect(controller.conversations, hasLength(maxConversationsPerProject));
+    expect(controller.conversations.any((c) => c.id == 'conv_cap_0'), isFalse);
+    expect(
+      await env.store.readConversation(env.workspace.projectId, 'conv_cap_0'),
+      isNull,
+    );
+    expect(
+      controller.conversations.any(
+        (c) => c.id == controller.activeConversationId,
+      ),
+      isTrue,
+    );
+  });
+
+  test('62. 多会话：跨作品隔离与 previewFeedback 试播帧落盘瘦身', () async {
+    final store = MemoryAgentSessionStore();
+    final projectA = _timingProject(delay: '0.1');
+    final projectB = EditorProject(
+      id: 'fedcba9876543210fedcba9876543210',
+      title: '作品B',
+      scenes: [
+        EditorScene('幕', [
+          StoryBeat('拍', [
+            EditCommand('dialogue', {'name': '旁白', 'text': 'B'}),
+          ]),
+        ]),
+      ],
+      updatedAt: DateTime.utc(2026, 1, 1),
+    );
+    final wsA = await EditorWorkspaceService.open(
+      project: projectA,
+      sessionStore: store,
+    );
+    final wsB = await EditorWorkspaceService.open(
+      project: projectB,
+      sessionStore: store,
+    );
+    final pngBytes = base64Decode(_tinyPngBase64);
+    final preview = StoryPreviewService(
+      renderer: _FakeRenderer(),
+      catalog: _catalog(),
+    );
+    final imageGen = ImageGenService(
+      clientFactory: () => MockClient((_) async => http.Response('{}', 500)),
+    );
+    final ctrlA = BuiltinAgentController(
+      workspace: wsA,
+      previewService: preview,
+      imageGenService: imageGen,
+      sessionStore: store,
+      modelAdapter: _FakeAdapter([(_) async => _turn(text: 'A的回复')]),
+      settingsProvider: () => _settings(),
+      chatApiKeyProvider: () async => 'k',
+    );
+    final ctrlB = BuiltinAgentController(
+      workspace: wsB,
+      previewService: preview,
+      imageGenService: imageGen,
+      sessionStore: store,
+      modelAdapter: _FakeAdapter([(_) async => _turn(text: 'B的回复')]),
+      settingsProvider: () => _settings(),
+      chatApiKeyProvider: () async => 'k',
+    );
+
+    await ctrlA.sendUserMessage(
+      '作品A消息',
+      attachments: [
+        UserMessageAttachmentInput(
+          id: 'att-a',
+          name: 'user.png',
+          bytes: pngBytes,
+          mimeType: 'image/png',
+        ),
+      ],
+    );
+    await ctrlB.sendUserMessage('作品B消息');
+    expect(ctrlA.conversations.map((c) => c.title), ['作品A消息']);
+    expect(ctrlB.conversations.map((c) => c.title), ['作品B消息']);
+    expect(
+      await store.readConversation(
+        projectB.id,
+        ctrlA.activeConversationId!,
+      ),
+      isNull,
+    );
+
+    // 验证封存对话时对 previewFeedback 剥离图片，同时保留用户原始图片附件。
+    final convAId = ctrlA.activeConversationId!;
+    final seededPreview = AgentChatMessage.user(
+      '自动试播结果（reportId=r-strip，帧=f1）',
+      images: [
+        AgentImageAttachment(
+          bytes: Uint8List.fromList([1, 2, 3, 4]),
+          mimeType: 'image/jpeg',
+          frameId: 'f1',
+        ),
+      ],
+      displayKind: AgentMessageDisplayKind.previewFeedback,
+    );
+    final existing = await store.readConversation(projectA.id, convAId);
+    await store.writeConversation(
+      projectA.id,
+      AgentConversationData(
+        conversationId: convAId,
+        summary: existing!.summary,
+        messages: [...existing.messages, seededPreview.toJson()],
+      ),
+    );
+    await ctrlA.restoreFromStore();
+    expect(
+      ctrlA.messages
+          .singleWhere(
+            (m) => m.displayKind == AgentMessageDisplayKind.previewFeedback,
+          )
+          .images,
+      hasLength(1),
+    );
+    await ctrlA.startNewConversation();
+    final sealed = await store.readConversation(projectA.id, convAId);
+    final strippedPreview = sealed!.messages
+        .map(AgentChatMessage.fromJson)
+        .singleWhere(
+          (m) => m.displayKind == AgentMessageDisplayKind.previewFeedback,
+        );
+    expect(strippedPreview.images, isEmpty);
+    expect(strippedPreview.text, contains('历史试播帧的图片已移除'));
+    final userMsg = sealed.messages
+        .map(AgentChatMessage.fromJson)
+        .singleWhere(
+          (m) => m.displayKind == AgentMessageDisplayKind.userPrompt,
+        );
+    expect(userMsg.images.single.bytes, pngBytes);
+  });
+
+  test('63. 多会话：仅切入查看旧对话后切走不推进 lastProjectRevision，再次切回仍提示作品已变更', () async {
+    final store = MemoryAgentSessionStore();
+    final project = _timingProject(delay: '0.1');
+    final workspace = await EditorWorkspaceService.open(
+      project: project,
+      sessionStore: store,
+    );
+    final controller = BuiltinAgentController(
+      workspace: workspace,
+      previewService: StoryPreviewService(
+        renderer: _FakeRenderer(),
+        catalog: _catalog(),
+      ),
+      imageGenService: ImageGenService(
+        clientFactory: () => MockClient((_) async => http.Response('{}', 500)),
+      ),
+      sessionStore: store,
+      modelAdapter: _FakeAdapter([
+        (_) async => _turn(text: '对话一回复'),
+        (_) async => _turn(text: '对话二回复'),
+      ]),
+      settingsProvider: () => _settings(),
+      chatApiKeyProvider: () async => 'k',
+    );
+
+    await controller.sendUserMessage('旧版本对话');
+    final conv1Id = controller.activeConversationId!;
+    final revAtConv1 = workspace.revision;
+
+    await controller.startNewConversation();
+    await controller.sendUserMessage('新对话');
+    final conv2Id = controller.activeConversationId!;
+
+    // 模拟外部手动编辑推进作品版本。
+    workspace.syncExternalProject(
+      project.copyWith(title: '已手改的作品'),
+      bumpRevision: true,
+    );
+    expect(workspace.revision, greaterThan(revAtConv1));
+
+    // 切入对话一仅浏览不发消息，再切回对话二，对话一的 lastProjectRevision 不应被推进。
+    expect(await controller.switchConversation(conv1Id), isTrue);
+    expect(controller.hasExternalProjectChange, isTrue);
+
+    expect(await controller.switchConversation(conv2Id), isTrue);
+    final persistedConv1 = await store.readConversation(project.id, conv1Id);
+    expect(persistedConv1?.summary.lastProjectRevision, revAtConv1);
+
+    // 再次切回对话一时，依然提示作品已有外部变更。
+    expect(await controller.switchConversation(conv1Id), isTrue);
+    expect(controller.hasExternalProjectChange, isTrue);
   });
 }
