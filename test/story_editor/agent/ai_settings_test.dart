@@ -1248,7 +1248,7 @@ void main() {
       expect(json.containsKey('token'), isFalse);
       expect(AiMcpConfig.fromJson(json), config);
 
-      // 宽松兼容：授权值可以是 bool 或缺少 projectId 的 Map；非法类型忽略。
+      // 宽松兼容：授权值可以是 bool 或缺少 projectId 的 Map；损坏条目 fail-closed 丢弃或降级只读。
       final loose = AiMcpConfig.fromJson(<String, Object?>{
         'enabled': 'yes',
         'followFocus': 1,
@@ -1259,6 +1259,7 @@ void main() {
           'p2': <String, Object?>{'canWrite': false},
           'p3': <String, Object?>{'projectId': 'ignored'},
           'p4': 'bad',
+          'p5': <String, Object?>{'canWrite': 'corrupted'},
         },
         'allowedImportDirs': <Object?>[' /a ', '/a', '', 42, null],
       });
@@ -1266,11 +1267,13 @@ void main() {
       expect(loose.followFocus, isTrue);
       expect(loose.allowImageReturn, isTrue);
       expect(loose.port, AiMcpConfig.defaultPort);
-      expect(loose.authorizedProjects.keys, ['p1', 'p2', 'p3', 'p4']);
+      expect(loose.authorizedProjects.keys, ['p1', 'p2', 'p3', 'p5']);
       expect(loose.isProjectWritable('p1'), isTrue);
       expect(loose.isProjectWritable('p2'), isFalse);
       expect(loose.isProjectWritable('p3'), isTrue);
-      expect(loose.isProjectWritable('p4'), isTrue);
+      expect(loose.isProjectAuthorized('p4'), isFalse);
+      expect(loose.isProjectAuthorized('p5'), isTrue);
+      expect(loose.isProjectWritable('p5'), isFalse);
       expect(loose.allowedImportDirs, ['/a']);
     });
 

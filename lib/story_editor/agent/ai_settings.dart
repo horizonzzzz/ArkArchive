@@ -1747,10 +1747,13 @@ class AiMcpProjectGrantConfig {
     final id = rawId is String && rawId.trim().isNotEmpty
         ? rawId.trim()
         : (fallbackProjectId ?? '').trim();
-    return AiMcpProjectGrantConfig(
-      projectId: id,
-      canWrite: raw['canWrite'] is bool ? raw['canWrite'] as bool : true,
-    );
+    final hasCanWrite = raw.containsKey('canWrite');
+    final rawCanWrite = raw['canWrite'];
+    // 字段明确缺失时按默认可写处理；若字段存在但类型损坏则 fail-closed 降级为只读。
+    final canWrite = !hasCanWrite
+        ? true
+        : (rawCanWrite is bool ? rawCanWrite : false);
+    return AiMcpProjectGrantConfig(projectId: id, canWrite: canWrite);
   }
 
   @override
@@ -1870,16 +1873,20 @@ class AiMcpConfig {
         final id = entry.key is String ? (entry.key as String).trim() : '';
         if (id.isEmpty) continue;
         final value = entry.value;
-        final canWrite = value is AiMcpProjectGrantConfig
-            ? value.canWrite
-            : value is Map
-            ? AiMcpProjectGrantConfig.fromJson(
-                value,
-                fallbackProjectId: id,
-              ).canWrite
-            : value is bool
-            ? value
-            : true;
+        final bool canWrite;
+        if (value is AiMcpProjectGrantConfig) {
+          canWrite = value.canWrite;
+        } else if (value is Map) {
+          canWrite = AiMcpProjectGrantConfig.fromJson(
+            value,
+            fallbackProjectId: id,
+          ).canWrite;
+        } else if (value is bool) {
+          canWrite = value;
+        } else {
+          // 损坏或未知类型的授权条目直接跳过，绝不 fail-open 授予写权限。
+          continue;
+        }
         grants[id] = AiMcpProjectGrantConfig(projectId: id, canWrite: canWrite);
       }
     }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show File, FileSystemException;
 import 'dart:isolate';
+import 'dart:typed_data' show BytesBuilder;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -346,10 +347,12 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     for (final existing in List<McpProjectGrant>.of(auth.grants)) {
       if (!desiredIds.contains(existing.projectId)) {
         auth.revokeProject(existing.projectId);
+        _relinquishMcpWriterIfAny(existing.projectId);
+        _disposeManagedWorkspace(existing.projectId);
       }
     }
     for (final entry in nextConfig.authorizedProjects.entries) {
-      auth.authorizeProject(
+      auth.syncProjectGrant(
         entry.key,
         title: _projectTitles[entry.key],
         canWrite: entry.value.canWrite,
@@ -901,7 +904,9 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     );
     final Uint8List bytes;
     try {
-      bytes = await verifiedFile.readAsBytes();
+      bytes = await _readBoundedFileBytes(verifiedFile, auth.maxAssetBytes);
+    } on McpToolError {
+      rethrow;
     } on FileSystemException catch (error) {
       throw McpToolError(
         code: 'INVALID_ARGUMENT',
@@ -959,6 +964,16 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       throw const McpToolError(
         code: 'INVALID_OPERATION',
         message: '当前会话尚无可撤销的批次',
+      );
+    }
+    final wsSession = entry.workspace.sessionFor(wsSessionId);
+    if (wsSession == null ||
+        wsSession.revoked ||
+        !wsSession.canWrite ||
+        entry.workspace.currentWriter?.id != wsSession.id) {
+      throw const McpToolError(
+        code: 'NOT_AUTHORIZED',
+        message: '当前会话已不再持有有效写租约，无法撤销批次',
       );
     }
     try {
@@ -1208,10 +1223,13 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       return wsSession;
     }
 
+    // 只读调用绝不覆盖已有的有效可写 MCP 会话绑定，避免导致后续 story_undo 失效或遗留孤儿写租约。
     if (existing != null &&
         !existing.revoked &&
-        existing.ownerKind == EditorSessionOwnerKind.mcp &&
-        existing.permission.allowImageEgress == auth.allowImageReturn) {
+        existing.ownerKind == EditorSessionOwnerKind.mcp) {
+      if (existing.canWrite) {
+        session.leaseToken = existing.leaseToken;
+      }
       return existing;
     }
     final wsSession = workspace.openSession(
@@ -1221,6 +1239,24 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     session.workspaceSessionId = wsSession.id;
     session.leaseToken = null;
     return wsSession;
+  }
+
+  /// 有界读取待导入文件字节，防止校验后被替换为超大文件导致内存耗尽。
+  static Future<Uint8List> _readBoundedFileBytes(
+    File file,
+    int maxBytes,
+  ) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in file.openRead()) {
+      builder.add(chunk);
+      if (builder.length > maxBytes) {
+        throw McpToolError(
+          code: 'INVALID_ARGUMENT',
+          message: '文件体积超出上限（最大 ${(maxBytes / (1024 * 1024)).toStringAsFixed(0)} MiB）',
+        );
+      }
+    }
+    return builder.takeBytes();
   }
 
   Future<void> _persistAndNotifyPatch({

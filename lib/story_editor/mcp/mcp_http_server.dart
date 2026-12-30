@@ -66,6 +66,7 @@ class McpHttpServer extends ChangeNotifier {
        _adapter = adapter,
        _maxRequestBytes = maxRequestBytes,
        _sseKeepAliveInterval = sseKeepAliveInterval {
+    _lastTokenGeneration = _auth.tokenGeneration;
     _auth.addListener(_handleAuthChanged);
     _lastToolsSignature = _toolPermissionSignature();
   }
@@ -108,7 +109,7 @@ class McpHttpServer extends ChangeNotifier {
     ),
     McpToolDefinition(
       name: 'story_undo',
-      description: '撤销当前绑定作品最近一次由 MCP 或编辑器提交的批次修改。',
+      description: '撤销当前 MCP 会话在绑定作品上最近一次提交的批次修改（中间若已有其他编辑则拒绝）。',
       inputSchema: {
         'type': 'object',
         'properties': {
@@ -139,6 +140,7 @@ class McpHttpServer extends ChangeNotifier {
   final Map<String, McpCancelToken> _inflight = {};
   final Set<String> _closedSessionIds = {};
   String? _lastToolsSignature;
+  int _lastTokenGeneration = 0;
 
   bool get isRunning => _server != null;
   int? get boundPort => _boundPort;
@@ -383,7 +385,13 @@ class McpHttpServer extends ChangeNotifier {
     if (colon >= 0) {
       if (host.indexOf(':') != colon) return false;
       final portPart = host.substring(colon + 1);
-      if (portPart.isEmpty || int.tryParse(portPart) == null) return false;
+      final parsedPort = int.tryParse(portPart);
+      if (parsedPort == null || parsedPort < 1 || parsedPort > 65535) {
+        return false;
+      }
+      if (_boundPort != null && parsedPort != _boundPort) {
+        return false;
+      }
       final hostname = host.substring(0, colon);
       return hostname == '127.0.0.1' || hostname == 'localhost';
     }
@@ -600,6 +608,20 @@ class McpHttpServer extends ChangeNotifier {
       return;
     }
 
+    final protocolVersionHeader = request.headers
+        .value('mcp-protocol-version')
+        ?.trim();
+    if (protocolVersionHeader != null &&
+        protocolVersionHeader.isNotEmpty &&
+        !kMcpSupportedProtocolVersions.contains(protocolVersionHeader)) {
+      await _sendHttpError(
+        request,
+        HttpStatus.badRequest,
+        '不支持的 MCP-Protocol-Version：$protocolVersionHeader',
+      );
+      return;
+    }
+
     final sessionId =
         request.headers.value('mcp-session-id')?.trim() ?? '';
     if (sessionId.isEmpty) {
@@ -631,6 +653,7 @@ class McpHttpServer extends ChangeNotifier {
 
     final token = McpCancelToken();
     final inflightKey = _inflightKey(sessionId, id);
+    _inflight[inflightKey]?.cancel('duplicate request id');
     _inflight[inflightKey] = token;
     _auth.touchSession(sessionId);
     try {
@@ -1017,7 +1040,7 @@ class McpHttpServer extends ChangeNotifier {
         'name': current.clientName,
         'version': current.clientVersion,
       },
-      'session': current.toJson(),
+      'session': current.toPublicJson(),
       'projects': projects,
     };
     return McpToolCallResult(payload: payload);
@@ -1037,9 +1060,12 @@ class McpHttpServer extends ChangeNotifier {
     );
     cancelToken.ensureNotCancelled();
     final current = _auth.session(session.mcpSessionId) ?? session;
+    final sanitized = Map<String, Object?>.of(opened)
+      ..remove('leaseToken')
+      ..remove('workspaceSessionId');
     return McpToolCallResult(
       payload: <String, Object?>{
-        ...opened,
+        ...sanitized,
         'projectId': projectId,
         'boundProjectId': projectId,
         'canWrite': _auth.canSessionWrite(current, projectId),
@@ -1093,6 +1119,22 @@ class McpHttpServer extends ChangeNotifier {
   }) async {
     cancelToken?.ensureNotCancelled();
     final current = _auth.session(session.mcpSessionId) ?? session;
+    final previousProjectId = current.boundProjectId;
+    if (previousProjectId != null &&
+        previousProjectId.isNotEmpty &&
+        previousProjectId != projectId) {
+      try {
+        await _adapter.releaseProjectSession(
+          projectId: previousProjectId,
+          session: current,
+        );
+      } on Object {
+        // 旧作品释放失败不阻断切换到新作品。
+      }
+      cancelToken?.ensureNotCancelled();
+      current.workspaceSessionId = null;
+      current.leaseToken = null;
+    }
     final opened = await _adapter.openProjectSession(
       projectId: projectId,
       session: current,
@@ -1549,6 +1591,14 @@ class McpHttpServer extends ChangeNotifier {
 
   void _handleAuthChanged() {
     if (_disposed) return;
+    if (_auth.tokenGeneration != _lastTokenGeneration) {
+      _lastTokenGeneration = _auth.tokenGeneration;
+      // 令牌变更或轮换后立即吊销所有旧会话、关闭 SSE 并取消在途请求。
+      final sessionsToRevoke = List<McpClientSession>.of(_auth.activeSessions);
+      for (final session in sessionsToRevoke) {
+        unawaited(_terminateSession(session));
+      }
+    }
     for (final session in _auth.sessions) {
       if (session.revoked && _closedSessionIds.add(session.mcpSessionId)) {
         unawaited(_handleExternallyRevokedSession(session));

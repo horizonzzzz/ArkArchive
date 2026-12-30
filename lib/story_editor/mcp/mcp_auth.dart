@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import 'mcp_host_adapter.dart';
@@ -116,6 +117,20 @@ class McpClientSession {
     'revoked': revoked,
     'writeRevoked': writeRevoked,
   };
+
+  /// 面向外部 MCP 响应的公开视图，不含内部工作区租约凭证。
+  Map<String, Object?> toPublicJson() => {
+    'mcpSessionId': mcpSessionId,
+    'clientName': clientName,
+    'clientVersion': clientVersion,
+    'connectedAt': connectedAt.toIso8601String(),
+    'lastActivityAt': lastActivityAt.toIso8601String(),
+    'boundProjectId': boundProjectId,
+    'writeCount': writeCount,
+    'allowImageReturn': allowImageReturn,
+    'revoked': revoked,
+    'writeRevoked': writeRevoked,
+  };
 }
 
 /// MCP 的令牌、作品授权、会话与本地导入目录管理。
@@ -146,12 +161,16 @@ class McpAuthManager extends ChangeNotifier {
   final int maxAssetBytes;
 
   String? _token;
+  int _tokenGeneration = 0;
   bool _defaultAllowImageReturn = true;
   final Map<String, McpProjectGrant> _grants = {};
   final Map<String, McpClientSession> _sessions = {};
   final List<String> _allowedImportDirs = [];
 
   String? get token => _token;
+
+  /// 令牌代次；每次令牌变更、轮换或清空递增，供服务端吊销旧会话与 SSE。
+  int get tokenGeneration => _tokenGeneration;
 
   /// 兼容旧 MCP 命名：桌面端展示给用户的配对令牌。
   String? get pairingToken => _token;
@@ -197,12 +216,14 @@ class McpAuthManager extends ChangeNotifier {
     }
     if (_token == trimmed) return;
     _token = trimmed;
+    _tokenGeneration++;
     notifyListeners();
   }
 
   /// 生成并保存新的高熵随机令牌。
   String rotateToken() {
     _token = _generateToken();
+    _tokenGeneration++;
     notifyListeners();
     return _token!;
   }
@@ -212,6 +233,7 @@ class McpAuthManager extends ChangeNotifier {
   void clearToken() {
     if (_token == null) return;
     _token = null;
+    _tokenGeneration++;
     notifyListeners();
   }
 
@@ -256,6 +278,39 @@ class McpAuthManager extends ChangeNotifier {
         writeRevoked: false,
       );
     }
+    notifyListeners();
+  }
+
+  /// 从持久化配置同步作品授权元数据，绝不清除用户已触发的 `writeRevoked`。
+  void syncProjectGrant(
+    String projectId, {
+    String? title,
+    required bool canWrite,
+  }) {
+    final id = projectId.trim();
+    if (id.isEmpty) return;
+    final existing = _grants[id];
+    if (existing != null) {
+      var changed = false;
+      final trimmedTitle = title?.trim() ?? '';
+      if (trimmedTitle.isNotEmpty && existing.projectTitle != trimmedTitle) {
+        existing.projectTitle = trimmedTitle;
+        changed = true;
+      }
+      if (existing.canWrite != canWrite) {
+        existing.canWrite = canWrite;
+        changed = true;
+      }
+      if (changed) notifyListeners();
+      return;
+    }
+    _grants[id] = McpProjectGrant(
+      projectId: id,
+      projectTitle: title?.trim() ?? '',
+      canWrite: canWrite,
+      grantedAt: _clock(),
+      writeRevoked: false,
+    );
     notifyListeners();
   }
 
@@ -648,9 +703,8 @@ class McpAuthManager extends ChangeNotifier {
   }
 
   static bool _constantTimeEquals(String expected, String candidate) {
-    final left = utf8.encode(expected);
-    final right = utf8.encode(candidate);
-    if (left.length != right.length) return false;
+    final left = sha256.convert(utf8.encode(expected)).bytes;
+    final right = sha256.convert(utf8.encode(candidate)).bytes;
     var diff = 0;
     for (var i = 0; i < left.length; i++) {
       diff |= left[i] ^ right[i];

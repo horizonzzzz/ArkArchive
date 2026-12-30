@@ -127,6 +127,9 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
       if (_portCtrl.text != next) _portCtrl.text = next;
       _portError = null;
     }
+    if (oldWidget.bearerToken != widget.bearerToken) {
+      _tokenVisible = false;
+    }
   }
 
   @override

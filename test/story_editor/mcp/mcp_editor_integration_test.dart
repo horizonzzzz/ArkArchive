@@ -651,5 +651,85 @@ void main() {
       );
       expect(mcpSession.writeRevoked, isTrue);
     });
+
+    test('停止并接管后修改其他 MCP 配置不会重置 writeRevoked', () async {
+      final env = await _setupMcpHarness();
+      await env.client.initialize();
+
+      final readPayload = env.client.decodeTextPayload(
+        await env.client.callTool('story_read', {'view': 'outline'}),
+      );
+      final rev0 = readPayload['revision'] as int;
+
+      env.host.stopAndTakeOverProject(env.project.id);
+      await env.host.setAllowImageReturn(false);
+      await env.host.setFollowFocus(false);
+
+      final rejected = await env.client.callTool('story_patch', {
+        'baseRevision': rev0,
+        'operations': [
+          {'op': 'set_metadata', 'title': '不应被绕过写入'},
+        ],
+      });
+      expect(rejected['isError'], isTrue);
+      expect(env.client.decodeTextPayload(rejected)['code'], 'NOT_AUTHORIZED');
+    });
+
+    test('切换返图开关后执行 story_read 不会破坏可写会话，随后 story_undo 仍成功', () async {
+      final env = await _setupMcpHarness();
+      await env.client.initialize();
+
+      final readPayload = env.client.decodeTextPayload(
+        await env.client.callTool('story_read', {'view': 'outline'}),
+      );
+      final rev0 = readPayload['revision'] as int;
+
+      final patchRes = await env.client.callTool('story_patch', {
+        'baseRevision': rev0,
+        'operations': [
+          {'op': 'set_metadata', 'title': 'MCP 已改标题'},
+        ],
+      });
+      expect(patchRes['isError'], isNot(true));
+
+      await env.host.setAllowImageReturn(false);
+      final readAgain = await env.client.callTool('story_read', {
+        'view': 'outline',
+      });
+      expect(readAgain['isError'], isNot(true));
+
+      final undoRes = await env.client.callTool('story_undo', {});
+      expect(undoRes['isError'], isNot(true));
+      expect(env.appliedPatches.last.isUndo, isTrue);
+      expect(env.appliedPatches.last.project.title, 'MCP 集成测试作品');
+    });
+
+    test('story_status 与 story_open 响应不泄露内部 leaseToken 或 workspaceSessionId', () async {
+      final env = await _setupMcpHarness();
+      await env.client.initialize();
+
+      final openPayload = env.client.decodeTextPayload(
+        await env.client.callTool('story_open', {'projectId': env.project.id}),
+      );
+      expect(openPayload.containsKey('leaseToken'), isFalse);
+      expect(openPayload.containsKey('workspaceSessionId'), isFalse);
+
+      final statusPayload = env.client.decodeTextPayload(
+        await env.client.callTool('story_status', {}),
+      );
+      final sessionJson = statusPayload['session'] as Map<String, dynamic>;
+      expect(sessionJson.containsKey('leaseToken'), isFalse);
+      expect(sessionJson.containsKey('workspaceSessionId'), isFalse);
+    });
+
+    test('轮换 Bearer Token 后旧会话被立即吊销', () async {
+      final env = await _setupMcpHarness();
+      await env.client.initialize();
+      expect(env.host.auth.activeSessions, hasLength(1));
+
+      await env.host.rotateToken();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(env.host.auth.activeSessions, isEmpty);
+    });
   });
 }
