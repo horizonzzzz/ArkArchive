@@ -2,269 +2,28 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'package:arknights_story_player/app/backup/backup_config.dart';
 import 'package:arknights_story_player/app/backup/backup_manifest.dart';
 import 'package:arknights_story_player/app/backup/backup_remote.dart';
 import 'package:arknights_story_player/app/backup/backup_service.dart';
+import 'package:arknights_story_player/app/backup/webdav_client.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
-import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
-import 'package:arknights_story_player/story_player/data/file_cache.dart';
 import 'package:arknights_story_player/story_player/data/playback_progress.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/runtime/playback_checkpoint.dart';
 
-class _MemoryFileCache extends FileCache {
-  final Map<Uri, Uint8List> data = {};
-
-  @override
-  Future<void> clear({Set<Uri> keep = const {}}) async {
-    data.removeWhere((uri, _) => !keep.contains(uri));
-  }
-
-  @override
-  Future<void> delete(Uri uri, {String? story}) async => data.remove(uri);
-
-  @override
-  Future<void> deleteStory(String story) async {}
-
-  @override
-  Future<String?> location() async => null;
-
-  @override
-  Future<void> openDirectory() async {}
-
-  @override
-  Future<Uint8List?> read(
-    Uri uri, {
-    String? story,
-    bool allowShared = true,
-  }) async => data[uri];
-
-  @override
-  Future<void> setDirectory(String parentPath) async {}
-
-  @override
-  Future<int> size() async => 0;
-
-  @override
-  Future<void> write(Uri uri, Uint8List bytes, {String? story}) async {
-    data[uri] = Uint8List.fromList(bytes);
-  }
-}
-
-class _MemorySecretStore implements BackupSecretStore {
-  final Map<String, String> values = {};
-
-  @override
-  Future<void> delete(String key) async => values.remove(key);
-
-  @override
-  Future<String?> read(String key) async => values[key];
-
-  @override
-  Future<void> write(String key, String value) async => values[key] = value;
-}
-
-class _MemoryEditorStorage extends EditorStorage {
-  final Map<String, Uint8List> drafts = {};
-  final Map<String, Uint8List> positions = {};
-  final Map<String, Map<String, Uint8List>> assets = {};
-
-  @override
-  Future<int?> storageBytes() async {
-    var total = 0;
-    for (final b in drafts.values) {
-      total += b.length;
-    }
-    for (final map in assets.values) {
-      for (final b in map.values) {
-        total += b.length;
-      }
-    }
-    return total;
-  }
-
-  @override
-  Future<Uint8List?> readAssetBytes(String id, String assetKey) async =>
-      assets[id]?[assetKey];
-
-  @override
-  Future<List<EditorRawDraft>> listRawDrafts() async =>
-      (await scanRawDrafts()).drafts;
-
-  @override
-  Future<EditorDraftScanResult> scanRawDrafts() async {
-    final result = <EditorRawDraft>[];
-    var skipped = 0;
-    for (final entry in drafts.entries) {
-      try {
-        result.add(
-          parseEditorRawDraft(
-            entry.value,
-            positionBytes: positions[entry.key],
-          ),
-        );
-      } on FormatException {
-        skipped++;
-      }
-    }
-    result.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    return EditorDraftScanResult(
-      drafts: result,
-      skippedCorruptedCount: skipped,
-    );
-  }
-
-  @override
-  Future<void> writeRawDraft({
-    required String id,
-    required Uint8List metadataBytes,
-    Uint8List? positionBytes,
-    Map<String, Uint8List> assets = const {},
-  }) async {
-    drafts[id] = Uint8List.fromList(metadataBytes);
-    if (positionBytes != null && positionBytes.isNotEmpty) {
-      positions[id] = Uint8List.fromList(positionBytes);
-    } else {
-      positions.remove(id);
-    }
-    if (assets.isNotEmpty) {
-      final bucket = this.assets.putIfAbsent(id, () => {});
-      for (final entry in assets.entries) {
-        bucket[entry.key] = Uint8List.fromList(entry.value);
-      }
-    }
-  }
-
-  @override
-  Future<void> delete(String id) async {
-    drafts.remove(id);
-    positions.remove(id);
-    assets.remove(id);
-  }
-}
-
-class _MemoryRemoteClient implements BackupRemoteClient {
-  final Map<String, Uint8List> objects = {};
-  int putCount = 0;
-
-  @override
-  void close() {}
-
-  @override
-  Future<void> delete(
-    String logicalPath, {
-    BackupCancelToken? cancelToken,
-  }) async {
-    cancelToken?.throwIfCancelled();
-    objects.remove(logicalPath);
-  }
-
-  @override
-  Future<void> ensureDirectory(
-    String logicalDirPath, {
-    BackupCancelToken? cancelToken,
-  }) async {
-    cancelToken?.throwIfCancelled();
-  }
-
-  @override
-  Future<Uint8List?> get(
-    String logicalPath, {
-    BackupCancelToken? cancelToken,
-  }) async {
-    cancelToken?.throwIfCancelled();
-    return objects[logicalPath];
-  }
-
-  @override
-  Future<bool> head(
-    String logicalPath, {
-    BackupCancelToken? cancelToken,
-  }) async {
-    cancelToken?.throwIfCancelled();
-    return objects.containsKey(logicalPath);
-  }
-
-  @override
-  Future<void> put(
-    String logicalPath,
-    Uint8List bytes, {
-    String contentType = 'application/octet-stream',
-    BackupCancelToken? cancelToken,
-  }) async {
-    cancelToken?.throwIfCancelled();
-    putCount++;
-    objects[logicalPath] = Uint8List.fromList(bytes);
-  }
-
-  @override
-  Future<void> testConnection({BackupCancelToken? cancelToken}) async {
-    cancelToken?.throwIfCancelled();
-  }
-
-  @override
-  Future<List<String>> list(
-    String logicalDirPath, {
-    BackupCancelToken? cancelToken,
-  }) async {
-    cancelToken?.throwIfCancelled();
-    final prefix = logicalDirPath.endsWith('/')
-        ? logicalDirPath
-        : '$logicalDirPath/';
-    return objects.keys.where((path) => path.startsWith(prefix)).toList();
-  }
-}
-
-EditorProject _buildProject({
-  required String id,
-  required String title,
-  required DateTime updatedAt,
-  required String lineText,
-  EditorAsset? asset,
-}) => EditorProject(
-  id: id,
-  title: title,
-  scenes: [
-    EditorScene(
-      '第一幕',
-      [
-        StoryBeat('分镜 1', [
-          EditCommand('dialogue', {'name': '阿米娅', 'text': lineText}),
-        ]),
-      ],
-    ),
-  ],
-  assets: asset == null ? const {} : {asset.key: asset},
-  updatedAt: updatedAt,
-);
-
+import '../helpers/backup_fakes.dart';
+import '../helpers/memory_cache.dart';
 const _validHashA =
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const _validHashB =
     'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
-
-AiChatProviderProfile _aiProviderProfile(
-  String id, {
-  String baseUrl = 'https://api.example.com/v1',
-  String modelId = 'model-1',
-  String header = '',
-}) => AiChatProviderProfile(
-  id: id,
-  name: id,
-  baseUrl: baseUrl,
-  activeModelId: modelId,
-  modelProfiles: {
-    modelId: AiModelProfile(modelId: modelId, displayName: '$modelId 配置'),
-  },
-  compat: ChatApiCompat(
-    customHeaders: header.isEmpty ? const {'X-Keep': '1'} : {'X-Test': header},
-  ),
-);
 
 BackupConfig _configOnly() => const BackupConfig(
   activeProvider: BackupProviderType.webdav,
@@ -293,17 +52,18 @@ const _testConfig = BackupConfig(
 
   ),
 );
+const _allScopeConfig = allScopeBackupConfig;
 
 void main() {
   group('BackupService 增量备份与恢复', () {
     test('首次全量上传，二次备份跳过未变更素材与作品', () async {
-      final remote = _MemoryRemoteClient();
-      final store = AssetStore(cache: _MemoryFileCache());
+      final remote = MemoryBackupRemoteClient();
+      final store = AssetStore(cache: MemoryCache());
       addTearDown(store.close);
-      final editor = _MemoryEditorStorage();
+      final editor = MemoryBackupEditorStorage();
       final repo = BackupConfigRepository(
         store: store,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
 
       await store.setPlaybackProgress(
@@ -325,7 +85,7 @@ void main() {
         width: 1280,
         height: 720,
       );
-      final project = _buildProject(
+      final project = buildTestEditorProject(
         id: '11111111111111111111111111111111',
         title: '罗德岛日常',
         updatedAt: DateTime.utc(2026, 12, 10, 12),
@@ -365,15 +125,15 @@ void main() {
     });
 
     test('智能合并恢复：进度取并集/较新，创作同 ID 冲突将旧版另存为副本', () async {
-      final remote = _MemoryRemoteClient();
+      final remote = MemoryBackupRemoteClient();
 
       // 设备 A 备份
-      final storeA = AssetStore(cache: _MemoryFileCache());
+      final storeA = AssetStore(cache: MemoryCache());
       addTearDown(storeA.close);
-      final editorA = _MemoryEditorStorage();
+      final editorA = MemoryBackupEditorStorage();
       final repoA = BackupConfigRepository(
         store: storeA,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       await storeA.setPlaybackProgress(
         PlaybackProgress(
@@ -395,7 +155,7 @@ void main() {
         width: 1280,
         height: 720,
       );
-      final remoteNewerProject = _buildProject(
+      final remoteNewerProject = buildTestEditorProject(
         id: sharedId,
         title: '切尔诺伯格（远端新版）',
         updatedAt: DateTime.utc(2026, 12, 12, 12),
@@ -417,12 +177,12 @@ void main() {
       await serviceA.backup(_testConfig);
 
       // 设备 B 本地已有旧版同 ID 作品、本地独有作品与更旧的阅读断点
-      final storeB = AssetStore(cache: _MemoryFileCache());
+      final storeB = AssetStore(cache: MemoryCache());
       addTearDown(storeB.close);
-      final editorB = _MemoryEditorStorage();
+      final editorB = MemoryBackupEditorStorage();
       final repoB = BackupConfigRepository(
         store: storeB,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       await storeB.setPlaybackProgress(
         PlaybackProgress(
@@ -442,14 +202,14 @@ void main() {
       );
       await storeB.markStoryCompleted('story/only-local-done');
 
-      final localOlderProject = _buildProject(
+      final localOlderProject = buildTestEditorProject(
         id: sharedId,
         title: '切尔诺伯格（本地旧版）',
         updatedAt: DateTime.utc(2026, 12, 11, 8),
         lineText: '本地旧对白',
         asset: asset,
       );
-      final localUniqueProject = _buildProject(
+      final localUniqueProject = buildTestEditorProject(
         id: '33333333333333333333333333333333',
         title: '仅本地存在的草稿',
         updatedAt: DateTime.utc(2026, 12, 11, 9),
@@ -503,13 +263,13 @@ void main() {
     });
 
     test('覆盖模式恢复会清理本地独有作品并替换阅读进度', () async {
-      final remote = _MemoryRemoteClient();
-      final storeA = AssetStore(cache: _MemoryFileCache());
+      final remote = MemoryBackupRemoteClient();
+      final storeA = AssetStore(cache: MemoryCache());
       addTearDown(storeA.close);
-      final editorA = _MemoryEditorStorage();
+      final editorA = MemoryBackupEditorStorage();
       final repoA = BackupConfigRepository(
         store: storeA,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       await storeA.markStoryCompleted('story/remote');
       final serviceA = BackupService(
@@ -520,15 +280,15 @@ void main() {
       );
       await serviceA.backup(_testConfig);
 
-      final storeB = AssetStore(cache: _MemoryFileCache());
+      final storeB = AssetStore(cache: MemoryCache());
       addTearDown(storeB.close);
-      final editorB = _MemoryEditorStorage();
+      final editorB = MemoryBackupEditorStorage();
       final repoB = BackupConfigRepository(
         store: storeB,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       await storeB.markStoryCompleted('story/local-only');
-      final localOnly = _buildProject(
+      final localOnly = buildTestEditorProject(
         id: '44444444444444444444444444444444',
         title: '会被清理的本地作品',
         updatedAt: DateTime.utc(2026, 12, 12),
@@ -578,13 +338,13 @@ void main() {
     });
 
     test('内容寻址对象保证中途取消后旧快照仍完整可恢复', () async {
-      final remote = _MemoryRemoteClient();
-      final storeA = AssetStore(cache: _MemoryFileCache());
+      final remote = MemoryBackupRemoteClient();
+      final storeA = AssetStore(cache: MemoryCache());
       addTearDown(storeA.close);
-      final editorA = _MemoryEditorStorage();
+      final editorA = MemoryBackupEditorStorage();
       final repoA = BackupConfigRepository(
         store: storeA,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       await storeA.markStoryCompleted('story/v1');
       final serviceA = BackupService(
@@ -619,14 +379,14 @@ void main() {
       );
 
       // 另一台设备恢复仍应完整拿到 v1，不会因旧固定路径被覆盖而校验失败。
-      final storeB = AssetStore(cache: _MemoryFileCache());
+      final storeB = AssetStore(cache: MemoryCache());
       addTearDown(storeB.close);
       final serviceB = BackupService(
         store: storeB,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: BackupConfigRepository(
           store: storeB,
-          secretStore: _MemorySecretStore(),
+          secretStore: MemoryBackupSecretStore(),
         ),
         remoteFactory: (_) => remote,
       );
@@ -635,16 +395,16 @@ void main() {
     });
 
     test('恢复两阶段校验失败时不污染本地进度，且严格校验 position 哈希', () async {
-      final remote = _MemoryRemoteClient();
-      final storeA = AssetStore(cache: _MemoryFileCache());
+      final remote = MemoryBackupRemoteClient();
+      final storeA = AssetStore(cache: MemoryCache());
       addTearDown(storeA.close);
-      final editorA = _MemoryEditorStorage();
+      final editorA = MemoryBackupEditorStorage();
       final repoA = BackupConfigRepository(
         store: storeA,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       await storeA.markStoryCompleted('story/from-remote');
-      final project = _buildProject(
+      final project = buildTestEditorProject(
         id: '55555555555555555555555555555555',
         title: '带游标作品',
         updatedAt: DateTime.utc(2026, 12, 12, 10),
@@ -668,16 +428,16 @@ void main() {
       final posPath = manifest.projectPositionPath(manifest.projects.single);
       remote.objects[posPath] = Uint8List.fromList(utf8.encode('{"tampered":1}'));
 
-      final storeB = AssetStore(cache: _MemoryFileCache());
+      final storeB = AssetStore(cache: MemoryCache());
       addTearDown(storeB.close);
       await storeB.markStoryCompleted('story/local-only');
-      final editorB = _MemoryEditorStorage();
+      final editorB = MemoryBackupEditorStorage();
       final serviceB = BackupService(
         store: storeB,
         editorStorage: editorB,
         configRepository: BackupConfigRepository(
           store: storeB,
-          secretStore: _MemorySecretStore(),
+          secretStore: MemoryBackupSecretStore(),
         ),
         remoteFactory: (_) => remote,
       );
@@ -697,17 +457,17 @@ void main() {
     });
 
     test('备份前预检可识别远端独有作品与本地损坏草稿，且长标题冲突副本可正常解码并保留游标', () async {
-      final remote = _MemoryRemoteClient();
-      final storeA = AssetStore(cache: _MemoryFileCache());
+      final remote = MemoryBackupRemoteClient();
+      final storeA = AssetStore(cache: MemoryCache());
       addTearDown(storeA.close);
-      final editorA = _MemoryEditorStorage();
+      final editorA = MemoryBackupEditorStorage();
       final repoA = BackupConfigRepository(
         store: storeA,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       final longTitle = '很长的作品标题' * 16; // 112 字符
       const sharedId = '66666666666666666666666666666666';
-      final projectA = _buildProject(
+      final projectA = buildTestEditorProject(
         id: sharedId,
         title: longTitle,
         updatedAt: DateTime.utc(2026, 12, 12, 12),
@@ -727,9 +487,9 @@ void main() {
       await serviceA.backup(_testConfig);
 
       // 设备 B 无该作品，且本地存在 1 篇损坏草稿。
-      final storeB = AssetStore(cache: _MemoryFileCache());
+      final storeB = AssetStore(cache: MemoryCache());
       addTearDown(storeB.close);
-      final editorB = _MemoryEditorStorage();
+      final editorB = MemoryBackupEditorStorage();
       editorB.drafts['77777777777777777777777777777777'] = Uint8List.fromList(
         utf8.encode('{corrupted-json'),
       );
@@ -738,7 +498,7 @@ void main() {
         editorStorage: editorB,
         configRepository: BackupConfigRepository(
           store: storeB,
-          secretStore: _MemorySecretStore(),
+          secretStore: MemoryBackupSecretStore(),
         ),
         remoteFactory: (_) => remote,
       );
@@ -749,7 +509,7 @@ void main() {
       expect(preflight.skippedCorruptedDrafts, 1);
 
       // 放一个同 ID 的本地旧版触发长标题冲突副本。
-      final localOlder = _buildProject(
+      final localOlder = buildTestEditorProject(
         id: sharedId,
         title: longTitle,
         updatedAt: DateTime.utc(2026, 12, 11, 8),
@@ -777,20 +537,20 @@ void main() {
 
   group('AI 模型配置与 API Key 备份恢复', () {
     test('AI 配置与密钥随“配置”完整备份，二次备份跳过未变更对象且摘要不泄露密钥', () async {
-      final remote = _MemoryRemoteClient();
-      final store = AssetStore(cache: _MemoryFileCache());
+      final remote = MemoryBackupRemoteClient();
+      final store = AssetStore(cache: MemoryCache());
       addTearDown(store.close);
-      final editor = _MemoryEditorStorage();
+      final editor = MemoryBackupEditorStorage();
       final repo = BackupConfigRepository(
         store: store,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       final aiRepo = AiSettingsRepository(
         store: store,
         secretStore: MemoryAiSecretStore(),
       );
-      final p1 = _aiProviderProfile('p1', header: 'remote');
-      final p2 = _aiProviderProfile(
+      final p1 = buildTestAiProvider('p1', header: 'remote');
+      final p2 = buildTestAiProvider(
         'p2',
         baseUrl: 'https://api2.example.com/v1',
       );
@@ -872,30 +632,30 @@ void main() {
     });
 
     test('智能合并保留双方独有供应商、远端覆盖同 ID 配置并保留本地缺失密钥', () async {
-      final remote = _MemoryRemoteClient();
+      final remote = MemoryBackupRemoteClient();
 
-      final storeA = AssetStore(cache: _MemoryFileCache());
+      final storeA = AssetStore(cache: MemoryCache());
       addTearDown(storeA.close);
       final repoA = BackupConfigRepository(
         store: storeA,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       final aiA = AiSettingsRepository(
         store: storeA,
         secretStore: MemoryAiSecretStore(),
       );
-      final remoteP1 = _aiProviderProfile(
+      final remoteP1 = buildTestAiProvider(
         'p1',
         baseUrl: 'https://new.example.com/v1',
         modelId: 'm-new',
         header: 'remote',
       );
-      final remoteP2 = _aiProviderProfile(
+      final remoteP2 = buildTestAiProvider(
         'p2',
         baseUrl: 'https://p2.example.com/v1',
         header: 'remote2',
       );
-      final remoteP4 = _aiProviderProfile(
+      final remoteP4 = buildTestAiProvider(
         'p4',
         baseUrl: 'https://p4-remote.example.com/v1',
         modelId: 'm4-new',
@@ -921,7 +681,7 @@ void main() {
 
       final serviceA = BackupService(
         store: storeA,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: repoA,
         aiSettingsRepository: aiA,
         remoteFactory: (_) => remote,
@@ -930,26 +690,26 @@ void main() {
       );
       await serviceA.backup(_configOnly());
 
-      final storeB = AssetStore(cache: _MemoryFileCache());
+      final storeB = AssetStore(cache: MemoryCache());
       addTearDown(storeB.close);
       final repoB = BackupConfigRepository(
         store: storeB,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       final secretB = MemoryAiSecretStore();
       final aiB = AiSettingsRepository(store: storeB, secretStore: secretB);
-      final localP1 = _aiProviderProfile(
+      final localP1 = buildTestAiProvider(
         'p1',
         baseUrl: 'https://old.example.com/v1',
         modelId: 'm-old',
         header: 'local',
       );
-      final localP3 = _aiProviderProfile(
+      final localP3 = buildTestAiProvider(
         'p3',
         baseUrl: 'https://p3.example.com/v1',
         header: 'local3',
       );
-      final localP4 = _aiProviderProfile(
+      final localP4 = buildTestAiProvider(
         'p4',
         baseUrl: 'https://p4-local.example.com/v1',
         modelId: 'm4-old',
@@ -976,7 +736,7 @@ void main() {
 
       final serviceB = BackupService(
         store: storeB,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: repoB,
         aiSettingsRepository: aiB,
         remoteFactory: (_) => remote,
@@ -1046,14 +806,14 @@ void main() {
     });
 
     test('远端 AI 设置对象被篡改时阶段一失败且不污染本地配置与密钥', () async {
-      final remote = _MemoryRemoteClient();
-      final storeA = AssetStore(cache: _MemoryFileCache());
+      final remote = MemoryBackupRemoteClient();
+      final storeA = AssetStore(cache: MemoryCache());
       addTearDown(storeA.close);
       final aiA = AiSettingsRepository(
         store: storeA,
         secretStore: MemoryAiSecretStore(),
       );
-      final p1 = _aiProviderProfile('p1');
+      final p1 = buildTestAiProvider('p1');
       await aiA.saveChatConfig(
         AiChatConfig(
           enabled: true,
@@ -1064,10 +824,10 @@ void main() {
       await aiA.saveChatProvider(p1, newApiKey: 'remote-key', setActive: true);
       final serviceA = BackupService(
         store: storeA,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: BackupConfigRepository(
           store: storeA,
-          secretStore: _MemorySecretStore(),
+          secretStore: MemoryBackupSecretStore(),
         ),
         aiSettingsRepository: aiA,
         remoteFactory: (_) => remote,
@@ -1081,11 +841,11 @@ void main() {
       final aiPath = manifest.aiSettingsPath();
       remote.objects[aiPath] = Uint8List.fromList(utf8.encode('{"tampered":1}'));
 
-      final storeB = AssetStore(cache: _MemoryFileCache());
+      final storeB = AssetStore(cache: MemoryCache());
       addTearDown(storeB.close);
       final secretB = MemoryAiSecretStore();
       final aiB = AiSettingsRepository(store: storeB, secretStore: secretB);
-      final localP1 = _aiProviderProfile('p1', baseUrl: 'https://local.example.com/v1');
+      final localP1 = buildTestAiProvider('p1', baseUrl: 'https://local.example.com/v1');
       await aiB.saveChatConfig(
         AiChatConfig(
           enabled: false,
@@ -1097,10 +857,10 @@ void main() {
       final localBefore = await aiB.load();
       final serviceB = BackupService(
         store: storeB,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: BackupConfigRepository(
           store: storeB,
-          secretStore: _MemorySecretStore(),
+          secretStore: MemoryBackupSecretStore(),
         ),
         aiSettingsRepository: aiB,
         remoteFactory: (_) => remote,
@@ -1125,19 +885,19 @@ void main() {
     });
 
     test('旧清单不含 aiSettings 或未注入仓库时保持兼容', () async {
-      final remote = _MemoryRemoteClient();
-      final storeA = AssetStore(cache: _MemoryFileCache());
+      final remote = MemoryBackupRemoteClient();
+      final storeA = AssetStore(cache: MemoryCache());
       addTearDown(storeA.close);
       final repoA = BackupConfigRepository(
         store: storeA,
-        secretStore: _MemorySecretStore(),
+        secretStore: MemoryBackupSecretStore(),
       );
       await storeA.setPlaybackSettings(
         const PlaybackSettings(lightTheme: true, master: 0.4),
       );
       final serviceANoAi = BackupService(
         store: storeA,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: repoA,
         remoteFactory: (_) => remote,
         appVersion: '1.5.0+20',
@@ -1149,13 +909,13 @@ void main() {
       );
       expect(legacyManifest.aiSettings, isNull);
 
-      final storeB = AssetStore(cache: _MemoryFileCache());
+      final storeB = AssetStore(cache: MemoryCache());
       addTearDown(storeB.close);
       final aiB = AiSettingsRepository(
         store: storeB,
         secretStore: MemoryAiSecretStore(),
       );
-      final p1 = _aiProviderProfile('p1');
+      final p1 = buildTestAiProvider('p1');
       await aiB.saveChatConfig(
         AiChatConfig(
           enabled: false,
@@ -1166,10 +926,10 @@ void main() {
       await aiB.saveChatProvider(p1, newApiKey: 'local-key');
       final serviceB = BackupService(
         store: storeB,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: BackupConfigRepository(
           store: storeB,
-          secretStore: _MemorySecretStore(),
+          secretStore: MemoryBackupSecretStore(),
         ),
         aiSettingsRepository: aiB,
         remoteFactory: (_) => remote,
@@ -1187,10 +947,10 @@ void main() {
       // 远端清单含 AI 设置，但恢复端未注入仓库时跳过 AI 恢复。
       final serviceBWithAi = BackupService(
         store: storeB,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: BackupConfigRepository(
           store: storeB,
-          secretStore: _MemorySecretStore(),
+          secretStore: MemoryBackupSecretStore(),
         ),
         aiSettingsRepository: aiB,
         remoteFactory: (_) => remote,
@@ -1204,10 +964,10 @@ void main() {
       expect(aiManifest.aiSettings, isNotNull);
       final serviceBNoRepo = BackupService(
         store: storeB,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: BackupConfigRepository(
           store: storeB,
-          secretStore: _MemorySecretStore(),
+          secretStore: MemoryBackupSecretStore(),
         ),
         remoteFactory: (_) => remote,
         appVersion: '1.5.0+20',
@@ -1222,4 +982,405 @@ void main() {
     });
   });
 
+  group('BackupService 远端旧对象垃圾回收（GC）', () {
+    test('连续备份后删除旧对象与未引用素材，保留仍被引用的对象', () async {
+      final remote = MemoryBackupRemoteClient();
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      final editor = MemoryBackupEditorStorage();
+      final repo = BackupConfigRepository(
+        store: store,
+        secretStore: MemoryBackupSecretStore(),
+      );
+      final aiRepo = AiSettingsRepository(
+        store: store,
+        secretStore: MemoryAiSecretStore(),
+      );
+      final provider = buildTestAiProvider('p1', name: '主供应商', modelId: 'm1', modelDisplayName: '模型一');
+      await aiRepo.saveChatConfig(
+        AiChatConfig(
+          enabled: true,
+          activeProviderId: 'p1',
+          providers: [provider],
+        ),
+      );
+      await aiRepo.saveChatProvider(
+        provider,
+        newApiKey: 'sk-old',
+        setActive: true,
+      );
+      await store.setPlaybackProgress(
+        PlaybackProgress(
+          path: 'obt/main/level_main_01-01_beg',
+          scriptHash: 'a' * 64,
+          checkpoint: PlaybackCheckpoint(cursor: 10, trace: [0, 1, 2]),
+          updatedAt: DateTime.utc(2026, 12, 10, 10),
+        ),
+      );
+      await store.setPlaybackSettings(
+        const PlaybackSettings(lightTheme: true, master: 0.5),
+      );
+      final asset = EditorAsset.create(
+        'bg.png',
+        Uint8List.fromList([1, 2, 3, 4]),
+        width: 1280,
+        height: 720,
+      );
+      final project = buildTestEditorProject(
+        id: '11111111111111111111111111111111',
+        title: '罗德岛日常',
+        updatedAt: DateTime.utc(2026, 12, 10, 12),
+        lineText: '旧台词',
+        asset: asset,
+      );
+      await editor.writeRawDraft(
+        id: project.id,
+        metadataBytes: project.encodeDraft(),
+        assets: {asset.key: asset.bytes},
+      );
+      final service = BackupService(
+        store: store,
+        editorStorage: editor,
+        configRepository: repo,
+        aiSettingsRepository: aiRepo,
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.1',
+        deviceName: 'TestPC',
+      );
+      final orphanSha = List.filled(64, 'c').join();
+      final orphanObject = BackupRemotePaths.object(orphanSha);
+      remote.objects[orphanObject] = Uint8List.fromList([1]);
+
+      await service.backup(_allScopeConfig);
+      expect(remote.objects.containsKey(orphanObject), isFalse);
+      final first = BackupManifest.decodeBytes(
+        remote.objects[BackupRemotePaths.manifest]!,
+      );
+      final oldAiPath = first.aiSettingsPath();
+      final oldSettingsPath = first.playbackSettingsPath();
+      final oldMetaPath = first.projectMetaPath(first.projects.single);
+      final oldBlobPath = BackupRemotePaths.blob(first.blobs.keys.single);
+      final progressPath = first.readingProgressPath();
+      expect(remote.objects.containsKey(oldAiPath), isTrue);
+      expect(remote.objects.containsKey(oldSettingsPath), isTrue);
+      expect(remote.objects.containsKey(oldMetaPath), isTrue);
+      expect(remote.objects.containsKey(oldBlobPath), isTrue);
+
+      await aiRepo.saveChatProvider(
+        provider,
+        newApiKey: 'sk-new',
+        setActive: true,
+      );
+      await store.setPlaybackSettings(
+        const PlaybackSettings(lightTheme: true, master: 0.7),
+      );
+      final updatedProject = buildTestEditorProject(
+        id: project.id,
+        title: '罗德岛日常',
+        updatedAt: DateTime.utc(2026, 12, 11, 12),
+        lineText: '新台词',
+      );
+      await editor.writeRawDraft(
+        id: updatedProject.id,
+        metadataBytes: updatedProject.encodeDraft(),
+      );
+      await service.backup(_allScopeConfig);
+      final second = BackupManifest.decodeBytes(
+        remote.objects[BackupRemotePaths.manifest]!,
+      );
+      expect(second.blobs, isEmpty);
+      expect(second.aiSettings!.sha256, isNot(first.aiSettings!.sha256));
+      expect(second.settings!.sha256, isNot(first.settings!.sha256));
+      expect(
+        second.projects.single.metaSha256,
+        isNot(first.projects.single.metaSha256),
+      );
+      expect(remote.objects.containsKey(oldAiPath), isFalse);
+      expect(remote.objects.containsKey(oldSettingsPath), isFalse);
+      expect(remote.objects.containsKey(oldMetaPath), isFalse);
+      expect(remote.objects.containsKey(oldBlobPath), isFalse);
+      expect(remote.objects.containsKey(progressPath), isTrue);
+      expect(
+        remote.objects.containsKey(second.aiSettingsPath()),
+        isTrue,
+      );
+      expect(
+        remote.objects.containsKey(second.playbackSettingsPath()),
+        isTrue,
+      );
+      expect(
+        remote.objects.containsKey(
+          second.projectMetaPath(second.projects.single),
+        ),
+        isTrue,
+      );
+    });
+
+
+    test('列举失败时用旧清单差集清理，且单条删除失败不导致备份失败', () async {
+      final remote = MemoryBackupRemoteClient();
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      final repo = BackupConfigRepository(
+        store: store,
+        secretStore: MemoryBackupSecretStore(),
+      );
+      final aiRepo = AiSettingsRepository(
+        store: store,
+        secretStore: MemoryAiSecretStore(),
+      );
+      final provider = buildTestAiProvider('p1', name: '主供应商', modelId: 'm1', modelDisplayName: '模型一');
+      await aiRepo.saveChatConfig(
+        AiChatConfig(
+          enabled: true,
+          activeProviderId: 'p1',
+          providers: [provider],
+        ),
+      );
+      await aiRepo.saveChatProvider(
+        provider,
+        newApiKey: 'sk-old',
+        setActive: true,
+      );
+      await store.setPlaybackSettings(
+        const PlaybackSettings(lightTheme: true, master: 0.5),
+      );
+      final service = BackupService(
+        store: store,
+        editorStorage: MemoryBackupEditorStorage(),
+        configRepository: repo,
+        aiSettingsRepository: aiRepo,
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.1',
+        deviceName: 'TestPC',
+      );
+
+      await service.backup(_allScopeConfig);
+      final first = BackupManifest.decodeBytes(
+        remote.objects[BackupRemotePaths.manifest]!,
+      );
+      final oldAiPath = first.aiSettingsPath();
+      final oldSettingsPath = first.playbackSettingsPath();
+
+      await aiRepo.saveChatProvider(
+        provider,
+        newApiKey: 'sk-new',
+        setActive: true,
+      );
+      await store.setPlaybackSettings(
+        const PlaybackSettings(lightTheme: true, master: 0.8),
+      );
+      remote.failList = true;
+      remote.failDeletePaths.add(oldSettingsPath);
+
+      final result = await service.backup(_allScopeConfig);
+      expect(result.toSummaryText(), isNotEmpty);
+      expect(remote.objects.containsKey(oldAiPath), isFalse);
+      // 删除失败的单条对象保留，但不阻断备份与其他对象清理。
+      expect(remote.objects.containsKey(oldSettingsPath), isTrue);
+      final second = BackupManifest.decodeBytes(
+        remote.objects[BackupRemotePaths.manifest]!,
+      );
+      expect(second.settings!.sha256, isNot(first.settings!.sha256));
+    });
+
+    test('WebDAV 集合 href 不带尾斜杠时，GC 绝不递归删除分片目录且能清理真实孤儿对象', () async {
+      // 模拟真实树形 WebDAV：PROPFIND Depth: 1 对集合返回不带尾斜杠的 href，
+      // 且 DELETE 集合时会按 RFC 4918 递归清空整棵子树。
+      final dirs = <String>{'/dav', '/dav/ArkArchive'};
+      final files = <String, Uint8List>{};
+      final deletedRequests = <String>[];
+
+      String normDir(String path) {
+        final trimmed = path.endsWith('/') && path.length > 1
+            ? path.substring(0, path.length - 1)
+            : path;
+        return trimmed.isEmpty ? '/' : trimmed;
+      }
+
+      void putFile(String fullPath, Uint8List bytes) {
+        final parts = fullPath.split('/').where((s) => s.isNotEmpty).toList();
+        var acc = '';
+        for (var i = 0; i < parts.length - 1; i++) {
+          acc = '$acc/${parts[i]}';
+          dirs.add(acc);
+        }
+        files[fullPath] = Uint8List.fromList(bytes);
+      }
+
+      final orphanSha = 'cc${'9' * 62}';
+      final orphanObjectPath = '/dav/ArkArchive/${BackupRemotePaths.object(orphanSha)}';
+      putFile(orphanObjectPath, Uint8List.fromList([9, 9, 9]));
+
+      final mockHttp = MockClient((request) async {
+        final path = request.url.path;
+        final dirKey = normDir(path);
+        switch (request.method) {
+          case 'MKCOL':
+            dirs.add(dirKey);
+            return http.Response('', 201);
+          case 'HEAD':
+            if (files.containsKey(dirKey) || dirs.contains(dirKey)) {
+              return http.Response('', 200);
+            }
+            return http.Response('', 404);
+          case 'GET':
+            final data = files[dirKey];
+            if (data == null) return http.Response('', 404);
+            return http.Response.bytes(data, 200);
+          case 'PUT':
+            putFile(dirKey, request.bodyBytes);
+            return http.Response('', 201);
+          case 'DELETE':
+            deletedRequests.add(dirKey);
+            if (dirs.contains(dirKey)) {
+              // 模拟 WebDAV DELETE 集合的递归删除行为。
+              dirs.removeWhere(
+                (d) => d == dirKey || d.startsWith('$dirKey/'),
+              );
+              files.removeWhere((f, _) => f.startsWith('$dirKey/'));
+              return http.Response('', 204);
+            }
+            if (files.remove(dirKey) != null) {
+              return http.Response('', 204);
+            }
+            return http.Response('', 404);
+          case 'PROPFIND':
+            if (!dirs.contains(dirKey)) return http.Response('', 404);
+            final prefix = '$dirKey/';
+            final buffer = StringBuffer(
+              '<?xml version="1.0" encoding="utf-8"?>'
+              '<d:multistatus xmlns:d="DAV:">'
+              '<d:response><d:href>$dirKey</d:href>'
+              '<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>'
+              '</d:response>',
+            );
+            for (final d in dirs) {
+              if (!d.startsWith(prefix)) continue;
+              final rest = d.substring(prefix.length);
+              if (rest.contains('/')) continue;
+              // 故意不带尾斜杠。
+              buffer.write(
+                '<d:response><d:href>$d</d:href>'
+                '<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>'
+                '</d:response>',
+              );
+            }
+            for (final f in files.keys) {
+              if (!f.startsWith(prefix)) continue;
+              final rest = f.substring(prefix.length);
+              if (rest.contains('/')) continue;
+              buffer.write(
+                '<d:response><d:href>$f</d:href>'
+                '<d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat>'
+                '</d:response>',
+              );
+            }
+            buffer.write('</d:multistatus>');
+            return http.Response.bytes(
+              utf8.encode(buffer.toString()),
+              207,
+              headers: {'content-type': 'application/xml; charset=utf-8'},
+            );
+          default:
+            return http.Response('', 405);
+        }
+      });
+
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      await store.setPlaybackSettings(
+        const PlaybackSettings(lightTheme: true, master: 0.6),
+      );
+      final editor = MemoryBackupEditorStorage();
+      final asset = EditorAsset.create(
+        'bg.png',
+        Uint8List.fromList([11, 22, 33, 44]),
+        width: 1280,
+        height: 720,
+      );
+      final project = buildTestEditorProject(
+        id: '22222222222222222222222222222222',
+        title: '单设备活备份保护',
+        updatedAt: DateTime.utc(2026, 12, 15, 12),
+        lineText: '测试活对象保留',
+        asset: asset,
+      );
+      await editor.writeRawDraft(
+        id: project.id,
+        metadataBytes: project.encodeDraft(),
+        assets: {asset.key: asset.bytes},
+      );
+
+      final service = BackupService(
+        store: store,
+        editorStorage: editor,
+        configRepository: BackupConfigRepository(
+          store: store,
+          secretStore: MemoryBackupSecretStore(),
+        ),
+        remoteFactory: (config) => WebDavClient(
+          config: config.webdav,
+          client: mockHttp,
+        ),
+        appVersion: '1.5.1',
+        deviceName: 'TestPC',
+      );
+
+      await service.backup(_allScopeConfig);
+
+      final manifestBytes = files['/dav/ArkArchive/manifest.json'];
+      expect(manifestBytes, isNotNull);
+      final manifest = BackupManifest.decodeBytes(manifestBytes!);
+      // 所有活对象与活素材必须仍在远端，未被误删。
+      expect(
+        files.containsKey('/dav/ArkArchive/${manifest.playbackSettingsPath()}'),
+        isTrue,
+      );
+      expect(
+        files.containsKey(
+          '/dav/ArkArchive/${manifest.projectMetaPath(manifest.projects.single)}',
+        ),
+        isTrue,
+      );
+      expect(
+        files.containsKey(
+          '/dav/ArkArchive/${BackupRemotePaths.blob(manifest.blobs.keys.single)}',
+        ),
+        isTrue,
+      );
+      // 历史孤儿对象应被清理，且绝未对任何分片目录发起 DELETE。
+      expect(files.containsKey(orphanObjectPath), isFalse);
+      expect(deletedRequests, [orphanObjectPath]);
+    });
+
+    test('远端列举异常返回分片目录路径时，GC 白名单拦截绝不删除目录', () async {
+      final remote = MemoryBackupRemoteClient();
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      await store.setPlaybackSettings(
+        const PlaybackSettings(lightTheme: true, master: 0.5),
+      );
+      remote.extraListedPaths.addAll([
+        'objects/ab',
+        'blobs/cd',
+        'objects/ab/not-a-sha',
+        'objects/cd/ab${'0' * 62}',
+      ]);
+      final service = BackupService(
+        store: store,
+        editorStorage: MemoryBackupEditorStorage(),
+        configRepository: BackupConfigRepository(
+          store: store,
+          secretStore: MemoryBackupSecretStore(),
+        ),
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.1',
+        deviceName: 'TestPC',
+      );
+
+      await service.backup(_allScopeConfig);
+      expect(remote.deletedPaths, isEmpty);
+    });
+  });
 }

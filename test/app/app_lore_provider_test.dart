@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -17,6 +16,7 @@ import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/story_repository.dart';
 
 import '../helpers/memory_cache.dart';
+import '../helpers/story_index_fixtures.dart';
 
 const _script0 = '''
 [background(image="bg_room")]
@@ -43,25 +43,9 @@ const _script1 = '''
 
 const _path0 = 'main/one';
 const _path1 = 'activities/act_bb/level_bb_02_end';
-
-class _MemoryIndexReader implements StoryIndexReader {
-  _MemoryIndexReader(this._metaGz, this._bucketsGz, this._chunksGz);
-
-  final Uint8List _metaGz;
-  final Map<int, Uint8List> _bucketsGz;
-  final Map<int, Uint8List> _chunksGz;
-
-  @override
-  Future<Uint8List> readMetaCompressed() async => _metaGz;
-
-  @override
-  Future<Uint8List> readPostingBucketCompressed(int bucketId) async =>
-      _bucketsGz[bucketId]!;
-
-  @override
-  Future<Uint8List> readChunkCompressed(int chunkId) async =>
-      _chunksGz[chunkId]!;
-}
+final _primaryUri = Uri.parse(
+  'https://torappu.prts.wiki/gamedata/latest/story/main/one.txt',
+);
 
 Future<StorySearchEngine> _buildEngine() async {
   const bucketCount = 4;
@@ -104,8 +88,8 @@ Future<StorySearchEngine> _buildEngine() async {
       'op:char_003_kalts': [0, 1],
     },
   );
-  final blocks = [
-    const IndexedStoryBlock(
+  const blocks = [
+    IndexedStoryBlock(
       storyId: 0,
       lines: [
         IndexedLine(
@@ -131,7 +115,7 @@ Future<StorySearchEngine> _buildEngine() async {
         ),
       ],
     ),
-    const IndexedStoryBlock(
+    IndexedStoryBlock(
       storyId: 1,
       lines: [
         IndexedLine(
@@ -165,31 +149,7 @@ Future<StorySearchEngine> _buildEngine() async {
       ],
     ),
   ];
-  final buckets = <int, Map<String, List<int>>>{
-    for (var b = 0; b < bucketCount; b++) b: <String, List<int>>{},
-  };
-  for (final block in blocks) {
-    final tokens = <String>{};
-    for (final line in block.lines) {
-      tokens.addAll(tokenizeForIndex(line.text));
-    }
-    for (final token in tokens) {
-      buckets[postingBucketOf(token, bucketCount)]!
-          .putIfAbsent(token, () => [])
-          .add(block.storyId);
-    }
-  }
-  final reader = _MemoryIndexReader(
-    Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(meta.toJson())))),
-    {
-      for (final entry in buckets.entries)
-        entry.key: Uint8List.fromList(
-          gzip.encode(encodePostingBucket(entry.value)),
-        ),
-    },
-    {0: Uint8List.fromList(gzip.encode(encodeStoryChunk(blocks)))},
-  );
-  return StorySearchEngine.open(reader);
+  return openTestStorySearchEngine(meta: meta, blocks: blocks);
 }
 
 Map<String, String> _characterFiles() {
@@ -355,6 +315,27 @@ AppLoreProvider _makeProvider({
   );
 }
 
+(AssetStore, AppLoreProvider) _rawProvider(
+  StorySearchEngine engine, {
+  required MemoryCache cache,
+  http.Client? client,
+  Duration rawDownloadTimeout = const Duration(seconds: 15),
+}) {
+  final store = AssetStore(
+    client: client ?? MockClient((_) async => http.Response('', 404)),
+    cache: cache,
+  );
+  addTearDown(store.close);
+  return (
+    store,
+    _makeProvider(
+      engineLoader: () async => engine,
+      stories: StoryRepository(store),
+      rawDownloadTimeout: rawDownloadTimeout,
+    ),
+  );
+}
+
 Matcher _loreError(String code) {
   return isA<LoreProviderException>().having((e) => e.code, 'code', code);
 }
@@ -406,76 +387,125 @@ void main() {
       expect(hit.contextBefore, ['阿米娅：欢迎回到罗德岛。']);
       expect(hit.contextAfter, ['夜风掠过高塔。']);
       expect(result.truncated, isFalse);
+
+      final chapterOnly = await provider.search(
+        const LoreSearchRequest(scope: LoreSearchScope.all, chapter: '测试篇章'),
+      );
+      expect(chapterOnly.stories, isNotEmpty);
+      expect(chapterOnly.characters, isEmpty);
     });
 
     test('dialogue 支持 AND、短语、排除词、说话人与人物过滤', () async {
       final provider = _makeProvider(engineLoader: () async => engine);
-
-      final andResult = await provider.search(
-        const LoreSearchRequest(
-          scope: LoreSearchScope.dialogue,
-          query: '欢迎 罗德岛',
+      final cases = [
+        (
+          label: 'AND',
+          request: const LoreSearchRequest(
+            scope: LoreSearchScope.dialogue,
+            query: '欢迎 罗德岛',
+          ),
+          empty: false,
+          text: '欢迎回到罗德岛。',
+          speaker: '阿米娅',
+          path: null,
+          speakerNotice: false,
         ),
-      );
-      expect(andResult.dialogues.single.hits.single.text, '欢迎回到罗德岛。');
-      expect(andResult.dialogues.single.hits.single.speaker, '阿米娅');
-
-      final phraseResult = await provider.search(
-        const LoreSearchRequest(
-          scope: LoreSearchScope.dialogue,
-          query: '"巴别塔的使命"',
+        (
+          label: '短语',
+          request: const LoreSearchRequest(
+            scope: LoreSearchScope.dialogue,
+            query: '"巴别塔的使命"',
+          ),
+          empty: false,
+          text: '巴别塔的使命远未结束。',
+          speaker: null,
+          path: null,
+          speakerNotice: false,
         ),
-      );
-      expect(phraseResult.dialogues.single.hits.single.text, '巴别塔的使命远未结束。');
-
-      final excluded = await provider.search(
-        const LoreSearchRequest(
-          scope: LoreSearchScope.dialogue,
-          query: '巴别塔 -使命',
+        (
+          label: '排除词',
+          request: const LoreSearchRequest(
+            scope: LoreSearchScope.dialogue,
+            query: '巴别塔 -使命',
+          ),
+          empty: true,
+          text: null,
+          speaker: null,
+          path: null,
+          speakerNotice: false,
         ),
-      );
-      expect(excluded.dialogues, isEmpty);
-
-      final byPerson = await provider.search(
-        const LoreSearchRequest(
-          scope: LoreSearchScope.dialogue,
-          query: '唯一',
-          personId: 'op:char_003_kalts',
-        ),
-      );
-      expect(byPerson.dialogues.single.storyPath, _path1);
-      expect(byPerson.dialogues.single.hits.single.speaker, '凯尔希');
-
-      final bySpeaker = await provider.search(
-        const LoreSearchRequest(
-          scope: LoreSearchScope.dialogue,
-          query: '欢迎',
-          speaker: '阿米',
-        ),
-      );
-      expect(bySpeaker.dialogues.single.hits.single.text, '欢迎回到罗德岛。');
-
-      final wrongSpeaker = await provider.search(
-        const LoreSearchRequest(
-          scope: LoreSearchScope.dialogue,
-          query: '欢迎',
+        (
+          label: '人物过滤',
+          request: const LoreSearchRequest(
+            scope: LoreSearchScope.dialogue,
+            query: '唯一',
+            personId: 'op:char_003_kalts',
+          ),
+          empty: false,
+          text: null,
           speaker: '凯尔希',
+          path: _path1,
+          speakerNotice: false,
         ),
-      );
-      expect(wrongSpeaker.dialogues, isEmpty);
-
-      final noPersonDialogue = await provider.search(
-        const LoreSearchRequest(
-          scope: LoreSearchScope.dialogue,
-          query: '唯一',
-          personId: 'op:char_002_amiya',
+        (
+          label: '说话人过滤',
+          request: const LoreSearchRequest(
+            scope: LoreSearchScope.dialogue,
+            query: '欢迎',
+            speaker: '阿米',
+          ),
+          empty: false,
+          text: '欢迎回到罗德岛。',
+          speaker: null,
+          path: null,
+          speakerNotice: false,
         ),
-      );
-      expect(noPersonDialogue.dialogues, isEmpty);
-      expect(
-        noPersonDialogue.notices.any((notice) => notice.contains('speaker')),
-        isTrue,
-      );
+        (
+          label: '说话人不匹配',
+          request: const LoreSearchRequest(
+            scope: LoreSearchScope.dialogue,
+            query: '欢迎',
+            speaker: '凯尔希',
+          ),
+          empty: true,
+          text: null,
+          speaker: null,
+          path: null,
+          speakerNotice: false,
+        ),
+        (
+          label: '人物无匹配台词',
+          request: const LoreSearchRequest(
+            scope: LoreSearchScope.dialogue,
+            query: '唯一',
+            personId: 'op:char_002_amiya',
+          ),
+          empty: true,
+          text: null,
+          speaker: null,
+          path: null,
+          speakerNotice: true,
+        ),
+      ];
+      for (final c in cases) {
+        final result = await provider.search(c.request);
+        if (c.empty) {
+          expect(result.dialogues, isEmpty, reason: c.label);
+          if (c.speakerNotice) {
+            expect(
+              result.notices.any((notice) => notice.contains('speaker')),
+              isTrue,
+              reason: c.label,
+            );
+          }
+          continue;
+        }
+        final group = result.dialogues.single;
+        final hit = group.hits.single;
+        if (c.text != null) expect(hit.text, c.text, reason: c.label);
+        if (c.speaker != null) expect(hit.speaker, c.speaker, reason: c.label);
+        if (c.path != null) expect(group.storyPath, c.path, reason: c.label);
+      }
     });
 
     test('dialogue 单字提示、lineTypes 过滤与非法类型', () async {
@@ -520,77 +550,42 @@ void main() {
     test('story 按章节、幕名、分类与人物过滤并截断', () async {
       final provider = _makeProvider(engineLoader: () async => engine);
 
-      Future<List<String>> paths(LoreSearchRequest request) async {
-        final result = await provider.search(request);
-        return result.stories.map((story) => story.storyPath).toList();
+      final cases = [
+        (query: '巴别塔', groupType: null, personId: null, expected: [_path1]),
+        (query: '初见', groupType: null, personId: null, expected: [_path0]),
+        (query: '测试篇章', groupType: null, personId: null, expected: [_path0]),
+        (query: '0-1', groupType: null, personId: null, expected: [_path0]),
+        (query: '行动后', groupType: null, personId: null, expected: [_path1]),
+        (query: null, groupType: 'MAIN', personId: null, expected: [_path0]),
+        (query: null, groupType: 'ACTIVITY', personId: null, expected: [_path1]),
+        (
+          query: null,
+          groupType: null,
+          personId: 'op:char_002_amiya',
+          expected: [_path0],
+        ),
+        (
+          query: null,
+          groupType: null,
+          personId: 'op:char_003_kalts',
+          expected: [_path0, _path1],
+        ),
+      ];
+      for (final c in cases) {
+        final result = await provider.search(
+          LoreSearchRequest(
+            scope: LoreSearchScope.story,
+            query: c.query ?? '',
+            groupType: c.groupType,
+            personId: c.personId,
+          ),
+        );
+        expect(
+          result.stories.map((story) => story.storyPath).toList(),
+          c.expected,
+          reason: '${c.query}/${c.groupType}/${c.personId}',
+        );
       }
-
-      expect(
-        await paths(
-          const LoreSearchRequest(scope: LoreSearchScope.story, query: '巴别塔'),
-        ),
-        [_path1],
-      );
-      expect(
-        await paths(
-          const LoreSearchRequest(scope: LoreSearchScope.story, query: '初见'),
-        ),
-        [_path0],
-      );
-      expect(
-        await paths(
-          const LoreSearchRequest(scope: LoreSearchScope.story, query: '测试篇章'),
-        ),
-        [_path0],
-      );
-      expect(
-        await paths(
-          const LoreSearchRequest(scope: LoreSearchScope.story, query: '0-1'),
-        ),
-        [_path0],
-      );
-      expect(
-        await paths(
-          const LoreSearchRequest(scope: LoreSearchScope.story, query: '行动后'),
-        ),
-        [_path1],
-      );
-      expect(
-        await paths(
-          const LoreSearchRequest(
-            scope: LoreSearchScope.story,
-            groupType: 'MAIN',
-          ),
-        ),
-        [_path0],
-      );
-      expect(
-        await paths(
-          const LoreSearchRequest(
-            scope: LoreSearchScope.story,
-            groupType: 'ACTIVITY',
-          ),
-        ),
-        [_path1],
-      );
-      expect(
-        await paths(
-          const LoreSearchRequest(
-            scope: LoreSearchScope.story,
-            personId: 'op:char_002_amiya',
-          ),
-        ),
-        [_path0],
-      );
-      expect(
-        await paths(
-          const LoreSearchRequest(
-            scope: LoreSearchScope.story,
-            personId: 'op:char_003_kalts',
-          ),
-        ),
-        [_path0, _path1],
-      );
 
       final limited = await provider.search(
         const LoreSearchRequest(scope: LoreSearchScope.story, limit: 1),
@@ -740,13 +735,12 @@ void main() {
         requests.add(request.url);
         return http.Response.bytes(utf8.encode(_script0), 200);
       });
-      final store = AssetStore(client: client, cache: cache);
-      addTearDown(store.close);
-      store.playbackScope = 'other/playing';
-      final provider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(store),
+      final (store, provider) = _rawProvider(
+        engine,
+        cache: cache,
+        client: client,
       );
+      store.playbackScope = 'other/playing';
 
       const request = LoreStoryReadRequest(
         storyPath: _path0,
@@ -790,26 +784,38 @@ void main() {
       expect(store.playbackScope, 'other/playing');
       expect(cache.data, isEmpty);
       expect(cache.stories, isEmpty);
+      expect(store.peek(_primaryUri), isNull);
       expect(requests, hasLength(1));
 
       final second = await provider.readStory(request);
       expect(second.rawSource, LoreRawScriptSource.memory);
       expect(second.rawLines, first.rawLines);
+
+      final wide = await provider.readStory(
+        const LoreStoryReadRequest(
+          storyPath: _path0,
+          view: LoreStoryReadView.raw,
+          anchorCommandIndex: 8,
+          before: 6,
+          after: 4,
+          limit: 5,
+        ),
+      );
+      expect(wide.rawAvailable, isTrue);
+      expect(wide.startCommandIndex, 2);
+      expect(wide.endCommandIndex, greaterThanOrEqualTo(8));
       expect(requests, hasLength(1));
     });
 
     test('无锚点时按 startCommandIndex 顺序切窗', () async {
-      final store = AssetStore(
+      final (store, provider) = _rawProvider(
+        engine,
+        cache: MemoryCache(),
         client: MockClient(
           (_) async => http.Response.bytes(utf8.encode(_script0), 200),
         ),
-        cache: MemoryCache(),
       );
-      addTearDown(store.close);
-      final provider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(store),
-      );
+      expect(store, isNotNull);
 
       final result = await provider.readStory(
         const LoreStoryReadRequest(
@@ -836,17 +842,14 @@ void main() {
     });
 
     test('哈希不一致时走重定位并在无法消歧时近似回退', () async {
-      final store = AssetStore(
+      final (store, provider) = _rawProvider(
+        engine,
+        cache: MemoryCache(),
         client: MockClient(
           (_) async => http.Response.bytes(utf8.encode(_script1), 200),
         ),
-        cache: MemoryCache(),
       );
-      addTearDown(store.close);
-      final provider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(store),
-      );
+      expect(store, isNotNull);
 
       final relocated = await provider.readStory(
         const LoreStoryReadRequest(
@@ -896,18 +899,15 @@ void main() {
     test('白名单拦截未知路径、穿越与外部 URL 且不触网', () async {
       var requests = 0;
       final cache = MemoryCache();
-      final store = AssetStore(
+      final (store, provider) = _rawProvider(
+        engine,
+        cache: cache,
         client: MockClient((_) async {
           requests++;
           return http.Response('blocked', 200);
         }),
-        cache: cache,
       );
-      addTearDown(store.close);
-      final provider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(store),
-      );
+      expect(store, isNotNull);
 
       for (final path in [
         'unknown/path',
@@ -932,30 +932,23 @@ void main() {
       expect(cache.stories, isEmpty);
     });
 
-    test('命中剧情缓存且不改动 playbackScope', () async {
+    test('缓存命中优先级与隔离：剧情缓存优先且共享缓存不写盘', () async {
       final cache = MemoryCache();
-      final primary = Uri.parse(
-        'https://torappu.prts.wiki/gamedata/latest/story/main/one.txt',
-      );
       await cache.write(
-        primary,
+        _primaryUri,
         Uint8List.fromList(utf8.encode(_script0)),
         story: _path0,
       );
       var requests = 0;
-      final store = AssetStore(
+      final (store, provider) = _rawProvider(
+        engine,
+        cache: cache,
         client: MockClient((_) async {
           requests++;
           return http.Response('', 500);
         }),
-        cache: cache,
       );
-      addTearDown(store.close);
       store.playbackScope = 'sentinel/story';
-      final provider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(store),
-      );
 
       final result = await provider.readStory(
         const LoreStoryReadRequest(
@@ -970,92 +963,47 @@ void main() {
       expect(store.playbackScope, 'sentinel/story');
       expect(cache.data, isEmpty);
       expect(cache.stories.keys, [_path0]);
-      expect(cache.storyData(_path0).keys, [primary]);
-    });
+      expect(cache.storyData(_path0).keys, [_primaryUri]);
 
-    test('命中共享缓存且不写入磁盘', () async {
-      final cache = MemoryCache();
-      final primary = Uri.parse(
-        'https://torappu.prts.wiki/gamedata/latest/story/main/one.txt',
+      final sharedCache = MemoryCache();
+      await sharedCache.write(
+        _primaryUri,
+        Uint8List.fromList(utf8.encode(_script0)),
       );
-      await cache.write(primary, Uint8List.fromList(utf8.encode(_script0)));
-      var requests = 0;
-      final store = AssetStore(
+      var sharedRequests = 0;
+      final (sharedStore, sharedProvider) = _rawProvider(
+        engine,
+        cache: sharedCache,
         client: MockClient((_) async {
-          requests++;
+          sharedRequests++;
           return http.Response('', 500);
         }),
-        cache: cache,
       );
-      addTearDown(store.close);
-      final provider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(store),
-      );
-
-      final result = await provider.readStory(
+      final sharedResult = await sharedProvider.readStory(
         const LoreStoryReadRequest(
           storyPath: _path0,
           view: LoreStoryReadView.raw,
         ),
       );
-      expect(result.rawAvailable, isTrue);
-      expect(result.rawSource, LoreRawScriptSource.sharedCache);
-      expect(requests, 0);
-      expect(store.playbackScope, isNull);
-      expect(cache.data.keys, [primary]);
-      expect(cache.stories, isEmpty);
+      expect(sharedResult.rawAvailable, isTrue);
+      expect(sharedResult.rawSource, LoreRawScriptSource.sharedCache);
+      expect(sharedRequests, 0);
+      expect(sharedStore.playbackScope, isNull);
+      expect(sharedCache.data.keys, [_primaryUri]);
+      expect(sharedCache.stories, isEmpty);
     });
 
-    test('瞬态下载不写磁盘缓存与共享内存', () async {
-      final cache = MemoryCache();
-      final primary = Uri.parse(
-        'https://torappu.prts.wiki/gamedata/latest/story/main/one.txt',
-      );
+    test('网络异常、超时与非台词锚点降级为索引文本', () async {
       var requests = 0;
-      final store = AssetStore(
-        client: MockClient((_) async {
-          requests++;
-          return http.Response.bytes(utf8.encode(_script0), 200);
-        }),
-        cache: cache,
-      );
-      addTearDown(store.close);
-      final provider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(store),
-      );
-
-      final result = await provider.readStory(
-        const LoreStoryReadRequest(
-          storyPath: _path0,
-          view: LoreStoryReadView.raw,
-        ),
-      );
-      expect(result.rawAvailable, isTrue);
-      expect(result.rawSource, LoreRawScriptSource.downloaded);
-      expect(requests, 1);
-      expect(store.playbackScope, isNull);
-      expect(store.peek(primary), isNull);
-      expect(cache.data, isEmpty);
-      expect(cache.stories, isEmpty);
-    });
-
-    test('网络异常降级为索引文本', () async {
-      final cache = MemoryCache();
-      var requests = 0;
-      final store = AssetStore(
+      final (store, provider) = _rawProvider(
+        engine,
+        cache: MemoryCache(),
         client: MockClient((_) async {
           requests++;
           return http.Response('not found', 404);
         }),
-        cache: cache,
       );
-      addTearDown(store.close);
-      final provider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(store),
-      );
+      expect(store, isNotNull);
 
       final result = await provider.readStory(
         const LoreStoryReadRequest(
@@ -1081,44 +1029,61 @@ void main() {
       expect(result.truncated, isTrue);
       expect(result.notices, isNotEmpty);
       expect(requests, 3);
-    });
 
-    test('超时降级为索引文本', () async {
       final client = AbortAwareClient();
-      final store = AssetStore(client: client, cache: MemoryCache());
-      addTearDown(store.close);
-      final provider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(store),
+      final (timeoutStore, timeoutProvider) = _rawProvider(
+        engine,
+        cache: MemoryCache(),
+        client: client,
         rawDownloadTimeout: const Duration(milliseconds: 80),
       );
-
-      final result = await provider.readStory(
+      expect(timeoutStore, isNotNull);
+      final timeoutResult = await timeoutProvider.readStory(
         const LoreStoryReadRequest(
           storyPath: _path0,
           view: LoreStoryReadView.raw,
           limit: 2,
         ),
       );
-      expect(result.rawAvailable, isFalse);
-      expect(result.rawError, contains('超时'));
-      expect(result.fallbackView, LoreStoryReadView.text);
-      expect(result.lines, hasLength(2));
-      expect(result.lines.first.text, '欢迎回到罗德岛。');
-      expect(result.nextStartIndex, 2);
-      expect(result.truncated, isTrue);
+      expect(timeoutResult.rawAvailable, isFalse);
+      expect(timeoutResult.rawError, contains('超时'));
+      expect(timeoutResult.fallbackView, LoreStoryReadView.text);
+      expect(timeoutResult.lines, hasLength(2));
+      expect(timeoutResult.lines.first.text, '欢迎回到罗德岛。');
+      expect(timeoutResult.nextStartIndex, 2);
+      expect(timeoutResult.truncated, isTrue);
       expect(client.aborted, isTrue);
       expect(client.requests, 1);
+
+      final (offlineStore, offlineProvider) = _rawProvider(
+        engine,
+        cache: MemoryCache(),
+        client: MockClient((_) async => throw http.ClientException('offline')),
+      );
+      expect(offlineStore, isNotNull);
+      final fallback = await offlineProvider.readStory(
+        const LoreStoryReadRequest(
+          storyPath: _path0,
+          view: LoreStoryReadView.raw,
+          anchorCommandIndex: 1,
+          before: 0,
+          after: 2,
+        ),
+      );
+      expect(fallback.rawAvailable, isFalse);
+      expect(fallback.fallbackView, LoreStoryReadView.text);
+      expect(fallback.lines, isNotEmpty);
+      expect(fallback.toJson()['lines'], isA<List<Object?>>());
     });
 
     test('取消在途下载抛 CANCELLED，预取消检索也抛 CANCELLED', () async {
       final client = AbortAwareClient();
-      final store = AssetStore(client: client, cache: MemoryCache());
-      addTearDown(store.close);
-      final provider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(store),
+      final (store, provider) = _rawProvider(
+        engine,
+        cache: MemoryCache(),
+        client: client,
       );
+      expect(store, isNotNull);
 
       final token = LoreCancelToken();
       final future = provider.readStory(
@@ -1156,6 +1121,13 @@ void main() {
   group('AppLoreProvider readCharacter', () {
     test('all/profile/appearances 分页且不输出图片 URL', () async {
       final provider = _makeProvider(engineLoader: () async => engine);
+
+      await expectLater(
+        provider.readCharacter(
+          const LoreCharacterReadRequest(personId: 'npc:nobody'),
+        ),
+        throwsA(_loreError('CHARACTER_NOT_FOUND')),
+      );
 
       final all = await provider.readCharacter(
         const LoreCharacterReadRequest(personId: 'op:char_002_amiya'),
@@ -1227,75 +1199,6 @@ void main() {
       expect(page2.appearances.single.lineCount, 7);
       expect(page2.nextCursor, isNull);
       expect(page2.truncated, isFalse);
-    });
-
-    test('未知人物抛出 CHARACTER_NOT_FOUND', () async {
-      final provider = _makeProvider(engineLoader: () async => engine);
-      await expectLater(
-        provider.readCharacter(
-          const LoreCharacterReadRequest(personId: 'npc:nobody'),
-        ),
-        throwsA(_loreError('CHARACTER_NOT_FOUND')),
-      );
-    });
-
-    test('scope=all 仅传 chapter 时不返回无关人物列表', () async {
-      final provider = _makeProvider(engineLoader: () async => engine);
-      final result = await provider.search(
-        const LoreSearchRequest(scope: LoreSearchScope.all, chapter: '测试篇章'),
-      );
-      expect(result.stories, isNotEmpty);
-      expect(result.characters, isEmpty);
-    });
-
-    test('readStory raw 锚点窗口不受默认 limit 截断且非台词锚点降级输出 lines', () async {
-      final offlineStore = AssetStore(
-        cache: MemoryCache(),
-        client: MockClient((_) async => throw http.ClientException('offline')),
-      );
-      addTearDown(offlineStore.close);
-      final offlineProvider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(offlineStore),
-      );
-      final fallback = await offlineProvider.readStory(
-        const LoreStoryReadRequest(
-          storyPath: _path0,
-          view: LoreStoryReadView.raw,
-          anchorCommandIndex: 1,
-          before: 0,
-          after: 2,
-        ),
-      );
-      expect(fallback.rawAvailable, isFalse);
-      expect(fallback.fallbackView, LoreStoryReadView.text);
-      expect(fallback.lines, isNotEmpty);
-      expect(fallback.toJson()['lines'], isA<List<Object?>>());
-
-      final onlineStore = AssetStore(
-        cache: MemoryCache(),
-        client: MockClient(
-          (_) async => http.Response.bytes(utf8.encode(_script0), 200),
-        ),
-      );
-      addTearDown(onlineStore.close);
-      final onlineProvider = _makeProvider(
-        engineLoader: () async => engine,
-        stories: StoryRepository(onlineStore),
-      );
-      final anchored = await onlineProvider.readStory(
-        const LoreStoryReadRequest(
-          storyPath: _path0,
-          view: LoreStoryReadView.raw,
-          anchorCommandIndex: 8,
-          before: 6,
-          after: 4,
-          limit: 5,
-        ),
-      );
-      expect(anchored.rawAvailable, isTrue);
-      expect(anchored.startCommandIndex, 2);
-      expect(anchored.endCommandIndex, greaterThanOrEqualTo(8));
     });
   });
 }

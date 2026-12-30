@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -20,6 +21,12 @@ import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 
 import '../helpers/editor_storage_fake.dart';
 import '../helpers/memory_cache.dart';
+
+// 此处只测试模拟的分页和两条背景，不能让随包全量目录改变它们所在的页码。
+class _OnlineOnlyBundle extends CachingAssetBundle {
+  @override
+  Future<ByteData> load(String key) async => throw StateError('无随包目录');
+}
 
 final Uint8List _tinyPng = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXioAAAAASUVORK5CYII=',
@@ -827,29 +834,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('最近使用'), findsNothing);
     expect(selected?.$1, 'bg_wild_a');
-  });
 
-  testWidgets('最近使用按素材类型隔离', (tester) async {
-    debugResetRecentMaterials();
-    addTearDown(debugResetRecentMaterials);
-    final store = _createStore();
-    addTearDown(store.close);
-    final resources = _FakePickerResources(
-      store,
-      materialIndex: Future.value(_buildIndex()),
-      initialCatalog: _buildCharacterCatalog(extraNpcCount: 0),
-    );
-    addTearDown(resources.dispose);
-
-    await _openPicker(
-      tester,
-      field: const EditorField('image', '背景', FieldType.background),
-      current: '',
-      resources: resources,
-    );
-    await tester.tap(find.text('罗德岛走廊'));
-    await tester.pumpAndSettle();
-
+    // 最近使用按素材类型隔离：切换到背景音乐选择器不展示背景最近项。
     await _openPicker(
       tester,
       field: const EditorField('key', '背景音乐', FieldType.music),
@@ -1017,4 +1003,93 @@ void main() {
     await tester.pumpAndSettle();
     expect(position().pixels, lessThan(afterWheel));
   });
+
+  testWidgets('素材选择器可跳到指定页，缩略图加载时显示进度', (tester) async {
+    final nextPageImage = Completer<http.Response>();
+    final image = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXioAAAAASUVORK5CYII=',
+    );
+    final store = AssetStore(
+      cache: MemoryCache(),
+      client: MockClient((request) async {
+        if (request.url.path == '/api/v1/story-resources/explore') {
+          final page = request.url.queryParameters['page'];
+          final ids = page == '1'
+              ? List.generate(
+                  24,
+                  (index) => 'cg_${index.toString().padLeft(2, '0')}',
+                )
+              : ['cg_24'];
+          return http.Response(
+            jsonEncode({
+              'pageCount': 2,
+              'entries': [
+                for (final id in ids)
+                  {
+                    'resource': {'type': 'image', 'id': id},
+                  },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (request.url.path.endsWith('/cg_24.png')) {
+          return nextPageImage.future;
+        }
+        if (request.url.path.endsWith('.png')) {
+          return http.Response.bytes(
+            image,
+            200,
+            headers: {'content-type': 'image/png'},
+          );
+        }
+        return http.Response(
+          '{}',
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+    );
+    addTearDown(store.close);
+    final resources = EditorPreviewResources(
+      store,
+      bundle: _OnlineOnlyBundle(),
+    );
+    addTearDown(resources.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EditorMaterialPicker(
+            field: const EditorField('image', '插图 / CG', FieldType.cg),
+            current: '',
+            resources: resources,
+            assets: const {},
+            storage: EditorStorageFake(),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.text('cg_23'), findsOneWidget);
+    expect(find.text('cg_24'), findsNothing);
+
+    await tester.tap(find.byTooltip('选择页数'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('2').last);
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('cg_24'), findsOneWidget);
+    expect(find.byType(AkSpinner), findsWidgets);
+    expect(find.text('cg_23'), findsNothing);
+
+    nextPageImage.complete(
+      http.Response.bytes(image, 200, headers: {'content-type': 'image/png'}),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
 }

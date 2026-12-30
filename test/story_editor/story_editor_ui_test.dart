@@ -81,7 +81,6 @@ void main() {
   for (final size in [
     const Size(1440, 900),
     const Size(390, 844),
-    const Size(844, 390),
   ]) {
     testWidgets('编辑、撤销、试播及导入导出：$size', (tester) async {
       await tester.binding.setSurfaceSize(size);

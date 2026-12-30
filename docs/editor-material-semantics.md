@@ -74,6 +74,7 @@
      test/tool/editor_materials_tool_test.dart \
      test/tool/editor_materials_tagger_test.dart \
      test/story_editor/story_editor_material_index_test.dart \
-     test/story_editor/editor_material_labels_test.dart
+     test/story_editor/story_editor_inspector_test.dart \
+     test/story_editor/story_editor_timeline_view_test.dart
    ```
 

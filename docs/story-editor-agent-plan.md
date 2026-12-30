@@ -176,7 +176,7 @@
 
 **试播与播放引擎**
 
-14. ~~**播放内核反向依赖编辑器模块**~~ **已修复（2026-12-29）**：`StoryEngineObserver` 已移至 `lib/story_player/runtime/story_engine_observer.dart`，`aiSettingsRecordUri` 与清空缓存保留集合归 `lib/story_player/data/asset_store.dart`，`lib/story_player/` 不再导入 `lib/story_editor/`；引用与测试同步迁移到 `test/story_player/runtime/story_engine_observer_test.dart`。
+14. ~~**播放内核反向依赖编辑器模块**~~ **已修复（2026-12-29）**：`StoryEngineObserver` 已移至 `lib/story_player/runtime/story_engine_observer.dart`，`aiSettingsRecordUri` 与清空缓存保留集合归 `lib/story_player/data/asset_store.dart`，`lib/story_player/` 不再导入 `lib/story_editor/`；观察者契约测试现已并入 `test/story_player/runtime/engine_test.dart`。
 15. **待修（第二/三批）｜`autoSweepMs` 与 `totalDurationMs` 同值及 `_reports` 无界增长**：[`story_preview_service.dart:927-929`](../lib/story_editor/preview_runner/story_preview_service.dart#L927-L929) 与 `:1217` 需统一口径并为 `_reports` 增加容量上限。
 
 **MCP 与打包 CI（全部清零 / 作废）**

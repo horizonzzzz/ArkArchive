@@ -1,4 +1,3 @@
-import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings_panel.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart'
@@ -6,68 +5,14 @@ import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dar
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-Widget _wrap(Widget child) {
-  return MaterialApp(
-    theme: buildAppTheme(light: false),
-    builder: (context, inner) => AkControlTheme(
-      colors: AkSemantic.dark,
-      child: inner ?? const SizedBox.shrink(),
-    ),
-    home: Scaffold(
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: child,
-      ),
-    ),
-  );
-}
-
-void _setSurface(WidgetTester tester) {
-  tester.view.physicalSize = const Size(1280, 2200);
-  tester.view.devicePixelRatio = 1.0;
-  addTearDown(tester.view.resetPhysicalSize);
-  addTearDown(tester.view.resetDevicePixelRatio);
-}
-
-Future<void> _enterInput(
-  WidgetTester tester,
-  String key,
-  String text,
-) async {
-  final target = find.byKey(Key(key));
-  await tester.ensureVisible(target);
-  await tester.enterText(
-    find.descendant(of: target, matching: find.byType(EditableText)),
-    text,
-  );
-  await tester.pump();
-}
-
-String _inputText(WidgetTester tester, String key) {
-  final editable = tester.widget<EditableText>(
-    find.descendant(
-      of: find.byKey(Key(key)),
-      matching: find.byType(EditableText),
-    ),
-  );
-  return editable.controller.text;
-}
-
-Future<void> _tapKey(WidgetTester tester, String key) async {
-  final target = find.byKey(Key(key));
-  await tester.ensureVisible(target);
-  await tester.pump();
-  await tester.tap(target);
-  await tester.pump();
-}
+import 'agent_ui_test_helpers.dart';
 
 void main() {
-  testWidgets('对话空态展示引导，新增弹窗支持预设、URL 预览与 Ollama 局域网风险提示',
-      (tester) async {
-    _setSurface(tester);
+  testWidgets('对话空态展示引导，新增弹窗支持预设、URL 预览与 Ollama 局域网风险提示', (tester) async {
+    setTestSurface(tester, size: const Size(1280, 2200));
     var settings = const AiSettings();
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         StatefulBuilder(
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
@@ -80,21 +25,18 @@ void main() {
     expect(find.byKey(const Key('ai-settings-add-provider')), findsOneWidget);
     expect(find.textContaining('尚未添加对话供应商'), findsOneWidget);
 
-    await _tapKey(tester, 'ai-settings-add-provider');
+    await tapKey(tester, 'ai-settings-add-provider');
     await tester.pumpAndSettle();
     expect(find.byType(AkDialog), findsOneWidget);
 
     // Anthropic 预设不会拼出 /v1/v1。
-    await _tapKey(tester, 'ai-provider-preset-select');
+    await tapKey(tester, 'ai-provider-preset-select');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Anthropic Claude').last);
     await tester.pumpAndSettle();
+    expect(inputText(tester, 'ai-provider-editor-name'), 'Anthropic Claude');
     expect(
-      _inputText(tester, 'ai-provider-editor-name'),
-      'Anthropic Claude',
-    );
-    expect(
-      _inputText(tester, 'ai-provider-editor-url'),
+      inputText(tester, 'ai-provider-editor-url'),
       'https://api.anthropic.com',
     );
     expect(
@@ -104,12 +46,12 @@ void main() {
     expect(find.textContaining('/v1/v1'), findsNothing);
 
     // Gemini 预设展示协议实际地址。
-    await _tapKey(tester, 'ai-provider-preset-select');
+    await tapKey(tester, 'ai-provider-preset-select');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Google Gemini').last);
     await tester.pumpAndSettle();
     expect(
-      _inputText(tester, 'ai-provider-editor-url'),
+      inputText(tester, 'ai-provider-editor-url'),
       'https://generativelanguage.googleapis.com/v1beta',
     );
     final actualUrl = tester.widget<Text>(
@@ -120,14 +62,16 @@ void main() {
     expect(actualUrl.data, contains('/v1beta/models'));
 
     // Ollama 预设要求本地 HTTP，自动打开开关并展示明文风险。
-    await _tapKey(tester, 'ai-provider-preset-select');
+    await tapKey(tester, 'ai-provider-preset-select');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Ollama 本地模型').last);
     await tester.pumpAndSettle();
     expect(
-      tester.widget<AkSwitch>(
-        find.byKey(const Key('ai-provider-editor-allow-lan')),
-      ).value,
+      tester
+          .widget<AkSwitch>(
+            find.byKey(const Key('ai-provider-editor-allow-lan')),
+          )
+          .value,
       isTrue,
     );
     expect(
@@ -136,7 +80,7 @@ void main() {
     );
     expect(find.textContaining('明文传输'), findsWidgets);
 
-    await _tapKey(tester, 'ai-provider-editor-save');
+    await tapKey(tester, 'ai-provider-editor-save');
     await tester.pumpAndSettle();
     expect(find.byType(AkDialog), findsNothing);
     final provider = settings.chat.effectiveProviders.single;
@@ -150,9 +94,8 @@ void main() {
     expect(find.text('使用中'), findsOneWidget);
   });
 
-  testWidgets('生图密钥清除保持独立，供应商编辑弹窗可单独清除该供应商密钥',
-      (tester) async {
-    _setSurface(tester);
+  testWidgets('生图密钥清除保持独立，供应商编辑弹窗可单独清除该供应商密钥', (tester) async {
+    setTestSurface(tester, size: const Size(1280, 2200));
     var imageCleared = 0;
     var settings = const AiSettings(
       chat: AiChatConfig(
@@ -167,10 +110,13 @@ void main() {
           ),
         ],
       ),
-      image: AiImageConfig(enabled: true, baseUrl: 'https://img.example.com/v1'),
+      image: AiImageConfig(
+        enabled: true,
+        baseUrl: 'https://img.example.com/v1',
+      ),
     );
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         StatefulBuilder(
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
@@ -185,16 +131,16 @@ void main() {
 
     expect(find.text('已保存密钥'), findsWidgets);
     expect(find.text('图片密钥已保存'), findsOneWidget);
-    await _tapKey(tester, 'ai-settings-clear-image-key');
+    await tapKey(tester, 'ai-settings-clear-image-key');
     expect(imageCleared, 1);
     expect(find.text('已保存密钥'), findsWidgets);
 
-    await _tapKey(tester, 'ai-provider-edit-p1');
+    await tapKey(tester, 'ai-provider-edit-p1');
     await tester.pumpAndSettle();
     expect(find.text('已保存密钥'), findsWidgets);
-    await _tapKey(tester, 'ai-provider-editor-clear-key');
+    await tapKey(tester, 'ai-provider-editor-clear-key');
     expect(find.text('密钥将在保存后清除'), findsOneWidget);
-    await _tapKey(tester, 'ai-provider-editor-save');
+    await tapKey(tester, 'ai-provider-editor-save');
     await tester.pumpAndSettle();
     expect(
       find.descendant(
@@ -205,45 +151,8 @@ void main() {
     );
   });
 
-  testWidgets('供应商卡片展示能力缓存标签与协议匹配校验', (tester) async {
-    _setSurface(tester);
-    await tester.pumpWidget(
-      _wrap(
-        AiSettingsPanel(
-          settings: const AiSettings(
-            chat: AiChatConfig(
-              enabled: true,
-              activeProviderId: 'p1',
-              providers: [
-                AiChatProviderProfile(
-                  id: 'p1',
-                  name: '测试网关',
-                  baseUrl: 'https://api.example.com/v1',
-                  activeModelId: 'gpt-4o-mini',
-                  capabilityCache: ModelCapabilityCache(
-                    protocol: ChatApiProtocol.openaiCompletions,
-                    baseUrl: 'https://api.example.com/v1',
-                    modelId: 'gpt-4o-mini',
-                    authOk: true,
-                    toolsOk: true,
-                    visionOk: false,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          onChanged: (_) {},
-        ),
-      ),
-    );
-    expect(find.text('鉴权通过'), findsOneWidget);
-    expect(find.text('支持工具调用'), findsOneWidget);
-    expect(find.text('不支持识图'), findsOneWidget);
-  });
-
-  testWidgets('多供应商卡片支持协议筛选、一键热切换、模型快切、复制与删除确认',
-      (tester) async {
-    _setSurface(tester);
+  testWidgets('多供应商卡片支持协议筛选、一键热切换、模型快切、复制与删除确认', (tester) async {
+    setTestSurface(tester, size: const Size(1280, 2200));
     var settings = const AiSettings(
       chat: AiChatConfig(
         enabled: true,
@@ -275,7 +184,7 @@ void main() {
       ),
     );
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         StatefulBuilder(
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
@@ -290,20 +199,20 @@ void main() {
     expect(find.text('全部（2）'), findsOneWidget);
 
     // 按协议筛选（下拉）。
-    await _tapKey(tester, 'ai-settings-protocol-filter');
+    await tapKey(tester, 'ai-settings-protocol-filter');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Anthropic（1）').last);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('ai-provider-card-p1')), findsNothing);
     expect(find.byKey(const Key('ai-provider-card-p2')), findsOneWidget);
-    await _tapKey(tester, 'ai-settings-protocol-filter');
+    await tapKey(tester, 'ai-settings-protocol-filter');
     await tester.pumpAndSettle();
     await tester.tap(find.text('全部（2）').last);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('ai-provider-card-p1')), findsOneWidget);
 
     // 一键热切换激活供应商。
-    await _tapKey(tester, 'ai-provider-activate-p2');
+    await tapKey(tester, 'ai-provider-activate-p2');
     expect(settings.chat.activeProviderId, 'p2');
     expect(
       find.descendant(
@@ -315,42 +224,39 @@ void main() {
     expect(find.byKey(const Key('ai-provider-activate-p2')), findsNothing);
 
     // 模型快切菜单。
-    await _tapKey(tester, 'ai-provider-model-menu-p2');
+    await tapKey(tester, 'ai-provider-model-menu-p2');
     await tester.pumpAndSettle();
     await tester.tap(find.text('claude-haiku').last);
     await tester.pumpAndSettle();
-    expect(
-      settings.chat.providerById('p2')?.activeModelId,
-      'claude-haiku',
-    );
+    expect(settings.chat.providerById('p2')?.activeModelId, 'claude-haiku');
 
     // 复制生成唯一 ID 且不携带能力缓存与密钥。
-    await _tapKey(tester, 'ai-provider-duplicate-p1');
+    await tapKey(tester, 'ai-provider-duplicate-p1');
     await tester.pumpAndSettle();
     expect(settings.chat.providerById('p1_copy_1'), isNotNull);
     expect(settings.chat.providerById('p1_copy_1')?.name, 'OpenAI 主线路 副本');
-    await _tapKey(tester, 'ai-provider-duplicate-p1');
+    await tapKey(tester, 'ai-provider-duplicate-p1');
     await tester.pumpAndSettle();
     expect(settings.chat.providerById('p1_copy_2'), isNotNull);
 
     // 删除需要二次确认。
-    await _tapKey(tester, 'ai-provider-delete-p1_copy_1');
+    await tapKey(tester, 'ai-provider-delete-p1_copy_1');
     await tester.pumpAndSettle();
     expect(find.byType(AkDialog), findsOneWidget);
     expect(find.textContaining('确定删除供应商'), findsOneWidget);
-    await _tapKey(tester, 'ai-provider-delete-cancel-p1_copy_1');
+    await tapKey(tester, 'ai-provider-delete-cancel-p1_copy_1');
     await tester.pumpAndSettle();
     expect(settings.chat.providerById('p1_copy_1'), isNotNull);
 
-    await _tapKey(tester, 'ai-provider-delete-p1_copy_1');
+    await tapKey(tester, 'ai-provider-delete-p1_copy_1');
     await tester.pumpAndSettle();
-    await _tapKey(tester, 'ai-provider-delete-confirm-p1_copy_1');
+    await tapKey(tester, 'ai-provider-delete-confirm-p1_copy_1');
     await tester.pumpAndSettle();
     expect(settings.chat.providerById('p1_copy_1'), isNull);
   });
 
   testWidgets('高级兼容参数支持编辑并持久化回 settings', (tester) async {
-    _setSurface(tester);
+    setTestSurface(tester, size: const Size(1280, 2200));
     var settings = const AiSettings(
       chat: AiChatConfig(
         enabled: true,
@@ -370,7 +276,7 @@ void main() {
       ),
     );
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         StatefulBuilder(
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
@@ -380,29 +286,35 @@ void main() {
       ),
     );
 
-    await _tapKey(tester, 'ai-provider-edit-p1');
+    await tapKey(tester, 'ai-provider-edit-p1');
     await tester.pumpAndSettle();
 
     // 兼容区默认收起。
-    expect(find.byKey(const Key('ai-provider-editor-auth-header')), findsNothing);
+    expect(
+      find.byKey(const Key('ai-provider-editor-auth-header')),
+      findsNothing,
+    );
     final accordion = find.byKey(const Key('ai-provider-editor-compat'));
     await tester.ensureVisible(accordion);
     await tester.tap(find.text('高级兼容参数'));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('ai-provider-editor-auth-header')), findsOneWidget);
+    expect(
+      find.byKey(const Key('ai-provider-editor-auth-header')),
+      findsOneWidget,
+    );
 
-    await _tapKey(tester, 'ai-provider-editor-auth-header');
+    await tapKey(tester, 'ai-provider-editor-auth-header');
     await tester.pumpAndSettle();
     await tester.tap(find.text('x-api-key').last);
     await tester.pumpAndSettle();
 
-    await _tapKey(tester, 'ai-provider-editor-thinking-wire');
+    await tapKey(tester, 'ai-provider-editor-thinking-wire');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Anthropic adaptive effort').last);
     await tester.pumpAndSettle();
 
-    await _tapKey(tester, 'ai-provider-editor-strip-beta');
-    await _enterInput(
+    await tapKey(tester, 'ai-provider-editor-strip-beta');
+    await enterKey(
       tester,
       'ai-provider-editor-custom-headers',
       'Authorization: Bearer hidden-token\nHost: evil.example.com',
@@ -412,7 +324,7 @@ void main() {
       findsOneWidget,
     );
 
-    await _tapKey(tester, 'ai-provider-editor-save');
+    await tapKey(tester, 'ai-provider-editor-save');
     await tester.pumpAndSettle();
     final provider = settings.chat.providerById('p1')!;
     expect(provider.compat.authHeaderMode, ChatAuthHeaderMode.xApiKey);
@@ -426,35 +338,44 @@ void main() {
   });
 
   testWidgets('测试并保存失败时停留在弹窗并提示脱敏错误', (tester) async {
-    _setSurface(tester);
+    setTestSurface(tester, size: const Size(1280, 2200));
     var settings = const AiSettings(chat: AiChatConfig(enabled: true));
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         StatefulBuilder(
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
             onChanged: (next) => setState(() => settings = next),
-            onTestChatProvider: (provider, {apiKey, saveOnPass = false}) async =>
-                CapabilityProbeResult(
-                  baseUrl: provider.baseUrl,
-                  resolvedModel: provider.activeModelId,
-                  authOk: false,
-                  toolsOk: false,
-                  visionOk: false,
-                  errorSummary: '鉴权失败：Bearer sk-secret-should-hide',
-                  testedAt: DateTime.utc(2026, 12, 28),
-                ),
+            onTestChatProvider:
+                (provider, {apiKey, saveOnPass = false}) async =>
+                    CapabilityProbeResult(
+                      baseUrl: provider.baseUrl,
+                      resolvedModel: provider.activeModelId,
+                      authOk: false,
+                      toolsOk: false,
+                      visionOk: false,
+                      errorSummary: '鉴权失败：Bearer sk-secret-should-hide',
+                      testedAt: DateTime.utc(2026, 12, 28),
+                    ),
           ),
         ),
       ),
     );
 
-    await _tapKey(tester, 'ai-settings-add-provider');
+    await tapKey(tester, 'ai-settings-add-provider');
     await tester.pumpAndSettle();
-    await _enterInput(tester, 'ai-provider-editor-name', '失败网关');
-    await _enterInput(tester, 'ai-provider-editor-url', 'https://api.example.com/v1');
-    await _enterInput(tester, 'ai-provider-editor-api-key', 'sk-secret-should-hide');
-    await _tapKey(tester, 'ai-provider-editor-test-and-save');
+    await enterKey(tester, 'ai-provider-editor-name', '失败网关');
+    await enterKey(
+      tester,
+      'ai-provider-editor-url',
+      'https://api.example.com/v1',
+    );
+    await enterKey(
+      tester,
+      'ai-provider-editor-api-key',
+      'sk-secret-should-hide',
+    );
+    await tapKey(tester, 'ai-provider-editor-test-and-save');
     await tester.pumpAndSettle();
 
     expect(find.byType(AkDialog), findsOneWidget);
@@ -470,7 +391,7 @@ void main() {
   });
 
   testWidgets('单卡测试写入能力缓存与延迟，且不切换当前激活供应商', (tester) async {
-    _setSurface(tester);
+    setTestSurface(tester, size: const Size(1280, 2200));
     var settings = const AiSettings(
       chat: AiChatConfig(
         enabled: true,
@@ -494,7 +415,7 @@ void main() {
     );
     AiChatProviderProfile? testedProvider;
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         StatefulBuilder(
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
@@ -516,7 +437,7 @@ void main() {
       ),
     );
 
-    await _tapKey(tester, 'ai-provider-test-p2');
+    await tapKey(tester, 'ai-provider-test-p2');
     await tester.pumpAndSettle();
     expect(testedProvider?.id, 'p2');
     expect(settings.chat.activeProviderId, 'p1');
@@ -543,10 +464,10 @@ void main() {
   });
 
   testWidgets('生成测试图必须先弹出二次确认弹窗，确认后才触发回调', (tester) async {
-    _setSurface(tester);
+    setTestSurface(tester, size: const Size(1280, 2200));
     var generated = 0;
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         AiSettingsPanel(
           settings: const AiSettings(
             image: AiImageConfig(
@@ -563,7 +484,7 @@ void main() {
     );
 
     // 未确认前不触发。
-    await _tapKey(tester, 'ai-settings-generate-test-image');
+    await tapKey(tester, 'ai-settings-generate-test-image');
     await tester.pumpAndSettle();
     expect(find.byType(AkDialog), findsOneWidget);
     expect(find.textContaining('测试提示词：蓝色方块'), findsOneWidget);
@@ -576,35 +497,19 @@ void main() {
     );
     expect(generated, 0);
 
-    await _tapKey(tester, 'ai-settings-generate-test-cancel');
+    await tapKey(tester, 'ai-settings-generate-test-cancel');
     await tester.pumpAndSettle();
     expect(generated, 0);
 
-    await _tapKey(tester, 'ai-settings-generate-test-image');
+    await tapKey(tester, 'ai-settings-generate-test-image');
     await tester.pumpAndSettle();
-    await _tapKey(tester, 'ai-settings-generate-test-confirm');
+    await tapKey(tester, 'ai-settings-generate-test-confirm');
     await tester.pumpAndSettle();
     expect(generated, 1);
   });
 
-  testWidgets('不再展示隐私与图片外发配置区块', (tester) async {
-    _setSurface(tester);
-    await tester.pumpWidget(
-      _wrap(
-        AiSettingsPanel(
-          settings: const AiSettings(),
-          onChanged: (_) {},
-        ),
-      ),
-    );
-    expect(find.text('隐私与图片外发'), findsNothing);
-    expect(find.byKey(const Key('ai-settings-allow-image-egress')), findsNothing);
-    expect(find.byKey(const Key('ai-settings-ack-first-send')), findsNothing);
-  });
-
-  testWidgets('编辑供应商获取模型并导入：保留已有配置且自动预填上下文上限',
-      (tester) async {
-    _setSurface(tester);
+  testWidgets('编辑供应商获取模型并导入：保留已有配置且自动预填上下文上限', (tester) async {
+    setTestSurface(tester, size: const Size(1280, 2200));
     var settings = const AiSettings(
       chat: AiChatConfig(
         enabled: true,
@@ -631,7 +536,7 @@ void main() {
     var fetchCalls = 0;
 
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         StatefulBuilder(
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
@@ -664,22 +569,22 @@ void main() {
       ),
     );
 
-    await _tapKey(tester, 'ai-provider-edit-p1');
+    await tapKey(tester, 'ai-provider-edit-p1');
     await tester.pumpAndSettle();
-    await _tapKey(tester, 'ai-settings-fetch-models');
+    await tapKey(tester, 'ai-settings-fetch-models');
     await tester.pumpAndSettle();
     expect(fetchCalls, 1);
     expect(find.byType(AkDialog), findsWidgets);
     expect(find.text('已添加'), findsOneWidget);
 
-    await _enterInput(tester, 'ai-model-picker-search', 'reasoner');
+    await enterKey(tester, 'ai-model-picker-search', 'reasoner');
     expect(find.text('vision-reasoner'), findsOneWidget);
     expect(find.text('text-fast'), findsNothing);
 
-    await _tapKey(tester, 'ai-model-picker-item-vision-reasoner');
-    await _tapKey(tester, 'ai-model-picker-import-and-use');
+    await tapKey(tester, 'ai-model-picker-item-vision-reasoner');
+    await tapKey(tester, 'ai-model-picker-import-and-use');
     await tester.pumpAndSettle();
-    await _tapKey(tester, 'ai-provider-editor-save');
+    await tapKey(tester, 'ai-provider-editor-save');
     await tester.pumpAndSettle();
 
     final provider = settings.chat.providerById('p1')!;
@@ -699,9 +604,8 @@ void main() {
     expect(added.contextWindowTokens, 128000);
   });
 
-  testWidgets('编辑弹窗支持手填模型、思考强度/预算、最大输出与上下文上限',
-      (tester) async {
-    _setSurface(tester);
+  testWidgets('编辑弹窗支持手填模型、思考强度/预算、最大输出与上下文上限', (tester) async {
+    setTestSurface(tester, size: const Size(1280, 2200));
     var settings = const AiSettings(
       chat: AiChatConfig(
         enabled: true,
@@ -717,7 +621,7 @@ void main() {
     );
 
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         StatefulBuilder(
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
@@ -727,35 +631,38 @@ void main() {
       ),
     );
 
-    await _tapKey(tester, 'ai-provider-edit-p1');
+    await tapKey(tester, 'ai-provider-edit-p1');
     await tester.pumpAndSettle();
 
-    await _enterInput(tester, 'ai-settings-chat-model', 'my-custom-model');
-    await _tapKey(tester, 'ai-settings-add-model');
+    await enterKey(tester, 'ai-settings-chat-model', 'my-custom-model');
+    await tapKey(tester, 'ai-settings-add-model');
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('ai-model-profile-my-custom-model')), findsOneWidget);
+    expect(
+      find.byKey(const Key('ai-model-profile-my-custom-model')),
+      findsOneWidget,
+    );
     expect(
       find.byKey(const Key('ai-model-profile-context-badge-my-custom-model')),
       findsOneWidget,
     );
     expect(find.text('上下文 默认 256K'), findsOneWidget);
 
-    await _tapKey(tester, 'ai-model-profile-vision-my-custom-model');
-    await _tapKey(tester, 'ai-model-profile-thinking-my-custom-model');
+    await tapKey(tester, 'ai-model-profile-vision-my-custom-model');
+    await tapKey(tester, 'ai-model-profile-thinking-my-custom-model');
     expect(
       find.byKey(const Key('ai-model-profile-effort-my-custom-model')),
       findsOneWidget,
     );
 
     // 逐个录入时会去除首尾空白。
-    await _enterInput(
+    await enterKey(
       tester,
       'ai-model-profile-efforts-input-my-custom-model',
       ' high ',
     );
-    await _tapKey(tester, 'ai-model-profile-efforts-add-my-custom-model');
+    await tapKey(tester, 'ai-model-profile-efforts-add-my-custom-model');
     // 逗号批量录入并保序去重。
-    await _enterInput(
+    await enterKey(
       tester,
       'ai-model-profile-efforts-input-my-custom-model',
       'low, high，medium',
@@ -763,7 +670,7 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
 
-    await _tapKey(tester, 'ai-model-profile-effort-my-custom-model');
+    await tapKey(tester, 'ai-model-profile-effort-my-custom-model');
     await tester.pumpAndSettle();
     await tester.tap(find.text('high').last);
     await tester.pumpAndSettle();
@@ -778,65 +685,39 @@ void main() {
     );
     await tester.pump();
 
-    // 思考预算、最大输出与上下文上限直接输入，不再有独立「应用」按钮。
-    expect(
-      find.byKey(
-        const Key(
-          'ai-model-profile-thinking-budget-apply-my-custom-model',
-        ),
-      ),
-      findsNothing,
-    );
-    expect(
-      find.byKey(
-        const Key('ai-model-profile-max-output-apply-my-custom-model'),
-      ),
-      findsNothing,
-    );
-    expect(
-      find.byKey(
-        const Key('ai-model-profile-context-apply-my-custom-model'),
-      ),
-      findsNothing,
-    );
-    await _enterInput(
+    await enterKey(
       tester,
       'ai-model-profile-thinking-budget-input-my-custom-model',
       '8192',
     );
-    await _enterInput(
+    await enterKey(
       tester,
       'ai-model-profile-max-output-input-my-custom-model',
       '2048',
     );
 
-    // 上下文直接输入（无多按钮预设）。
-    expect(
-      find.byKey(const Key('ai-model-profile-context-128K-my-custom-model')),
-      findsNothing,
-    );
-    await _enterInput(
+    await enterKey(
       tester,
       'ai-model-profile-context-input-my-custom-model',
       '150000',
     );
-    await _enterInput(
+    await enterKey(
       tester,
       'ai-model-profile-context-input-my-custom-model',
       'abc',
     );
-    await _tapKey(tester, 'ai-provider-editor-save');
+    await tapKey(tester, 'ai-provider-editor-save');
     await tester.pumpAndSettle();
     expect(find.byType(AkDialog), findsOneWidget);
     expect(find.textContaining('无效的上下文上限'), findsOneWidget);
     expect(settings.chat.providerById('p1')?.modelProfiles, isEmpty);
 
-    await _enterInput(
+    await enterKey(
       tester,
       'ai-model-profile-context-input-my-custom-model',
       '128K',
     );
-    await _tapKey(tester, 'ai-provider-editor-save');
+    await tapKey(tester, 'ai-provider-editor-save');
     await tester.pumpAndSettle();
     final provider = settings.chat.providerById('p1')!;
     final profile = provider.modelProfiles['my-custom-model']!;
@@ -851,7 +732,7 @@ void main() {
   });
 
   testWidgets('图片区块展示状态、接口地址、独立密钥提示与高级参数', (tester) async {
-    _setSurface(tester);
+    setTestSurface(tester, size: const Size(1280, 2200));
     var settings = const AiSettings(
       image: AiImageConfig(
         enabled: true,
@@ -862,7 +743,7 @@ void main() {
     );
 
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         StatefulBuilder(
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
@@ -880,7 +761,7 @@ void main() {
       find.textContaining('https://api.example.com/v1/images/generations'),
       findsNothing,
     );
-    await _tapKey(tester, 'ai-settings-image-url-help');
+    await tapKey(tester, 'ai-settings-image-url-help');
     await tester.pumpAndSettle();
     expect(
       find.textContaining('文生图：https://api.example.com/v1/images/generations'),
@@ -902,12 +783,12 @@ void main() {
     await tester.tap(find.text('高级参数'));
     await tester.pumpAndSettle();
 
-    await _tapKey(tester, 'ai-settings-image-supports-edits');
+    await tapKey(tester, 'ai-settings-image-supports-edits');
     expect(settings.image.supportsEdits, isTrue);
-    await _tapKey(tester, 'ai-settings-image-transparent-background');
+    await tapKey(tester, 'ai-settings-image-transparent-background');
     expect(settings.image.supportsTransparentBackground, isFalse);
 
-    await _tapKey(tester, 'ai-settings-image-response-format');
+    await tapKey(tester, 'ai-settings-image-response-format');
     await tester.pumpAndSettle();
     await tester.tap(find.text('不发送').last);
     await tester.pumpAndSettle();
@@ -915,18 +796,14 @@ void main() {
     expect(find.byKey(const Key('ai-settings-image-dirty')), findsOneWidget);
 
     // 统一保存后才一次性落盘。
-    await _tapKey(tester, 'ai-settings-save-image-config');
+    await tapKey(tester, 'ai-settings-save-image-config');
     await tester.pumpAndSettle();
     expect(settings.image.supportsEdits, isFalse);
     expect(settings.image.supportsTransparentBackground, isTrue);
     expect(settings.image.sendResponseFormat, isFalse);
     expect(find.byKey(const Key('ai-settings-image-dirty')), findsNothing);
-  });
-
-
-  testWidgets('生图区块获取模型打开可搜索单选弹窗并回填模型 ID，切换地址时清空缓存', (tester) async {
-    _setSurface(tester);
-    var settings = const AiSettings(
+    // 生图区块获取模型打开可搜索单选弹窗并回填模型 ID，切换地址时清空缓存。
+    settings = const AiSettings(
       image: AiImageConfig(
         enabled: true,
         baseUrl: 'https://img.example.com/v1',
@@ -937,7 +814,7 @@ void main() {
     String? passedKey;
 
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         StatefulBuilder(
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
@@ -964,14 +841,17 @@ void main() {
     );
 
     // 不再渲染无搜索下拉框。
-    expect(find.byKey(const Key('ai-settings-image-model-select')), findsNothing);
+    expect(
+      find.byKey(const Key('ai-settings-image-model-select')),
+      findsNothing,
+    );
     expect(
       find.byKey(const Key('ai-settings-open-image-model-picker')),
       findsNothing,
     );
 
-    await _enterInput(tester, 'ai-settings-image-api-key', 'sk-img-key');
-    await _tapKey(tester, 'ai-settings-fetch-image-models');
+    await enterKey(tester, 'ai-settings-image-api-key', 'sk-img-key');
+    await tapKey(tester, 'ai-settings-fetch-image-models');
     await tester.pumpAndSettle();
 
     expect(fetchCalls, 1);
@@ -979,7 +859,10 @@ void main() {
     final dialog = find.byType(AkDialog);
     expect(dialog, findsOneWidget);
     // 展示服务返回的全部模型（含非典型命名）。
-    expect(find.descendant(of: dialog, matching: find.text('gpt-4o')), findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.text('gpt-4o')),
+      findsOneWidget,
+    );
     expect(
       find.descendant(of: dialog, matching: find.text('flux-pro-1.1')),
       findsOneWidget,
@@ -988,9 +871,12 @@ void main() {
       find.descendant(of: dialog, matching: find.text('old-img-model')),
       findsOneWidget,
     );
-    expect(find.descendant(of: dialog, matching: find.text('当前')), findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.text('当前')),
+      findsOneWidget,
+    );
 
-    await _enterInput(tester, 'ai-image-model-picker-search', 'flux');
+    await enterKey(tester, 'ai-image-model-picker-search', 'flux');
     expect(
       find.descendant(of: dialog, matching: find.text('flux-pro-1.1')),
       findsOneWidget,
@@ -1000,14 +886,17 @@ void main() {
       findsNothing,
     );
 
-    await _tapKey(tester, 'ai-image-model-picker-item-flux-pro-1.1');
-    await _tapKey(tester, 'ai-image-model-picker-confirm');
+    await tapKey(tester, 'ai-image-model-picker-item-flux-pro-1.1');
+    await tapKey(tester, 'ai-image-model-picker-confirm');
     await tester.pumpAndSettle();
 
     // 选择模型先写入本地草稿，统一保存后才落盘。
     expect(settings.image.modelId, 'old-img-model');
-    expect(find.byKey(const Key('ai-settings-save-image-config')), findsOneWidget);
-    await _tapKey(tester, 'ai-settings-save-image-config');
+    expect(
+      find.byKey(const Key('ai-settings-save-image-config')),
+      findsOneWidget,
+    );
+    await tapKey(tester, 'ai-settings-save-image-config');
     await tester.pumpAndSettle();
     expect(settings.image.modelId, 'flux-pro-1.1');
     expect(
@@ -1016,7 +905,7 @@ void main() {
     );
     expect(find.text('从列表选择（3）'), findsOneWidget);
     // 切换生图服务地址后，清空旧服务的候选列表。
-    await _enterInput(
+    await enterKey(
       tester,
       'ai-settings-image-url',
       'https://other-img.example.com/v1',

@@ -12,6 +12,14 @@ import 'package:arknights_story_player/story_player/data/story_repository.dart';
 
 import '../../helpers/memory_cache.dart';
 
+Uri _transientPrimaryUri(String path) =>
+    Uri.parse('https://torappu.prts.wiki/gamedata/latest/story/$path.txt');
+
+Uri _transientMirrorUri(String path) => Uri.parse(
+  'https://cdn.jsdelivr.net/gh/yuanyan3060/ArknightsGameResource@main/'
+  'gamedata/story/$path.txt',
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -766,172 +774,158 @@ void main() {
     expect(document.title, entry.title);
     expect(requests, 0);
   });
-  test('瞬态读取命中剧情独立缓存（含镜像）不联网且保留原有播放作用域', () async {
-    final cache = MemoryCache();
-    const entry = StoryEntry('缓存剧情', 'test/transient/mirror');
-    final mirror = Uri.parse(
-      'https://cdn.jsdelivr.net/gh/yuanyan3060/ArknightsGameResource@main/'
-      'gamedata/story/test/transient/mirror.txt',
-    );
-    await cache.write(
-      mirror,
-      Uint8List.fromList(utf8.encode('[name="甲"]镜像缓存台词')),
-      story: entry.path,
-    );
-    var requests = 0;
-    final store = AssetStore(
-      cache: cache,
-      client: MockClient((request) async {
-        requests++;
-        return http.Response('missing', 404);
-      }),
-    );
-    addTearDown(store.close);
-    store.playbackScope = 'other/playing';
-    final loaded = await StoryRepository(
-      store,
-    ).loadRawScriptTransient(entry);
-    expect(loaded.source, RawScriptSource.storyCache);
-    expect(loaded.uri, mirror);
-    expect(loaded.document.script.commands.single.text, '镜像缓存台词');
-    expect(requests, 0);
-    expect(store.playbackScope, 'other/playing');
-  });
-
-  test('瞬态读取命中共享缓存不联网且不设置播放作用域', () async {
-    final cache = MemoryCache();
-    const entry = StoryEntry('共享缓存', 'test/transient/shared');
-    final primary = Uri.parse(
-      'https://torappu.prts.wiki/gamedata/latest/story/test/transient/shared.txt',
-    );
-    await cache.write(
-      primary,
-      Uint8List.fromList(utf8.encode('[name="甲"]共享缓存台词')),
-    );
-    var requests = 0;
-    final store = AssetStore(
-      cache: cache,
-      client: MockClient((request) async {
-        requests++;
-        return http.Response('missing', 404);
-      }),
-    );
-    addTearDown(store.close);
-    final loaded = await StoryRepository(
-      store,
-    ).loadRawScriptTransient(entry);
-    expect(loaded.source, RawScriptSource.sharedCache);
-    expect(loaded.uri, primary);
-    expect(loaded.document.script.commands.single.text, '共享缓存台词');
-    expect(requests, 0);
-    expect(store.playbackScope, isNull);
-  });
-
-  test('瞬态读取缓存未命中时下载脚本但不写入任何缓存', () async {
-    final cache = MemoryCache();
-    const entry = StoryEntry('在线脚本', 'test/transient/download');
-    final primary = Uri.parse(
-      'https://torappu.prts.wiki/gamedata/latest/story/test/transient/download.txt',
-    );
-    final requests = <Uri>[];
-    final store = AssetStore(
-      cache: cache,
-      client: MockClient((request) async {
-        requests.add(request.url);
-        return http.Response.bytes(utf8.encode('[name="甲"]在线台词'), 200);
-      }),
-    );
-    addTearDown(store.close);
-    final loaded = await StoryRepository(
-      store,
-    ).loadRawScriptTransient(entry);
-    expect(loaded.source, RawScriptSource.downloaded);
-    expect(loaded.uri, primary);
-    expect(loaded.document.script.commands.single.text, '在线台词');
-    expect(requests, [primary]);
-    expect(await store.readCache(primary), isNull);
-    expect(await store.readStoryCache(primary, entry.path), isNull);
-    expect(store.peek(primary), isNull);
-    expect(store.playbackScope, isNull);
-  });
-
-  test('瞬态读取主源 404 时回退镜像并返回实际命中地址', () async {
-    final cache = MemoryCache();
-    const entry = StoryEntry('镜像回退', 'test/transient/fallback');
-    final primary = Uri.parse(
-      'https://torappu.prts.wiki/gamedata/latest/story/test/transient/fallback.txt',
-    );
-    final mirror = Uri.parse(
-      'https://cdn.jsdelivr.net/gh/yuanyan3060/ArknightsGameResource@main/'
-      'gamedata/story/test/transient/fallback.txt',
-    );
-    final requests = <Uri>[];
-    final store = AssetStore(
-      cache: cache,
-      client: MockClient((request) async {
-        requests.add(request.url);
-        if (request.url.host == 'torappu.prts.wiki') {
+  group('loadRawScriptTransient', () {
+    test('命中缓存不联网且保留/不污染播放作用域', () async {
+      final cache = MemoryCache();
+      const entry = StoryEntry('缓存剧情', 'test/transient/mirror');
+      final mirror = _transientMirrorUri(entry.path);
+      await cache.write(
+        mirror,
+        Uint8List.fromList(utf8.encode('[name="甲"]镜像缓存台词')),
+        story: entry.path,
+      );
+      var requests = 0;
+      final store = AssetStore(
+        cache: cache,
+        client: MockClient((request) async {
+          requests++;
           return http.Response('missing', 404);
-        }
-        expect(request.url, mirror);
-        return http.Response.bytes(utf8.encode('[name="甲"]镜像台词'), 200);
-      }),
-    );
-    addTearDown(store.close);
-    final loaded = await StoryRepository(
-      store,
-    ).loadRawScriptTransient(entry);
-    expect(loaded.source, RawScriptSource.downloaded);
-    expect(loaded.uri, mirror);
-    expect(loaded.document.script.commands.single.text, '镜像台词');
-    expect(requests, [primary, mirror]);
-    expect(await store.readCache(mirror), isNull);
-    expect(await store.readStoryCache(mirror, entry.path), isNull);
-  });
+        }),
+      );
+      addTearDown(store.close);
+      store.playbackScope = 'other/playing';
+      final loaded = await StoryRepository(store).loadRawScriptTransient(entry);
+      expect(loaded.source, RawScriptSource.storyCache);
+      expect(loaded.uri, mirror);
+      expect(loaded.document.script.commands.single.text, '镜像缓存台词');
+      expect(requests, 0);
+      expect(store.playbackScope, 'other/playing');
 
-  test('瞬态读取取消会立即中止请求且不继续尝试镜像', () async {
-    final client = AbortAwareClient();
-    final store = AssetStore(cache: MemoryCache(), client: client);
-    addTearDown(store.close);
-    final control = CacheControl();
-    const entry = StoryEntry('取消瞬态', 'test/transient/cancel');
-    final future = StoryRepository(store).loadRawScriptTransient(
-      entry,
-      control: control,
-      timeout: const Duration(seconds: 5),
-    );
-    await client.started.future;
-    final expectation = expectLater(future, throwsA(isA<CacheCancelled>()));
-    control.cancel();
-    await expectation;
-    expect(client.aborted, isTrue);
-    expect(client.requests, 1);
-  });
+      final sharedCache = MemoryCache();
+      const sharedEntry = StoryEntry('共享缓存', 'test/transient/shared');
+      final primary = _transientPrimaryUri(sharedEntry.path);
+      await sharedCache.write(
+        primary,
+        Uint8List.fromList(utf8.encode('[name="甲"]共享缓存台词')),
+      );
+      var sharedRequests = 0;
+      final sharedStore = AssetStore(
+        cache: sharedCache,
+        client: MockClient((request) async {
+          sharedRequests++;
+          return http.Response('missing', 404);
+        }),
+      );
+      addTearDown(sharedStore.close);
+      final sharedLoaded = await StoryRepository(sharedStore)
+          .loadRawScriptTransient(sharedEntry);
+      expect(sharedLoaded.source, RawScriptSource.sharedCache);
+      expect(sharedLoaded.uri, primary);
+      expect(sharedLoaded.document.script.commands.single.text, '共享缓存台词');
+      expect(sharedRequests, 0);
+      expect(sharedStore.playbackScope, isNull);
+    });
 
-  test('瞬态读取超过总超时会中止请求并抛出 TimeoutException', () async {
-    final client = AbortAwareClient();
-    final store = AssetStore(cache: MemoryCache(), client: client);
-    addTearDown(store.close);
-    const entry = StoryEntry('超时瞬态', 'test/transient/timeout');
-    final primary = Uri.parse(
-      'https://torappu.prts.wiki/gamedata/latest/story/test/transient/timeout.txt',
-    );
-    final stopwatch = Stopwatch()..start();
-    await expectLater(
-      StoryRepository(store).loadRawScriptTransient(
+    test('缓存未命中下载，主源 404 回退镜像，且不污染任何缓存', () async {
+      final cache = MemoryCache();
+      const entry = StoryEntry('在线脚本', 'test/transient/download');
+      final primary = _transientPrimaryUri(entry.path);
+      final requests = <Uri>[];
+      final store = AssetStore(
+        cache: cache,
+        client: MockClient((request) async {
+          requests.add(request.url);
+          return http.Response.bytes(utf8.encode('[name="甲"]在线台词'), 200);
+        }),
+      );
+      addTearDown(store.close);
+      final loaded = await StoryRepository(store).loadRawScriptTransient(entry);
+      expect(loaded.source, RawScriptSource.downloaded);
+      expect(loaded.uri, primary);
+      expect(loaded.document.script.commands.single.text, '在线台词');
+      expect(requests, [primary]);
+      expect(await store.readCache(primary), isNull);
+      expect(await store.readStoryCache(primary, entry.path), isNull);
+      expect(store.peek(primary), isNull);
+      expect(store.playbackScope, isNull);
+
+      final fallbackCache = MemoryCache();
+      const fallbackEntry = StoryEntry('镜像回退', 'test/transient/fallback');
+      final fallbackPrimary = _transientPrimaryUri(fallbackEntry.path);
+      final mirror = _transientMirrorUri(fallbackEntry.path);
+      final fallbackRequests = <Uri>[];
+      final fallbackStore = AssetStore(
+        cache: fallbackCache,
+        client: MockClient((request) async {
+          fallbackRequests.add(request.url);
+          if (request.url.host == 'torappu.prts.wiki') {
+            return http.Response('missing', 404);
+          }
+          expect(request.url, mirror);
+          return http.Response.bytes(utf8.encode('[name="甲"]镜像台词'), 200);
+        }),
+      );
+      addTearDown(fallbackStore.close);
+      final fallbackLoaded = await StoryRepository(fallbackStore)
+          .loadRawScriptTransient(fallbackEntry);
+      expect(fallbackLoaded.source, RawScriptSource.downloaded);
+      expect(fallbackLoaded.uri, mirror);
+      expect(fallbackLoaded.document.script.commands.single.text, '镜像台词');
+      expect(fallbackRequests, [fallbackPrimary, mirror]);
+      expect(await fallbackStore.readCache(mirror), isNull);
+      expect(
+        await fallbackStore.readStoryCache(mirror, fallbackEntry.path),
+        isNull,
+      );
+      expect(fallbackStore.peek(mirror), isNull);
+    });
+
+    test('取消与总超时立即中止请求且不继续尝试镜像', () async {
+      final cancelClient = AbortAwareClient();
+      final cancelStore = AssetStore(
+        cache: MemoryCache(),
+        client: cancelClient,
+      );
+      addTearDown(cancelStore.close);
+      final control = CacheControl();
+      const entry = StoryEntry('取消瞬态', 'test/transient/cancel');
+      final future = StoryRepository(cancelStore).loadRawScriptTransient(
         entry,
-        timeout: const Duration(milliseconds: 100),
-      ),
-      throwsA(
-        isA<TimeoutException>().having(
-          (error) => error.message,
-          'message',
-          '加载超时：$primary',
+        control: control,
+        timeout: const Duration(seconds: 5),
+      );
+      await cancelClient.started.future;
+      final expectation = expectLater(future, throwsA(isA<CacheCancelled>()));
+      control.cancel();
+      await expectation;
+      expect(cancelClient.aborted, isTrue);
+      expect(cancelClient.requests, 1);
+
+      final timeoutClient = AbortAwareClient();
+      final timeoutStore = AssetStore(
+        cache: MemoryCache(),
+        client: timeoutClient,
+      );
+      addTearDown(timeoutStore.close);
+      const timeoutEntry = StoryEntry('超时瞬态', 'test/transient/timeout');
+      final timeoutPrimary = _transientPrimaryUri(timeoutEntry.path);
+      final stopwatch = Stopwatch()..start();
+      await expectLater(
+        StoryRepository(timeoutStore).loadRawScriptTransient(
+          timeoutEntry,
+          timeout: const Duration(milliseconds: 100),
         ),
-      ),
-    );
-    expect(client.aborted, isTrue);
-    expect(client.requests, 1);
-    expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
+        throwsA(
+          isA<TimeoutException>().having(
+            (error) => error.message,
+            'message',
+            '加载超时：$timeoutPrimary',
+          ),
+        ),
+      );
+      expect(timeoutClient.aborted, isTrue);
+      expect(timeoutClient.requests, 1);
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
+    });
   });
 }

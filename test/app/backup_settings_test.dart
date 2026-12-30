@@ -1,182 +1,72 @@
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/backup/backup_config.dart';
 import 'package:arknights_story_player/app/backup/backup_manifest.dart';
-import 'package:arknights_story_player/app/backup/backup_remote.dart';
 import 'package:arknights_story_player/app/backup/backup_service.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/app/home/settings_page.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
-import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
-import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
-import 'package:arknights_story_player/story_player/data/file_cache.dart';
+import '../helpers/backup_fakes.dart';
+import '../helpers/memory_cache.dart';
 
-class _MemoryFileCache extends FileCache {
-  final Map<Uri, Uint8List> data = {};
-
-  @override
-  Future<void> clear({Set<Uri> keep = const {}}) async {
-    data.removeWhere((uri, _) => !keep.contains(uri));
-  }
-
-  @override
-  Future<void> delete(Uri uri, {String? story}) async => data.remove(uri);
-
-  @override
-  Future<void> deleteStory(String story) async {}
-
-  @override
-  Future<String?> location() async => null;
-
-  @override
-  Future<void> openDirectory() async {}
-
-  @override
-  Future<Uint8List?> read(
-    Uri uri, {
-    String? story,
-    bool allowShared = true,
-  }) async => data[uri];
-
-  @override
-  Future<void> setDirectory(String parentPath) async {}
-
-  @override
-  Future<int> size() async => 0;
-
-  @override
-  Future<void> write(Uri uri, Uint8List bytes, {String? story}) async {
-    data[uri] = Uint8List.fromList(bytes);
-  }
-}
-
-class _MemorySecretStore implements BackupSecretStore {
-  final Map<String, String> values = {};
-
-  @override
-  Future<void> delete(String key) async => values.remove(key);
-
-  @override
-  Future<String?> read(String key) async => values[key];
-
-  @override
-  Future<void> write(String key, String value) async => values[key] = value;
-}
-
-class _MemoryEditorStorage extends EditorStorage {
-  @override
-  Future<List<EditorRawDraft>> listRawDrafts() async => const [];
-
-  @override
-  Future<EditorDraftScanResult> scanRawDrafts() async =>
-      const EditorDraftScanResult(drafts: []);
-
-  @override
-  Future<int?> storageBytes() async => 0;
-}
-
-class _MemoryRemoteClient implements BackupRemoteClient {
-  final Map<String, Uint8List> objects = {};
-
-  @override
-  void close() {}
-
-  @override
-  Future<void> delete(
-    String logicalPath, {
-    BackupCancelToken? cancelToken,
-  }) async {
-    objects.remove(logicalPath);
-  }
-
-  @override
-  Future<void> ensureDirectory(
-    String logicalDirPath, {
-    BackupCancelToken? cancelToken,
-  }) async {}
-
-  @override
-  Future<Uint8List?> get(
-    String logicalPath, {
-    BackupCancelToken? cancelToken,
-  }) async => objects[logicalPath];
-
-  @override
-  Future<bool> head(
-    String logicalPath, {
-    BackupCancelToken? cancelToken,
-  }) async => objects.containsKey(logicalPath);
-
-  @override
-  Future<void> put(
-    String logicalPath,
-    Uint8List bytes, {
-    String contentType = 'application/octet-stream',
-    BackupCancelToken? cancelToken,
-  }) async {
-    objects[logicalPath] = Uint8List.fromList(bytes);
-  }
-
-  @override
-  Future<void> testConnection({BackupCancelToken? cancelToken}) async {}
-
-  @override
-  Future<List<String>> list(
-    String logicalDirPath, {
-    BackupCancelToken? cancelToken,
-  }) async {
-    final prefix = logicalDirPath.endsWith('/')
-        ? logicalDirPath
-        : '$logicalDirPath/';
-    return objects.keys.where((path) => path.startsWith(prefix)).toList();
-  }
+Future<void> _pumpBackupSettings(
+  WidgetTester tester, {
+  required BackupService service,
+  required BackupConfigRepository repo,
+  void Function(RestoreResult)? onBackupRestored,
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildAppTheme(light: false),
+      home: Scaffold(
+        body: SettingsPage(
+          concurrency: 4,
+          onConcurrencyChanged: (_) {},
+          isMobile: false,
+          isDesktop: true,
+          caching: false,
+          onOpenDirectory: () {},
+          onMoveDirectory: () {},
+          directoryBusy: false,
+          onClearCache: () {},
+          backupService: service,
+          backupConfigRepository: repo,
+          onBackupRestored: onBackupRestored,
+        ),
+      ),
+    ),
+  );
 }
 
 void main() {
   testWidgets('设置页展示数据备份分类并支持配置 WebDAV / S3 与手动备份恢复', (
     tester,
   ) async {
-    final store = AssetStore(cache: _MemoryFileCache());
+    final store = AssetStore(cache: MemoryCache());
     addTearDown(store.close);
     await store.markStoryCompleted('obt/main/level_main_00-01_beg');
     final repo = BackupConfigRepository(
       store: store,
-      secretStore: _MemorySecretStore(),
+      secretStore: MemoryBackupSecretStore(),
     );
-    final remote = _MemoryRemoteClient();
+    final remote = MemoryBackupRemoteClient();
     final service = BackupService(
       store: store,
-      editorStorage: _MemoryEditorStorage(),
+      editorStorage: MemoryBackupEditorStorage(),
       configRepository: repo,
       remoteFactory: (_) => remote,
       appVersion: '1.4.1+17',
     );
     RestoreResult? restoredResult;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(light: false),
-        home: Scaffold(
-          body: SettingsPage(
-            concurrency: 4,
-            onConcurrencyChanged: (_) {},
-            isMobile: false,
-            isDesktop: true,
-            caching: false,
-            onOpenDirectory: () {},
-            onMoveDirectory: () {},
-            directoryBusy: false,
-            onClearCache: () {},
-            backupService: service,
-            backupConfigRepository: repo,
-            onBackupRestored: (result) => restoredResult = result,
-          ),
-        ),
-      ),
+    await _pumpBackupSettings(
+      tester,
+      service: service,
+      repo: repo,
+      onBackupRestored: (result) => restoredResult = result,
     );
 
     expect(find.text('数据备份'), findsOneWidget);
@@ -238,11 +128,11 @@ void main() {
   });
 
   testWidgets('远端存在本机缺失作品时，备份前弹出差异确认弹窗', (tester) async {
-    final store = AssetStore(cache: _MemoryFileCache());
+    final store = AssetStore(cache: MemoryCache());
     addTearDown(store.close);
     final repo = BackupConfigRepository(
       store: store,
-      secretStore: _MemorySecretStore(),
+      secretStore: MemoryBackupSecretStore(),
     );
     await repo.saveConfig(
       const BackupConfig(
@@ -254,7 +144,7 @@ void main() {
         ),
       ),
     );
-    final remote = _MemoryRemoteClient();
+    final remote = MemoryBackupRemoteClient();
     final remoteManifest = BackupManifest(
       appVersion: '1.4.1',
       updatedAt: DateTime.utc(2026, 12, 12, 9),
@@ -273,31 +163,12 @@ void main() {
 
     final service = BackupService(
       store: store,
-      editorStorage: _MemoryEditorStorage(),
+      editorStorage: MemoryBackupEditorStorage(),
       configRepository: repo,
       remoteFactory: (_) => remote,
     );
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(light: false),
-        home: Scaffold(
-          body: SettingsPage(
-            concurrency: 4,
-            onConcurrencyChanged: (_) {},
-            isMobile: false,
-            isDesktop: true,
-            caching: false,
-            onOpenDirectory: () {},
-            onMoveDirectory: () {},
-            directoryBusy: false,
-            onClearCache: () {},
-            backupService: service,
-            backupConfigRepository: repo,
-          ),
-        ),
-      ),
-    );
+    await _pumpBackupSettings(tester, service: service, repo: repo);
 
     await tester.tap(find.text('数据备份'));
     await tester.pumpAndSettle();
@@ -315,12 +186,12 @@ void main() {
   });
 
   testWidgets('备份面板展示 3 项范围、禁止关闭最后一项并恢复 AI 配置', (tester) async {
-    final store = AssetStore(cache: _MemoryFileCache());
+    final store = AssetStore(cache: MemoryCache());
     addTearDown(store.close);
     await store.markStoryCompleted('obt/main/level_main_00-01_beg');
     final repo = BackupConfigRepository(
       store: store,
-      secretStore: _MemorySecretStore(),
+      secretStore: MemoryBackupSecretStore(),
     );
     await repo.saveConfig(
       const BackupConfig(
@@ -354,10 +225,10 @@ void main() {
       newApiKey: 'sk-widget-secret',
       setActive: true,
     );
-    final remote = _MemoryRemoteClient();
+    final remote = MemoryBackupRemoteClient();
     final service = BackupService(
       store: store,
-      editorStorage: _MemoryEditorStorage(),
+      editorStorage: MemoryBackupEditorStorage(),
       configRepository: repo,
       aiSettingsRepository: aiRepo,
       remoteFactory: (_) => remote,
@@ -365,26 +236,11 @@ void main() {
     );
     RestoreResult? restoredResult;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(light: false),
-        home: Scaffold(
-          body: SettingsPage(
-            concurrency: 4,
-            onConcurrencyChanged: (_) {},
-            isMobile: false,
-            isDesktop: true,
-            caching: false,
-            onOpenDirectory: () {},
-            onMoveDirectory: () {},
-            directoryBusy: false,
-            onClearCache: () {},
-            backupService: service,
-            backupConfigRepository: repo,
-            onBackupRestored: (result) => restoredResult = result,
-          ),
-        ),
-      ),
+    await _pumpBackupSettings(
+      tester,
+      service: service,
+      repo: repo,
+      onBackupRestored: (result) => restoredResult = result,
     );
 
     await tester.tap(find.text('数据备份'));

@@ -1,9 +1,27 @@
+import 'dart:io';
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/theme/app_theme.dart';
+
+double _relativeLuminance(Color c) {
+  double linear(double channel) => channel <= 0.03928
+      ? channel / 12.92
+      : math.pow((channel + 0.055) / 1.055, 2.4).toDouble();
+  return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
+}
+
+double _contrastRatio(Color a, Color b) {
+  final la = _relativeLuminance(a);
+  final lb = _relativeLuminance(b);
+  final lighter = math.max(la, lb);
+  final darker = math.min(la, lb);
+  return (lighter + 0.05) / (darker + 0.05);
+}
 
 Widget _wrap(
   Widget child, {
@@ -26,6 +44,79 @@ Widget _wrap(
 }
 
 void main() {
+  group('AkSemantic 双主题对比度与色值定稿校验', () {
+    test('暗色终端主题对齐中性灰与官网亮青', () {
+      const s = AkSemantic.dark;
+      expect(s.isLight, isFalse);
+      expect(s.bgCanvas, const Color(0xFF0F0F10));
+      expect(s.bgSurface, const Color(0xFF1A1B1C));
+      expect(s.bgSurface2, const Color(0xFF232425));
+      expect(s.bgSurface3, const Color(0xFF2D2E30));
+      expect(s.accent, const Color(0xFF18D1FF));
+      expect(s.accentHover, const Color(0xFF7EE5FF));
+      expect(s.accentFg, const Color(0xFF000000));
+    });
+
+    test('亮色档案主题保留冷白纸面基底与游戏内蓝', () {
+      const s = AkSemantic.light;
+      expect(s.isLight, isTrue);
+      expect(s.bgCanvas, const Color(0xFFF5F5F5));
+      expect(s.bgSurface, const Color(0xFFFFFFFF));
+      expect(s.bgSurface2, const Color(0xFFEEF1F3));
+      expect(s.bgSurface3, const Color(0xFFE3E7EA));
+      expect(s.accent, const Color(0xFF0098DC));
+      expect(s.accentHover, const Color(0xFF0075A9));
+      expect(s.accentFg, const Color(0xFFFFFFFF));
+      expect(s.link, const Color(0xFF0072A8));
+    });
+
+    for (final entry in {
+      'dark': AkSemantic.dark,
+      'light': AkSemantic.light,
+    }.entries) {
+      test('${entry.key} 主题正文与状态色在表面上满足 WCAG AA 对比度', () {
+        final s = entry.value;
+        // 主文与二级正文在所有常规表面上 >= 4.5:1
+        for (final bg in [s.bgCanvas, s.bgSurface, s.bgSurface2]) {
+          expect(_contrastRatio(s.fg, bg), greaterThanOrEqualTo(4.5));
+          expect(_contrastRatio(s.fgSecondary, bg), greaterThanOrEqualTo(4.5));
+          expect(_contrastRatio(s.fgMuted, bg), greaterThanOrEqualTo(4.5));
+        }
+        // 链接与状态文字在主表面上 >= 4.5:1
+        expect(_contrastRatio(s.link, s.bgSurface), greaterThanOrEqualTo(4.5));
+        expect(_contrastRatio(s.info, s.bgSurface), greaterThanOrEqualTo(4.5));
+        expect(
+          _contrastRatio(s.success, s.bgSurface),
+          greaterThanOrEqualTo(4.5),
+        );
+        expect(
+          _contrastRatio(s.warning, s.bgSurface),
+          greaterThanOrEqualTo(4.5),
+        );
+        expect(
+          _contrastRatio(s.danger, s.bgSurface),
+          greaterThanOrEqualTo(4.5),
+        );
+        // 反相按钮、主按钮（大控件 >= 3:1）、次强调黄、危险实底对比度
+        expect(
+          _contrastRatio(s.fgInverse, s.bgInverse),
+          greaterThanOrEqualTo(10.0),
+        );
+        expect(
+          _contrastRatio(s.accentFg, s.accent),
+          greaterThanOrEqualTo(3.0),
+        );
+        expect(
+          _contrastRatio(s.accent2Fg, s.accent2),
+          greaterThanOrEqualTo(10.0),
+        );
+        expect(
+          _contrastRatio(const Color(0xFFFFFFFF), s.dangerSolid),
+          greaterThanOrEqualTo(7.0),
+        );
+      });
+    }
+  });
   group('AkButton 紧凑尺寸上限与交互状态', () {
     testWidgets('全档位高度严格 <= 38px 且可点击', (tester) async {
       var tapped = 0;
@@ -274,7 +365,7 @@ void main() {
     });
   });
 
-  testWidgets('AkIconButton 触控热区扩展但视觉尺寸不变', (tester) async {
+  testWidgets('AkIconButton / AkButton 触控热区扩展且紧约束与 Intrinsic 下尺寸不变', (tester) async {
     var tapped = false;
     await tester.pumpWidget(
       _wrap(
@@ -290,25 +381,23 @@ void main() {
     expect(rect.size, const Size(28, 28));
     await tester.tapAt(Offset(rect.right + 3, rect.center.dy));
     expect(tapped, isTrue);
-  });
-  testWidgets('AkButton 紧凑触控热区扩展但视觉尺寸不变', (tester) async {
-    var tapped = false;
+
+    var buttonTapped = false;
     await tester.pumpWidget(
       _wrap(
         AkButton(
           key: const Key('compact-button'),
           label: '执行',
           size: AkControlSize.md,
-          onPressed: () => tapped = true,
+          onPressed: () => buttonTapped = true,
         ),
       ),
     );
-    final rect = tester.getRect(find.byKey(const Key('compact-button')));
-    expect(rect.height, 32);
-    await tester.tapAt(Offset(rect.right + 3, rect.center.dy));
-    expect(tapped, isTrue);
-  });
-  testWidgets('AkButton 在紧约束下保持视觉高度', (tester) async {
+    final buttonRect = tester.getRect(find.byKey(const Key('compact-button')));
+    expect(buttonRect.height, 32);
+    await tester.tapAt(Offset(buttonRect.right + 3, buttonRect.center.dy));
+    expect(buttonTapped, isTrue);
+
     const buttonKey = Key('constrained-button');
     await tester.pumpWidget(
       _wrap(
@@ -326,9 +415,7 @@ void main() {
     );
     expect(tester.getSize(find.byKey(buttonKey)).height, 32);
     expect(tester.takeException(), isNull);
-  });
 
-  testWidgets('AkTouchTarget 在 Intrinsic 布局下不膨胀尺寸', (tester) async {
     const key = Key('intrinsic-switch');
     await tester.pumpWidget(
       _wrap(
@@ -342,7 +429,7 @@ void main() {
     expect(tester.getSize(find.byKey(key)), const Size(34, 18));
   });
 
-  testWidgets('AkSelect 键盘聚焦时前景焦点框可见', (tester) async {
+  testWidgets('AkSelect 与 AkButton 聚焦环可见且不改变布局尺寸', (tester) async {
     await tester.pumpWidget(
       _wrap(
         AkSelect<String>(
@@ -366,8 +453,7 @@ void main() {
     );
     final decoration = focusDecor.decoration as BoxDecoration;
     expect(decoration.border, Border.all(color: AkSemantic.dark.borderFocus));
-  });
-  testWidgets('AkButton 聚焦环不改变布局尺寸', (tester) async {
+
     final focusNode = FocusNode();
     addTearDown(focusNode.dispose);
     await tester.pumpWidget(
@@ -508,23 +594,6 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('亮色主题中的 AkHudScope 使用 HUD 色板', (tester) async {
-    AkSemantic? resolved;
-    await tester.pumpWidget(
-      _wrap(
-        AkHudScope(
-          child: Builder(
-            builder: (context) {
-              resolved = AkControlTheme.colorsOf(context);
-              return const SizedBox();
-            },
-          ),
-        ),
-        light: true,
-      ),
-    );
-    expect(resolved, AkSemantic.hudOverlay);
-  });
 
   group('AkContextMenuRegion 与贴边自动翻转', () {
     testWidgets('嵌套右键区域仅最内层命中，支持分组标题、快捷键列、右键遮罩关闭与底边向上翻转', (tester) async {
@@ -680,7 +749,7 @@ void main() {
       expect(picked, 'edit');
     });
 
-    testWidgets('窄窗右键默认保持锚定浮层，长按未传标题时自动提升首条分组标题（P3-3/P3-4）', (tester) async {
+    testWidgets('窄窗右键默认保持锚定浮层，长按未传标题时自动提升首条分组标题', (tester) async {
       tester.view.physicalSize = const Size(390, 720);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -756,6 +825,12 @@ void main() {
           ),
         ),
       );
+      expect(
+        AkControlTheme.colorsOf(
+          tester.element(find.byKey(const Key('hud-menu-target'))),
+        ),
+        AkSemantic.hudOverlay,
+      );
 
       // 桌面右键锚定浮层应保持 AkSemantic.hudOverlay 前景色。
       await tester.tapAt(
@@ -817,6 +892,24 @@ void main() {
       await tester.tap(find.byKey(const Key('toggle-accordion')));
       await tester.pumpAndSettle();
       expect(find.text('约束条目内容'), findsOneWidget);
+    });
+  });
+
+  group('业务源码品牌控件约束', () {
+    test('设置页与启动页未引入禁用 Material 交互控件', () {
+      final forbidden = RegExp(
+        r'\b(FilledButton|OutlinedButton|TextButton|IconButton|SwitchListTile|'
+        r'CheckboxListTile|AlertDialog|showModalBottomSheet|SnackBar|ListTile|'
+        r'ExpansionTile|TabBar|Slider|AppBar)\b',
+      );
+      for (final path in const [
+        'lib/app/home/settings_page.dart',
+        'lib/app/home/story_launcher.dart',
+      ]) {
+        final source = File(path).readAsStringSync();
+        final match = forbidden.firstMatch(source);
+        expect(match, isNull, reason: '$path 包含禁用控件：${match?.group(0)}');
+      }
     });
   });
 }

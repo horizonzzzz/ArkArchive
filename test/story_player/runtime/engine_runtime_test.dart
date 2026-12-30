@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:arknights_story_player/story_player/script.dart';
+import 'package:arknights_story_player/story_player/runtime/story_engine.dart';
 
 import '../../helpers/engine_harness.dart';
 
@@ -20,18 +21,6 @@ void main() {
     await e.advance();
     await tester.pump(const Duration(milliseconds: 16));
     expect(e.state.revealed, 10);
-  });
-
-  testEngine('自动播放在文字完成后按秒等待', (tester) async {
-    final e = engineFor(tester, 'first\nsecond');
-    e.setAutoMode('button_auto');
-    await e.start();
-    await tester.pump(const Duration(milliseconds: 208));
-    expect(e.state.revealed, 5);
-    await tester.pump(const Duration(milliseconds: 1500));
-    expect(e.state.text, 'first');
-    await tester.pump(const Duration(milliseconds: 180));
-    expect(e.state.text, 'second');
   });
 
   for (final command in [
@@ -53,10 +42,12 @@ void main() {
     });
   }
 
-
   for (final command in ['[name=""]', '[dialog]', '[aside]']) {
     testEngine('$command 隐藏对白并继续播放字幕', (tester) async {
-      final e = engineFor(tester, 'before\n$command\n[subtitle(text="center")]\n[subtitle]\nafter');
+      final e = engineFor(
+        tester,
+        'before\n$command\n[subtitle(text="center")]\n[subtitle]\nafter',
+      );
       await e.start();
       await e.advance();
       await e.advance();
@@ -84,9 +75,11 @@ void main() {
   testEngine('旧版角色坐标仅在入场方向和完整坐标同时存在时设置起点', (tester) async {
     final e = engineFor(tester, 'line');
     await e.start();
-    await e.handlers['character']!(StoryScript.parse(
-      '[character(name="a",name2="b",enter="left",enter2="up",xpos1=123.9,ypos1=-45.8,xpos2=8,fadetime=1)]',
-    ).commands.single);
+    await e.handlers['character']!(
+      StoryScript.parse(
+        '[character(name="a",name2="b",enter="left",enter2="up",xpos1=123.9,ypos1=-45.8,xpos2=8,fadetime=1)]',
+      ).commands.single,
+    );
     final left = e.state.characters.firstWhere((c) => c.slot == 'l');
     final right = e.state.characters.firstWhere((c) => c.slot == 'r');
     expect(left.actionX, 123);
@@ -94,13 +87,18 @@ void main() {
     expect(right.actionX, 0);
     expect(right.actionY, 1072);
     await tester.pump(const Duration(milliseconds: 512));
-    expect(left.actionX, closeTo(123 * (1 - .512 * (3 - .512 * (3 - .512))), .01));
+    expect(
+      left.actionX,
+      closeTo(123 * (1 - .512 * (3 - .512 * (3 - .512))), .01),
+    );
     await tester.pump(const Duration(milliseconds: 512));
     expect(left.actionX, 0);
     expect(left.actionY, 0);
-    await e.handlers['character']!(StoryScript.parse(
-      '[character(name="c",xpos1=50,ypos1=60,fadetime=0)]',
-    ).commands.single);
+    await e.handlers['character']!(
+      StoryScript.parse('[character(name="c",xpos1=50,ypos1=60,fadetime=0)]')
+          .commands
+          .single,
+    );
     final middle = e.state.characters.lastWhere((c) => c.slot == 'm');
     expect(middle.actionX, 0);
     expect(middle.actionY, 0);
@@ -112,9 +110,13 @@ void main() {
     Future<void> cutin(String args) => e.handlers['charactercutin']!(
       StoryScript.parse('[charactercutin(widgetid="w",$args)]').commands.single,
     );
-    await cutin('name="a",fadetime=0,offsetx=20,offsety=10,povx=10,povy=20,zoom=1,width=200');
+    await cutin(
+      'name="a",fadetime=0,offsetx=20,offsety=10,povx=10,povy=20,zoom=1,width=200',
+    );
     final window = e.state.cutins['w']!;
-    await cutin('name="b",fadetime=1,offsetx=120,offsety=110,povx=30,povy=60,zoom=2,width=400');
+    await cutin(
+      'name="b",fadetime=1,offsetx=120,offsety=110,povx=30,povy=60,zoom=2,width=400',
+    );
     expect(window.characters.map((c) => c.alpha), [1, 0]);
     await tester.pump(const Duration(milliseconds: 512));
     expect(window.rootX, closeTo(711.2, .01));
@@ -357,7 +359,12 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     expect(e.state.text, 'first');
   });
-  for (final tag in ['imagetween', 'backgroundtween', 'largebgtween', 'largeimgtween']) {
+  for (final tag in [
+    'imagetween',
+    'backgroundtween',
+    'largebgtween',
+    'largeimgtween',
+  ]) {
     testEngine('$tag 从起点重复且可替换，不做往返或阻塞', (tester) async {
       final imageTag = switch (tag) {
         'imagetween' => 'image',
@@ -368,8 +375,10 @@ void main() {
       final params = tag.startsWith('large')
           ? 'imagegroup="a/b",solidwidth="100/100",solidheight=100'
           : 'image="a"';
-      final e = engineFor(tester,
-        '[$imageTag($params,fadetime=0)]\n[$tag(xfrom=0,xto=100,duration=1,loop=true,block=true)]\nline');
+      final e = engineFor(
+        tester,
+        '[$imageTag($params,fadetime=0)]\n[$tag(xfrom=0,xto=100,duration=1,loop=true,block=true)]\nline',
+      );
       await e.start();
       double x() => switch (tag) {
         'imagetween' => e.state.images.single.x,
@@ -382,19 +391,23 @@ void main() {
       expect(x(), closeTo(51.2, .001));
       await tester.pump(const Duration(milliseconds: 752));
       expect(x(), closeTo(26.4, .001));
-      await e.handlers[tag]!(StoryScript.parse('[$tag(xto=300,duration=0)]').commands.single);
+      await e.handlers[tag]!(
+        StoryScript.parse('[$tag(xto=300,duration=0)]').commands.single,
+      );
       await tester.pump(const Duration(seconds: 2));
       expect(x(), 300);
     });
   }
 
   testEngine('subtitle multi 仅合并历史，显示文本与坐标逐条替换', (tester) async {
-    final e = engineFor(tester,
+    final e = engineFor(
+      tester,
       '[subtitle(text="甲",multi=true,x=10)]\n'
       '[subtitle(text="乙",multi=true,x=20)]\n'
       '[subtitle(text="丙",multi=false)]\n'
       '[subtitle(text="丁",multi=true,hidelog=true)]\n'
-      '[subtitle(text="戊",multi=true)]\nline');
+      '[subtitle(text="戊",multi=true)]\nline',
+    );
     await e.start();
     await e.advance();
     await e.advance();
@@ -414,9 +427,11 @@ void main() {
   });
 
   testEngine('sticker multi 续接时旧字符不倒退，历史按来源合并', (tester) async {
-    final e = engineFor(tester,
+    final e = engineFor(
+      tester,
       '[sticker(id="s",text="甲",multi=true)]\n'
-      '[sticker(id="s",text="乙",multi=true,block=true)]\nline');
+      '[sticker(id="s",text="乙",multi=true,block=true)]\nline',
+    );
     await e.start();
     await e.advance();
     await e.advance();
@@ -428,5 +443,156 @@ void main() {
     await tester.pump(const Duration(milliseconds: 32));
     expect(sticker.revealed, 2);
     expect(e.state.history.map((l) => l.text), ['甲乙']);
+  });
+
+  group('快进与倍速时钟', () {
+    StoryEngine fastEngineFor(WidgetTester tester, String source) =>
+        harness.create(tester, source, autoWaitSeconds: 1);
+    testEngine('多档位临时快进只加速后续打字，松手不倒退且保留手动模式', (tester) async {
+      final e = fastEngineFor(tester, '0123456789' * 10);
+      await e.start();
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(e.state.revealed, 4);
+      e.setFastForward(2);
+      expect(e.state.revealed, 4);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(e.state.revealed, 12);
+      e.setFastForward(0);
+      expect(e.state.revealed, 12);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(e.state.revealed, 16);
+      expect(e.autoMode, 'default');
+      expect(e.speedLevel, 0);
+
+      final multi = fastEngineFor(tester, '0123456789' * 10);
+      await multi.start();
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(multi.state.revealed, 4);
+      multi.setFastForward(8);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(multi.state.revealed, 36);
+      multi.setFastForward(16);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(multi.state.revealed, 100);
+      multi.setFastForward(0);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(multi.state.revealed, 100);
+      expect(multi.fastForwarding, isFalse);
+    });
+
+    testEngine('运行中的动画按 2x→1x→4x 过渡并完成', (tester) async {
+      final e = fastEngineFor(tester, 'text');
+      var progress = 0.0;
+      unawaited(e.animate('probe', 1, (value) => progress = value));
+      await tester.pump(const Duration(milliseconds: 192));
+      expect(progress, closeTo(.192, .001));
+      e.setFastForward(2);
+      await tester.pump(const Duration(milliseconds: 192));
+      expect(progress, closeTo(.576, .001));
+      e.setFastForward(0);
+      await tester.pump(const Duration(milliseconds: 192));
+      expect(progress, closeTo(.768, .001));
+      e.setFastForward(4);
+      await tester.pump(const Duration(milliseconds: 192));
+      expect(progress, closeTo(1, .001));
+      e.setFastForward(0);
+      await tester.pump(const Duration(milliseconds: 192));
+      expect(progress, closeTo(1, .001));
+    });
+
+    testEngine('已经开始的剧情等待也按临时倍率推进', (tester) async {
+      final e = fastEngineFor(tester, '[delay(time=1)]\nnext');
+      unawaited(e.start());
+      await tester.pump(const Duration(milliseconds: 192));
+      e.setFastForward(2);
+      await tester.pump(const Duration(milliseconds: 288));
+      expect(e.state.text, isEmpty);
+      e.setFastForward(0);
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(e.state.text, 'next');
+    });
+
+    testEngine('自动播放剩余等待随二倍速推进，不重置完整等待', (tester) async {
+      final e = fastEngineFor(tester, '[header(is_autoable=true)]\na\nsecond');
+      e.setAutoMode('button_auto');
+      await e.start();
+      await e.advance();
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 400));
+      e.setFastForward(2);
+      await tester.pump(const Duration(milliseconds: 288));
+      expect(e.state.text, 'a');
+      await tester.pump(const Duration(milliseconds: 32));
+      expect(e.state.text, 'second');
+      e.setFastForward(0);
+      expect(e.autoMode, 'button_auto');
+    });
+
+    testEngine('手动模式长按快进会自动推进对白，松手停止且保持手动', (tester) async {
+      final e = fastEngineFor(tester, 'a\nsecond');
+      await e.start();
+      await tester.pump(const Duration(milliseconds: 200));
+      e.setFastForward(2);
+      expect(e.autoMode, 'default');
+      await tester.pump(const Duration(milliseconds: 1000));
+      expect(e.state.text, 'second');
+      expect(e.state.history, hasLength(2));
+      e.setFastForward(0);
+      await tester.pump(const Duration(milliseconds: 1000));
+      expect(e.state.text, 'second');
+      expect(e.state.revealed, 6);
+      expect(e.finished, isFalse);
+      expect(e.autoMode, 'default');
+      expect(e.speedLevel, 0);
+    });
+
+    testEngine('长按快进中途换挡不重置剩余等待', (tester) async {
+      final e = fastEngineFor(tester, 'a\nsecond');
+      await e.start();
+      await tester.pump(const Duration(milliseconds: 200));
+      e.setFastForward(2);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(e.state.text, 'a');
+      e.setFastForward(8);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(e.state.text, 'second');
+      e.setFastForward(0);
+      expect(e.autoMode, 'default');
+    });
+
+    testEngine('长按快进在选项处停止自动推进，松手后可手动选择', (tester) async {
+      final e = fastEngineFor(
+        tester,
+        'a\n[decision(options=x;y,values=1;2)]\nb',
+      );
+      await e.start();
+      await tester.pump(const Duration(milliseconds: 200));
+      e.setFastForward(2);
+      await tester.pump(const Duration(milliseconds: 1200));
+      expect(e.state.choices, hasLength(2));
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(e.state.choices, hasLength(2));
+      expect(e.state.text, 'a');
+      e.setFastForward(0);
+      expect(e.autoMode, 'default');
+      await e.choose(e.state.choices.first.value);
+      expect(e.state.text, 'b');
+    });
+
+    testEngine('字幕打字同样使用二倍剧情时钟', (tester) async {
+      final e = fastEngineFor(
+        tester,
+        '[subtitle(text="01234567890123456789",block=true)]\nnext',
+      );
+      await e.start();
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(e.state.subtitle!.revealed, 4);
+      e.setFastForward(2);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(e.state.subtitle!.revealed, 12);
+      e.setFastForward(0);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(e.state.subtitle!.revealed, 16);
+    });
   });
 }

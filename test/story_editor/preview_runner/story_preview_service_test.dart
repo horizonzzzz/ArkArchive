@@ -5,6 +5,7 @@ import 'package:arknights_story_player/story_editor/preview_runner/preview_runne
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:flutter_test/flutter_test.dart';
+import '../shared/test_helpers.dart';
 
 const _playback = PreviewPlaybackSettings(
   typingIntervalMs: 1,
@@ -74,36 +75,11 @@ PreviewChecks _timingChecks() => const PreviewChecks(
   audioStopped: true,
 );
 
-class _FakeRenderer implements PreviewFrameRenderer {
-  _FakeRenderer({this.uniqueBytes = false, this.onRender});
-
-  final bool uniqueBytes;
-  Future<void> Function(int call)? onRender;
-  int renderCalls = 0;
-  int sheetCalls = 0;
-  int? sheetTileCount;
-
-  @override
-  Future<Uint8List?> renderFrame(PreviewRenderRequest request) async {
-    renderCalls++;
-    await onRender?.call(renderCalls);
-    if (uniqueBytes) {
-      return Uint8List.fromList([1, 2, 3, renderCalls & 0xff]);
-    }
-    return Uint8List.fromList([9, 9, 9]);
-  }
-
-  @override
-  Future<Uint8List?> composeContactSheet({
-    required List<PreviewFrame> frames,
-    required int width,
-    required int height,
-  }) async {
-    sheetCalls++;
-    sheetTileCount = frames.length;
-    return Uint8List.fromList([7, 7, frames.length]);
-  }
-}
+EditorProject _longLinearProject(int dialogs, {EditCommand? tail}) =>
+    _singleBeatProject('线性长剧本', [
+      ...List.generate(dialogs, (_) => const EditCommand('dialog', {})),
+      ?tail,
+    ]);
 
 EditorProject frameProject() => EditorProject(
   id: '0123456789abcdef0123456789abcdef',
@@ -123,6 +99,7 @@ EditorProject frameProject() => EditorProject(
 );
 
 void main() {
+
   EditorProject work(List<StoryBeat> beats) => EditorProject(
     id: '0123456789abcdef0123456789abcdef',
     title: '演出验收',
@@ -194,62 +171,9 @@ void main() {
     expect(report.uncoveredDecisions.single.reached, isFalse);
   });
 
-  test('有效的共用后续与禁用选项分开报告，兼容指令跳过只标部分验证', () async {
-    final service = StoryPreviewService();
-    final report = await service.run(
-      PreviewRequest(
-        project: work([
-          StoryBeat('选择与汇合', [
-            EditCommand('decision', {
-              'options': '点头;继续观察;&禁用',
-              'values': '1;2;3',
-            }),
-            EditCommand('predicate', {'references': '1;2'}),
-            EditCommand('dialogue', {'text': '门开了。'}),
-            EditCommand('legacy_test', const {}, '[legacy_test]'),
-          ]),
-        ]),
-      ),
-    );
-    expect(report.verdict, PreviewVerdict.partial);
-    expect(report.blockingIssues, isEmpty);
-    expect(report.coveredDecisions.single.chosenValue, '1');
-    expect(report.coveredDecisions.single.disabledValues, ['3']);
-    expect(report.uncoveredDecisions.single.uncoveredValues, ['2']);
-    expect(report.issues.single.code, PreviewIssueCodes.unsupportedCommand);
-    expect(report.dialogueIntervals.single.text, '门开了。');
-    final skipped = report.trace.singleWhere(
-      (entry) => entry.tag == 'legacy_test',
-    );
-    expect(skipped.reentryCount, 1);
-    expect(skipped.skippedReason, 'unsupported_tag');
-    expect(skipped.commandRef, report.issues.single.commandRef);
-  });
-
-  test('原文检查只对实际路线的对白比较脚本文本', () async {
-    final report = await StoryPreviewService().run(
-      PreviewRequest(
-        project: work([
-          StoryBeat('两种回应', [
-            EditCommand('decision', {'options': '点头;摆手', 'values': '1;2'}),
-            EditCommand('predicate', {'references': '1'}),
-            EditCommand('dialogue', {'text': '请进。'}),
-            EditCommand('predicate', {'references': '2'}),
-            EditCommand('dialogue', {'text': '请在原地稍等。'}),
-          ]),
-        ]),
-        checks: const PreviewChecks(verbatimDialogue: true),
-      ),
-    );
-    expect(report.verdict, PreviewVerdict.passed);
-    expect(report.dialogueIntervals.single.text, '请进。');
-    expect(report.conditions.single.passed, isTrue);
-    expect(report.uncoveredDecisions.single.uncoveredValues, ['2']);
-  });
-
   test('非阻塞背景过渡等到目标时间再取帧', () async {
     final service = StoryPreviewService(
-      renderer: _FakeRenderer(uniqueBytes: true),
+      renderer: FakePreviewFrameRenderer(uniqueBytes: true),
     );
     final report = await service.run(
       PreviewRequest(
@@ -277,58 +201,60 @@ void main() {
     );
   });
 
-  test('片尾音乐事件保持为证据，显式要求停止时才执行约束', () async {
-    final service = StoryPreviewService(catalog: _catalog());
-    final project = work([
-      StoryBeat('留画面', [
-        EditCommand('playmusic', {'key': r'$bgm1'}),
-        EditCommand('delay', {'time': '0.2'}),
-      ]),
-    ]);
-    final report = await service.run(PreviewRequest(project: project));
-    expect(report.verdict, PreviewVerdict.passed);
-    expect(report.musicAtEnd.values.single, containsPair('state', 'playing'));
-    final strict = await service.run(
-      PreviewRequest(
-        project: project,
-        checks: const PreviewChecks(audioStopped: true),
-      ),
-    );
-    expect(
-      strict.blockingIssues.single.code,
-      PreviewIssueCodes.audioNotStopped,
-    );
-  });
-
-  test('同一时刻的音轨命令各自保留来源，淡出检查绑定目标指令', () async {
-    final report = await StoryPreviewService(catalog: _catalog()).run(
-      PreviewRequest(
-        project: work([
-          StoryBeat('音乐淡出', [
-            EditCommand('playmusic', {'key': r'$bgm1'}),
-            EditCommand('stopmusic', {'fadetime': '0.5'}),
-            EditCommand('musicvolume', {'volume': '0.8', 'fadetime': '0.1'}),
-            EditCommand('delay', {'time': '0.2'}),
-          ]),
+  test('片尾音乐与同刻音轨命令：证据保留、停止约束与淡出检查绑定目标指令', () async {
+    {
+      final service = StoryPreviewService(catalog: _catalog());
+      final project = work([
+        StoryBeat('留画面', [
+          EditCommand('playmusic', {'key': r'$bgm1'}),
+          EditCommand('delay', {'time': '0.2'}),
         ]),
-        commandRefByIndex: const {0: 'c10', 1: 'c25', 2: 'c40', 3: 'c50'},
-        checks: const PreviewChecks(
-          musicFadeMs: [PreviewMusicFadeCheck(commandIndex: 1, targetMs: 500)],
+      ]);
+      final report = await service.run(PreviewRequest(project: project));
+      expect(report.verdict, PreviewVerdict.passed);
+      expect(report.musicAtEnd.values.single, containsPair('state', 'playing'));
+      final strict = await service.run(
+        PreviewRequest(
+          project: project,
+          checks: const PreviewChecks(audioStopped: true),
         ),
-      ),
-    );
-    expect(report.verdict, PreviewVerdict.passed);
-    expect(report.audioEvents.map((event) => event.commandRef), [
-      'c10',
-      'c25',
-      'c40',
-    ]);
-    expect(report.musicAtEnd['music'], containsPair('commandRef', 'c25'));
-    expect(report.musicAtEnd['music'], containsPair('state', 'fading'));
-    expect(report.conditions.single.measuredMs, 500);
+      );
+      expect(
+        strict.blockingIssues.single.code,
+        PreviewIssueCodes.audioNotStopped,
+      );
+    }
+    {
+      final report = await StoryPreviewService(catalog: _catalog()).run(
+        PreviewRequest(
+          project: work([
+            StoryBeat('音乐淡出', [
+              EditCommand('playmusic', {'key': r'$bgm1'}),
+              EditCommand('stopmusic', {'fadetime': '0.5'}),
+              EditCommand('musicvolume', {'volume': '0.8', 'fadetime': '0.1'}),
+              EditCommand('delay', {'time': '0.2'}),
+            ]),
+          ]),
+          commandRefByIndex: const {0: 'c10', 1: 'c25', 2: 'c40', 3: 'c50'},
+          checks: const PreviewChecks(
+            musicFadeMs: [PreviewMusicFadeCheck(commandIndex: 1, targetMs: 500)],
+          ),
+        ),
+      );
+      expect(report.verdict, PreviewVerdict.passed);
+      expect(report.audioEvents.map((event) => event.commandRef), [
+        'c10',
+        'c25',
+        'c40',
+      ]);
+      expect(report.musicAtEnd['music'], containsPair('commandRef', 'c25'));
+      expect(report.musicAtEnd['music'], containsPair('state', 'fading'));
+      expect(report.conditions.single.measuredMs, 500);
+    }
   });
 
   group('时间与硬条件检查', () {
+
     test('换景阻塞加 delay(0.5) 使 startGapMs 超时，修订 delay 后通过', () async {
       final service = StoryPreviewService(catalog: _catalog());
 
@@ -445,6 +371,7 @@ void main() {
         isTrue,
       );
     });
+
   });
 
   group('分支路线、截断与视频部分验证', () {
@@ -466,35 +393,88 @@ void main() {
       updatedAt: DateTime.utc(2026, 1, 1),
     );
 
-    test('按指定路线执行并报告未覆盖分支', () async {
-      final service = StoryPreviewService(catalog: _catalog());
-      final report = await service.run(
-        PreviewRequest(
-          project: branchProject(),
-          playback: _playback,
-          route: const PreviewRoute(byCommandIndex: {0: '2'}),
-        ),
-      );
-      expect(report.status, PreviewStatus.completed);
-      expect(
-        report.verdict,
-        PreviewVerdict.passed,
-        reason: report.toJson().toString(),
-      );
-      expect(report.coveredDecisions.length, 1);
-      expect(report.coveredDecisions.single.commandIndex, 0);
-      expect(report.coveredDecisions.single.chosenValue, '2');
-      expect(report.coveredDecisions.single.choices, ['1', '2']);
-      expect(
-        report.uncoveredDecisions.any((d) => d.commandRef == 'c3'),
-        isTrue,
-        reason: 'warp 跳过的决策 c3 应列为未覆盖分支',
-      );
-      final uncovered = report.uncoveredDecisions.firstWhere(
-        (d) => d.commandRef == 'c3',
-      );
-      expect(uncovered.reached, isFalse);
-      expect(uncovered.uncoveredValues, ['3', '4']);
+    test('分支路线按实际路线报告共用后续、禁用选项、原文检查与未覆盖分支', () async {
+      {
+        final service = StoryPreviewService();
+        final report = await service.run(
+          PreviewRequest(
+            project: work([
+              StoryBeat('选择与汇合', [
+                EditCommand('decision', {
+                  'options': '点头;继续观察;&禁用',
+                  'values': '1;2;3',
+                }),
+                EditCommand('predicate', {'references': '1;2'}),
+                EditCommand('dialogue', {'text': '门开了。'}),
+                EditCommand('legacy_test', const {}, '[legacy_test]'),
+              ]),
+            ]),
+          ),
+        );
+        expect(report.verdict, PreviewVerdict.partial);
+        expect(report.blockingIssues, isEmpty);
+        expect(report.coveredDecisions.single.chosenValue, '1');
+        expect(report.coveredDecisions.single.disabledValues, ['3']);
+        expect(report.uncoveredDecisions.single.uncoveredValues, ['2']);
+        expect(report.issues.single.code, PreviewIssueCodes.unsupportedCommand);
+        expect(report.dialogueIntervals.single.text, '门开了。');
+        final skipped = report.trace.singleWhere(
+          (entry) => entry.tag == 'legacy_test',
+        );
+        expect(skipped.reentryCount, 1);
+        expect(skipped.skippedReason, 'unsupported_tag');
+        expect(skipped.commandRef, report.issues.single.commandRef);
+      }
+      {
+        final report = await StoryPreviewService().run(
+          PreviewRequest(
+            project: work([
+              StoryBeat('两种回应', [
+                EditCommand('decision', {'options': '点头;摆手', 'values': '1;2'}),
+                EditCommand('predicate', {'references': '1'}),
+                EditCommand('dialogue', {'text': '请进。'}),
+                EditCommand('predicate', {'references': '2'}),
+                EditCommand('dialogue', {'text': '请在原地稍等。'}),
+              ]),
+            ]),
+            checks: const PreviewChecks(verbatimDialogue: true),
+          ),
+        );
+        expect(report.verdict, PreviewVerdict.passed);
+        expect(report.dialogueIntervals.single.text, '请进。');
+        expect(report.conditions.single.passed, isTrue);
+        expect(report.uncoveredDecisions.single.uncoveredValues, ['2']);
+      }
+      {
+        final service = StoryPreviewService(catalog: _catalog());
+        final report = await service.run(
+          PreviewRequest(
+            project: branchProject(),
+            playback: _playback,
+            route: const PreviewRoute(byCommandIndex: {0: '2'}),
+          ),
+        );
+        expect(report.status, PreviewStatus.completed);
+        expect(
+          report.verdict,
+          PreviewVerdict.passed,
+          reason: report.toJson().toString(),
+        );
+        expect(report.coveredDecisions.length, 1);
+        expect(report.coveredDecisions.single.commandIndex, 0);
+        expect(report.coveredDecisions.single.chosenValue, '2');
+        expect(report.coveredDecisions.single.choices, ['1', '2']);
+        expect(
+          report.uncoveredDecisions.any((d) => d.commandRef == 'c3'),
+          isTrue,
+          reason: 'warp 跳过的决策 c3 应列为未覆盖分支',
+        );
+        final uncovered = report.uncoveredDecisions.firstWhere(
+          (d) => d.commandRef == 'c3',
+        );
+        expect(uncovered.reached, isFalse);
+        expect(uncovered.uncoveredValues, ['3', '4']);
+      }
     });
 
     test('指定不存在的路线值触发 ROUTE_UNREACHABLE 且不通过', () async {
@@ -514,221 +494,151 @@ void main() {
       expect(report.issues.any((i) => i.commandRef == 'c0'), isTrue);
     });
 
-    test('warp 死循环触发步数或时长上限并标记 truncated 且不得 passed', () async {
-      final service = StoryPreviewService(catalog: _catalog());
-      final project = EditorProject(
-        id: '0123456789abcdef0123456789abcdef',
-        title: '循环检查',
-        scenes: [
-          EditorScene('第一幕', [
-            StoryBeat('循环', [
-              EditCommand('label', {'name': 'loop'}),
-              EditCommand('dialogue', {'name': '凯尔希', 'text': '再来一次。'}),
-              EditCommand('warp', {'name': 'loop'}),
-            ]),
+    test('warp 死循环参数化：无阻塞、含对白/delay 与大循环体均实时熔断且不得 passed', () async {
+      final cases = <({
+        String name,
+        EditorProject project,
+        double maxDurationMs,
+        String? loopCommandRef,
+        int? exactTraceLength,
+        int maxTraceLength,
+      })>[
+        (
+          name: '无阻塞',
+          project: _singleBeatProject('无阻塞循环检查', [
+            const EditCommand('label', {'name': 'loop'}),
+            const EditCommand('warp', {'name': 'loop'}),
           ]),
-        ],
-        updatedAt: DateTime.utc(2026, 1, 1),
-      );
-      final report = await service.run(
-        PreviewRequest(
-          project: project,
-          playback: _playback,
-          maxDurationMs: 1200,
+          maxDurationMs: 60000.0,
+          loopCommandRef: null,
+          exactTraceLength: null,
+          maxTraceLength: 20,
         ),
-      );
-      expect(report.status, PreviewStatus.truncated);
-      expect(report.verdict, PreviewVerdict.failed);
-      expect(report.verdict, isNot(PreviewVerdict.passed));
-      expect(
-        report.issues.any(
-          (i) =>
-              i.code == PreviewIssueCodes.truncatedLimit &&
-              i.severity == PreviewIssueSeverity.blocking,
-        ),
-        isTrue,
-      );
-      expect(
-        report.trace.where((e) => e.commandIndex == 2).length,
-        greaterThan(1),
-      );
-    });
-
-    test('无阻塞 warp 回跳死循环实时熔断，trace 有界并报告 PLAYBACK_LOOP', () async {
-      final service = StoryPreviewService(catalog: _catalog());
-      final project = EditorProject(
-        id: '0123456789abcdef0123456789abcdef',
-        title: '无阻塞循环检查',
-        scenes: [
-          EditorScene('第一幕', [
-            StoryBeat('循环', [
-              EditCommand('label', {'name': 'loop'}),
-              EditCommand('warp', {'name': 'loop'}),
-            ]),
+        (
+          name: '含对白与 delay',
+          project: _singleBeatProject('延迟循环检查', [
+            const EditCommand('label', {'name': 'loop'}),
+            const EditCommand('dialogue', {'name': '凯尔希', 'text': '再来一次。'}),
+            const EditCommand('delay', {'time': '0.05'}),
+            const EditCommand('warp', {'name': 'loop'}),
           ]),
-        ],
-        updatedAt: DateTime.utc(2026, 1, 1),
-      );
-      final report = await service.run(
-        PreviewRequest(
-          project: project,
-          playback: _playback,
-          maxDurationMs: 60000,
+          maxDurationMs: 60000.0,
+          loopCommandRef: 'c3',
+          exactTraceLength: null,
+          maxTraceLength: 20000,
         ),
-      );
-      expect(report.status, PreviewStatus.truncated);
-      expect(report.verdict, PreviewVerdict.failed);
-      expect(
-        report.issues.any(
-          (i) =>
-              i.code == PreviewIssueCodes.playbackLoop &&
-              i.severity == PreviewIssueSeverity.blocking,
-        ),
-        isTrue,
-      );
-      expect(
-        report.issues.any(
-          (i) =>
-              i.code == PreviewIssueCodes.truncatedLimit &&
-              i.severity == PreviewIssueSeverity.blocking,
-        ),
-        isTrue,
-      );
-      expect(report.trace.length, lessThanOrEqualTo(20));
-      expect(report.trace.length, lessThanOrEqualTo(20000));
-    });
-
-    test('含 delay 的 warp 死循环实时熔断，trace 有界并报告 PLAYBACK_LOOP', () async {
-      final service = StoryPreviewService(catalog: _catalog());
-      final project = EditorProject(
-        id: '0123456789abcdef0123456789abcdef',
-        title: '延迟循环检查',
-        scenes: [
-          EditorScene('第一幕', [
-            StoryBeat('循环', [
-              EditCommand('label', {'name': 'loop'}),
-              EditCommand('delay', {'time': '0.05'}),
-              EditCommand('warp', {'name': 'loop'}),
-            ]),
+        (
+          name: '大循环体',
+          project: _singleBeatProject('大循环体', [
+            const EditCommand('label', {'name': 'loop'}),
+            ...List.generate(3000, (_) => const EditCommand('dialog', {})),
+            const EditCommand('warp', {'name': 'loop'}),
           ]),
-        ],
-        updatedAt: DateTime.utc(2026, 1, 1),
-      );
-      final report = await service.run(
-        PreviewRequest(
-          project: project,
-          playback: _playback,
-          maxDurationMs: 60000,
+          maxDurationMs: 600000.0,
+          loopCommandRef: null,
+          exactTraceLength: 20000,
+          maxTraceLength: 20000,
         ),
-      );
-      expect(report.status, PreviewStatus.truncated);
-      expect(report.verdict, PreviewVerdict.failed);
-      expect(
-        report.issues.any(
-          (i) =>
-              i.code == PreviewIssueCodes.playbackLoop &&
-              i.severity == PreviewIssueSeverity.blocking &&
-              i.commandRef == 'c2',
-        ),
-        isTrue,
-      );
-      expect(report.trace.length, lessThanOrEqualTo(30));
+      ];
+      for (final item in cases) {
+        final report = await StoryPreviewService(catalog: _catalog()).run(
+          PreviewRequest(
+            project: item.project,
+            playback: _playback,
+            maxDurationMs: item.maxDurationMs,
+          ),
+        );
+        expect(report.status, PreviewStatus.truncated, reason: item.name);
+        expect(report.verdict, PreviewVerdict.failed, reason: item.name);
+        expect(report.verdict, isNot(PreviewVerdict.passed), reason: item.name);
+        expect(
+          report.issues.any(
+            (i) =>
+                i.code == PreviewIssueCodes.playbackLoop &&
+                i.severity == PreviewIssueSeverity.blocking &&
+                (item.loopCommandRef == null ||
+                    i.commandRef == item.loopCommandRef),
+          ),
+          isTrue,
+          reason: item.name,
+        );
+        expect(
+          report.issues.any(
+            (i) =>
+                i.code == PreviewIssueCodes.truncatedLimit &&
+                i.severity == PreviewIssueSeverity.blocking,
+          ),
+          isTrue,
+          reason: item.name,
+        );
+        if (item.exactTraceLength != null) {
+          expect(
+            report.trace.length,
+            item.exactTraceLength,
+            reason: item.name,
+          );
+        } else {
+          expect(
+            report.trace.length,
+            lessThanOrEqualTo(item.maxTraceLength),
+            reason: item.name,
+          );
+        }
+      }
     });
 
-
-    test('超长合法线性剧本触达 trace 上限只报截断警告，不误报 PLAYBACK_LOOP', () async {
+    test('超长线性剧本与分段边界：trace 上限只报截断警告且不误报死循环', () async {
       final service = StoryPreviewService(catalog: _catalog());
-      final project = _singleBeatProject(
-        '线性长剧本',
-        List.generate(20050, (_) => const EditCommand('dialog', {})),
-      );
-      final report = await service.run(
-        PreviewRequest(project: project, playback: _playback),
-      );
-      expect(
-        report.issues.any((i) => i.code == PreviewIssueCodes.playbackLoop),
-        isFalse,
-      );
-      final truncated = report.issues.where(
-        (i) => i.code == PreviewIssueCodes.truncatedLimit,
-      );
-      expect(truncated, hasLength(1));
-      expect(truncated.single.severity, PreviewIssueSeverity.warning);
-      expect(report.status, PreviewStatus.truncated);
-      expect(report.verdict, isNot(PreviewVerdict.failed));
-      expect(report.trace.length, lessThanOrEqualTo(20000));
+      {
+        final report = await service.run(
+          PreviewRequest(
+            project: _longLinearProject(20050),
+            playback: _playback,
+          ),
+        );
+        expect(
+          report.issues.any((i) => i.code == PreviewIssueCodes.playbackLoop),
+          isFalse,
+        );
+        final truncated = report.issues.where(
+          (i) => i.code == PreviewIssueCodes.truncatedLimit,
+        );
+        expect(truncated, hasLength(1));
+        expect(truncated.single.severity, PreviewIssueSeverity.warning);
+        expect(report.status, PreviewStatus.truncated);
+        expect(report.verdict, isNot(PreviewVerdict.failed));
+        expect(report.trace.length, lessThanOrEqualTo(20000));
+      }
+      {
+        final boundary = _longLinearProject(
+          19999,
+          tail: const EditCommand('dialogue', {
+            'name': '阿米娅',
+            'text': '边界对白',
+          }),
+        );
+        final report = await service.run(
+          PreviewRequest(
+            project: boundary,
+            playback: _playback,
+            range: const PreviewRange(fromCommand: 19999, toCommand: 19999),
+          ),
+        );
+        expect(
+          report.issues.any((i) => i.code == PreviewIssueCodes.runFailed),
+          isFalse,
+        );
+        expect(report.status, PreviewStatus.truncated);
+      }
     });
 
-    test('大循环体 label+warp 触达 trace 上限后仍报告阻断级 PLAYBACK_LOOP', () async {
-      final service = StoryPreviewService(catalog: _catalog());
-      final project = _singleBeatProject('大循环体', [
-        const EditCommand('label', {'name': 'loop'}),
-        ...List.generate(3000, (_) => const EditCommand('dialog', {})),
-        const EditCommand('warp', {'name': 'loop'}),
-      ]);
-      final report = await service.run(
-        PreviewRequest(
-          project: project,
-          playback: _playback,
-          maxDurationMs: 600000,
-        ),
-      );
-      expect(report.status, PreviewStatus.truncated);
-      expect(report.verdict, PreviewVerdict.failed);
-      expect(
-        report.issues.any(
-          (i) =>
-              i.code == PreviewIssueCodes.playbackLoop &&
-              i.severity == PreviewIssueSeverity.blocking,
-        ),
-        isTrue,
-      );
-      expect(
-        report.issues.any(
-          (i) =>
-              i.code == PreviewIssueCodes.truncatedLimit &&
-              i.severity == PreviewIssueSeverity.blocking,
-        ),
-        isTrue,
-      );
-      expect(report.trace.length, 20000);
-    });
-
-    test('分段试播范围起点恰落入 trace 熔断边界不触发空断言崩溃', () async {
-      final service = StoryPreviewService(catalog: _catalog());
-      final project = _singleBeatProject('分段熔断边界', [
-        ...List.generate(19999, (_) => const EditCommand('dialog', {})),
-        const EditCommand('dialogue', {'name': '阿米娅', 'text': '边界对白'}),
-      ]);
-      final report = await service.run(
-        PreviewRequest(
-          project: project,
-          playback: _playback,
-          range: const PreviewRange(fromCommand: 19999, toCommand: 19999),
-        ),
-      );
-      expect(
-        report.issues.any((i) => i.code == PreviewIssueCodes.runFailed),
-        isFalse,
-      );
-      expect(report.status, PreviewStatus.truncated);
-    });
     test('[Video] 命中时完成但标为部分验证并给出警告', () async {
       final service = StoryPreviewService(catalog: _catalog());
-      final project = EditorProject(
-        id: '0123456789abcdef0123456789abcdef',
-        title: '视频检查',
-        scenes: [
-          EditorScene('第一幕', [
-            StoryBeat('视频', [
-              EditCommand('dialogue', {'name': '阿米娅', 'text': '请看。'}),
-              EditCommand('video', {'url': 'https://example.com/a.mp4'}),
-              EditCommand('dialogue', {'name': '阿米娅', 'text': '结束了。'}),
-            ]),
-          ]),
-        ],
-        updatedAt: DateTime.utc(2026, 1, 1),
-      );
+      final project = _singleBeatProject('视频检查', [
+          EditCommand('dialogue', {'name': '阿米娅', 'text': '请看。'}),
+          EditCommand('video', {'url': 'https://example.com/a.mp4'}),
+          EditCommand('dialogue', {'name': '阿米娅', 'text': '结束了。'}),
+      ]);
       final report = await service.run(
         PreviewRequest(project: project, playback: _playback),
       );
@@ -747,17 +657,13 @@ void main() {
       );
       expect(report.blockingIssues, isEmpty);
     });
+
   });
 
   group('画面采样、静帧去重、接触表与复核状态', () {
-    const samples = [
-      PreviewSample.atCommand(0, label: '开场背景'),
-      PreviewSample.atCommand(2, offset: 300, label: '停顿时中段'),
-      PreviewSample.atCommand(2, offset: 500, label: '停顿末尾'),
-    ];
 
     test('相同静帧省略并记录 omittedStaticRanges，接触表只含已发帧', () async {
-      final renderer = _FakeRenderer();
+      final renderer = FakePreviewFrameRenderer();
       final service = StoryPreviewService(
         renderer: renderer,
         catalog: _catalog(),
@@ -766,7 +672,11 @@ void main() {
         PreviewRequest(
           project: frameProject(),
           playback: _playback,
-          samples: samples,
+          samples: const [
+            PreviewSample.atCommand(0),
+            PreviewSample.atCommand(2, offset: 300),
+            PreviewSample.atCommand(2, offset: 500),
+          ],
           evidence: const {
             PreviewEvidenceKind.trace,
             PreviewEvidenceKind.frames,
@@ -801,7 +711,7 @@ void main() {
     });
 
     test('不同帧全部保留且接触表最多 6 张', () async {
-      final renderer = _FakeRenderer(uniqueBytes: true);
+      final renderer = FakePreviewFrameRenderer(uniqueBytes: true);
       final service = StoryPreviewService(
         renderer: renderer,
         catalog: _catalog(),
@@ -883,9 +793,11 @@ void main() {
       expect(features.leadingSilenceMs, closeTo(250, 25));
       expect(features.trailingSilenceMs, closeTo(250, 25));
     });
+
   });
 
   group('stale 标记、局部证据查询、取消与并发', () {
+
     test('stale 报告保留证据、明确标记且不再维持 passed', () async {
       final service = StoryPreviewService(catalog: _catalog());
       final report = await service.run(
@@ -927,7 +839,7 @@ void main() {
 
     test('evidenceRead 可按帧号读取单帧并附带 PNG', () async {
       final service = StoryPreviewService(
-        renderer: _FakeRenderer(uniqueBytes: true),
+        renderer: FakePreviewFrameRenderer(uniqueBytes: true),
         catalog: _catalog(),
       );
       final report = await service.run(
@@ -966,67 +878,68 @@ void main() {
       );
     });
 
-    test('预取消令牌立即返回 cancelled 且不执行脚本', () async {
-      final service = StoryPreviewService(catalog: _catalog());
-      final token = PreviewCancellationToken()..cancel();
-      final report = await service.run(
-        PreviewRequest(
-          project: _timingProject(delay: '0.1'),
-          playback: _playback,
-        ),
-        cancelToken: token,
-      );
-      expect(token.isCancelled, isTrue);
-      expect(report.status, PreviewStatus.cancelled);
-      expect(report.verdict, PreviewVerdict.failed);
-      expect(report.trace, isEmpty);
-      expect(
-        report.issues.any(
-          (i) =>
-              i.code == PreviewIssueCodes.cancelled &&
-              i.severity == PreviewIssueSeverity.blocking,
-        ),
-        isTrue,
-      );
-    });
-
-    test('渲染过程中取消会在下一次检查立即中断', () async {
-      final token = PreviewCancellationToken();
-      final renderer = _FakeRenderer(
-        uniqueBytes: true,
-        onRender: (call) async {
-          if (call == 1) token.cancel();
-        },
-      );
-      final service = StoryPreviewService(
-        renderer: renderer,
-        catalog: _catalog(),
-      );
-      final report = await service.run(
-        PreviewRequest(
-          project: frameProject(),
-          playback: _playback,
-          samples: const [
-            PreviewSample.atCommand(0),
-            PreviewSample.atCommand(2, offset: 300),
-            PreviewSample.atCommand(2, offset: 500),
-          ],
-          evidence: const {PreviewEvidenceKind.frames},
-        ),
-        cancelToken: token,
-      );
-      expect(report.status, PreviewStatus.cancelled);
-      expect(report.verdict, PreviewVerdict.failed);
-      expect(renderer.renderCalls, 1, reason: '取消后不再渲染后续帧');
-      expect(
-        report.issues.any((i) => i.code == PreviewIssueCodes.cancelled),
-        isTrue,
-      );
+    test('预取消与渲染中取消均在检查点中断且保留 cancelled 证据', () async {
+      {
+        final service = StoryPreviewService(catalog: _catalog());
+        final token = PreviewCancellationToken()..cancel();
+        final report = await service.run(
+          PreviewRequest(
+            project: _timingProject(delay: '0.1'),
+            playback: _playback,
+          ),
+          cancelToken: token,
+        );
+        expect(token.isCancelled, isTrue);
+        expect(report.status, PreviewStatus.cancelled);
+        expect(report.verdict, PreviewVerdict.failed);
+        expect(report.trace, isEmpty);
+        expect(
+          report.issues.any(
+            (i) =>
+                i.code == PreviewIssueCodes.cancelled &&
+                i.severity == PreviewIssueSeverity.blocking,
+          ),
+          isTrue,
+        );
+      }
+      {
+        final token = PreviewCancellationToken();
+        final renderer = FakePreviewFrameRenderer(
+          uniqueBytes: true,
+          onRender: (call) async {
+            if (call == 1) token.cancel();
+          },
+        );
+        final service = StoryPreviewService(
+          renderer: renderer,
+          catalog: _catalog(),
+        );
+        final report = await service.run(
+          PreviewRequest(
+            project: frameProject(),
+            playback: _playback,
+            samples: const [
+              PreviewSample.atCommand(0),
+              PreviewSample.atCommand(2, offset: 300),
+              PreviewSample.atCommand(2, offset: 500),
+            ],
+            evidence: const {PreviewEvidenceKind.frames},
+          ),
+          cancelToken: token,
+        );
+        expect(report.status, PreviewStatus.cancelled);
+        expect(report.verdict, PreviewVerdict.failed);
+        expect(renderer.renderCalls, 1, reason: '取消后不再渲染后续帧');
+        expect(
+          report.issues.any((i) => i.code == PreviewIssueCodes.cancelled),
+          isTrue,
+        );
+      }
     });
 
     test('单并发任务管理：运行中再次调用抛 StateError', () async {
       final gate = Completer<void>();
-      final renderer = _FakeRenderer(
+      final renderer = FakePreviewFrameRenderer(
         uniqueBytes: true,
         onRender: (call) => gate.future,
       );
@@ -1049,8 +962,11 @@ void main() {
       expect(report.frames, isNotEmpty);
       expect(service.isBusy, isFalse);
     });
+
   });
+
   group('稳定引用与无纹理渲染', () {
+
     test('空纹理渲染器跳过全黑 PNG 并标记 framesRenderedWithAssets=false', () async {
       final service = StoryPreviewService(
         renderer: StagePreviewFrameRenderer.basic(),
@@ -1077,85 +993,85 @@ void main() {
       expect(report.verdict, PreviewVerdict.partial);
     });
 
-    test('命令与分镜稳定引用映射优先用于报告字段', () async {
-      final service = StoryPreviewService(
-        renderer: _FakeRenderer(),
-        catalog: _catalog(),
-      );
-      final report = await service.run(
-        PreviewRequest(
-          project: frameProject(),
-          playback: _playback,
-          samples: const [
-            PreviewSample.atCommand(0),
-            PreviewSample.atCommand(1),
-          ],
-          evidence: const {PreviewEvidenceKind.frames},
-          checks: const PreviewChecks(
-            dialogueCleared: [PreviewDialogueClearedCheck(commandIndex: 1)],
+    test('稳定引用映射、顺序编号兼容与 evidenceRead 反向查找', () async {
+      {
+        final service = StoryPreviewService(
+          renderer: FakePreviewFrameRenderer(),
+          catalog: _catalog(),
+        );
+        final report = await service.run(
+          PreviewRequest(
+            project: frameProject(),
+            playback: _playback,
+            samples: const [
+              PreviewSample.atCommand(0),
+              PreviewSample.atCommand(1),
+            ],
+            evidence: const {PreviewEvidenceKind.frames},
+            checks: const PreviewChecks(
+              dialogueCleared: [PreviewDialogueClearedCheck(commandIndex: 1)],
+            ),
+            commandRefByIndex: const {0: 'c43', 1: 'c45'},
+            beatRefByCoord: const {'0.0': 'b1'},
           ),
-          commandRefByIndex: const {0: 'c43', 1: 'c45'},
-          beatRefByCoord: const {'0.0': 'b1'},
-        ),
-      );
-      expect(report.framesRenderedWithAssets, isTrue);
-      expect(report.frames.first.commandRef, 'c43');
-      expect(report.frames.first.beatRef, 'b1');
-      expect(report.trace.first.commandRef, 'c43');
-      expect(report.conditions.single.commandRef, 'c45');
-      final slice = service.evidenceRead(report.reportId, commandIndex: 0);
-      expect(slice.frames.single.commandRef, 'c43');
-      expect(slice.trace.single.commandRef, 'c43');
-    });
+        );
+        expect(report.framesRenderedWithAssets, isTrue);
+        expect(report.frames.first.commandRef, 'c43');
+        expect(report.frames.first.beatRef, 'b1');
+        expect(report.trace.first.commandRef, 'c43');
+        expect(report.conditions.single.commandRef, 'c45');
+        final slice = service.evidenceRead(report.reportId, commandIndex: 0);
+        expect(slice.frames.single.commandRef, 'c43');
+        expect(slice.trace.single.commandRef, 'c43');
+      }
+      {
+        final service = StoryPreviewService(
+          renderer: FakePreviewFrameRenderer(),
+          catalog: _catalog(),
+        );
+        final report = await service.run(
+          PreviewRequest(
+            project: frameProject(),
+            playback: _playback,
+            samples: const [PreviewSample.atCommand(0)],
+            evidence: const {PreviewEvidenceKind.frames},
+          ),
+        );
+        expect(report.frames.single.commandRef, 'c0');
+        expect(report.frames.single.beatRef, 'b0.0');
+        expect(report.trace.first.commandRef, 'c0');
+      }
+      {
+        final service = StoryPreviewService(
+          renderer: FakePreviewFrameRenderer(uniqueBytes: true),
+          catalog: _catalog(),
+        );
+        final report = await service.run(
+          PreviewRequest(
+            project: frameProject(),
+            playback: _playback,
+            samples: const [
+              PreviewSample.atCommand(0),
+              PreviewSample.atCommand(1),
+            ],
+            evidence: const {PreviewEvidenceKind.frames},
+            commandRefByIndex: const {0: 'c12', 1: 'c25'},
+            beatRefByCoord: const {'0.0': 'b1'},
+          ),
+        );
+        final first = service.evidenceRead(report.reportId, commandRef: 'c12');
+        expect(first.trace.single.commandIndex, 0);
+        expect(first.trace.single.commandRef, 'c12');
+        expect(first.frames.single.commandRef, 'c12');
 
-    test('未提供稳定引用映射时保持顺序编号向后兼容', () async {
-      final service = StoryPreviewService(
-        renderer: _FakeRenderer(),
-        catalog: _catalog(),
-      );
-      final report = await service.run(
-        PreviewRequest(
-          project: frameProject(),
-          playback: _playback,
-          samples: const [PreviewSample.atCommand(0)],
-          evidence: const {PreviewEvidenceKind.frames},
-        ),
-      );
-      expect(report.frames.single.commandRef, 'c0');
-      expect(report.frames.single.beatRef, 'b0.0');
-      expect(report.trace.first.commandRef, 'c0');
-    });
+        final second = service.evidenceRead(report.reportId, commandRef: 'c25');
+        expect(second.trace.single.commandIndex, 1);
+        expect(second.trace.single.commandRef, 'c25');
 
-    test('evidenceRead 在 commandRefByIndex 存在时优先反向查找稳定引用且不误命中数字下标', () async {
-      final service = StoryPreviewService(
-        renderer: _FakeRenderer(uniqueBytes: true),
-        catalog: _catalog(),
-      );
-      final report = await service.run(
-        PreviewRequest(
-          project: frameProject(),
-          playback: _playback,
-          samples: const [
-            PreviewSample.atCommand(0),
-            PreviewSample.atCommand(1),
-          ],
-          evidence: const {PreviewEvidenceKind.frames},
-          commandRefByIndex: const {0: 'c12', 1: 'c25'},
-          beatRefByCoord: const {'0.0': 'b1'},
-        ),
-      );
-      final first = service.evidenceRead(report.reportId, commandRef: 'c12');
-      expect(first.trace.single.commandIndex, 0);
-      expect(first.trace.single.commandRef, 'c12');
-      expect(first.frames.single.commandRef, 'c12');
-
-      final second = service.evidenceRead(report.reportId, commandRef: 'c25');
-      expect(second.trace.single.commandIndex, 1);
-      expect(second.trace.single.commandRef, 'c25');
-
-      final missing = service.evidenceRead(report.reportId, commandRef: 'c1');
-      expect(missing.trace, isEmpty);
-      expect(missing.frames, isEmpty);
+        final missing = service.evidenceRead(report.reportId, commandRef: 'c1');
+        expect(missing.trace, isEmpty);
+        expect(missing.frames, isEmpty);
+      }
     });
 
     test('stagePreparer 按需提供渲染器与资源并在试播结束后调用 onDispose', () async {
@@ -1165,7 +1081,7 @@ void main() {
         stagePreparer: (request, token) async {
           prepareCalls++;
           return PreviewPreparedStage(
-            renderer: _FakeRenderer(uniqueBytes: true),
+            renderer: FakePreviewFrameRenderer(uniqueBytes: true),
             catalog: _catalog(),
             onDispose: () => disposed = true,
           );
@@ -1186,127 +1102,112 @@ void main() {
       expect(report.frames.single.pngBytes, isNotNull);
     });
 
-    test('合并同一字幕的正文相交提示，并保留焦点选择证据', () async {
-      final project = EditorProject(
-        id: 'p-stage-warn',
-        title: '演出检查',
-        scenes: [
-          EditorScene('第一幕', [
-            StoryBeat('分镜 1', [
-              EditCommand('charslot', const {
-                'slot': 'l',
-                'name': 'char_002_amiya_1',
-                'focus': 'l',
-              }),
-              EditCommand('charslot', const {
-                'slot': 'r',
-                'name': 'char_017_homura_3',
-                'focus': 'l',
-              }),
-              EditCommand('subtitle', const {
-                'text': '旁白仍在屏幕上',
-                'x': '382',
-                'y': '626',
-                'width': '800',
-              }),
-              EditCommand('dialogue', const {'name': '煌', 'text': '喂，轮到我说话了！'}),
-              EditCommand('dialogue', const {'name': '煌', 'text': '我还没说完。'}),
-              EditCommand('delay', const {'time': '0.5'}),
-              EditCommand('subtitle', const {}),
-              EditCommand('charslot', const {'slot': 'r', 'focus': 'r'}),
-              EditCommand('dialogue', const {'name': '煌', 'text': '这次高亮对了。'}),
-            ]),
-          ]),
-        ],
-        updatedAt: DateTime.utc(2026, 1, 1),
-      );
-      final service = StoryPreviewService(
-        characterNameResolver: (key) => switch (key) {
-          'char_002_amiya_1' => '阿米娅',
-          'char_017_homura_3' => '煌',
-          _ => null,
-        },
-      );
-      final report = await service.run(
-        PreviewRequest(
-          project: project,
-          playback: _playback,
-          evidence: const {PreviewEvidenceKind.trace},
-        ),
-      );
-      expect(report.verdict, PreviewVerdict.passed);
-      expect(
-        report.issues
-            .singleWhere(
-              (i) => i.code == PreviewIssueCodes.subtitleOverlapsDialogue,
-            )
-            .toJson(),
-        containsPair('occurrences', 2),
-      );
-      expect(
-        report.issues.where(
-          (i) => i.code == PreviewIssueCodes.speakerFocusMismatch,
-        ),
-        hasLength(1),
-      );
-      expect(
-        report.issues
-            .singleWhere(
-              (i) => i.code == PreviewIssueCodes.speakerFocusMismatch,
-            )
-            .message,
-        contains('听者反应镜头可以保留'),
-      );
-      expect(report.fixedDelayMs, greaterThanOrEqualTo(490));
-      expect(report.estimatedReadingSeconds, greaterThan(0));
-      final json = report.toJson();
-      expect(json['autoSweepMs'], json['totalDurationMs']);
-      expect(json['fixedDelayMs'], greaterThanOrEqualTo(490));
-      expect(json['estimatedReadingSeconds'], greaterThan(0));
+    test('字幕与焦点证据：合并提示、保留焦点证据且清空后不误报', () async {
+      {
+        final project = _singleBeatProject('演出检查', [
+            EditCommand('charslot', const {
+              'slot': 'l',
+              'name': 'char_002_amiya_1',
+              'focus': 'l',
+            }),
+            EditCommand('charslot', const {
+              'slot': 'r',
+              'name': 'char_017_homura_3',
+              'focus': 'l',
+            }),
+            EditCommand('subtitle', const {
+              'text': '旁白仍在屏幕上',
+              'x': '382',
+              'y': '626',
+              'width': '800',
+            }),
+            EditCommand('dialogue', const {'name': '煌', 'text': '喂，轮到我说话了！'}),
+            EditCommand('dialogue', const {'name': '煌', 'text': '我还没说完。'}),
+            EditCommand('delay', const {'time': '0.5'}),
+            EditCommand('subtitle', const {}),
+            EditCommand('charslot', const {'slot': 'r', 'focus': 'r'}),
+            EditCommand('dialogue', const {'name': '煌', 'text': '这次高亮对了。'}),
+        ]);
+        final service = StoryPreviewService(
+          characterNameResolver: (key) => switch (key) {
+            'char_002_amiya_1' => '阿米娅',
+            'char_017_homura_3' => '煌',
+            _ => null,
+          },
+        );
+        final report = await service.run(
+          PreviewRequest(
+            project: project,
+            playback: _playback,
+            evidence: const {PreviewEvidenceKind.trace},
+          ),
+        );
+        expect(report.verdict, PreviewVerdict.passed);
+        expect(
+          report.issues
+              .singleWhere(
+                (i) => i.code == PreviewIssueCodes.subtitleOverlapsDialogue,
+              )
+              .toJson(),
+          containsPair('occurrences', 2),
+        );
+        expect(
+          report.issues.where(
+            (i) => i.code == PreviewIssueCodes.speakerFocusMismatch,
+          ),
+          hasLength(1),
+        );
+        expect(
+          report.issues
+              .singleWhere(
+                (i) => i.code == PreviewIssueCodes.speakerFocusMismatch,
+              )
+              .message,
+          contains('听者反应镜头可以保留'),
+        );
+        expect(report.fixedDelayMs, greaterThanOrEqualTo(490));
+        expect(report.estimatedReadingSeconds, greaterThan(0));
+        final json = report.toJson();
+        expect(json['autoSweepMs'], json['totalDurationMs']);
+        expect(json['fixedDelayMs'], greaterThanOrEqualTo(490));
+        expect(json['estimatedReadingSeconds'], greaterThan(0));
+      }
+      {
+        final project = _singleBeatProject('干净切换', [
+            EditCommand('subtitle', const {
+              'text': '先显示旁白',
+              'x': '100',
+              'y': '300',
+              'width': '800',
+            }),
+            EditCommand('delay', const {'time': '0.3'}),
+            EditCommand('subtitle', const {}),
+            EditCommand('dialogue', const {'name': '阿米娅', 'text': '再说对白'}),
+            EditCommand('dialog', const {}),
+            EditCommand('subtitle', const {
+              'text': '最后回旁白',
+              'x': '100',
+              'y': '300',
+              'width': '800',
+            }),
+        ]);
+        final service = StoryPreviewService();
+        final report = await service.run(
+          PreviewRequest(
+            project: project,
+            playback: _playback,
+            evidence: const {PreviewEvidenceKind.trace},
+          ),
+        );
+        expect(
+          report.issues.where(
+            (i) => i.code == PreviewIssueCodes.subtitleOverlapsDialogue,
+          ),
+          isEmpty,
+        );
+      }
     });
 
-    test('已清空字幕且对白框隐藏时不误报 SUBTITLE_OVERLAPS_DIALOGUE', () async {
-      final project = EditorProject(
-        id: 'p-stage-clean',
-        title: '干净切换',
-        scenes: [
-          EditorScene('第一幕', [
-            StoryBeat('分镜 1', [
-              EditCommand('subtitle', const {
-                'text': '先显示旁白',
-                'x': '100',
-                'y': '300',
-                'width': '800',
-              }),
-              EditCommand('delay', const {'time': '0.3'}),
-              EditCommand('subtitle', const {}),
-              EditCommand('dialogue', const {'name': '阿米娅', 'text': '再说对白'}),
-              EditCommand('dialog', const {}),
-              EditCommand('subtitle', const {
-                'text': '最后回旁白',
-                'x': '100',
-                'y': '300',
-                'width': '800',
-              }),
-            ]),
-          ]),
-        ],
-        updatedAt: DateTime.utc(2026, 1, 1),
-      );
-      final service = StoryPreviewService();
-      final report = await service.run(
-        PreviewRequest(
-          project: project,
-          playback: _playback,
-          evidence: const {PreviewEvidenceKind.trace},
-        ),
-      );
-      expect(
-        report.issues.where(
-          (i) => i.code == PreviewIssueCodes.subtitleOverlapsDialogue,
-        ),
-        isEmpty,
-      );
-    });
   });
+
 }

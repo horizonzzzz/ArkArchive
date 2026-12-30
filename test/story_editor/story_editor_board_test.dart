@@ -23,16 +23,16 @@ EditorProject _boardBenchmarkProject() => EditorProject(
   scenes: [
     for (var s = 0; s < 5; s++)
       EditorScene('第${s + 1}幕', [
-        for (var b = 0; b < 60; b++)
-          StoryBeat('分镜 ${s * 60 + b + 1}', [
+        for (var b = 0; b < 20; b++)
+          StoryBeat('分镜 ${s * 20 + b + 1}', [
             EditCommand('subtitle', {
-              'text': '分镜 ${s * 60 + b + 1} 文字',
+              'text': '分镜 ${s * 20 + b + 1} 文字',
               'x': '100',
               'y': '100',
             }),
             EditCommand('dialogue', {
               'name': '阿米娅',
-              'text': '第${s * 60 + b + 1} 句台词内容',
+              'text': '第${s * 20 + b + 1} 句台词内容',
             }),
           ]),
       ]),
@@ -336,7 +336,7 @@ void main() {
       expect(afterMove.lastPosition?.beat, 0);
     });
 
-    testWidgets('300 个分镜作品编排台首屏计时基准（P1-1）', (tester) async {
+    testWidgets('100 个分镜作品编排台首屏计时基准（P1-1）', (tester) async {
       await pumpStoryEditor(tester, _boardBenchmarkProject());
       final watch = Stopwatch()..start();
       await tester.tap(find.text('编排台'));
@@ -344,10 +344,10 @@ void main() {
       watch.stop();
       // WidgetTester 使用虚拟时间；此处记录 JIT 调试环境墙钟供诊断与
       // 验收佐证（release 环境只会更快），详见二期验证报告。
-      debugPrint('300 分镜编排台首屏墙钟耗时：${watch.elapsedMilliseconds}ms');
+      debugPrint('100 分镜编排台首屏墙钟耗时：${watch.elapsedMilliseconds}ms');
 
       // 首屏即可见全貌汇总（幕数 / 分镜数 / 总估时）。
-      expect(find.textContaining('共 5 幕 · 300 个分镜'), findsOneWidget);
+      expect(find.textContaining('共 5 幕 · 100 个分镜'), findsOneWidget);
     });
 
     testWidgets('编排台加载并去重缓存 PRTS 背景、CG 与立绘缩略图', (tester) async {

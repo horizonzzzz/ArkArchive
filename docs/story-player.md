@@ -70,8 +70,8 @@
 解释器和演出变更优先运行：
 
 ```sh
-flutter test test/story_player/script_test.dart test/story_player/runtime/engine_test.dart test/story_player/runtime/engine_runtime_test.dart test/story_player/ui/stage_painter_test.dart test/story_player/slide_mask_test.dart
-flutter test test/story_player/ui/story_player_layout_test.dart test/story_player/runtime/story_fast_forward_test.dart test/story_player/runtime/playback_progress_test.dart test/story_player/ui/playback_progress_widget_test.dart
+flutter test test/story_player/script_test.dart test/story_player/runtime/engine_test.dart test/story_player/runtime/engine_runtime_test.dart test/story_player/ui/stage_painter_test.dart
+flutter test test/story_player/ui/story_player_layout_test.dart test/story_player/runtime/playback_progress_test.dart test/story_player/ui/playback_progress_widget_test.dart
 ```
 
 布局回归应挂载完整 `StoryPlayer`，只测 `StoryStage` 无法发现外层约束造成的零宽度。演出回归应检查动画中间帧、取消和重播；仅测最终状态不能确认淡出或循环正确。

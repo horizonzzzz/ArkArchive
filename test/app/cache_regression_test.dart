@@ -193,6 +193,38 @@ Future<void> startQueue(WidgetTester tester, QueueRepository repository) async {
   await tester.pump();
 }
 
+Future<void> _triggerMobileCache(
+  WidgetTester tester,
+  QueueRepository repository, {
+  int entryIndex = 0,
+  bool settle = false,
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildAppTheme(),
+      home: StoryLauncher(repository: repository),
+    ),
+  );
+  await tester.pumpAndSettle();
+  tester
+      .widget<CachePage>(find.byType(CachePage, skipOffstage: false))
+      .onBrowse();
+  await tester.pump();
+  await tester.tap(find.byKey(const ValueKey('chapter-测试章节')));
+  await tester.pumpAndSettle();
+  await tester.tap(
+    find.byTooltip('${repository.entries[entryIndex].title}的更多操作'),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('缓存'));
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+  }
+}
+
 Future<void> finishQueue(
   WidgetTester tester,
   QueueRepository repository,
@@ -616,24 +648,7 @@ void main() {
     final store = MobileStore();
     addTearDown(store.close);
     final repository = QueueRepository(store);
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(),
-        home: StoryLauncher(repository: repository),
-      ),
-    );
-    await tester.pumpAndSettle();
-    tester
-        .widget<CachePage>(find.byType(CachePage, skipOffstage: false))
-        .onBrowse();
-    await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('chapter-测试章节')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('${repository.entries.first.title}的更多操作'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('缓存'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
+    await _triggerMobileCache(tester, repository);
     expect(find.text('使用移动数据缓存？'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('mobile-data-dont-ask')));
     await tester.pump();
@@ -644,23 +659,7 @@ void main() {
     expect(repository.offline, hasLength(1));
     expect(store.mobileDataApproved, isTrue);
     // 同一存储重新挂载（模拟重启读取持久化偏好）后，新任务不再弹确认框。
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(),
-        home: StoryLauncher(repository: repository),
-      ),
-    );
-    await tester.pumpAndSettle();
-    tester
-        .widget<CachePage>(find.byType(CachePage, skipOffstage: false))
-        .onBrowse();
-    await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('chapter-测试章节')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('${repository.entries[1].title}的更多操作'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('缓存'));
-    await tester.pumpAndSettle();
+    await _triggerMobileCache(tester, repository, entryIndex: 1, settle: true);
     expect(find.text('使用移动数据缓存？'), findsNothing);
     expect(repository.started, hasLength(2));
     await finishQueue(tester, repository);
@@ -671,24 +670,7 @@ void main() {
     final store = MobileStore();
     addTearDown(store.close);
     final repository = QueueRepository(store);
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(),
-        home: StoryLauncher(repository: repository),
-      ),
-    );
-    await tester.pumpAndSettle();
-    tester
-        .widget<CachePage>(find.byType(CachePage, skipOffstage: false))
-        .onBrowse();
-    await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('chapter-测试章节')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('${repository.entries.first.title}的更多操作'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('缓存'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
+    await _triggerMobileCache(tester, repository);
     expect(find.text('使用移动数据缓存？'), findsOneWidget);
     // 勾选「不再提示」后选择停止，也不应持久化批准。
     await tester.tap(find.byKey(const ValueKey('mobile-data-dont-ask')));
@@ -698,24 +680,7 @@ void main() {
     expect(repository.started, isEmpty);
     expect(store.mobileDataApproved, isFalse);
     // 重新挂载后再次缓存，确认框照常弹出。
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(),
-        home: StoryLauncher(repository: repository),
-      ),
-    );
-    await tester.pumpAndSettle();
-    tester
-        .widget<CachePage>(find.byType(CachePage, skipOffstage: false))
-        .onBrowse();
-    await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('chapter-测试章节')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('${repository.entries.first.title}的更多操作'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('缓存'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
+    await _triggerMobileCache(tester, repository);
     expect(find.text('使用移动数据缓存？'), findsOneWidget);
     await tester.tap(find.text('停止缓存'));
     await tester.pump(const Duration(seconds: 1));
@@ -744,46 +709,13 @@ void main() {
     expect(store.mobileDataApproved, isTrue);
     await tester.tap(find.text('剧情馆').last);
     await tester.pumpAndSettle();
-    tester
-        .widget<CachePage>(find.byType(CachePage, skipOffstage: false))
-        .onBrowse();
-    await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('chapter-测试章节')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('${repository.entries.first.title}的更多操作'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('缓存'));
-    await tester.pumpAndSettle();
+    await _triggerMobileCache(tester, repository, settle: true);
     expect(find.text('使用移动数据缓存？'), findsNothing);
     expect(repository.started, hasLength(1));
     await finishQueue(tester, repository);
     expect(repository.offline, hasLength(1));
   });
 
-  testWidgets('下载中仍可批量删除已离线剧情', (tester) async {
-    const entry = StoryEntry('已离线', 'offline');
-    List<StoryEntry>? deleted;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(),
-        home: Scaffold(
-          body: page(
-            caching: true,
-            cached: [entry],
-            onDelete: (entries) => deleted = entries,
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.byKey(const ValueKey('offline-其他离线剧情')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('批量管理'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('全选'));
-    await tester.pump();
-    await tester.tap(find.text('删除选中 (1)'));
-    expect(deleted, [entry]);
-  });
   testWidgets('拒绝 Wi-Fi 转移动网络会停止剩余任务，不复活离线记录', (tester) async {
     final store = MobileStore()
       ..connections = [ConnectivityResult.wifi]

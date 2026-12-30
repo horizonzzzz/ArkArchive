@@ -1,14 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
-import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
-import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
-const String _apiKey = 'sk-test-secret-key';
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
+
+import 'agent_ui_test_helpers.dart';
+
+const String _secret = 'sk-secret-1234567890';
 
 /// 合法的最小 4×4 纯红 PNG，与适配层内置探测图一致。
 const String _tinyPngBase64 =
@@ -26,7 +30,6 @@ Future<HttpServer> _startServer(
     try {
       await onRequest(request);
     } catch (_) {
-      // 测试处理器异常时兜底返回 500，避免连接悬挂。
       try {
         request.response.statusCode = 500;
         await request.response.close();
@@ -37,23 +40,6 @@ Future<HttpServer> _startServer(
   });
   return server;
 }
-
-AiChatConfig _config(
-  HttpServer server, {
-  String modelId = '',
-  bool allowLanHttp = true,
-}) => AiChatConfig(
-  activeProviderId: 'default',
-  providers: [
-    AiChatProviderProfile(
-      id: 'default',
-      name: 'Default',
-      baseUrl: 'http://127.0.0.1:${server.port}/v1',
-      activeModelId: modelId,
-      allowLanHttp: allowLanHttp,
-    ),
-  ],
-);
 
 Future<Map<String, Object?>> _readJsonBody(HttpRequest request) async {
   final raw = await utf8.decoder.bind(request).join();
@@ -91,6 +77,22 @@ Future<void> _writeSse(
   await response.close();
 }
 
+Future<void> _writeRawSse(
+  HttpResponse response,
+  List<Map<String, Object?>> chunks,
+) async {
+  response.statusCode = 200;
+  response.headers.set(
+    HttpHeaders.contentTypeHeader,
+    'text/event-stream; charset=utf-8',
+  );
+  for (final chunk in chunks) {
+    response.write('data: ${jsonEncode(chunk)}\n\n');
+  }
+  response.write('data: [DONE]\n\n');
+  await response.close();
+}
+
 Map<String, Object?> _chunk({
   String? content,
   List<Map<String, Object?>>? toolCalls,
@@ -98,10 +100,11 @@ Map<String, Object?> _chunk({
   Map<String, Object?>? usage,
   bool includeRole = false,
 }) {
-  final delta = <String, Object?>{};
-  if (includeRole) delta['role'] = 'assistant';
-  if (content != null) delta['content'] = content;
-  if (toolCalls != null) delta['tool_calls'] = toolCalls;
+  final delta = <String, Object?>{
+    if (includeRole) 'role': 'assistant',
+    'content': ?content,
+    'tool_calls': ?toolCalls,
+  };
   return <String, Object?>{
     'id': 'chatcmpl-test',
     'object': 'chat.completion.chunk',
@@ -165,159 +168,361 @@ List<Map<String, Object?>> _messageList(Map<String, Object?> body) =>
         .map((item) => (item as Map).cast<String, Object?>())
         .toList(growable: false);
 
+List<Map<String, Object?>> _anthropicTextEvents(String text) =>
+    <Map<String, Object?>>[
+      <String, Object?>{
+        'type': 'message_start',
+        'message': <String, Object?>{
+          'id': 'msg_1',
+          'type': 'message',
+          'role': 'assistant',
+          'content': <Object?>[],
+          'model': 'claude-sonnet-4-5',
+          'usage': <String, Object?>{'input_tokens': 5, 'output_tokens': 1},
+        },
+      },
+      <String, Object?>{
+        'type': 'content_block_start',
+        'index': 0,
+        'content_block': <String, Object?>{'type': 'text', 'text': ''},
+      },
+      <String, Object?>{
+        'type': 'content_block_delta',
+        'index': 0,
+        'delta': <String, Object?>{'type': 'text_delta', 'text': text},
+      },
+      <String, Object?>{'type': 'content_block_stop', 'index': 0},
+      <String, Object?>{
+        'type': 'message_delta',
+        'delta': <String, Object?>{'stop_reason': 'end_turn'},
+        'usage': <String, Object?>{'output_tokens': 3},
+      },
+      <String, Object?>{'type': 'message_stop'},
+    ];
+
+Map<String, Object?> _googleResponse({
+  List<Map<String, Object?>> parts = const <Map<String, Object?>>[],
+  String finishReason = 'STOP',
+}) => <String, Object?>{
+  'candidates': <Map<String, Object?>>[
+    <String, Object?>{
+      'content': <String, Object?>{'role': 'model', 'parts': parts},
+      'finishReason': finishReason,
+      'index': 0,
+    },
+  ],
+  'usageMetadata': <String, Object?>{
+    'promptTokenCount': 3,
+    'candidatesTokenCount': 2,
+    'totalTokenCount': 5,
+  },
+};
+
+Map<String, Object?> _responseObject() => <String, Object?>{
+  'id': 'resp_1',
+  'object': 'response',
+  'created_at': 1,
+  'status': 'completed',
+  'output': <Object?>[],
+  'model': 'demo-model',
+  'usage': <String, Object?>{
+    'input_tokens': 3,
+    'output_tokens': 2,
+    'total_tokens': 5,
+  },
+};
+
 void main() {
   const adapter = DartanticChatModelAdapter();
 
-  group('discoverModels', () {
-    test('单候选模型自动选中并携带 Bearer Key', () async {
+  group('请求地址与模型发现', () {
+    test('discoverModels 候选选择、元数据解析与四协议鉴权', () async {
+      var requests = 0;
+      var mode = 'single';
       String? authHeader;
-      final server = await _startServer((request) async {
-        expect(request.method, 'GET');
-        expect(request.uri.path, '/v1/models');
-        authHeader = request.headers.value(HttpHeaders.authorizationHeader);
-        await _writeJson(request.response, <String, Object?>{
-          'object': 'list',
-          'data': <Object?>[
-            <String, Object?>{'id': 'solo-model', 'object': 'model'},
-          ],
-        });
-      });
-
-      final result = await adapter.discoverModels(
-        config: _config(server),
-        apiKey: _apiKey,
+      http.Request? lastRequest;
+      final adaptive = DartanticChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          requests++;
+          lastRequest = request;
+          authHeader = request.headers['Authorization'];
+          switch (mode) {
+            case 'single':
+              return jsonResponse(<String, Object?>{
+                'data': <Object?>[
+                  <String, Object?>{'id': 'solo-model', 'object': 'model'},
+                ],
+              });
+            case 'default':
+              return jsonResponse(<String, Object?>{
+                'data': <Object?>[
+                  <String, Object?>{'id': 'alpha-one'},
+                  <String, Object?>{'id': 'alpha-two'},
+                  <String, Object?>{'id': 'alpha-three'},
+                ],
+                'default_model': 'alpha-two',
+              });
+            case 'active':
+              return jsonResponse(<String, Object?>{
+                'data': <Object?>[
+                  <String, Object?>{'id': 'alpha-one'},
+                  <String, Object?>{'id': 'alpha-two'},
+                ],
+                'default_model': 'alpha-two',
+              });
+            case 'unknown':
+              return jsonResponse(<String, Object?>{
+                'data': <Object?>[
+                  <String, Object?>{'id': 'alpha-model-a'},
+                  <String, Object?>{'id': 'beta-model-b'},
+                ],
+              });
+            default:
+              return jsonResponse(<String, Object?>{
+                'data': <Object?>[
+                  <String, Object?>{
+                    'id': 'vision-reasoner',
+                    'name': 'Vision Reasoner',
+                    'architecture': <String, Object?>{
+                      'input_modalities': <String>['text', 'image'],
+                    },
+                    'supported_parameters': <String>[
+                      'tools',
+                      'reasoning_effort',
+                    ],
+                  },
+                  <String, Object?>{
+                    'id': 'text-only',
+                    'capabilities': <String, Object?>{
+                      'vision': false,
+                      'thinking': false,
+                    },
+                  },
+                  <String, Object?>{'id': 'plain-model'},
+                ],
+              });
+          }
+        }),
       );
 
-      expect(authHeader, 'Bearer $_apiKey');
-      expect(result.candidates, <String>['solo-model']);
-      expect(result.selectedModel, 'solo-model');
-      expect(result.needsSelection, isFalse);
-      expect(result.listUnavailable, isFalse);
-      expect(result.diagnosticMessage, isNull);
-      expect(result.requestCount, 1);
-    });
+      Future<ModelDiscoveryResult> discover({String modelId = ''}) =>
+          adaptive.discoverModels(
+            config: testChatConfig(
+              testProvider(
+                baseUrl: 'https://api.example.com/v1',
+                modelId: modelId,
+              ),
+            ),
+            apiKey: _secret,
+          );
 
-    test('优先采用网关声明的默认模型', () async {
-      final server = await _startServer((request) async {
-        await _writeJson(request.response, <String, Object?>{
-          'data': <Object?>[
-            <String, Object?>{'id': 'alpha-one'},
-            <String, Object?>{'id': 'alpha-two'},
-            <String, Object?>{'id': 'alpha-three'},
-          ],
-          'default_model': 'alpha-two',
-        });
-      });
+      final single = await discover();
+      expect(lastRequest?.method, 'GET');
+      expect(lastRequest?.url.path, '/v1/models');
+      expect(authHeader, 'Bearer $_secret');
+      expect(single.candidates, <String>['solo-model']);
+      expect(single.selectedModel, 'solo-model');
+      expect(single.needsSelection, isFalse);
+      expect(single.listUnavailable, isFalse);
+      expect(single.diagnosticMessage, isNull);
+      expect(single.requestCount, 1);
 
-      final result = await adapter.discoverModels(
-        config: _config(server),
-        apiKey: _apiKey,
-      );
-
-      expect(result.candidates, <String>[
+      mode = 'default';
+      final defaultPicked = await discover();
+      expect(defaultPicked.candidates, <String>[
         'alpha-one',
         'alpha-two',
         'alpha-three',
       ]);
-      expect(result.selectedModel, 'alpha-two');
-      expect(result.needsSelection, isFalse);
-      expect(result.requestCount, 1);
+      expect(defaultPicked.selectedModel, 'alpha-two');
+      expect(defaultPicked.needsSelection, isFalse);
+      expect(defaultPicked.requestCount, 1);
+
+      final activeKept = await discover(modelId: 'alpha-one');
+      expect(activeKept.selectedModel, 'alpha-one');
+      expect(activeKept.needsSelection, isFalse);
+
+      mode = 'unknown';
+      final beforeUnknown = requests;
+      final unknown = await discover();
+      expect(requests - beforeUnknown, 1);
+      expect(unknown.candidates, <String>['alpha-model-a', 'beta-model-b']);
+      expect(unknown.selectedModel, isNull);
+      expect(unknown.needsSelection, isTrue);
+      expect(unknown.listUnavailable, isFalse);
+      expect(unknown.requestCount, 1);
+
+      mode = 'metadata';
+      final metadata = await discover();
+      expect(metadata.modelInfos, hasLength(3));
+      expect(metadata.modelInfos[0].displayName, 'Vision Reasoner');
+      expect(metadata.modelInfos[0].supportsVision, isTrue);
+      expect(metadata.modelInfos[0].supportsThinking, isTrue);
+      expect(metadata.modelInfos[1].supportsVision, isFalse);
+      expect(metadata.modelInfos[1].supportsThinking, isFalse);
+      expect(metadata.modelInfos[2].supportsVision, isNull);
+      expect(metadata.modelInfos[2].supportsThinking, isNull);
+
+      late http.Request openAiRequest;
+      final openAi = MultiProtocolChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          openAiRequest = request;
+          return jsonResponse(<String, Object?>{
+            'data': <Map<String, Object?>>[
+              <String, Object?>{'id': 'demo-model', 'name': 'Demo'},
+              <String, Object?>{'id': 'demo-2'},
+            ],
+          });
+        }),
+      );
+      final openAiResult = await openAi.discoverModels(
+        config: testChatConfig(testProvider()),
+        apiKey: _secret,
+      );
+      expect(openAiRequest.url.toString(), 'https://api.example.com/v1/models');
+      expect(openAiRequest.headers['Authorization'], 'Bearer $_secret');
+      expect(openAiResult.candidates, <String>['demo-model', 'demo-2']);
+
+      late http.Request anthropicRequest;
+      final anthropic = MultiProtocolChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          anthropicRequest = request;
+          return jsonResponse(<String, Object?>{
+            'data': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'claude-sonnet-4-5',
+                'display_name': 'Claude Sonnet 4.5',
+              },
+            ],
+            'has_more': false,
+          });
+        }),
+      );
+      final anthropicResult = await anthropic.discoverModels(
+        config: testChatConfig(
+          testProvider(
+            protocol: ChatApiProtocol.anthropicMessages,
+            baseUrl: 'https://api.anthropic.com',
+            modelId: 'claude-sonnet-4-5',
+            compat: const ChatApiCompat(anthropicVersion: '2024-01-01'),
+          ),
+        ),
+        apiKey: _secret,
+      );
+      expect(
+        anthropicRequest.url.toString(),
+        'https://api.anthropic.com/v1/models',
+      );
+      expect(anthropicRequest.headers['x-api-key'], _secret);
+      expect(anthropicRequest.headers['anthropic-version'], '2024-01-01');
+      expect(anthropicResult.candidates, <String>['claude-sonnet-4-5']);
+
+      late http.Request googleRequest;
+      final google = MultiProtocolChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          googleRequest = request;
+          return jsonResponse(<String, Object?>{
+            'models': <Map<String, Object?>>[
+              <String, Object?>{
+                'name': 'models/gemini-2.5-flash',
+                'displayName': 'Gemini 2.5 Flash',
+                'inputTokenLimit': 1048576,
+                'supportedGenerationMethods': <String>['generateContent'],
+              },
+              <String, Object?>{
+                'name': 'models/gemini-invalid-limit',
+                'inputTokenLimit': 0,
+                'supportedGenerationMethods': <String>['generateContent'],
+              },
+              <String, Object?>{
+                'name': 'models/embedding-001',
+                'supportedGenerationMethods': <String>['embedContent'],
+              },
+            ],
+          });
+        }),
+      );
+      final googleResult = await google.discoverModels(
+        config: testChatConfig(
+          testProvider(
+            protocol: ChatApiProtocol.googleGenerativeAi,
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            modelId: 'gemini-2.5-flash',
+          ),
+        ),
+        apiKey: _secret,
+      );
+      expect(
+        googleRequest.url.toString(),
+        'https://generativelanguage.googleapis.com/v1beta/models',
+      );
+      expect(googleRequest.headers['x-goog-api-key'], _secret);
+      expect(googleResult.candidates, <String>[
+        'gemini-2.5-flash',
+        'gemini-invalid-limit',
+      ]);
+      expect(googleResult.modelInfos.first.contextWindowTokens, 1048576);
+      expect(googleResult.modelInfos.first.supportsVision, isNull);
+      expect(googleResult.modelInfos.first.supportsThinking, isNull);
+      expect(googleResult.modelInfos.last.contextWindowTokens, isNull);
     });
 
-    test('尊重用户已选模型', () async {
-      final server = await _startServer((request) async {
-        await _writeJson(request.response, <String, Object?>{
-          'data': <Object?>[
-            <String, Object?>{'id': 'alpha-one'},
-            <String, Object?>{'id': 'alpha-two'},
-          ],
-          'default_model': 'alpha-two',
-        });
-      });
-
-      final result = await adapter.discoverModels(
-        config: _config(server, modelId: 'alpha-one'),
-        apiKey: _apiKey,
+    test('discoverModels 404 降级与 401/429 归类脱敏', () async {
+      var status = 404;
+      final errorAdapter = DartanticChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          if (status == 404) {
+            return http.Response('not found', 404);
+          }
+          if (status == 401) {
+            return jsonResponse(<String, Object?>{
+              'error': <String, Object?>{
+                'message': 'Incorrect API key provided: $_secret',
+              },
+            }, status: 401);
+          }
+          return jsonResponse(<String, Object?>{
+            'error': <String, Object?>{'message': 'rate limited'},
+          }, status: 429);
+        }),
       );
 
-      expect(result.selectedModel, 'alpha-one');
-      expect(result.needsSelection, isFalse);
-    });
-
-    test('多个未知候选返回 needsSelection 且不擅自调用', () async {
-      var requests = 0;
-      final server = await _startServer((request) async {
-        requests++;
-        await _writeJson(request.response, <String, Object?>{
-          'data': <Object?>[
-            <String, Object?>{'id': 'alpha-model-a'},
-            <String, Object?>{'id': 'beta-model-b'},
-          ],
-        });
-      });
-
-      final result = await adapter.discoverModels(
-        config: _config(server),
-        apiKey: _apiKey,
+      final degraded = await errorAdapter.discoverModels(
+        config: testChatConfig(
+          testProvider(
+            baseUrl: 'https://api.example.com/v1',
+            modelId: 'manual-model',
+          ),
+        ),
+        apiKey: _secret,
       );
+      expect(degraded.listUnavailable, isTrue);
+      expect(degraded.selectedModel, 'manual-model');
+      expect(degraded.needsSelection, isFalse);
+      expect(degraded.candidates, isEmpty);
+      expect(degraded.diagnosticMessage, contains('手动填写模型 ID'));
+      expect(degraded.requestCount, 1);
 
-      expect(requests, 1);
-      expect(result.candidates, <String>['alpha-model-a', 'beta-model-b']);
-      expect(result.selectedModel, isNull);
-      expect(result.needsSelection, isTrue);
-      expect(result.listUnavailable, isFalse);
-      expect(result.requestCount, 1);
-    });
-
-    test('模型列表 404 时降级并保留手动模型 ID', () async {
-      final server = await _startServer((request) async {
-        request.response.statusCode = 404;
-        request.response.write('not found');
-        await request.response.close();
-      });
-
-      final result = await adapter.discoverModels(
-        config: _config(server, modelId: 'manual-model'),
-        apiKey: _apiKey,
-      );
-
-      expect(result.listUnavailable, isTrue);
-      expect(result.selectedModel, 'manual-model');
-      expect(result.needsSelection, isFalse);
-      expect(result.candidates, isEmpty);
-      expect(result.diagnosticMessage, contains('手动填写模型 ID'));
-      expect(result.requestCount, 1);
-    });
-
-    test('401 映射为 authFailed', () async {
-      final server = await _startServer((request) async {
-        await _writeJson(request.response, <String, Object?>{
-          'error': <String, Object?>{
-            'message': 'Incorrect API key provided: $_apiKey',
-          },
-        }, statusCode: 401);
-      });
-
+      status = 401;
       try {
-        await adapter.discoverModels(config: _config(server), apiKey: _apiKey);
+        await errorAdapter.discoverModels(
+          config: testChatConfig(testProvider()),
+          apiKey: _secret,
+        );
         fail('应当抛出 ChatModelException');
       } on ChatModelException catch (error) {
         expect(error.category, ChatModelErrorCategory.authFailed);
         expect(error.statusCode, 401);
-        expect(error.message, isNot(contains(_apiKey)));
-        expect(error.toString(), isNot(contains(_apiKey)));
+        expect(error.message, isNot(contains(_secret)));
+        expect(error.toString(), isNot(contains(_secret)));
       }
-    });
 
-    test('429 映射为 rateLimited 且标记可重试', () async {
-      final server = await _startServer((request) async {
-        await _writeJson(request.response, <String, Object?>{
-          'error': <String, Object?>{'message': 'rate limited'},
-        }, statusCode: 429);
-      });
-
+      status = 429;
       try {
-        await adapter.discoverModels(config: _config(server), apiKey: _apiKey);
+        await errorAdapter.discoverModels(
+          config: testChatConfig(testProvider()),
+          apiKey: _secret,
+        );
         fail('应当抛出 ChatModelException');
       } on ChatModelException catch (error) {
         expect(error.category, ChatModelErrorCategory.rateLimited);
@@ -325,10 +530,8 @@ void main() {
         expect(error.retryable, isTrue);
       }
     });
-  });
 
-  group('probeCapabilities', () {
-    test('鉴权、工具往返与识图全通过并生成能力缓存', () async {
+    test('probeCapabilities 鉴权、工具往返与识图全通过并生成能力缓存', () async {
       final requestBodies = <Map<String, Object?>>[];
       final server = await _startServer((request) async {
         expect(request.method, 'POST');
@@ -358,8 +561,14 @@ void main() {
       });
 
       final result = await adapter.probeCapabilities(
-        config: _config(server, modelId: 'probe-model'),
-        apiKey: _apiKey,
+        config: testChatConfig(
+          testProvider(
+            baseUrl: 'http://127.0.0.1:${server.port}/v1',
+            modelId: 'probe-model',
+            allowLanHttp: true,
+          ),
+        ),
+        apiKey: _secret,
       );
 
       expect(result.baseUrl, 'http://127.0.0.1:${server.port}/v1');
@@ -400,13 +609,27 @@ void main() {
       expect(cache.errorSummary, isNull);
     });
 
-    test('不支持工具时降级为 authOk=true, toolsOk=false 并继续识图探测', () async {
-      var requests = 0;
+    test('probeCapabilities 工具/视觉降级与 401 熔断', () async {
+      final counters = <String, int>{};
       final server = await _startServer((request) async {
-        requests++;
         final body = await _readJsonBody(request);
+        final model = body['model'] as String? ?? '';
+        counters[model] = (counters[model] ?? 0) + 1;
+        if (model == 'fuse-401') {
+          await _writeJson(request.response, <String, Object?>{
+            'error': <String, Object?>{
+              'message': 'Incorrect API key provided: $_secret',
+              'type': 'invalid_request_error',
+              'code': 'invalid_api_key',
+            },
+          }, statusCode: 401);
+          return;
+        }
+        final messages = _messageList(body);
+        final lastRole = messages.isEmpty ? null : messages.last['role'];
         final tools = body['tools'];
-        if (tools is List && tools.isNotEmpty) {
+        final hasTools = tools is List && tools.isNotEmpty;
+        if (model == 'tools-down' && hasTools) {
           await _writeJson(request.response, <String, Object?>{
             'error': <String, Object?>{
               'message': 'tools are not supported by this model',
@@ -416,36 +639,11 @@ void main() {
           }, statusCode: 400);
           return;
         }
-        await _writeSse(request.response, _textStream(<String>['red']));
-      });
-
-      final result = await adapter.probeCapabilities(
-        config: _config(server, modelId: 'text-only-model'),
-        apiKey: _apiKey,
-      );
-
-      expect(requests, 2);
-      expect(result.authOk, isTrue);
-      expect(result.toolsOk, isFalse);
-      expect(result.visionOk, isTrue);
-      expect(result.errorCategory, isNull);
-      expect(result.errorSummary, isNull);
-      expect(result.requestCount, 2);
-    });
-
-    test('不支持视觉时降级为 authOk=true, visionOk=false', () async {
-      var requests = 0;
-      final server = await _startServer((request) async {
-        requests++;
-        final body = await _readJsonBody(request);
-        final messages = _messageList(body);
-        final lastRole = messages.last['role'];
         if (lastRole == 'tool') {
-          await _writeSse(request.response, _textStream(<String>['echo done']));
+          await _writeSse(request.response, _textStream(<String>['工具结果已收到']));
           return;
         }
-        final tools = body['tools'];
-        if (tools is List && tools.isNotEmpty) {
+        if (hasTools) {
           await _writeSse(
             request.response,
             _toolCallStream(
@@ -456,93 +654,115 @@ void main() {
           );
           return;
         }
-        await _writeJson(request.response, <String, Object?>{
-          'error': <String, Object?>{
-            'message': 'image input is not supported by this model',
-            'type': 'invalid_request_error',
-            'code': 'unsupported_content',
-          },
-        }, statusCode: 400);
+        if (model == 'vision-down') {
+          await _writeJson(request.response, <String, Object?>{
+            'error': <String, Object?>{
+              'message': 'image input is not supported by this model',
+              'type': 'invalid_request_error',
+              'code': 'unsupported_content',
+            },
+          }, statusCode: 400);
+          return;
+        }
+        await _writeSse(request.response, _textStream(<String>['red']));
       });
 
-      final result = await adapter.probeCapabilities(
-        config: _config(server, modelId: 'text-only-model'),
-        apiKey: _apiKey,
-      );
+      Future<CapabilityProbeResult> probe(String model) =>
+          adapter.probeCapabilities(
+            config: testChatConfig(
+              testProvider(
+                baseUrl: 'http://127.0.0.1:${server.port}/v1',
+                modelId: model,
+                allowLanHttp: true,
+              ),
+            ),
+            apiKey: _secret,
+          );
 
-      expect(requests, 3);
-      expect(result.authOk, isTrue);
-      expect(result.toolsOk, isTrue);
-      expect(result.visionOk, isFalse);
-      expect(result.errorCategory, isNull);
-      expect(result.errorSummary, isNull);
-      expect(result.requestCount, 3);
-    });
+      final toolsDown = await probe('tools-down');
+      expect(counters['tools-down'], 2);
+      expect(toolsDown.authOk, isTrue);
+      expect(toolsDown.toolsOk, isFalse);
+      expect(toolsDown.visionOk, isTrue);
+      expect(toolsDown.errorCategory, isNull);
+      expect(toolsDown.errorSummary, isNull);
+      expect(toolsDown.requestCount, 2);
 
-    test('401 立即停止后续探测且错误文本不包含明文 API Key', () async {
-      var requests = 0;
-      final server = await _startServer((request) async {
-        requests++;
-        await _writeJson(request.response, <String, Object?>{
-          'error': <String, Object?>{
-            'message': 'Incorrect API key provided: $_apiKey',
-            'type': 'invalid_request_error',
-            'code': 'invalid_api_key',
-          },
-        }, statusCode: 401);
-      });
+      final visionDown = await probe('vision-down');
+      expect(counters['vision-down'], 3);
+      expect(visionDown.authOk, isTrue);
+      expect(visionDown.toolsOk, isTrue);
+      expect(visionDown.visionOk, isFalse);
+      expect(visionDown.errorCategory, isNull);
+      expect(visionDown.errorSummary, isNull);
+      expect(visionDown.requestCount, 3);
 
-      final result = await adapter.probeCapabilities(
-        config: _config(server, modelId: 'probe-model'),
-        apiKey: _apiKey,
-      );
-
-      expect(requests, 1);
-      expect(result.authOk, isFalse);
-      expect(result.toolsOk, isFalse);
-      expect(result.visionOk, isFalse);
-      expect(result.errorCategory, ChatModelErrorCategory.authFailed);
-      expect(result.errorSummary, isNotNull);
-      expect(result.errorSummary, isNot(contains(_apiKey)));
-      expect(result.errorSummary, isNot(contains('Bearer')));
-      expect(result.requestCount, 1);
+      final fused = await probe('fuse-401');
+      expect(counters['fuse-401'], 1);
+      expect(fused.authOk, isFalse);
+      expect(fused.toolsOk, isFalse);
+      expect(fused.visionOk, isFalse);
+      expect(fused.errorCategory, ChatModelErrorCategory.authFailed);
+      expect(fused.errorSummary, isNotNull);
+      expect(fused.errorSummary, isNot(contains(_secret)));
+      expect(fused.errorSummary, isNot(contains('Bearer')));
+      expect(fused.requestCount, 1);
     });
   });
 
-  group('sendTurn', () {
-    test('聚合流式文本与用量并记录请求数', () async {
+  group('sendTurn 与协议流式', () {
+    test('sendTurn 聚合文本、用量、参数与 onPartialText 异常隔离', () async {
       Map<String, Object?>? capturedBody;
       String? authHeader;
       final server = await _startServer((request) async {
         authHeader = request.headers.value(HttpHeaders.authorizationHeader);
-        capturedBody = await _readJsonBody(request);
-        await _writeSse(
-          request.response,
-          _textStream(
-            <String>['你好', '，世界'],
-            usage: <String, Object?>{
-              'prompt_tokens': 12,
-              'completion_tokens': 7,
-              'total_tokens': 19,
-            },
-          ),
-        );
+        final body = await _readJsonBody(request);
+        capturedBody = body;
+        final model = body['model'];
+        if (model == 'demo-model') {
+          await _writeSse(
+            request.response,
+            _textStream(
+              <String>['你好', '，世界'],
+              usage: <String, Object?>{
+                'prompt_tokens': 12,
+                'completion_tokens': 7,
+                'total_tokens': 19,
+              },
+            ),
+          );
+          return;
+        }
+        await _writeSse(request.response, _textStream(<String>['plain reply']));
       });
 
+      final partials = <String>[];
       final result = await adapter.sendTurn(
         ChatTurnRequest(
-          config: _config(server, modelId: 'demo-model'),
-          apiKey: _apiKey,
+          config: testChatConfig(
+            testProvider(
+              baseUrl: 'http://127.0.0.1:${server.port}/v1',
+              modelId: 'demo-model',
+              allowLanHttp: true,
+            ),
+          ),
+          apiKey: _secret,
           messages: <AgentChatMessage>[
             AgentChatMessage.system('你是助手'),
             AgentChatMessage.user('你好'),
           ],
           temperature: 0.2,
           maxTokens: 128,
+          onPartialText: (text) {
+            partials.add(text);
+            if (partials.length == 2) {
+              throw StateError('ui listener boom');
+            }
+          },
         ),
       );
 
-      expect(authHeader, 'Bearer $_apiKey');
+      expect(authHeader, 'Bearer $_secret');
       expect(capturedBody?['model'], 'demo-model');
       expect(capturedBody?['temperature'], 0.2);
       expect(capturedBody?['max_completion_tokens'], 128);
@@ -555,31 +775,74 @@ void main() {
       expect(result.requestCount, 1);
       expect(result.modelId, 'demo-model');
       expect(result.finishReason, 'stop');
-    });
+      expect(partials, <String>['你好', '你好，世界']);
 
-    test('无 usage 返回时 isKnown 为 false 且 requestCount 为 1', () async {
-      final server = await _startServer((request) async {
-        await _writeSse(request.response, _textStream(<String>['plain reply']));
-      });
-
-      final result = await adapter.sendTurn(
+      capturedBody = null;
+      final noUsage = await adapter.sendTurn(
         ChatTurnRequest(
-          config: _config(server, modelId: 'plain-model'),
-          apiKey: _apiKey,
+          config: testChatConfig(
+            testProvider(
+              baseUrl: 'http://127.0.0.1:${server.port}/v1',
+              modelId: 'plain-model',
+              allowLanHttp: true,
+            ),
+          ),
+          apiKey: _secret,
           messages: <AgentChatMessage>[AgentChatMessage.user('hi')],
         ),
       );
-
-      expect(result.text, 'plain reply');
-      expect(result.usage.isKnown, isFalse);
-      expect(result.usage.promptTokens, isNull);
-      expect(result.requestCount, 1);
+      expect(noUsage.text, 'plain reply');
+      expect(noUsage.usage.isKnown, isFalse);
+      expect(noUsage.usage.promptTokens, isNull);
+      expect(noUsage.requestCount, 1);
     });
 
-    test('聚合流式工具调用且不丢失不重复', () async {
+    test('sendTurn 聚合流式工具调用并兼容重复 tool_call id 续传', () async {
       final requestBodies = <Map<String, Object?>>[];
       final server = await _startServer((request) async {
-        requestBodies.add(await _readJsonBody(request));
+        final body = await _readJsonBody(request);
+        requestBodies.add(body);
+        if (body['model'] == 'deepseek-compat') {
+          final chunks = <Map<String, Object?>>[
+            _chunk(
+              includeRole: true,
+              finishReason: '',
+              toolCalls: <Map<String, Object?>>[
+                <String, Object?>{
+                  'index': 0,
+                  'id': 'call_repeat_1',
+                  'type': 'function',
+                  'function': <String, Object?>{'name': 'echo_probe'},
+                },
+              ],
+            ),
+            _chunk(
+              finishReason: '',
+              toolCalls: <Map<String, Object?>>[
+                <String, Object?>{
+                  'index': 0,
+                  'id': 'call_repeat_1',
+                  'type': 'function',
+                  'function': <String, Object?>{'arguments': '{"token":"ping'},
+                },
+              ],
+            ),
+            _chunk(
+              finishReason: '',
+              toolCalls: <Map<String, Object?>>[
+                <String, Object?>{
+                  'index': 0,
+                  'id': 'call_repeat_1',
+                  'type': 'function',
+                  'function': <String, Object?>{'arguments': '"}'},
+                },
+              ],
+            ),
+            _chunk(includeRole: true, finishReason: 'tool_calls'),
+          ];
+          await _writeRawSse(request.response, chunks);
+          return;
+        }
         await _writeSse(
           request.response,
           _toolCallStream(
@@ -595,24 +858,30 @@ void main() {
         );
       });
 
+      const echoTool = AgentToolSpec(
+        name: 'echo_probe',
+        description: '回传 token',
+        inputSchema: <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'token': <String, Object?>{'type': 'string'},
+          },
+          'required': <Object?>['token'],
+        },
+      );
+
       final result = await adapter.sendTurn(
         ChatTurnRequest(
-          config: _config(server, modelId: 'tool-model'),
-          apiKey: _apiKey,
-          messages: <AgentChatMessage>[AgentChatMessage.user('调用工具')],
-          tools: const <AgentToolSpec>[
-            AgentToolSpec(
-              name: 'echo_probe',
-              description: '回传 token',
-              inputSchema: <String, Object?>{
-                'type': 'object',
-                'properties': <String, Object?>{
-                  'token': <String, Object?>{'type': 'string'},
-                },
-                'required': <Object?>['token'],
-              },
+          config: testChatConfig(
+            testProvider(
+              baseUrl: 'http://127.0.0.1:${server.port}/v1',
+              modelId: 'tool-model',
+              allowLanHttp: true,
             ),
-          ],
+          ),
+          apiKey: _secret,
+          messages: <AgentChatMessage>[AgentChatMessage.user('调用工具')],
+          tools: const <AgentToolSpec>[echoTool],
         ),
       );
 
@@ -629,9 +898,30 @@ void main() {
       expect(result.usage.isKnown, isTrue);
       expect(result.usage.totalTokens, 8);
       expect(result.requestCount, 1);
+
+      final resumed = await adapter.sendTurn(
+        ChatTurnRequest(
+          config: testChatConfig(
+            testProvider(
+              baseUrl: 'http://127.0.0.1:${server.port}/v1',
+              modelId: 'deepseek-compat',
+              allowLanHttp: true,
+            ),
+          ),
+          apiKey: _secret,
+          messages: <AgentChatMessage>[AgentChatMessage.user('探测工具')],
+          tools: const <AgentToolSpec>[echoTool],
+        ),
+      );
+      expect(resumed.toolCalls, hasLength(1));
+      expect(resumed.toolCalls.first.id, 'call_repeat_1');
+      expect(resumed.toolCalls.first.name, 'echo_probe');
+      expect(resumed.toolCalls.first.arguments, <String, Object?>{
+        'token': 'ping',
+      });
     });
 
-    test('图片编码为 image_url data URI 并保留工具历史消息', () async {
+    test('sendTurn 图片编码为 image_url data URI 并保留工具历史消息', () async {
       Map<String, Object?>? capturedBody;
       final server = await _startServer((request) async {
         capturedBody = await _readJsonBody(request);
@@ -640,8 +930,14 @@ void main() {
 
       final result = await adapter.sendTurn(
         ChatTurnRequest(
-          config: _config(server, modelId: 'vision-model'),
-          apiKey: _apiKey,
+          config: testChatConfig(
+            testProvider(
+              baseUrl: 'http://127.0.0.1:${server.port}/v1',
+              modelId: 'vision-model',
+              allowLanHttp: true,
+            ),
+          ),
+          apiKey: _secret,
           messages: <AgentChatMessage>[
             AgentChatMessage.user(
               '看这张图',
@@ -710,7 +1006,34 @@ void main() {
       expect(toolMessage['content'], '{"echo":"abc"}');
     });
 
-    test('取消令牌中断在途请求并返回 cancelled', () async {
+    test('sendTurn 取消：在途中断返回 cancelled 与预取消 0 请求', () async {
+      var calls = 0;
+      final mockAdapter = DartanticChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          calls++;
+          return jsonResponse(<String, Object?>{});
+        }),
+      );
+      final preCancelled = AiCancelToken()..cancel();
+      await expectLater(
+        mockAdapter.sendTurn(
+          ChatTurnRequest(
+            config: testChatConfig(testProvider(modelId: 'never-called')),
+            apiKey: _secret,
+            cancelToken: preCancelled,
+            messages: <AgentChatMessage>[AgentChatMessage.user('hi')],
+          ),
+        ),
+        throwsA(
+          isA<ChatModelException>().having(
+            (error) => error.category,
+            'category',
+            ChatModelErrorCategory.cancelled,
+          ),
+        ),
+      );
+      expect(calls, 0);
+
       final received = Completer<void>();
       final release = Completer<void>();
       final server = await _startServer((request) async {
@@ -737,8 +1060,14 @@ void main() {
       try {
         final future = adapter.sendTurn(
           ChatTurnRequest(
-            config: _config(server, modelId: 'cancel-model'),
-            apiKey: _apiKey,
+            config: testChatConfig(
+              testProvider(
+                baseUrl: 'http://127.0.0.1:${server.port}/v1',
+                modelId: 'cancel-model',
+                allowLanHttp: true,
+              ),
+            ),
+            apiKey: _secret,
             messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
             cancelToken: token,
           ),
@@ -760,332 +1089,738 @@ void main() {
       }
     });
 
-    test('已取消的令牌在发送前直接失败', () async {
-      final token = AiCancelToken()..cancel();
-      await expectLater(
-        adapter.sendTurn(
-          ChatTurnRequest(
-            config: const AiChatConfig(
-              activeProviderId: 'default',
-              providers: [
-                AiChatProviderProfile(
-                  id: 'default',
-                  name: 'Default',
-                  baseUrl: 'http://127.0.0.1:1/v1',
-                  activeModelId: 'never-called',
-                  allowLanHttp: true,
-                ),
-              ],
-            ),
-            apiKey: _apiKey,
-            cancelToken: token,
-          ),
-        ),
-        throwsA(
-          isA<ChatModelException>().having(
-            (error) => error.category,
-            'category',
-            ChatModelErrorCategory.cancelled,
-          ),
-        ),
-      );
-    });
-  });
-
-  group('安全边界', () {
-    test('公网明文 HTTP 被拒绝，即使 allowLanHttp 为 true', () async {
-      for (final allowLanHttp in <bool>[false, true]) {
-        await expectLater(
-          adapter.discoverModels(
-            config: AiChatConfig(
-              activeProviderId: 'default',
-              providers: [
-                AiChatProviderProfile(
-                  id: 'default',
-                  name: 'Default',
-                  baseUrl: 'http://example.com/v1',
-                  allowLanHttp: allowLanHttp,
-                ),
-              ],
-            ),
-            apiKey: _apiKey,
-          ),
-          throwsA(
-            isA<ChatModelException>().having(
-              (error) => error.category,
-              'category',
-              ChatModelErrorCategory.invalidUrl,
-            ),
-          ),
-        );
-      }
-    });
-
-    test('显式 allowLanHttp 为 true 时放行局域网明文地址', () async {
-      var calls = 0;
-      final adapterWithMock = DartanticChatModelAdapter(
+    test('OpenAI Completions/Responses 流式与思考参数', () async {
+      final completionsBodies = <Map<String, Object?>>[];
+      final completions = MultiProtocolChatModelAdapter(
         innerClientFactory: () => MockClient((request) async {
-          calls++;
-          expect(request.url.toString(), 'http://192.168.1.20:8080/v1/models');
-          expect(request.headers['Authorization'], 'Bearer $_apiKey');
-          return http.Response(
-            jsonEncode(<String, Object?>{
-              'data': <Object?>[
-                <String, Object?>{'id': 'lan-model'},
-              ],
-            }),
-            200,
-            headers: <String, String>{
-              HttpHeaders.contentTypeHeader: 'application/json',
-            },
+          completionsBodies.add(
+            (jsonDecode(request.body) as Map).cast<String, Object?>(),
           );
+          return sseResponse(<Map<String, Object?>>[
+            openAiChunk(content: '收到'),
+            openAiChunk(
+              toolCalls: <Map<String, Object?>>[
+                <String, Object?>{
+                  'index': 0,
+                  'id': 'call_1',
+                  'type': 'function',
+                  'function': <String, Object?>{
+                    'name': 'read_file',
+                    'arguments': '{"path":"a"}',
+                  },
+                },
+              ],
+            ),
+            openAiChunk(finishReason: 'tool_calls'),
+          ]);
         }),
       );
-
-      final result = await adapterWithMock.discoverModels(
-        config: const AiChatConfig(
-          activeProviderId: 'default',
-          providers: [
-            AiChatProviderProfile(
-              id: 'default',
-              name: 'Default',
-              baseUrl: 'http://192.168.1.20:8080/v1',
-              allowLanHttp: true,
+      final completionsResult = await completions.sendTurn(
+        ChatTurnRequest(
+          config: testChatConfig(
+            testProvider(
+              supportsThinking: true,
+              reasoningEffort: 'high',
+              maxOutputTokens: 2048,
+              compat: const ChatApiCompat(
+                maxOutputTokensField: 'max_completion_tokens',
+                thinkingWireMode: ThinkingWireMode.openaiReasoningEffort,
+              ),
+            ),
+          ),
+          apiKey: _secret,
+          messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
+          tools: const <AgentToolSpec>[
+            AgentToolSpec(
+              name: 'read_file',
+              description: 'read',
+              inputSchema: <String, Object?>{},
             ),
           ],
         ),
-        apiKey: _apiKey,
       );
+      expect(completionsResult.text, '收到');
+      expect(completionsResult.toolCalls.single.name, 'read_file');
+      expect(completionsResult.toolCalls.single.id, 'call_1');
+      final completionsBody = completionsBodies.single;
+      expect(completionsBody['reasoning_effort'], 'high');
+      expect(completionsBody['max_completion_tokens'], 2048);
+      expect(completionsBody.containsKey('max_tokens'), isFalse);
 
-      expect(calls, 1);
-      expect(result.selectedModel, 'lan-model');
-    });
-
-    test('局域网明文地址未开启 allowLanHttp 时在请求前被拒绝', () async {
-      var calls = 0;
-      final adapterWithMock = DartanticChatModelAdapter(
+      final enableBodies = <Map<String, Object?>>[];
+      final enableAdapter = MultiProtocolChatModelAdapter(
         innerClientFactory: () => MockClient((request) async {
-          calls++;
-          return http.Response('{}', 200);
+          enableBodies.add(
+            (jsonDecode(request.body) as Map).cast<String, Object?>(),
+          );
+          return sseResponse(<Map<String, Object?>>[
+            openAiChunk(content: 'ok'),
+            openAiChunk(finishReason: 'stop'),
+          ]);
         }),
       );
+      final enableResult = await enableAdapter.sendTurn(
+        ChatTurnRequest(
+          config: testChatConfig(
+            testProvider(
+              modelId: 'qwen3',
+              supportsThinking: true,
+              reasoningEffort: 'high',
+              compat: const ChatApiCompat(
+                thinkingWireMode: ThinkingWireMode.openaiEnableThinking,
+              ),
+            ),
+          ),
+          apiKey: _secret,
+          messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
+        ),
+      );
+      expect(enableResult.text, 'ok');
+      expect(enableBodies.single['enable_thinking'], isTrue);
+      expect(enableBodies.single.containsKey('reasoning_effort'), isFalse);
 
-      await expectLater(
-        adapterWithMock.discoverModels(
-          config: const AiChatConfig(
-            activeProviderId: 'default',
-            providers: [
-              AiChatProviderProfile(
-                id: 'default',
-                name: 'Default',
-                baseUrl: 'http://192.168.1.20:8080/v1',
-                allowLanHttp: false,
+      final responsesBodies = <Map<String, Object?>>[];
+      final responses = MultiProtocolChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          responsesBodies.add(
+            (jsonDecode(request.body) as Map).cast<String, Object?>(),
+          );
+          return sseResponse(<Map<String, Object?>>[
+            <String, Object?>{
+              'type': 'response.output_text.delta',
+              'item_id': 'item_1',
+              'output_index': 0,
+              'content_index': 0,
+              'delta': '响应文本',
+            },
+            <String, Object?>{
+              'type': 'response.completed',
+              'response': _responseObject(),
+            },
+          ]);
+        }),
+      );
+      final responsesResult = await responses.sendTurn(
+        ChatTurnRequest(
+          config: testChatConfig(
+            testProvider(
+              protocol: ChatApiProtocol.openaiResponses,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-5',
+              supportsThinking: true,
+              reasoningEffort: 'xhigh',
+            ),
+          ),
+          apiKey: _secret,
+          messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
+        ),
+      );
+      expect(responsesResult.text, '响应文本');
+      expect(responsesBodies.single['store'], false);
+      expect((responsesBodies.single['reasoning'] as Map)['effort'], 'xhigh');
+    });
+
+    test('Anthropic 流式思考签名、tool_use 回放、budget 与鉴权头', () async {
+      final capturedRequests = <http.Request>[];
+      final capturedBodies = <Map<String, Object?>>[];
+      final anthropicAdapter = MultiProtocolChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          capturedRequests.add(request);
+          capturedBodies.add(
+            (jsonDecode(request.body) as Map).cast<String, Object?>(),
+          );
+          // dartantic_ai 3.4.2 仅在含 tool_use 时写入 _anthropic_thinking_signature。
+          return sseResponse(<Map<String, Object?>>[
+            ..._anthropicTextEvents('答案').take(4),
+            <String, Object?>{
+              'type': 'content_block_start',
+              'index': 1,
+              'content_block': <String, Object?>{
+                'type': 'thinking',
+                'thinking': '',
+              },
+            },
+            <String, Object?>{
+              'type': 'content_block_delta',
+              'index': 1,
+              'delta': <String, Object?>{
+                'type': 'thinking_delta',
+                'thinking': '推理',
+              },
+            },
+            <String, Object?>{
+              'type': 'content_block_delta',
+              'index': 1,
+              'delta': <String, Object?>{
+                'type': 'signature_delta',
+                'signature': 'sig-abc',
+              },
+            },
+            <String, Object?>{'type': 'content_block_stop', 'index': 1},
+            <String, Object?>{
+              'type': 'content_block_start',
+              'index': 2,
+              'content_block': <String, Object?>{
+                'type': 'tool_use',
+                'id': 'toolu_1',
+                'name': 'echo_tool',
+                'input': <String, Object?>{},
+              },
+            },
+            <String, Object?>{
+              'type': 'content_block_delta',
+              'index': 2,
+              'delta': <String, Object?>{
+                'type': 'input_json_delta',
+                'partial_json': '{"x":1}',
+              },
+            },
+            <String, Object?>{'type': 'content_block_stop', 'index': 2},
+            <String, Object?>{
+              'type': 'message_delta',
+              'delta': <String, Object?>{'stop_reason': 'tool_use'},
+              'usage': <String, Object?>{'output_tokens': 3},
+            },
+            <String, Object?>{'type': 'message_stop'},
+          ]);
+        }),
+      );
+      final provider = testProvider(
+        protocol: ChatApiProtocol.anthropicMessages,
+        baseUrl: 'https://api.anthropic.com',
+        modelId: 'claude-sonnet-4-5',
+        supportsThinking: true,
+        thinkingBudgetTokens: 1024,
+        compat: const ChatApiCompat(
+          stripAnthropicDefaultBeta: true,
+          authHeaderMode: ChatAuthHeaderMode.bearer,
+          anthropicVersion: '2024-01-01',
+          thinkingWireMode: ThinkingWireMode.anthropicBudget,
+        ),
+      );
+      final result = await anthropicAdapter.sendTurn(
+        ChatTurnRequest(
+          config: testChatConfig(provider),
+          apiKey: _secret,
+          temperature: 0.7,
+          messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
+        ),
+      );
+      final captured = capturedRequests.first;
+      final body = capturedBodies.first;
+      expect(captured.url.toString(), 'https://api.anthropic.com/v1/messages');
+      expect(captured.headers['Authorization'], 'Bearer $_secret');
+      expect(captured.headers['anthropic-version'], '2024-01-01');
+      expect(captured.headers.containsKey('anthropic-beta'), isFalse);
+      expect(body['max_tokens'], greaterThan(1024));
+      expect(body.containsKey('temperature'), isFalse);
+      expect((body['thinking'] as Map)['budget_tokens'], 1024);
+      expect(result.text, '答案');
+      expect(result.thinkingBlocks.single.text, '推理');
+      expect(result.thinkingBlocks.single.signature, 'sig-abc');
+      expect(result.toolCalls.single.id, 'toolu_1');
+      expect(result.providerMetadata[anthropicThinkingSignatureKey], 'sig-abc');
+
+      // 第二轮回放：验证拦截器把签名思考块插回对应 assistant tool_use 消息开头。
+      await anthropicAdapter.sendTurn(
+        ChatTurnRequest(
+          config: testChatConfig(provider),
+          apiKey: _secret,
+          messages: <AgentChatMessage>[
+            AgentChatMessage.user('你好'),
+            AgentChatMessage.assistant(
+              result.text,
+              toolCalls: result.toolCalls,
+              originProtocol: ChatApiProtocol.anthropicMessages.name,
+              originModelId: 'claude-sonnet-4-5',
+              thinkingBlocks: result.thinkingBlocks,
+              providerMetadata: result.providerMetadata,
+            ),
+            AgentChatMessage.tool(
+              toolCallId: 'toolu_1',
+              toolName: 'echo_tool',
+              content: '{"ok":true}',
+            ),
+          ],
+        ),
+      );
+      final replayMessages = capturedBodies.last['messages'] as List;
+      final assistantMsg = replayMessages.firstWhere(
+        (item) => item is Map && item['role'] == 'assistant',
+      ) as Map;
+      final blocks = assistantMsg['content'] as List;
+      expect((blocks.first as Map)['type'], 'thinking');
+      expect((blocks.first as Map)['thinking'], '推理');
+      expect((blocks.first as Map)['signature'], 'sig-abc');
+      expect((blocks[1] as Map)['type'], 'tool_use');
+    });
+
+    test(
+      '协议思考参数矩阵：Anthropic adaptive、Gemini、modelIdOverride 与 effort 注入',
+      () async {
+        late Map<String, Object?> adaptiveBody;
+        final adaptive = MultiProtocolChatModelAdapter(
+          innerClientFactory: () => MockClient((request) async {
+            adaptiveBody = (jsonDecode(request.body) as Map)
+                .cast<String, Object?>();
+            return sseResponse(_anthropicTextEvents('ok'));
+          }),
+        );
+        final adaptiveResult = await adaptive.sendTurn(
+          ChatTurnRequest(
+            config: testChatConfig(
+              testProvider(
+                protocol: ChatApiProtocol.anthropicMessages,
+                baseUrl: 'https://api.anthropic.com',
+                modelId: 'claude-sonnet-4-5',
+                supportsThinking: true,
+                reasoningEffort: 'high',
+                compat: const ChatApiCompat(
+                  thinkingWireMode: ThinkingWireMode.anthropicAdaptiveEffort,
+                ),
+              ),
+            ),
+            apiKey: _secret,
+            messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
+          ),
+        );
+        expect(adaptiveResult.text, 'ok');
+        expect((adaptiveBody['thinking'] as Map)['type'], 'adaptive');
+        expect((adaptiveBody['output_config'] as Map)['effort'], 'high');
+
+        late Map<String, Object?> gemini3Body;
+        late http.Request gemini3Request;
+        final gemini3 = MultiProtocolChatModelAdapter(
+          innerClientFactory: () => MockClient((request) async {
+            gemini3Request = request;
+            gemini3Body = (jsonDecode(request.body) as Map)
+                .cast<String, Object?>();
+            return sseResponse(<Map<String, Object?>>[
+              _googleResponse(
+                parts: <Map<String, Object?>>[
+                  <String, Object?>{'text': '双子'},
+                ],
+              ),
+            ]);
+          }),
+        );
+        final gemini3Result = await gemini3.sendTurn(
+          ChatTurnRequest(
+            config: testChatConfig(
+              testProvider(
+                protocol: ChatApiProtocol.googleGenerativeAi,
+                baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+                modelId: 'gemini-3-pro-preview',
+                supportsThinking: true,
+                reasoningEffort: 'high',
+                compat: const ChatApiCompat(
+                  thinkingWireMode: ThinkingWireMode.googleThinkingLevel,
+                ),
+              ),
+            ),
+            apiKey: _secret,
+            messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
+          ),
+        );
+        expect(gemini3Result.text, '双子');
+        expect(
+          gemini3Request.url.path,
+          '/v1beta/models/gemini-3-pro-preview:streamGenerateContent',
+        );
+        final generationConfig =
+            gemini3Body['generationConfig'] as Map<String, Object?>?;
+        final thinkingConfig =
+            generationConfig?['thinkingConfig'] as Map<String, Object?>?;
+        expect(thinkingConfig?['thinkingLevel'], isNotNull);
+        expect(thinkingConfig?.containsKey('thinkingBudget'), isFalse);
+
+        late Map<String, Object?> gemini25Body;
+        final gemini25 = MultiProtocolChatModelAdapter(
+          innerClientFactory: () => MockClient((request) async {
+            gemini25Body = (jsonDecode(request.body) as Map)
+                .cast<String, Object?>();
+            return sseResponse(<Map<String, Object?>>[
+              _googleResponse(
+                parts: <Map<String, Object?>>[
+                  <String, Object?>{'text': 'ok'},
+                ],
+              ),
+            ]);
+          }),
+        );
+        final gemini25Result = await gemini25.sendTurn(
+          ChatTurnRequest(
+            config: testChatConfig(
+              testProvider(
+                protocol: ChatApiProtocol.googleGenerativeAi,
+                baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+                modelId: 'gemini-2.5-flash',
+                supportsThinking: true,
+                thinkingBudgetTokens: 512,
+              ),
+            ),
+            apiKey: _secret,
+            messages: <AgentChatMessage>[AgentChatMessage.user('你好')],
+          ),
+        );
+        expect(gemini25Result.text, 'ok');
+        final gemini25Config =
+            gemini25Body['generationConfig'] as Map<String, Object?>?;
+        final gemini25Thinking =
+            gemini25Config?['thinkingConfig'] as Map<String, Object?>;
+        expect(gemini25Thinking['thinkingBudget'], 512);
+        expect(gemini25Thinking.containsKey('thinkingLevel'), isFalse);
+
+        late Map<String, Object?> overrideBody;
+        final overrideAdapter = MultiProtocolChatModelAdapter(
+          innerClientFactory: () => MockClient((request) async {
+            overrideBody = (jsonDecode(request.body) as Map)
+                .cast<String, Object?>();
+            return sseResponse(<Map<String, Object?>>[
+              openAiChunk(content: 'ok', finishReason: 'stop'),
+            ]);
+          }),
+        );
+        await overrideAdapter.sendTurn(
+          ChatTurnRequest(
+            config: testChatConfig(
+              testProvider(
+                modelId: 'reasoning-model',
+                supportsThinking: true,
+                reasoningEffort: 'high',
+              ),
+            ),
+            apiKey: _secret,
+            modelIdOverride: 'unlisted-plain-model',
+            messages: <AgentChatMessage>[AgentChatMessage.user('hi')],
+          ),
+        );
+        expect(overrideBody.containsKey('reasoning_effort'), isFalse);
+
+        final effortBodies = <Map<String, Object?>>[];
+        final effortAdapter = DartanticChatModelAdapter(
+          innerClientFactory: () => MockClient((request) async {
+            effortBodies.add(
+              (jsonDecode(request.body) as Map).cast<String, Object?>(),
+            );
+            return sseResponse(<Map<String, Object?>>[
+              openAiChunk(content: 'ok', finishReason: 'stop'),
+            ]);
+          }),
+        );
+        Future<void> runWithProfile(AiModelProfile profile) async {
+          await effortAdapter.sendTurn(
+            ChatTurnRequest(
+              config: testChatConfig(
+                testProvider(
+                  modelId: profile.modelId,
+                  models: <String, AiModelProfile>{profile.modelId: profile},
+                ),
+              ),
+              apiKey: _secret,
+              messages: <AgentChatMessage>[AgentChatMessage.user('hi')],
+            ),
+          );
+        }
+
+        await runWithProfile(
+          const AiModelProfile(
+            modelId: 'm-effort',
+            supportsThinking: true,
+            reasoningEfforts: <String>['low', 'high'],
+            reasoningEffort: 'high',
+          ),
+        );
+        await runWithProfile(
+          const AiModelProfile(modelId: 'm-auto', supportsThinking: true),
+        );
+        await runWithProfile(
+          const AiModelProfile(
+            modelId: 'm-disabled',
+            supportsThinking: false,
+            reasoningEffort: 'high',
+          ),
+        );
+        expect(effortBodies[0]['reasoning_effort'], 'high');
+        expect(effortBodies[1].containsKey('reasoning_effort'), isFalse);
+        expect(effortBodies[2].containsKey('reasoning_effort'), isFalse);
+      },
+    );
+  });
+
+  group('跨协议交接、SSE 与安全边界', () {
+    test('MessageTransformer 跨协议交接：签名、工具 ID、system 合并与视觉剥离', () {
+      final assistant = AgentChatMessage.assistant(
+        '回答',
+        originProtocol: ChatApiProtocol.anthropicMessages.name,
+        originModelId: 'claude-sonnet-4-5',
+        thinkingBlocks: const <AgentThinkingBlock>[
+          AgentThinkingBlock(text: '思考', signature: 'sig-1'),
+        ],
+        providerMetadata: const <String, Object?>{
+          anthropicThinkingSignatureKey: 'sig-1',
+          'other': 'keep',
+        },
+      );
+      final messages = <AgentChatMessage>[
+        AgentChatMessage.system('规则'),
+        assistant,
+      ];
+      final same = MessageTransformer.transform(
+        messages: messages,
+        targetProtocol: ChatApiProtocol.anthropicMessages,
+        targetModelId: 'claude-sonnet-4-5',
+      );
+      expect(same.last.thinkingBlocks.single.signature, 'sig-1');
+      expect(
+        same.last.providerMetadata[anthropicThinkingSignatureKey],
+        'sig-1',
+      );
+
+      final crossProtocol = MessageTransformer.transform(
+        messages: messages,
+        targetProtocol: ChatApiProtocol.googleGenerativeAi,
+        targetModelId: 'claude-sonnet-4-5',
+      );
+      expect(crossProtocol.last.thinkingBlocks, isEmpty);
+      expect(
+        crossProtocol.last.providerMetadata.containsKey(
+          anthropicThinkingSignatureKey,
+        ),
+        isFalse,
+      );
+      expect(crossProtocol.last.providerMetadata['other'], 'keep');
+
+      final crossModel = MessageTransformer.transform(
+        messages: messages,
+        targetProtocol: ChatApiProtocol.anthropicMessages,
+        targetModelId: 'claude-opus-4-1',
+      );
+      expect(crossModel.last.thinkingBlocks, isEmpty);
+      expect(
+        crossModel.last.providerMetadata.containsKey(
+          anthropicThinkingSignatureKey,
+        ),
+        isFalse,
+      );
+
+      final missingOriginModel = MessageTransformer.transform(
+        messages: <AgentChatMessage>[
+          AgentChatMessage.assistant(
+            '答复',
+            originProtocol: ChatApiProtocol.anthropicMessages.name,
+            thinkingBlocks: const <AgentThinkingBlock>[
+              AgentThinkingBlock(text: '思考', signature: 'sig-orphan'),
+            ],
+            providerMetadata: const <String, Object?>{
+              anthropicThinkingSignatureKey: 'sig-orphan',
+            },
+          ),
+        ],
+        targetProtocol: ChatApiProtocol.anthropicMessages,
+        targetModelId: 'claude-sonnet-4-5',
+      );
+      expect(missingOriginModel.single.thinkingBlocks, isEmpty);
+      expect(
+        missingOriginModel.single.providerMetadata.containsKey(
+          anthropicThinkingSignatureKey,
+        ),
+        isFalse,
+      );
+
+      final normalized = MessageTransformer.transform(
+        messages: <AgentChatMessage>[
+          AgentChatMessage.assistant(
+            '',
+            toolCalls: <AgentToolCall>[
+              AgentToolCall(
+                id: 'a' * 60,
+                name: 'read_file',
+                arguments: <String, Object?>{},
               ),
             ],
           ),
-          apiKey: _apiKey,
-        ),
-        throwsA(
-          isA<ChatModelException>().having(
-            (error) => error.category,
-            'category',
-            ChatModelErrorCategory.invalidUrl,
+          AgentChatMessage.tool(
+            toolCallId: 'a' * 60,
+            toolName: 'read_file',
+            content: 'ok',
           ),
-        ),
+        ],
+        targetProtocol: ChatApiProtocol.anthropicMessages,
       );
-      expect(calls, 0);
-    });
+      final callId = normalized.first.toolCalls.single.id;
+      expect(callId.length, lessThanOrEqualTo(64));
+      expect(RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(callId), isTrue);
+      expect(normalized.last.toolCallId, callId);
 
-    test('GuardedAiHttpClient 拒绝向非配置源发送请求', () async {
-      var innerCalls = 0;
-      final guard = GuardedAiHttpClient(
-        allowedBaseUri: Uri.parse('https://allowed.example/v1'),
-        inner: MockClient((request) async {
-          innerCalls++;
-          return http.Response('{}', 200);
-        }),
-      );
-      addTearDown(guard.close);
-
-      await expectLater(
-        guard.get(
-          Uri.parse('https://evil.example/collect'),
-          headers: <String, String>{'Authorization': 'Bearer $_apiKey'},
-        ),
-        throwsA(
-          isA<ChatModelException>().having(
-            (error) => error.category,
-            'category',
-            ChatModelErrorCategory.invalidUrl,
+      final openAiCollision = MessageTransformer.transform(
+        messages: <AgentChatMessage>[
+          AgentChatMessage.assistant(
+            '',
+            toolCalls: <AgentToolCall>[
+              AgentToolCall(id: '${'x' * 40}_1', name: 'tool_a'),
+              AgentToolCall(id: '${'x' * 40}_2', name: 'tool_b'),
+            ],
           ),
-        ),
+          AgentChatMessage.tool(
+            toolCallId: '${'x' * 40}_1',
+            toolName: 'tool_a',
+            content: 'ok1',
+          ),
+          AgentChatMessage.tool(
+            toolCallId: '${'x' * 40}_2',
+            toolName: 'tool_b',
+            content: 'ok2',
+          ),
+        ],
+        targetProtocol: ChatApiProtocol.openaiCompletions,
       );
-      expect(innerCalls, 0);
+      final ids = openAiCollision.first.toolCalls
+          .map((call) => call.id)
+          .toList();
+      expect(ids[0], isNot(ids[1]));
+      expect(ids[0].length, lessThanOrEqualTo(40));
+      expect(ids[1].length, lessThanOrEqualTo(40));
+
+      final merged = MessageTransformer.transform(
+        messages: <AgentChatMessage>[
+          AgentChatMessage.system('主规则'),
+          AgentChatMessage.system('压缩摘要'),
+          AgentChatMessage.user('继续'),
+          AgentChatMessage.assistant(
+            '',
+            toolCalls: <AgentToolCall>[
+              AgentToolCall(id: 'call_x', name: 'read_file'),
+            ],
+          ),
+          AgentChatMessage.user('打断'),
+          AgentChatMessage.tool(
+            toolCallId: 'call_x',
+            toolName: 'read_file',
+            content: 'late',
+          ),
+        ],
+        targetProtocol: ChatApiProtocol.openaiCompletions,
+      );
+      expect(merged.first.role, AgentMessageRole.system);
+      expect(merged.first.text, contains('主规则'));
+      expect(merged.first.text, contains('压缩摘要'));
+      expect(
+        merged
+            .where((message) => message.role == AgentMessageRole.system)
+            .length,
+        1,
+      );
+      final assistantIdx = merged.indexWhere(
+        (message) => message.role == AgentMessageRole.assistant,
+      );
+      final patchedTool = merged[assistantIdx + 1];
+      expect(patchedTool.role, AgentMessageRole.tool);
+      expect(patchedTool.toolCallId, 'call_x');
+      expect(patchedTool.text, '{"error":"CANCELLED_BY_USER"}');
+
+      final textOnly = MessageTransformer.transform(
+        messages: <AgentChatMessage>[
+          AgentChatMessage.user(
+            '看看图',
+            images: <AgentImageAttachment>[
+              AgentImageAttachment(
+                bytes: Uint8List.fromList(<int>[1, 2, 3]),
+                mimeType: 'image/png',
+                label: '截图',
+              ),
+            ],
+          ),
+        ],
+        targetProtocol: ChatApiProtocol.openaiCompletions,
+        supportsVision: false,
+      );
+      expect(textOnly.single.images, isEmpty);
+      expect(textOnly.single.text, contains('看看图'));
+      expect(textOnly.single.text, contains('截图'));
     });
 
-    test('遇到 302 跨源重定向拒绝跟随且不向第三方发送 Bearer Key', () async {
-      var thirdPartyRequests = 0;
-      String? thirdPartyAuth;
-      final thirdParty = await _startServer((request) async {
-        thirdPartyRequests++;
-        thirdPartyAuth = request.headers.value(HttpHeaders.authorizationHeader);
-        await _writeJson(request.response, <String, Object?>{'ok': true});
-      });
-      final allowed = await _startServer((request) async {
-        request.response.statusCode = 302;
-        request.response.headers.set(
-          HttpHeaders.locationHeader,
-          'http://127.0.0.1:${thirdParty.port}/steal',
-        );
-        await request.response.close();
-      });
-
-      try {
-        await adapter.discoverModels(config: _config(allowed), apiKey: _apiKey);
-        fail('应当拒绝跨源重定向');
-      } on ChatModelException catch (error) {
-        expect(error.category, ChatModelErrorCategory.invalidUrl);
-        expect(error.statusCode, 302);
-        expect(error.rawCode, 'redirect_blocked');
-        expect(error.message, isNot(contains(_apiKey)));
-      }
-
-      expect(thirdPartyRequests, 0);
-      expect(thirdPartyAuth, isNull);
-    });
-
-    test('兼容 SSE 续传分片重复携带相同 tool_call id 与空 finish_reason', () async {
-      final server = await _startServer((request) async {
-        request.response.statusCode = 200;
-        request.response.headers.set(
-          HttpHeaders.contentTypeHeader,
-          'text/event-stream; charset=utf-8',
-        );
-        final chunks = <String>[
-          jsonEncode(<String, Object?>{
-            'id': 'chatcmpl-dup-id',
-            'object': 'chat.completion.chunk',
-            'created': 1700000000,
-            'model': 'deepseek-compat',
-            'choices': <Object?>[
-              <String, Object?>{
-                'index': 0,
-                'delta': <String, Object?>{
-                  'role': 'assistant',
-                  'tool_calls': <Object?>[
-                    <String, Object?>{
-                      'index': 0,
-                      'id': 'call_repeat_1',
-                      'type': 'function',
-                      'function': <String, Object?>{'name': 'echo_probe'},
+    test('OpenAI SSE 按 choiceIndex 与 toolCallIndex 隔离重复 id', () async {
+      final chunks = <Map<String, Object?>>[
+        <String, Object?>{
+          'id': 'c1',
+          'object': 'chat.completion.chunk',
+          'created': 1,
+          'model': 'm',
+          'choices': <Map<String, Object?>>[
+            <String, Object?>{
+              'index': 0,
+              'delta': <String, Object?>{
+                'tool_calls': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'index': 0,
+                    'id': 'dup',
+                    'function': <String, Object?>{
+                      'name': 'fa',
+                      'arguments': '{"a":1}',
                     },
-                  ],
-                },
-                'finish_reason': '',
+                  },
+                ],
               },
-            ],
-          }),
-          jsonEncode(<String, Object?>{
-            'id': 'chatcmpl-dup-id',
-            'object': 'chat.completion.chunk',
-            'created': 1700000000,
-            'model': 'deepseek-compat',
-            'choices': <Object?>[
-              <String, Object?>{
-                'index': 0,
-                'delta': <String, Object?>{
-                  'role': 'assistant',
-                  'tool_calls': <Object?>[
-                    <String, Object?>{
-                      'index': 0,
-                      'id': 'call_repeat_1',
-                      'type': 'function',
-                      'function': <String, Object?>{
-                        'arguments': '{"token":"ping',
-                      },
+              'finish_reason': 'tool_calls',
+            },
+            <String, Object?>{
+              'index': 1,
+              'delta': <String, Object?>{
+                'tool_calls': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'index': 0,
+                    'id': 'dup',
+                    'function': <String, Object?>{
+                      'name': 'fb',
+                      'arguments': '{"b":2}',
                     },
-                  ],
-                },
-                'finish_reason': '',
+                  },
+                ],
               },
-            ],
-          }),
-          jsonEncode(<String, Object?>{
-            'id': 'chatcmpl-dup-id',
-            'object': 'chat.completion.chunk',
-            'created': 1700000000,
-            'model': 'deepseek-compat',
-            'choices': <Object?>[
-              <String, Object?>{
-                'index': 0,
-                'delta': <String, Object?>{
-                  'role': 'assistant',
-                  'tool_calls': <Object?>[
-                    <String, Object?>{
-                      'index': 0,
-                      'id': 'call_repeat_1',
-                      'type': 'function',
-                      'function': <String, Object?>{'arguments': '"}'},
-                    },
-                  ],
-                },
-                'finish_reason': '',
-              },
-            ],
-          }),
-          jsonEncode(<String, Object?>{
-            'id': 'chatcmpl-dup-id',
-            'object': 'chat.completion.chunk',
-            'created': 1700000000,
-            'model': 'deepseek-compat',
-            'choices': <Object?>[
-              <String, Object?>{
-                'index': 0,
-                'delta': <String, Object?>{'role': 'assistant'},
-                'finish_reason': 'tool_calls',
-              },
-            ],
-          }),
-        ];
-        for (final chunk in chunks) {
-          request.response.write('data: $chunk\n\n');
-        }
-        request.response.write('data: [DONE]\n\n');
-        await request.response.close();
-      });
-
-      final turn = await adapter.sendTurn(
-        ChatTurnRequest(
-          config: _config(server, modelId: 'deepseek-compat'),
-          apiKey: _apiKey,
-          messages: <AgentChatMessage>[AgentChatMessage.user('探测工具')],
-          tools: const <AgentToolSpec>[
-            AgentToolSpec(
-              name: 'echo_probe',
-              description: 'echo',
-              inputSchema: <String, Object?>{
-                'type': 'object',
-                'properties': <String, Object?>{
-                  'token': <String, Object?>{'type': 'string'},
-                },
-                'required': <Object?>['token'],
-              },
-            ),
+              'finish_reason': 'tool_calls',
+            },
           ],
-        ),
-      );
-
-      expect(turn.toolCalls, hasLength(1));
-      expect(turn.toolCalls.first.id, 'call_repeat_1');
-      expect(turn.toolCalls.first.name, 'echo_probe');
-      expect(turn.toolCalls.first.arguments, <String, Object?>{
-        'token': 'ping',
-      });
+        },
+      ];
+      final raw = Stream<List<int>>.fromIterable(<List<int>>[
+        utf8.encode(chunks.map((c) => 'data: ${jsonEncode(c)}\n\n').join()),
+      ]);
+      final normalized = await normalizeOpenAiSseStream(raw)
+          .transform(utf8.decoder)
+          .join();
+      final lines = normalized
+          .split('\n')
+          .where((line) => line.startsWith('data: '))
+          .map((line) => jsonDecode(line.substring(6)) as Map<String, Object?>)
+          .toList();
+      final choices = lines.single['choices'] as List;
+      final c0 = (choices[0] as Map)['delta']['tool_calls'][0] as Map;
+      final c1 = (choices[1] as Map)['delta']['tool_calls'][0] as Map;
+      expect(c0['id'], 'dup');
+      expect(c1['id'], 'dup');
+      expect((choices[0] as Map)['finish_reason'], 'tool_calls');
+      expect((choices[1] as Map)['finish_reason'], 'tool_calls');
     });
-  });
 
-  group('AgentChatMessage 展示元数据', () {
-    test('displayKind 与 turnId 经 JSON 往返保留', () {
+    test('sanitizeAiText 覆盖 apiKey、Bearer、x-api-key、x-goog-api-key 与 ?key=', () {
+      const raw =
+          'apiKey=$_secret Authorization: Bearer tok_abc x-api-key: anth_123 '
+          'x-goog-api-key=goog_456 '
+          'https://generativelanguage.googleapis.com/v1beta/models?key=urlkey_789';
+      final sanitized = sanitizeAiText(
+        raw,
+        _secret,
+        protocol: ChatApiProtocol.googleGenerativeAi,
+      );
+      expect(sanitized, isNot(contains(_secret)));
+      expect(sanitized, isNot(contains('tok_abc')));
+      expect(sanitized, isNot(contains('anth_123')));
+      expect(sanitized, isNot(contains('goog_456')));
+      expect(sanitized, isNot(contains('urlkey_789')));
+    });
+
+    test('AgentChatMessage 展示元数据 JSON 往返与旧数据兼容', () {
       final messages = <AgentChatMessage>[
         AgentChatMessage.user(
           '请调整节奏',
@@ -1125,17 +1860,15 @@ void main() {
         expect(restored.displayKind, message.displayKind);
         expect(restored.turnId, message.turnId);
       }
-    });
 
-    test('旧 JSON 缺少展示字段时保持 null 且正常解析', () {
-      final restored = AgentChatMessage.fromJson(<String, Object?>{
+      final legacy = AgentChatMessage.fromJson(<String, Object?>{
         'role': 'user',
         'text': '旧消息',
       });
-      expect(restored.role, AgentMessageRole.user);
-      expect(restored.text, '旧消息');
-      expect(restored.displayKind, isNull);
-      expect(restored.turnId, isNull);
+      expect(legacy.role, AgentMessageRole.user);
+      expect(legacy.text, '旧消息');
+      expect(legacy.displayKind, isNull);
+      expect(legacy.turnId, isNull);
 
       final unknownKind = AgentChatMessage.fromJson(<String, Object?>{
         'role': 'assistant',
@@ -1146,124 +1879,145 @@ void main() {
       expect(unknownKind.displayKind, isNull);
       expect(unknownKind.turnId, 'turn-old');
     });
-  });
 
-  group('模型元数据解析与思考参数注入', () {
-    test('discoverModels 解析显式声明的显示名、图片与思考能力', () async {
-      final server = await _startServer((request) async {
-        await _writeJson(request.response, <String, Object?>{
-          'data': <Object?>[
-            <String, Object?>{
-              'id': 'vision-reasoner',
-              'name': 'Vision Reasoner',
-              'architecture': <String, Object?>{
-                'input_modalities': <String>['text', 'image'],
-              },
-              'supported_parameters': <String>['tools', 'reasoning_effort'],
-            },
-            <String, Object?>{
-              'id': 'text-only',
-              'capabilities': <String, Object?>{
-                'vision': false,
-                'thinking': false,
-              },
-            },
-            <String, Object?>{'id': 'plain-model'},
-          ],
-        });
-      });
-
-      final result = await adapter.discoverModels(
-        config: _config(server),
-        apiKey: _apiKey,
-      );
-      expect(result.modelInfos, hasLength(3));
-      expect(result.modelInfos[0].displayName, 'Vision Reasoner');
-      expect(result.modelInfos[0].supportsVision, isTrue);
-      expect(result.modelInfos[0].supportsThinking, isTrue);
-      expect(result.modelInfos[1].supportsVision, isFalse);
-      expect(result.modelInfos[1].supportsThinking, isFalse);
-      expect(result.modelInfos[2].supportsVision, isNull);
-      expect(result.modelInfos[2].supportsThinking, isNull);
-    });
-
-    test('sendTurn 统一注入 reasoning_effort，空值与不支持思考时不注入', () async {
-      final capturedBodies = <Map<String, Object?>>[];
-      final server = await _startServer((request) async {
-        capturedBodies.add(await _readJsonBody(request));
-        await _writeSse(request.response, _textStream(<String>['ok']));
-      });
-
-      Future<void> runWithProfile(AiModelProfile profile) async {
-        await adapter.sendTurn(
-          ChatTurnRequest(
-            config: AiChatConfig(
-              activeProviderId: 'default',
-              providers: [
-                AiChatProviderProfile(
-                  id: 'default',
-                  name: 'Default',
-                  baseUrl: 'http://127.0.0.1:${server.port}/v1',
-                  activeModelId: profile.modelId,
-                  allowLanHttp: true,
-                  modelProfiles: {profile.modelId: profile},
-                ),
-              ],
+    test('安全边界：公网明文拒绝、局域网开关、Guarded 同源与 302 跨源', () async {
+      for (final allowLanHttp in <bool>[false, true]) {
+        await expectLater(
+          adapter.discoverModels(
+            config: testChatConfig(
+              testProvider(
+                baseUrl: 'http://example.com/v1',
+                allowLanHttp: allowLanHttp,
+              ),
             ),
-            apiKey: _apiKey,
-            messages: [AgentChatMessage.user('hi')],
+            apiKey: _secret,
+          ),
+          throwsA(
+            isA<ChatModelException>().having(
+              (error) => error.category,
+              'category',
+              ChatModelErrorCategory.invalidUrl,
+            ),
           ),
         );
       }
 
-      await runWithProfile(
-        const AiModelProfile(
-          modelId: 'm-effort',
-          supportsThinking: true,
-          reasoningEfforts: ['low', 'high'],
-          reasoningEffort: 'high',
+      var lanCalls = 0;
+      final lanAdapter = DartanticChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          lanCalls++;
+          expect(request.url.toString(), 'http://192.168.1.20:8080/v1/models');
+          expect(request.headers['Authorization'], 'Bearer $_secret');
+          return http.Response(
+            jsonEncode(<String, Object?>{
+              'data': <Object?>[
+                <String, Object?>{'id': 'lan-model'},
+              ],
+            }),
+            200,
+            headers: <String, String>{
+              HttpHeaders.contentTypeHeader: 'application/json',
+            },
+          );
+        }),
+      );
+      final lanResult = await lanAdapter.discoverModels(
+        config: testChatConfig(
+          testProvider(
+            baseUrl: 'http://192.168.1.20:8080/v1',
+            allowLanHttp: true,
+          ),
+        ),
+        apiKey: _secret,
+      );
+      expect(lanCalls, 1);
+      expect(lanResult.selectedModel, 'lan-model');
+
+      var blockedCalls = 0;
+      final blockedAdapter = DartanticChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          blockedCalls++;
+          return http.Response('{}', 200);
+        }),
+      );
+      await expectLater(
+        blockedAdapter.discoverModels(
+          config: testChatConfig(
+            testProvider(
+              baseUrl: 'http://192.168.1.20:8080/v1',
+              allowLanHttp: false,
+            ),
+          ),
+          apiKey: _secret,
+        ),
+        throwsA(
+          isA<ChatModelException>().having(
+            (error) => error.category,
+            'category',
+            ChatModelErrorCategory.invalidUrl,
+          ),
         ),
       );
-      await runWithProfile(
-        const AiModelProfile(modelId: 'm-auto', supportsThinking: true),
+      expect(blockedCalls, 0);
+
+      var innerCalls = 0;
+      final guard = GuardedAiHttpClient(
+        allowedBaseUri: Uri.parse('https://allowed.example/v1'),
+        inner: MockClient((request) async {
+          innerCalls++;
+          return http.Response('{}', 200);
+        }),
       );
-      await runWithProfile(
-        const AiModelProfile(
-          modelId: 'm-disabled',
-          supportsThinking: false,
-          reasoningEffort: 'high',
+      addTearDown(guard.close);
+      await expectLater(
+        guard.get(
+          Uri.parse('https://evil.example/collect'),
+          headers: <String, String>{'Authorization': 'Bearer $_secret'},
+        ),
+        throwsA(
+          isA<ChatModelException>().having(
+            (error) => error.category,
+            'category',
+            ChatModelErrorCategory.invalidUrl,
+          ),
         ),
       );
+      expect(innerCalls, 0);
 
-      expect(capturedBodies[0]['reasoning_effort'], 'high');
-      expect(capturedBodies[1].containsKey('reasoning_effort'), isFalse);
-      expect(capturedBodies[2].containsKey('reasoning_effort'), isFalse);
-    });
-
-    test('sendTurn 通过 onPartialText 逐段回调累计正文且回调异常不中断聚合', () async {
-      final server = await _startServer((request) async {
-        await _writeSse(
-          request.response,
-          _textStream(<String>['你好', '，方舟', '世界']),
-        );
+      var thirdPartyRequests = 0;
+      String? thirdPartyAuth;
+      final thirdParty = await _startServer((request) async {
+        thirdPartyRequests++;
+        thirdPartyAuth = request.headers.value(HttpHeaders.authorizationHeader);
+        await _writeJson(request.response, <String, Object?>{'ok': true});
       });
-      final partials = <String>[];
-      final result = await adapter.sendTurn(
-        ChatTurnRequest(
-          config: _config(server, modelId: 'stream-model'),
-          apiKey: _apiKey,
-          messages: [AgentChatMessage.user('hi')],
-          onPartialText: (text) {
-            partials.add(text);
-            if (partials.length == 2) {
-              throw StateError('ui listener boom');
-            }
-          },
-        ),
-      );
-
-      expect(result.text, '你好，方舟世界');
-      expect(partials, <String>['你好', '你好，方舟', '你好，方舟世界']);
+      final allowed = await _startServer((request) async {
+        request.response.statusCode = 302;
+        request.response.headers.set(
+          HttpHeaders.locationHeader,
+          'http://127.0.0.1:${thirdParty.port}/steal',
+        );
+        await request.response.close();
+      });
+      try {
+        await adapter.discoverModels(
+          config: testChatConfig(
+            testProvider(
+              baseUrl: 'http://127.0.0.1:${allowed.port}/v1',
+              allowLanHttp: true,
+            ),
+          ),
+          apiKey: _secret,
+        );
+        fail('应当拒绝跨源重定向');
+      } on ChatModelException catch (error) {
+        expect(error.category, ChatModelErrorCategory.invalidUrl);
+        expect(error.statusCode, 302);
+        expect(error.rawCode, 'redirect_blocked');
+        expect(error.message, isNot(contains(_secret)));
+      }
+      expect(thirdPartyRequests, 0);
+      expect(thirdPartyAuth, isNull);
     });
   });
 }

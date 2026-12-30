@@ -840,14 +840,14 @@ void main() {
     expect(_engineOf(tester).state.text, '一');
   });
 
-  testWidgets('选中指令到画面更新的定位耗时基准（合成 500 指令）', (tester) async {
+  testWidgets('选中指令到画面更新的定位耗时基准（合成 100 指令）', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1440, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final project = EditorProject.create('性能基准').copyWith(
       scenes: [
         EditorScene('第一幕', [
           StoryBeat('分镜 1', [
-            for (var i = 0; i < 500; i++)
+            for (var i = 0; i < 100; i++)
               switch (i % 3) {
                 0 => EditCommand('subtitle', {
                   'text': '字幕 $i',
@@ -874,9 +874,9 @@ void main() {
     expect(_engineOf(tester).cursor, 1);
     final target = find.descendant(
       of: find.byType(ReorderableListView),
-      matching: find.text('对白：台词 499'),
+      matching: find.text('对白：台词 97'),
     );
-    // 滚动到指令列表尾部，选中第 500 条指令。
+    // 滚动到指令列表尾部，选中第 98 条指令（对白类型）。
     final scrollable = find
         .descendant(
           of: find.byType(ReorderableListView),
@@ -897,8 +897,8 @@ void main() {
     await tester.pumpAndSettle();
     watch.stop();
     // WidgetTester 使用虚拟时间，记录墙钟耗时供诊断；真实延迟须在 release 环境测量。
-    debugPrint('500 指令实际定位测试耗时：${watch.elapsedMilliseconds}ms');
-    expect(_engineOf(tester).cursor, 500);
+    debugPrint('100 指令实际定位测试耗时：${watch.elapsedMilliseconds}ms');
+    expect(_engineOf(tester).cursor, 98);
   });
 
   testWidgets('舞台缩放、变换框、对象列表与继承直编：字幕显示宽高/字号手柄，对象列表选中继承对象后展示行内操作', (

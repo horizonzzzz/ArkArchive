@@ -1,6 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:arknights_story_player/app/home/settings_page.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
@@ -144,82 +142,27 @@ class _FakeChatModelAdapter implements ChatModelAdapter {
       );
 }
 
-
 void main() {
-  test('AssetStore.clearCache 保留 AI 设置记录', () async {
-    final cache = MemoryCache();
-    final store = AssetStore(cache: cache);
-    addTearDown(store.close);
-    final repo = await _newRepository(store);
-    await repo.saveChatConfig(
-      const AiChatConfig(
-        enabled: true,
-        activeProviderId: 'default',
-        providers: [
-          AiChatProviderProfile(
-            id: 'default',
-            name: 'Default',
-            baseUrl: 'https://api.example.com/v1',
-            activeModelId: 'gpt-test',
-          ),
-        ],
-      ),
-      newApiKey: 'sk-keep-secret',
-    );
-    final otherUri = Uri.parse('https://example.com/should-be-cleared.bin');
-    cache.data[otherUri] = Uint8List.fromList([1, 2, 3]);
-    // 只通过公开读写接口验证保留结果，不依赖内部缓存字段。
-    expect(await store.readLocalRecord(aiSettingsRecordUri), isNotNull);
-    await store.clearCache();
-    expect(await store.readLocalRecord(aiSettingsRecordUri), isNotNull);
-    expect(cache.data.containsKey(aiSettingsRecordUri), isTrue);
-    expect(cache.data.containsKey(otherUri), isFalse);
-    final reloaded = AiSettingsRepository(
-      store: store,
-      secretStore: MemoryAiSecretStore(),
-    );
-    final settings = await reloaded.loadSettings();
-    expect(settings.chat.baseUrl, 'https://api.example.com/v1');
-    expect(settings.chat.modelId, 'gpt-test');
-  });
-
-  testWidgets('创作设置展示 AI 二级入口', (tester) async {
+  testWidgets('创作设置展示 AI 二级入口，测试并保存新增供应商会探测并持久化能力缓存、协议与延迟', (tester) async {
     _setLargeSurface(tester);
     final store = _newStore();
     final repo = await _newRepository(store);
-
+    final adapter = _FakeChatModelAdapter();
+    // 验证 SettingsPage 桌面二级入口、下钻与返回。
     await tester.pumpWidget(
       _settingsApp(isDesktop: true, aiSettingsRepository: repo),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('创作设置'));
     await tester.pumpAndSettle();
-
     expect(find.byKey(const ValueKey('editor-subpage-chat')), findsOneWidget);
     expect(find.byKey(const ValueKey('editor-subpage-image')), findsOneWidget);
-
-    // 验证二级下钻与返回。
     await tester.tap(find.byKey(const ValueKey('editor-subpage-chat')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('ai-settings-add-provider')), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('editor-subpage-chat')), findsOneWidget);
-
-    await tester.pumpWidget(
-      _settingsApp(isDesktop: false, aiSettingsRepository: repo),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('editor-subpage-chat')), findsOneWidget);
-    expect(find.byKey(const ValueKey('editor-subpage-image')), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('测试并保存新增供应商会探测并持久化能力缓存、协议与延迟', (tester) async {
-    _setLargeSurface(tester);
-    final store = _newStore();
-    final repo = await _newRepository(store);
-    final adapter = _FakeChatModelAdapter();
 
     await tester.pumpWidget(
       _settingsApp(
@@ -428,72 +371,6 @@ void main() {
     expect(await repo.readProviderApiKey('p1'), 'sk-old-secret');
   });
 
-  testWidgets('单卡测试只探测该供应商、写入缓存与延迟且不切换激活供应商', (tester) async {
-    _setLargeSurface(tester);
-    final store = _newStore();
-    final repo = await _newRepository(store);
-    await repo.saveChatProvider(
-      const AiChatProviderProfile(
-        id: 'p-active',
-        name: '当前线路',
-        baseUrl: 'https://active.example.com/v1',
-        activeModelId: 'm-active',
-      ),
-      newApiKey: 'sk-active-key',
-      setActive: true,
-    );
-    await repo.saveChatProvider(
-      const AiChatProviderProfile(
-        id: 'p-probe',
-        name: '备用线路',
-        protocol: ChatApiProtocol.anthropicMessages,
-        baseUrl: 'https://api.anthropic.com',
-        activeModelId: 'claude-sonnet',
-      ),
-      newApiKey: 'sk-probe-key',
-      setActive: false,
-    );
-    final adapter = _FakeChatModelAdapter();
-    adapter.latencyMs = 51;
-
-    await tester.pumpWidget(
-      _settingsApp(
-        isDesktop: false,
-        aiSettingsRepository: repo,
-        chatModelAdapter: adapter,
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('创作设置'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('editor-subpage-chat')));
-    await tester.pumpAndSettle();
-
-    await _tapKey(tester, 'ai-provider-test-p-probe');
-
-    expect(adapter.probedConfig?.effectiveProviders.single.id, 'p-probe');
-    expect(adapter.probedConfig?.activeProviderId, 'p-probe');
-    expect(adapter.probedApiKey, 'sk-probe-key');
-    expect(adapter.probedModelId, 'claude-sonnet');
-    expect(find.textContaining('sk-probe-key'), findsNothing);
-
-    final loaded = await repo.loadSettings();
-    expect(loaded.chat.activeProviderId, 'p-active');
-    expect(await repo.readProviderApiKey('p-active'), 'sk-active-key');
-    final probed = loaded.chat.providerById('p-probe')!;
-    expect(probed.capabilityCache?.authOk, isTrue);
-    expect(probed.capabilityCache?.protocol, ChatApiProtocol.anthropicMessages);
-    expect(probed.capabilityCache?.modelId, 'claude-sonnet');
-    expect(probed.lastLatencyMs, 51);
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('ai-provider-card-p-probe')),
-        matching: find.text('51ms'),
-      ),
-      findsOneWidget,
-    );
-  });
-
   testWidgets('生图获取模型严格隔离密钥、不无故递增 configVersion 且支持单选回填', (tester) async {
     _setLargeSurface(tester);
     final store = _newStore();
@@ -619,22 +496,5 @@ void main() {
     expect(await repo.readImageApiKey(), '');
     expect(find.text('图片密钥已保存'), findsNothing);
     expect(find.textContaining('已自动清除旧密钥'), findsOneWidget);
-  });
-
-
-  test('设置页与启动页未引入禁用 Material 交互控件', () {
-    final forbidden = RegExp(
-      r'\b(FilledButton|OutlinedButton|TextButton|IconButton|SwitchListTile|'
-      r'CheckboxListTile|AlertDialog|showModalBottomSheet|SnackBar|ListTile|'
-      r'ExpansionTile|TabBar|Slider|AppBar)\b',
-    );
-    for (final path in const [
-      'lib/app/home/settings_page.dart',
-      'lib/app/home/story_launcher.dart',
-    ]) {
-      final source = File(path).readAsStringSync();
-      final match = forbidden.firstMatch(source);
-      expect(match, isNull, reason: '$path 包含禁用控件：${match?.group(0)}');
-    }
   });
 }

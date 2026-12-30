@@ -92,42 +92,43 @@ void main() {
         reason: '中间静音 0.5s~0.9s 应被检出：$intervals',
       );
       expect(intervals.last.endMs, closeTo(1600, 1));
+
+      {
+        final features = await extractor.analyzeWavBytes(wav);
+
+        final peaks = features.energyPeakTimestampsMs;
+        expect(peaks, isNotEmpty);
+        expect(peaks.length, lessThanOrEqualTo(extractor.maxEnergyPeaks));
+        expect(
+          peaks.any((ms) => ms >= 280 && ms <= 500),
+          isTrue,
+          reason: '第一段脉冲应有峰值：$peaks',
+        );
+        expect(
+          peaks.any((ms) => ms >= 890 && ms <= 1000),
+          isTrue,
+          reason: '第二段脉冲应有峰值：$peaks',
+        );
+
+        final loudness = await extractor.analyzeWavBytes(wav);
+
+        final buckets = loudness.loudnessEnvelopeSummary;
+        expect(buckets.length, extractor.loudnessBucketCount);
+        expect(buckets.first.startMs, 0);
+        expect(buckets.last.endMs, closeTo(1600, 1));
+        final quiet = buckets.first;
+        expect(quiet.peakDbfs, lessThan(-50));
+        final loud = buckets.firstWhere(
+          (bucket) => bucket.startMs <= 950 && bucket.endMs > 950,
+        );
+        expect(loud.peakDbfs, greaterThan(-10));
+        expect(loudness.peakDbfs, greaterThan(-10));
+        expect(loudness.toJson()['available'], isTrue);
+      }
+
     });
 
-    test('能量峰值集中在两段脉冲附近且有数量上限', () async {
-      final features = await extractor.analyzeWavBytes(wav);
 
-      final peaks = features.energyPeakTimestampsMs;
-      expect(peaks, isNotEmpty);
-      expect(peaks.length, lessThanOrEqualTo(extractor.maxEnergyPeaks));
-      expect(
-        peaks.any((ms) => ms >= 280 && ms <= 500),
-        isTrue,
-        reason: '第一段脉冲应有峰值：$peaks',
-      );
-      expect(
-        peaks.any((ms) => ms >= 890 && ms <= 1000),
-        isTrue,
-        reason: '第二段脉冲应有峰值：$peaks',
-      );
-    });
-
-    test('响度包络按桶给出峰值与平均 RMS', () async {
-      final features = await extractor.analyzeWavBytes(wav);
-
-      final buckets = features.loudnessEnvelopeSummary;
-      expect(buckets.length, extractor.loudnessBucketCount);
-      expect(buckets.first.startMs, 0);
-      expect(buckets.last.endMs, closeTo(1600, 1));
-      final quiet = buckets.first;
-      expect(quiet.peakDbfs, lessThan(-50));
-      final loud = buckets.firstWhere(
-        (bucket) => bucket.startMs <= 950 && bucket.endMs > 950,
-      );
-      expect(loud.peakDbfs, greaterThan(-10));
-      expect(features.peakDbfs, greaterThan(-10));
-      expect(features.toJson()['available'], isTrue);
-    });
 
     test('32 位浮点 WAV 同样可解析', () async {
       final features = await extractor.analyzeWavBytes(
@@ -155,7 +156,7 @@ void main() {
   });
 
   group('AudioFeatureExtractor 降级与外部解码', () {
-    test('无解码器时压缩格式优雅降级且不抛异常', () async {
+    test('无解码器、外部解码失败、损坏 WAV 与空 PCM 优雅降级', () async {
       final bytes = Uint8List.fromList([
         0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, // ID3
         ...List<int>.filled(64, 0x55),
@@ -167,22 +168,7 @@ void main() {
       expect(features.silenceIntervals, isEmpty);
       expect(features.energyPeakTimestampsMs, isEmpty);
       expect(features.toJson()['available'], isFalse);
-    });
 
-    test('外部解码器成功时返回可分析特征', () async {
-      final custom = AudioFeatureExtractor(
-        externalDecoder: (bytes, hint) async => pcm,
-      );
-      final features = await custom.analyzeBytes(
-        Uint8List.fromList([1, 2, 3, 4]),
-        formatHint: 'ogg',
-      );
-
-      expect(features.available, isTrue);
-      expect(features.totalDurationMs, closeTo(1600, 1));
-    });
-
-    test('外部解码器返回 null 或抛错时降级', () async {
       final nullDecoder = AudioFeatureExtractor(
         externalDecoder: (bytes, hint) async => null,
       );
@@ -195,9 +181,7 @@ void main() {
       final failed = await throwing.analyzeBytes(Uint8List(4));
       expect(failed.available, isFalse);
       expect(failed.unavailableReason, contains('boom'));
-    });
 
-    test('损坏的 WAV 头与空 PCM 均返回不可用原因', () async {
       final broken = await extractor.analyzeWavBytes(
         Uint8List.fromList(List<int>.filled(12, 0)),
       );
@@ -210,14 +194,23 @@ void main() {
       expect(empty.available, isFalse);
     });
 
-    test('describeWavBytes 输出 JSON 友好摘要', () async {
+    test('外部解码器成功、JSON 摘要与 WAV 容器识别', () async {
+      final custom = AudioFeatureExtractor(
+        externalDecoder: (bytes, hint) async => pcm,
+      );
+      final features = await custom.analyzeBytes(
+        Uint8List.fromList([1, 2, 3, 4]),
+        formatHint: 'ogg',
+      );
+
+      expect(features.available, isTrue);
+      expect(features.totalDurationMs, closeTo(1600, 1));
+
       final json = await describeWavBytes(wav, introDurationMs: 300);
       expect(json['available'], isTrue);
       expect(json['introDurationMs'], 300);
       expect((json['energyPeakTimestampsMs'] as List), isNotEmpty);
-    });
 
-    test('isWav 只认 RIFF/WAVE 容器', () {
       expect(AudioFeatureExtractor.isWav(wav), isTrue);
       expect(
         AudioFeatureExtractor.isWav(
@@ -226,5 +219,11 @@ void main() {
         isFalse,
       );
     });
+
+
+
+
+
+
   });
 }

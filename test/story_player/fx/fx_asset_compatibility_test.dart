@@ -25,6 +25,13 @@ void main() {
     for (final description in descriptions) {
       final name = description.split('/').reversed.elementAt(1);
       final asset = await loader.load(name);
+      const directions = {
+        'avg_mohu_zhengyan_01': 'open',
+        'avg_mohu_biyan_01': 'close',
+      };
+      if (directions.containsKey(name)) {
+        expect(asset.screenEffect['direction'], directions[name]);
+      }
       final textures = <Uri, ui.Image>{};
       try {
         await decodeTextures(loader, asset, textures);

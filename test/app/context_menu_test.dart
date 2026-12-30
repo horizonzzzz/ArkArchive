@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
@@ -36,6 +33,7 @@ import 'package:arknights_story_player/story_player/ui/story_player.dart';
 import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 
 import '../helpers/memory_cache.dart';
+import '../helpers/story_index_fixtures.dart';
 
 class _FakeCharacterRepository extends CharacterRepository {
   _FakeCharacterRepository(this.index, this.details);
@@ -50,24 +48,6 @@ class _FakeCharacterRepository extends CharacterRepository {
     CharacterSummary person, {
     bool reload = false,
   }) async => details[person.id]!;
-}
-
-class _TestIndexReader implements StoryIndexReader {
-  _TestIndexReader(this.metaGz, this.bucketsGz, this.chunksGz);
-  final Uint8List metaGz;
-  final Map<int, Uint8List> bucketsGz;
-  final Map<int, Uint8List> chunksGz;
-
-  @override
-  Future<Uint8List> readMetaCompressed() async => metaGz;
-
-  @override
-  Future<Uint8List> readPostingBucketCompressed(int bucketId) async =>
-      bucketsGz[bucketId]!;
-
-  @override
-  Future<Uint8List> readChunkCompressed(int chunkId) async =>
-      chunksGz[chunkId]!;
 }
 
 class _FakeLauncherRepository extends StoryRepository {
@@ -118,91 +98,68 @@ PreparedStory _makePreparedStory(AssetStore store, String scriptText) =>
       const [],
     );
 
-Future<StorySearchEngine> _buildTestSearchEngine() async {
-  const bucketCount = 4;
-  final meta = StoryIndexMeta(
-    version: storyIndexFormatVersion,
-    bucketCount: bucketCount,
-    storiesPerChunk: 24,
-    stories: const [
-      IndexedStoryMeta(
-        storyId: 0,
-        path: 'obt/main/level_main_01_beg',
-        chapter: '第一章',
-        groupType: 'MAINLINE',
-        code: '1-1',
-        name: '孤岛',
-        tag: '行动前',
-        scriptHash: 'hash1',
-        chunkId: 0,
-        lineCount: 3,
+Future<StorySearchEngine> _buildTestSearchEngine() async =>
+    openTestStorySearchEngine(meta: _fixtureMeta, blocks: _fixtureBlocks);
+
+final _fixtureMeta = StoryIndexMeta(
+  version: storyIndexFormatVersion,
+  bucketCount: 4,
+  storiesPerChunk: 24,
+  stories: const [
+    IndexedStoryMeta(
+      storyId: 0,
+      path: 'obt/main/level_main_01_beg',
+      chapter: '第一章',
+      groupType: 'MAINLINE',
+      code: '1-1',
+      name: '孤岛',
+      tag: '行动前',
+      scriptHash: 'hash1',
+      chunkId: 0,
+      lineCount: 3,
+    ),
+  ],
+  speakers: const [
+    SpeakerEntry(id: 0, rawName: '阿米娅', personId: 'op:char_002_amiya'),
+    SpeakerEntry(id: 1, rawName: '凯尔希', personId: 'op:char_003_kalts'),
+  ],
+  personStories: const {
+    'op:char_002_amiya': [0],
+    'op:char_003_kalts': [0],
+  },
+);
+
+const _fixtureBlocks = [
+  IndexedStoryBlock(
+    storyId: 0,
+    lines: [
+      IndexedLine(
+        commandIndex: 0,
+        line: 1,
+        type: StoryLineType.dialogue,
+        speakerId: 0,
+        text: '上一句上下文台词',
+      ),
+      IndexedLine(
+        commandIndex: 1,
+        line: 2,
+        type: StoryLineType.dialogue,
+        speakerId: 1,
+        text: '源石技艺正在共振',
+      ),
+      IndexedLine(
+        commandIndex: 2,
+        line: 3,
+        type: StoryLineType.dialogue,
+        speakerId: 0,
+        text: '下一句上下文台词',
       ),
     ],
-    speakers: const [
-      SpeakerEntry(id: 0, rawName: '阿米娅', personId: 'op:char_002_amiya'),
-      SpeakerEntry(id: 1, rawName: '凯尔希', personId: 'op:char_003_kalts'),
-    ],
-    personStories: const {
-      'op:char_002_amiya': [0],
-      'op:char_003_kalts': [0],
-    },
-  );
-  const blocks = [
-    IndexedStoryBlock(
-      storyId: 0,
-      lines: [
-        IndexedLine(
-          commandIndex: 0,
-          line: 1,
-          type: StoryLineType.dialogue,
-          speakerId: 0,
-          text: '上一句上下文台词',
-        ),
-        IndexedLine(
-          commandIndex: 1,
-          line: 2,
-          type: StoryLineType.dialogue,
-          speakerId: 1,
-          text: '源石技艺正在共振',
-        ),
-        IndexedLine(
-          commandIndex: 2,
-          line: 3,
-          type: StoryLineType.dialogue,
-          speakerId: 0,
-          text: '下一句上下文台词',
-        ),
-      ],
-    ),
-  ];
-  final buckets = <int, Map<String, List<int>>>{
-    for (var b = 0; b < bucketCount; b++) b: <String, List<int>>{},
-  };
-  for (final block in blocks) {
-    final tokens = <String>{};
-    for (final line in block.lines) {
-      tokens.addAll(tokenizeForIndex(line.text));
-    }
-    for (final token in tokens) {
-      final b = postingBucketOf(token, bucketCount);
-      buckets[b]!.putIfAbsent(token, () => []).add(block.storyId);
-    }
-  }
-  final reader = _TestIndexReader(
-    Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(meta.toJson())))),
-    {
-      for (final entry in buckets.entries)
-        entry.key: Uint8List.fromList(
-          gzip.encode(encodePostingBucket(entry.value)),
-        ),
-    },
-    {0: Uint8List.fromList(gzip.encode(encodeStoryChunk(blocks)))},
-  );
-  return StorySearchEngine.open(reader);
-}
+  ),
+];
 
 void main() {
-  group('第三阶段双端右键与长按菜单回归', () {
+  group('各页面右键与长按菜单回归', () {
     testWidgets('剧本阅读模式右键台词可按说话人幕内搜索并从此播放', (tester) async {
       final store = AssetStore(cache: MemoryCache());
       addTearDown(store.close);

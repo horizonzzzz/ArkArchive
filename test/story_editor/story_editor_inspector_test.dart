@@ -1,12 +1,49 @@
+import 'package:arknights_story_player/app/character/character_archive_data.dart';
+import 'package:arknights_story_player/app/character/character_archive_paths.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/panels/editor_inspector.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/story_editor_fixtures.dart';
+
+
+EditorMaterialIndex _semanticMaterialIndex() => EditorMaterialIndex(
+  data: const EditorMaterialIndexData(
+    characterArt: {
+      'avg_003_kalts_1': MaterialMetadata(
+        personId: 'op:char_003_kalts',
+        stories: ['第十四章'],
+        scriptCount: 3,
+      ),
+    },
+    backgrounds: {
+      'bg_corridor': MaterialMetadata(
+        label: '罗德岛走廊',
+        stories: ['序章'],
+        scriptCount: 3,
+      ),
+    },
+  ),
+  characters: CharacterIndex.fromJson({
+    'schema': 1,
+    'coverage': {'complete': true},
+    'version': 'test',
+    'people': [
+      {
+        'id': 'op:char_003_kalts',
+        'name': '凯尔希',
+        'kind': 'operator',
+        'detailFile': characterDetailFilename('op:char_003_kalts'),
+      },
+    ],
+    'stories': <String, dynamic>{},
+  }),
+);
 
 Widget _wrapInspector(Widget child) {
   return MaterialApp(
@@ -935,5 +972,68 @@ void main() {
       );
       expect(find.byType(AkSlider), findsNothing);
     });
+  });
+
+  testWidgets('检查器媒体字段显示语义名、原键提示并复制原始规范键', (tester) async {
+    String? copiedText;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copiedText = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final indexFuture = Future<EditorMaterialIndex>.value(
+      _semanticMaterialIndex(),
+    );
+    final project = EditorProject.create('检查器语义测试').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('分镜一', [
+            EditCommand('charslot', {'slot': 'm', 'name': 'avg_003_kalts_1#2'}),
+          ]),
+        ]),
+      ],
+    );
+
+    await tester.pumpWidget(
+      _wrapInspector(
+        EditorInspector(
+          materialIndex: indexFuture,
+          project: project,
+          commands: project.scenes.first.beats.first.commands,
+          selectedIndices: const {0},
+          activeIndex: 0,
+          formVersion: 0,
+          onUpdateCommand: (_, {typing}) {},
+          onUpdateMany: (_, _) {},
+          onReplaceSource: (_) {},
+          onPickMedia: (_) async {},
+          onResetCommand: () {},
+          onFocusTypingEnd: (_) {},
+          onContinueDialogue: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('凯尔希 · 表情 2'), findsOneWidget);
+    expect(find.textContaining('avg_003_kalts_1#2'), findsWidgets);
+
+    final tooltip = tester.widget<Tooltip>(
+      find.ancestor(
+        of: find.text('凯尔希 · 表情 2'),
+        matching: find.byType(Tooltip),
+      ),
+    );
+    expect(tooltip.message, contains('avg_003_kalts_1#2'));
+
+    await tester.tap(find.byTooltip('复制原始键'));
+    await tester.pump();
+    expect(copiedText, 'avg_003_kalts_1#2');
   });
 }

@@ -1,27 +1,12 @@
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 
-import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/story_editor/agent/attachment_usage_proposal_card.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/agent/image_proposal_card.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-Widget _wrap(Widget child) {
-  return MaterialApp(
-    theme: buildAppTheme(light: false),
-    builder: (context, inner) => AkControlTheme(
-      colors: AkSemantic.dark,
-      child: inner ?? const SizedBox.shrink(),
-    ),
-    home: Scaffold(
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: child,
-      ),
-    ),
-  );
-}
+import 'agent_ui_test_helpers.dart';
 
 ImageReferenceInput _ref(String id) => ImageReferenceInput(
   sourceType: ImageReferenceSource.userAttachment,
@@ -72,24 +57,11 @@ GeneratedImage _image() => GeneratedImage(
   mimeType: 'image/png',
 );
 
-Future<Uint8List> _solidPng() async {
-  final recorder = ui.PictureRecorder();
-  final canvas = Canvas(recorder);
-  canvas.drawRect(
-    const Rect.fromLTWH(0, 0, 16, 16),
-    Paint()..color = const Color(0xFFFF0000),
-  );
-  final picture = recorder.endRecording();
-  final image = await picture.toImage(16, 16);
-  final data = await image.toByteData(format: ui.ImageByteFormat.png);
-  image.dispose();
-  picture.dispose();
-  return data!.buffer.asUint8List();
-}
-
 void main() {
-  testWidgets('展示参考图清单与 /images/edits 模式及费用提示', (tester) async {
-    await tester.pumpWidget(_wrap(ImageProposalCard(proposal: _proposal())));
+  testWidgets('展示参考图、模式与费用信息；待确认态仅接受/拒绝并可展开编辑；无参考图仍仅接受/拒绝', (tester) async {
+    await tester.pumpWidget(
+      wrapAgentWidget(ImageProposalCard(proposal: _proposal())),
+    );
     await tester.pump();
 
     expect(find.textContaining('/images/edits'), findsWidgets);
@@ -103,17 +75,15 @@ void main() {
     expect(find.textContaining('img-model-1'), findsOneWidget);
     expect(find.textContaining('1024x1024'), findsOneWidget);
     expect(find.textContaining('当前模型不支持透明背景'), findsOneWidget);
-  });
 
-  testWidgets('待确认态只显示接受/拒绝两个主按钮，右上编辑图标可展开编辑', (tester) async {
     String? updatedPrompt;
     int? updatedCount;
     String? removedRef;
     var addRef = 0;
-
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         ImageProposalCard(
+          key: const ValueKey('pending'),
           proposal: _proposal(),
           onUpdateProposal: ({prompt, count, size}) {
             updatedPrompt = prompt;
@@ -124,7 +94,6 @@ void main() {
         ),
       ),
     );
-
     expect(find.byKey(const Key('image-proposal-confirm')), findsOneWidget);
     expect(find.byKey(const Key('image-proposal-skip')), findsOneWidget);
     expect(find.byKey(const Key('image-proposal-edit')), findsOneWidget);
@@ -137,13 +106,11 @@ void main() {
     );
     expect(find.byKey(const Key('image-proposal-prompt-input')), findsNothing);
 
-    await tester.tap(find.byKey(const Key('image-proposal-edit')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'image-proposal-edit');
     expect(
       find.byKey(const Key('image-proposal-prompt-input')),
       findsOneWidget,
     );
-
     await tester.enterText(
       find.descendant(
         of: find.byKey(const Key('image-proposal-prompt-input')),
@@ -151,48 +118,21 @@ void main() {
       ),
       '新的提示词内容',
     );
-    await tester.tap(find.byKey(const Key('image-proposal-save-edit')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'image-proposal-save-edit');
     expect(updatedPrompt, '新的提示词内容');
     expect(updatedCount, 2);
 
-    await tester.tap(find.byKey(const Key('image-proposal-edit')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'image-proposal-edit');
     await tester.tap(find.byKey(const Key('image-proposal-remove-ref-ref-1')));
     await tester.tap(find.byKey(const Key('image-proposal-add-reference')));
     await tester.pump();
     expect(removedRef, 'ref-1');
     expect(addRef, 1);
-  });
-
-  testWidgets('双击接受只触发一次，拒绝可触发', (tester) async {
-    var confirm = 0;
-    var skip = 0;
 
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         ImageProposalCard(
-          proposal: _proposal(),
-          onConfirm: () => confirm++,
-          onSkip: () => skip++,
-        ),
-      ),
-    );
-
-    await tester.tap(find.byKey(const Key('image-proposal-confirm')));
-    await tester.tap(find.byKey(const Key('image-proposal-confirm')));
-    await tester.pump();
-    expect(confirm, 1);
-
-    await tester.tap(find.byKey(const Key('image-proposal-skip')));
-    await tester.pump();
-    expect(skip, 1);
-  });
-
-  testWidgets('无参考图时仍只显示接受/拒绝', (tester) async {
-    await tester.pumpWidget(
-      _wrap(
-        ImageProposalCard(
+          key: const ValueKey('no-refs'),
           proposal: _proposal(
             mode: ImageGenMode.generations,
             references: const [],
@@ -206,17 +146,74 @@ void main() {
     expect(find.textContaining('/images/generations'), findsWidgets);
   });
 
+  testWidgets('双击接受只触发一次；待确认卡片收到失败结果后解除提交锁', (tester) async {
+    var confirm = 0;
+    var skip = 0;
+    await tester.pumpWidget(
+      wrapAgentWidget(
+        ImageProposalCard(
+          proposal: _proposal(),
+          onConfirm: () => confirm++,
+          onSkip: () => skip++,
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('image-proposal-confirm')));
+    await tester.tap(find.byKey(const Key('image-proposal-confirm')));
+    await tester.pump();
+    expect(confirm, 1);
+    await tester.tap(find.byKey(const Key('image-proposal-skip')));
+    await tester.pump();
+    expect(skip, 1);
+
+    var unlockConfirm = 0;
+    await tester.pumpWidget(
+      wrapAgentWidget(
+        ImageProposalCard(
+          key: const ValueKey('unlock'),
+          proposal: _proposal(),
+          onConfirm: () => unlockConfirm++,
+        ),
+      ),
+    );
+    await tester.pump();
+    final confirmFinder = find.byKey(const Key('image-proposal-confirm'));
+    await tester.tap(confirmFinder);
+    await tester.pump();
+    expect(unlockConfirm, 1);
+    expect(tester.widget<AkButton>(confirmFinder).loading, isTrue);
+
+    await tester.pumpWidget(
+      wrapAgentWidget(
+        ImageProposalCard(
+          key: const ValueKey('unlock'),
+          proposal: _proposal(),
+          failure: const ImageGenFailure(
+            errorCode: 'missing_api_key',
+            sanitizedMessage: '尚未配置生图 API Key。',
+            category: ImageGenFailureCategory.auth,
+          ),
+          onConfirm: () => unlockConfirm++,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.textContaining('尚未配置生图 API Key'), findsOneWidget);
+    final unlocked = tester.widget<AkButton>(confirmFinder);
+    expect(unlocked.loading, isFalse);
+    expect(unlocked.onPressed, isNotNull);
+  });
+
   testWidgets('inFlight 状态禁止重复提交并显示取消', (tester) async {
     var cancel = 0;
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         ImageProposalCard(
           proposal: _proposal(status: ImageProposalStatus.inFlight),
           onCancel: () => cancel++,
         ),
       ),
     );
-
     expect(find.byKey(const Key('image-proposal-confirm')), findsNothing);
     expect(find.byType(AkSpinner), findsOneWidget);
     final cancelFinder = find.byKey(
@@ -231,7 +228,7 @@ void main() {
   testWidgets('failed 展示脱敏错误与重新编辑', (tester) async {
     var reEdit = 0;
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         ImageProposalCard(
           proposal: _proposal(status: ImageProposalStatus.failed),
           failure: const ImageGenFailure(
@@ -255,42 +252,64 @@ void main() {
     );
   });
 
-  testWidgets('downloadFailed 仅提供重试下载与放弃，不提供重新生成', (tester) async {
+  testWidgets('downloadFailed 仅提供重试下载与放弃；重试锁定按钮，失败信息更新后解锁', (tester) async {
     var retry = 0;
     var abandon = 0;
     var regenerate = 0;
-    await tester.pumpWidget(
-      _wrap(
-        ImageProposalCard(
-          proposal: _proposal(status: ImageProposalStatus.downloadFailed),
-          downloadHost: 'cdn.example.com',
-          failure: const ImageGenFailure(
-            errorCode: 'http_502',
-            sanitizedMessage: '下载生成结果失败',
-            category: ImageGenFailureCategory.network,
-            statusCode: 502,
-          ),
-          onRetryDownload: () => retry++,
-          onAbandon: () => abandon++,
-          onRegenerate: () => regenerate++,
-        ),
+    Widget build(ImageGenFailure failure) => wrapAgentWidget(
+      ImageProposalCard(
+        proposal: _proposal(status: ImageProposalStatus.downloadFailed),
+        downloadHost: 'cdn.example.com',
+        failure: failure,
+        onRetryDownload: () => retry++,
+        onAbandon: () => abandon++,
+        onRegenerate: () => regenerate++,
       ),
     );
+    const failure502 = ImageGenFailure(
+      errorCode: 'http_502',
+      sanitizedMessage: '下载生成结果失败',
+      category: ImageGenFailureCategory.network,
+      statusCode: 502,
+    );
+    await tester.pumpWidget(build(failure502));
     expect(find.textContaining('cdn.example.com'), findsOneWidget);
     expect(find.textContaining('HTTP 502'), findsOneWidget);
-    expect(
-      find.byKey(const Key('image-proposal-retry-download')),
-      findsOneWidget,
-    );
+    final retryFinder = find.byKey(const Key('image-proposal-retry-download'));
+    expect(retryFinder, findsOneWidget);
     expect(find.byKey(const Key('image-proposal-abandon')), findsOneWidget);
     expect(find.byKey(const Key('image-proposal-regenerate')), findsNothing);
     expect(find.byKey(const Key('image-proposal-confirm')), findsNothing);
 
-    await tester.tap(find.byKey(const Key('image-proposal-retry-download')));
+    await tester.ensureVisible(retryFinder);
+    await tester.pump();
     await tester.tap(find.byKey(const Key('image-proposal-abandon')));
+    await tester.pump();
+    await tester.tap(retryFinder);
     await tester.pump();
     expect(retry, 1);
     expect(abandon, 1);
+    final locked = tester.widget<AkButton>(retryFinder);
+    expect(locked.loading, isTrue);
+    expect(locked.onPressed, isNull);
+    await tester.tap(retryFinder, warnIfMissed: false);
+    await tester.pump();
+    expect(retry, 1);
+
+    await tester.pumpWidget(
+      build(
+        const ImageGenFailure(
+          errorCode: 'http_503',
+          sanitizedMessage: '下载生成结果失败',
+          category: ImageGenFailureCategory.network,
+          statusCode: 503,
+        ),
+      ),
+    );
+    await tester.pump();
+    final unlocked = tester.widget<AkButton>(retryFinder);
+    expect(unlocked.loading, isFalse);
+    expect(unlocked.onPressed, isNotNull);
     expect(regenerate, 0);
   });
 
@@ -298,7 +317,7 @@ void main() {
     var abandon = 0;
     var regenerate = 0;
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         ImageProposalCard(
           proposal: _proposal(status: ImageProposalStatus.unknownBilling),
           onAbandon: () => abandon++,
@@ -315,18 +334,16 @@ void main() {
     expect(regenerate, 0);
   });
 
-  testWidgets('completed 只显示接受/拒绝两个主按钮，重新生成需二次确认', (tester) async {
-    tester.view.physicalSize = const Size(1280, 1800);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets('completed 只显示接受/拒绝，重新生成需二次确认，纯色底显示边缘去底入口', (tester) async {
+    setTestSurface(tester, size: const Size(1280, 1800));
     var apply = 0;
     var regenerate = 0;
     var discard = 0;
     final image = _image();
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         ImageProposalCard(
+          key: const ValueKey('completed'),
           proposal: _proposal(status: ImageProposalStatus.completed),
           images: [image],
           onApplyToBeat: (_) => apply++,
@@ -350,9 +367,7 @@ void main() {
     await tester.pump();
     expect(apply, 1);
 
-    // 重新生成必须先经过二次确认，确认框文案收敛为拒绝/接受。
-    await tester.tap(find.byKey(const Key('image-proposal-regenerate')));
-    await tester.pumpAndSettle();
+    await tapKey(tester, 'image-proposal-regenerate');
     expect(find.byType(AkDialog), findsOneWidget);
     expect(regenerate, 0);
     final dialog = find.byType(AkDialog);
@@ -367,21 +382,23 @@ void main() {
     await tester.tap(find.byKey(const Key('image-proposal-discard')));
     await tester.pump();
     expect(discard, 1);
-  });
 
-  testWidgets('completed 检测到纯色背景时显示边缘去底入口', (tester) async {
-    final bytes = await tester.runAsync(_solidPng);
-    expect(bytes, isNotNull);
-    final image = GeneratedImage(
-      bytes: bytes!,
-      sha256: 'solid-red',
-      mimeType: 'image/png',
+    final bytes = await tester.runAsync(
+      () => buildSolidPng(const Color(0xFFFF0000)),
     );
+    expect(bytes, isNotNull);
     await tester.pumpWidget(
-      _wrap(
+      wrapAgentWidget(
         ImageProposalCard(
+          key: const ValueKey('solid'),
           proposal: _proposal(status: ImageProposalStatus.completed),
-          images: [image],
+          images: [
+            GeneratedImage(
+              bytes: bytes!,
+              sha256: 'solid-red',
+              mimeType: 'image/png',
+            ),
+          ],
           onApplyToBeat: (_) {},
         ),
       ),
@@ -391,7 +408,6 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 300)),
     );
     await tester.pump();
-
     expect(find.text('边缘去底'), findsOneWidget);
     expect(
       find.byKey(const Key('image-proposal-matting-solid-red')),
@@ -409,7 +425,7 @@ void main() {
     ]) {
       var discarded = 0;
       await tester.pumpWidget(
-        _wrap(
+        wrapAgentWidget(
           ImageProposalCard(
             key: ValueKey(status),
             proposal: _proposal(status: status),
@@ -427,86 +443,70 @@ void main() {
     }
   });
 
-  testWidgets('重试下载点击后锁定按钮，失败信息更新后解锁', (tester) async {
-    var retry = 0;
-    Widget build(ImageGenFailure failure) => _wrap(
-      ImageProposalCard(
-        proposal: _proposal(status: ImageProposalStatus.downloadFailed),
-        downloadHost: 'cdn.example.com',
-        failure: failure,
-        onRetryDownload: () => retry++,
+  testWidgets('附件用途升级确认卡：待确认态操作、非待确认态状态条与坏缩略图回退', (tester) async {
+    var accept = 0;
+    var reject = 0;
+    await tester.pumpWidget(
+      wrapAgentWidget(
+        AttachmentUsageProposalCard(
+          fileName: '立绘参考.png',
+          mimeType: 'image/png',
+          thumbnailBytes: kTinyPngBytes,
+          targetBeatRef: 'scene:1/beat:2',
+          assetCategory: '角色立绘',
+          reason: '检测到你希望把该附件用于当前分镜。',
+          statusLabel: '已处理',
+          onAccept: () => accept++,
+          onReject: () => reject++,
+        ),
       ),
     );
+    expect(find.text('将附件加入作品？'), findsOneWidget);
+    expect(find.text('立绘参考.png'), findsOneWidget);
+    expect(find.text('image/png'), findsOneWidget);
+    expect(find.text('目标分镜：scene:1/beat:2'), findsOneWidget);
+    expect(find.text('角色立绘'), findsOneWidget);
+    expect(find.text('当前仅用于『理解参考』，接受后将切换为『加入作品』并导入素材库'), findsOneWidget);
+    expect(find.text('检测到你希望把该附件用于当前分镜。'), findsOneWidget);
+    expect(find.text('已处理'), findsNothing);
+    expect(find.byKey(const Key('attachment-usage-accept')), findsOneWidget);
+    expect(find.byKey(const Key('attachment-usage-reject')), findsOneWidget);
+    expect(find.text('接受'), findsOneWidget);
+    expect(find.text('拒绝'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('attachment-usage-accept')));
+    await tester.tap(find.byKey(const Key('attachment-usage-reject')));
+    await tester.pump();
+    expect(accept, 1);
+    expect(reject, 1);
+
     await tester.pumpWidget(
-      build(
-        const ImageGenFailure(
-          errorCode: 'http_502',
-          sanitizedMessage: '下载生成结果失败',
-          category: ImageGenFailureCategory.network,
-          statusCode: 502,
+      wrapAgentWidget(
+        const AttachmentUsageProposalCard(
+          key: ValueKey('done'),
+          fileName: '参考图.jpg',
+          mimeType: 'image/jpeg',
+          isPending: false,
+          statusLabel: '已切换为「加入作品」',
+        ),
+      ),
+    );
+    expect(find.text('已切换为「加入作品」'), findsOneWidget);
+    expect(find.byKey(const Key('attachment-usage-accept')), findsNothing);
+    expect(find.byKey(const Key('attachment-usage-reject')), findsNothing);
+    expect(find.byIcon(Icons.insert_drive_file_outlined), findsOneWidget);
+
+    await tester.pumpWidget(
+      wrapAgentWidget(
+        AttachmentUsageProposalCard(
+          key: const ValueKey('broken'),
+          fileName: 'broken.png',
+          mimeType: 'image/png',
+          thumbnailBytes: Uint8List.fromList([1, 2, 3, 4]),
         ),
       ),
     );
     await tester.pump();
-    final retryFinder = find.byKey(const Key('image-proposal-retry-download'));
-    await tester.ensureVisible(retryFinder);
-    await tester.tap(retryFinder);
-    await tester.pump();
-    expect(retry, 1);
-    final locked = tester.widget<AkButton>(retryFinder);
-    expect(locked.loading, isTrue);
-    expect(locked.onPressed, isNull);
-    await tester.tap(retryFinder, warnIfMissed: false);
-    await tester.pump();
-    expect(retry, 1);
-
-    await tester.pumpWidget(
-      build(
-        const ImageGenFailure(
-          errorCode: 'http_503',
-          sanitizedMessage: '下载生成结果失败',
-          category: ImageGenFailureCategory.network,
-          statusCode: 503,
-        ),
-      ),
-    );
-    await tester.pump();
-    final unlocked = tester.widget<AkButton>(retryFinder);
-    expect(unlocked.loading, isFalse);
-    expect(unlocked.onPressed, isNotNull);
-  });
-
-  testWidgets('待确认卡片收到失败结果后解除提交锁并展示失败提示', (tester) async {
-    var confirm = 0;
-    await tester.pumpWidget(
-      _wrap(
-        ImageProposalCard(proposal: _proposal(), onConfirm: () => confirm++),
-      ),
-    );
-    await tester.pump();
-    final confirmFinder = find.byKey(const Key('image-proposal-confirm'));
-    await tester.tap(confirmFinder);
-    await tester.pump();
-    expect(confirm, 1);
-    expect(tester.widget<AkButton>(confirmFinder).loading, isTrue);
-
-    await tester.pumpWidget(
-      _wrap(
-        ImageProposalCard(
-          proposal: _proposal(),
-          failure: const ImageGenFailure(
-            errorCode: 'missing_api_key',
-            sanitizedMessage: '尚未配置生图 API Key。',
-            category: ImageGenFailureCategory.auth,
-          ),
-          onConfirm: () => confirm++,
-        ),
-      ),
-    );
-    await tester.pump();
-    expect(find.textContaining('尚未配置生图 API Key'), findsOneWidget);
-    final unlocked = tester.widget<AkButton>(confirmFinder);
-    expect(unlocked.loading, isFalse);
-    expect(unlocked.onPressed, isNotNull);
+    expect(find.byIcon(Icons.insert_drive_file_outlined), findsOneWidget);
   });
 }

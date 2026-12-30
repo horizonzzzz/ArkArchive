@@ -222,4 +222,40 @@ void main() {
     expect(opened, cached);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('CachePage 在队列 >= 2 时显示批量暂停与取消按钮', (tester) async {
+    var toggleAllCalled = 0;
+    var cancelAllCalled = 0;
+    final job1 = CacheJob(const StoryEntry('幕一', 's/1'))
+      ..status = CacheJobStatus.downloading;
+    final job2 = CacheJob(const StoryEntry('幕二', 's/2'))
+      ..status = CacheJobStatus.waiting;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(light: false),
+        home: Scaffold(
+          body: CachePage(
+            cached: const [],
+            jobs: {'s/1': job1, 's/2': job2},
+            onBrowse: () {},
+            onRetry: (_) {},
+            onOpen: (_) {},
+            onToggleJob: (_) {},
+            onRemoveJob: (_) {},
+            onToggleAllJobs: () => toggleAllCalled++,
+            onCancelAllJobs: () => cancelAllCalled++,
+            onDeleteCached: (_) {},
+            deleting: false,
+            caching: true,
+            done: 0,
+            total: 2,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('cache-toggle-all')));
+    await tester.tap(find.byKey(const Key('cache-cancel-all')));
+    expect(toggleAllCalled, 1);
+    expect(cancelAllCalled, 1);
+  });
 }

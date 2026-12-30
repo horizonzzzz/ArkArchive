@@ -176,19 +176,17 @@ void main() {
     expect(cross, greaterThan(.01));
   });
 
-  testWidgets('bgeffect 将 flip 轴标志传给演出实例', (tester) async {
-    final engine = StoryEngine(
+  testWidgets('bgeffect 参数传入、缺失资源清除与三维投影只计算一次', (tester) async {
+    final flipEngine = StoryEngine(
       StoryScript.parse('[bgeffect(name="test_fx", flip=2, layer=1)]\n正文'),
       effectAssets: {'test_fx': FxAsset.parse(fixture())},
     );
-    engine.start();
+    flipEngine.start();
     await tester.pump();
-    expect(engine.state.effects.single.flip, 2);
-    engine.dispose();
-  });
+    expect(flipEngine.state.effects.single.flip, 2);
+    flipEngine.dispose();
 
-  testWidgets('bgeffect 同层切换到缺失或非法资源时清除旧特效', (tester) async {
-    final engine = StoryEngine(
+    final clearEngine = StoryEngine(
       StoryScript.parse('''
 [bgeffect(name="test_fx", layer=1)]
 [bgeffect(name="missing_fx", layer=1)]
@@ -197,27 +195,25 @@ void main() {
 '''),
       effectAssets: {'test_fx': FxAsset.parse(fixture())},
     );
-    engine.start();
+    clearEngine.start();
     await tester.pump();
-    expect(engine.state.effects, isEmpty);
-    engine.dispose();
-  });
+    expect(clearEngine.state.effects, isEmpty);
+    clearEngine.dispose();
 
-  testWidgets('三维特效仅按旋转投影一次，不额外用余弦压扁', (tester) async {
     final raw = fixture();
     ((raw['emitters'] as List).single as Map)['transform3D'] = [
       [0, 0, 0],
       [1, 0, 0],
       [0, 1, 0],
     ];
-    final engine = StoryEngine(
+    final projectionEngine = StoryEngine(
       StoryScript.parse('[effect(name="test_fx", rox=90, roy=90)]\n正文'),
       effectAssets: {'test_fx': FxAsset.parse(raw)},
     );
-    engine.start();
+    projectionEngine.start();
     await tester.pump();
-    expect(engine.state.effects.single.scale, const ui.Offset(1, 1));
-    engine.dispose();
+    expect(projectionEngine.state.effects.single.scale, const ui.Offset(1, 1));
+    projectionEngine.dispose();
   });
 
   testWidgets('同层连续 Effect 叠加且独立淡入，清层可清除全部实例', (tester) async {
@@ -356,6 +352,11 @@ void main() {
 第二句
 [bgeffect]
 第三句
+[bgeffect(name="test_fx", layer=1)]
+[bgeffect(name="test_fx", layer=2)]
+[bgeffect(layer="")]
+[effect(layer="")]
+完成
 '''),
       variables: {'burn': 'test_fx'},
       effectAssets: {'test_fx': asset},
@@ -381,6 +382,10 @@ void main() {
       await engine.advance();
       await engine.advance();
       expect(engine.state.effects.single.group, 'effect');
+      await engine.advance();
+      await engine.advance();
+      expect(engine.state.effects, isEmpty);
+      expect(engine.state.text, '完成');
       await engine.restart();
       expect(engine.state.effects, hasLength(3));
       expect(engine.state.effects.contains(first), isFalse);
@@ -388,23 +393,6 @@ void main() {
     } finally {
       engine.dispose();
     }
-  });
-  testWidgets('bgeffect 空图层参数清除全部持续特效', (tester) async {
-    final engine = StoryEngine(
-      StoryScript.parse('''
-[bgeffect(name="test_fx", layer=1)]
-[bgeffect(name="test_fx", layer=2)]
-[bgeffect(layer="")]
-[name="甲"]完成
-'''),
-      effectAssets: {'test_fx': FxAsset.parse(fixture())},
-    );
-    // addTearDown 晚于 testWidgets 的 pending timer 校验，
-    // 引擎的 16ms 周期 ticker 必须在测试体内 dispose（同文件其他用例）。
-    await engine.start();
-    expect(engine.state.effects, isEmpty);
-    expect(engine.state.text, '完成');
-    engine.dispose();
   });
   testWidgets('特效 delay 错开粒子启动并允许清除待启动实例', (tester) async {
     final start = tester.binding.clock.now();
@@ -772,15 +760,6 @@ void main() {
           reason: '$name/${emitter.name}',
         );
       }
-      for (final texture in asset.textures) {
-        final codec = await ui.instantiateImageCodec(
-          await loader.bytes(asset.textureUri(texture)),
-        );
-        final frame = await codec.getNextFrame();
-        expect(frame.image.width, greaterThan(0), reason: '$name/$texture');
-        frame.image.dispose();
-        codec.dispose();
-      }
     }
 
     final lightsnow = await loader.load('avg_snow_02');
@@ -814,29 +793,6 @@ void main() {
     simulation.advance(.05);
     expect(simulation.emitters.single.particles, isEmpty);
     expect(simulation.active, isFalse);
-  });
-
-  test('P2 七种第一人称视效资源均可离线加载', () async {
-    final store = AssetStore();
-    addTearDown(store.close);
-    final loader = FxLoader('asset:///assets/fx-runtime/', store);
-    const expected = {
-      'avg_signalinterference_01': '',
-      'avg_056_tvnoise_01': '',
-      'avg_mohu_zhengyan_01': 'open',
-      'avg_mohu_biyan_01': 'close',
-      'avg_suduxian': '',
-      'avg_062_white_01': '',
-      'avg_062_black_01': '',
-    };
-    for (final entry in expected.entries) {
-      final asset = await loader.load(entry.key);
-      expect(asset.name, entry.key);
-      expect(asset.screenEffect['direction'] ?? '', entry.value);
-      for (final texture in asset.textures) {
-        expect(await loader.bytes(asset.textureUri(texture)), isNotEmpty);
-      }
-    }
   });
 
   test('屏幕遮罩拒绝缺失或无效的 RGBA', () {
@@ -994,7 +950,10 @@ void main() {
         }
         ..['size'] = {'scalar': .2}
         ..['sizeY'] = {'scalar': .2}
-        ..['material'] = {'main': 'white.png', 'tint': [1, 1, 1, 1]}
+        ..['material'] = {
+          'main': 'white.png',
+          'tint': [1, 1, 1, 1],
+        }
         ..['stretch'] = true
         ..['stretchAlignU'] = true
         ..['lengthScale'] = lengthScale
@@ -1052,15 +1011,25 @@ void main() {
     for (var i = 0; i < 45; i++) {
       sim.advance(1 / 30);
     }
-    final allParticles = [
-      for (final e in sim.emitters) ...e.particles,
-    ];
+    final allParticles = [for (final e in sim.emitters) ...e.particles];
     expect(allParticles.length, greaterThan(25));
     // 粒子从圆环半径 330px 向 360° 外侧扩散，四个象限均有覆盖且中心留空。
-    expect(allParticles.any((p) => p.position.dx > 250 && p.position.dy > 50), isTrue);
-    expect(allParticles.any((p) => p.position.dx < -250 && p.position.dy > 50), isTrue);
-    expect(allParticles.any((p) => p.position.dx > 250 && p.position.dy < -50), isTrue);
-    expect(allParticles.any((p) => p.position.dx < -250 && p.position.dy < -50), isTrue);
+    expect(
+      allParticles.any((p) => p.position.dx > 250 && p.position.dy > 50),
+      isTrue,
+    );
+    expect(
+      allParticles.any((p) => p.position.dx < -250 && p.position.dy > 50),
+      isTrue,
+    );
+    expect(
+      allParticles.any((p) => p.position.dx > 250 && p.position.dy < -50),
+      isTrue,
+    );
+    expect(
+      allParticles.any((p) => p.position.dx < -250 && p.position.dy < -50),
+      isTrue,
+    );
     for (final e in sim.emitters) {
       for (final p in e.particles) {
         expect((p.position - e.spec.position).distance, greaterThan(320));

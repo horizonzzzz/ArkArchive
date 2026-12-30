@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:arknights_story_player/story_editor/platform/editor_file_picker.dart';
 import 'package:arknights_story_player/story_editor/project/editor_prts_bundle.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
@@ -113,5 +114,42 @@ void main() {
       throwsFormatException,
     );
     expect((await reopened.list()).single.title, '保留原素材');
+  });
+  test('助手附件纯逻辑：类型推断、常量与类型判断', () {
+    expect(inferAgentAttachmentMimeType('a.png'), 'image/png');
+    expect(inferAgentAttachmentMimeType('A.JPG'), 'image/jpeg');
+    expect(inferAgentAttachmentMimeType('b.jpeg'), 'image/jpeg');
+    expect(inferAgentAttachmentMimeType('c.webp'), 'image/webp');
+    expect(inferAgentAttachmentMimeType('d.mp3'), 'audio/mpeg');
+    expect(inferAgentAttachmentMimeType('e.WAV'), 'audio/wav');
+    expect(inferAgentAttachmentMimeType('f.m4a'), 'audio/mp4');
+    expect(inferAgentAttachmentMimeType('g.ogg'), 'audio/ogg');
+    expect(inferAgentAttachmentMimeType('h.txt'), 'text/plain');
+    expect(inferAgentAttachmentMimeType('i.MD'), 'text/markdown');
+    expect(inferAgentAttachmentMimeType('a.gif'), isNull);
+    expect(inferAgentAttachmentMimeType('a.pdf'), isNull);
+    expect(inferAgentAttachmentMimeType('noext'), isNull);
+    expect(inferAgentAttachmentMimeType('trailing.'), isNull);
+    expect(maxAgentAttachmentsPerMessage, 6);
+    expect(maxAgentTextBytes, 2 * 1024 * 1024);
+    final image = PickedAgentAttachment(
+      name: 'a.png',
+      bytes: Uint8List(0),
+      mimeType: 'image/png',
+    );
+    final audio = PickedAgentAttachment(
+      name: 'a.mp3',
+      bytes: Uint8List(0),
+      mimeType: 'audio/mpeg',
+    );
+    final text = PickedAgentAttachment(
+      name: 'a.txt',
+      bytes: Uint8List(0),
+      mimeType: 'text/plain',
+    );
+    expect(image.isImage, isTrue);
+    expect(audio.isAudio, isTrue);
+    expect(text.isText, isTrue);
+    expect(image.isText, isFalse);
   });
 }

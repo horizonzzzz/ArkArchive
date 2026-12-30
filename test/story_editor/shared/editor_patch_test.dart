@@ -87,6 +87,21 @@ void main() {
       expect(lastBeat.marker.note, '收尾确认');
       expect(lastBeat.commands.last.args.containsKey('name'), isFalse);
       expect(lastBeat.commands.last.args['text'], '准备出发。');
+
+      {
+        final project = sampleProject();
+        final refs = EditorRefTable.fromProject(project);
+        final result = EditorPatch.apply(
+          project: project,
+          refs: refs,
+          operations: [
+            {'op': 'set_marker', 'ref': 'b1', 'color': 'red'},
+            {'op': 'set_marker', 'ref': 'b2', 'color': 'cyan'},
+          ],
+        );
+        expect(result.changes[0]['affectedRefs'], ['b1']);
+        expect(result.changes[1]['affectedRefs'], ['b2']);
+      }
     });
 
     test('支持 replace_command、replace_raw（保留未知参数并拒绝多条指令）、move、duplicate、remove', () {
@@ -286,50 +301,51 @@ void main() {
       expect(renamed.project.assets.keys, [source.key]);
       expect(renamed.project.assets[source.key]?.name, '改名后的立绘.png');
       expect(source.key, startsWith('local_'));
+
+      {
+        final source = EditorAsset.create(
+          'cover.png',
+          pngBytes(320, 240),
+          width: 320,
+          height: 240,
+        );
+        final project = sampleProject();
+        final result = EditorPatch.apply(
+          project: project,
+          refs: EditorRefTable.fromProject(project),
+          availableAssets: {source.key: source},
+          operations: [
+            {
+              'op': 'attach_asset',
+              'name': 'cover.jpg',
+              'assetRef': source.key,
+            },
+          ],
+        );
+        expect(result.project.assets[source.key]?.name, 'cover.png');
+      }
+      {
+        final project = sampleProject();
+        final result = EditorPatch.apply(
+          project: project,
+          refs: EditorRefTable.fromProject(project),
+          operations: [
+            {
+              'op': 'attach_asset',
+              'name': '无后缀立绘',
+              'base64': base64Encode(pngBytes(32, 48)),
+            },
+          ],
+        );
+        final asset = result.project.assets.values.single;
+        expect(asset.name, '无后缀立绘.png');
+        expect(asset.key, startsWith('local_'));
+        expect(asset.width, 32);
+        expect(asset.height, 48);
+      }
     });
 
-    test('attach_asset 将错误后缀替换为探测到的真实扩展名', () {
-      final source = EditorAsset.create(
-        'cover.png',
-        pngBytes(320, 240),
-        width: 320,
-        height: 240,
-      );
-      final project = sampleProject();
-      final result = EditorPatch.apply(
-        project: project,
-        refs: EditorRefTable.fromProject(project),
-        availableAssets: {source.key: source},
-        operations: [
-          {
-            'op': 'attach_asset',
-            'name': 'cover.jpg',
-            'assetRef': source.key,
-          },
-        ],
-      );
-      expect(result.project.assets[source.key]?.name, 'cover.png');
-    });
 
-    test('attach_asset 的 base64 分支同样规范化无扩展名', () {
-      final project = sampleProject();
-      final result = EditorPatch.apply(
-        project: project,
-        refs: EditorRefTable.fromProject(project),
-        operations: [
-          {
-            'op': 'attach_asset',
-            'name': '无后缀立绘',
-            'base64': base64Encode(pngBytes(32, 48)),
-          },
-        ],
-      );
-      final asset = result.project.assets.values.single;
-      expect(asset.name, '无后缀立绘.png');
-      expect(asset.key, startsWith('local_'));
-      expect(asset.width, 32);
-      expect(asset.height, 48);
-    });
 
     test('attach_asset 对非法魔数与超限尺寸返回 unsupportedAsset', () {
       final project = sampleProject();
@@ -376,20 +392,6 @@ void main() {
       );
     });
 
-    test('changes 中 affectedRefs 保存每步快照，不被后续操作覆盖', () {
-      final project = sampleProject();
-      final refs = EditorRefTable.fromProject(project);
-      final result = EditorPatch.apply(
-        project: project,
-        refs: refs,
-        operations: [
-          {'op': 'set_marker', 'ref': 'b1', 'color': 'red'},
-          {'op': 'set_marker', 'ref': 'b2', 'color': 'cyan'},
-        ],
-      );
-      expect(result.changes[0]['affectedRefs'], ['b1']);
-      expect(result.changes[1]['affectedRefs'], ['b2']);
-    });
 
     test('set_metadata 兼容 args.title、警告 description 并拒绝空写入', () {
       final project = sampleProject();
@@ -453,116 +455,117 @@ void main() {
           ),
         ),
       );
+      {
+        final project = sampleProject();
+        final refs = EditorRefTable.fromProject(project);
+        final result = EditorPatch.apply(
+          project: project,
+          refs: refs,
+          operations: [
+            {'op': 'insert_beat', 'sceneRef': 's1', 'beatTitle': '备选标题'},
+            {'op': 'insert_beat', 'sceneRef': 's1'},
+            {'op': 'rename', 'ref': 's1', 'title': '改名第一幕'},
+            {'op': 'rename', 'beatRef': 'b1', 'title': '改名分镜'},
+          ],
+        );
+        expect(result.project.scenes[0].title, '改名第一幕');
+        expect(
+          result.project.scenes[0].beats.map((beat) => beat.title).toList(),
+          ['改名分镜', '转景', '备选标题', '新分镜'],
+        );
+
+        expect(
+          () => EditorPatch.apply(
+            project: project,
+            refs: refs,
+            operations: [
+              {'op': 'rename', 'ref': 'c1', 'title': '非法'},
+            ],
+          ),
+          throwsA(
+            isA<EditorToolError>().having(
+              (e) => e.message,
+              'message',
+              contains('重命名仅支持幕或分镜引用'),
+            ),
+          ),
+        );
+        expect(
+          () => EditorPatch.apply(
+            project: project,
+            refs: refs,
+            operations: [
+              {'op': 'rename', 'ref': 's1', 'title': ' '},
+            ],
+          ),
+          throwsA(
+            isA<EditorToolError>().having(
+              (e) => e.code,
+              'code',
+              EditorToolError.invalidOperation,
+            ),
+          ),
+        );
+        expect(
+          () => EditorPatch.apply(
+            project: project,
+            refs: refs,
+            scope: const EditorScope.limited(sceneRefs: {'s1'}),
+            operations: [
+              {'op': 'rename', 'ref': 's2', 'title': '越权'},
+            ],
+          ),
+          throwsA(
+            isA<EditorToolError>().having(
+              (e) => e.code,
+              'code',
+              EditorToolError.permissionDenied,
+            ),
+          ),
+        );
+      }
+      {
+        final project = sampleProject();
+        final refs = EditorRefTable.fromProject(project);
+        expect(
+          () => EditorPatch.apply(
+            project: project,
+            refs: refs,
+            operations: [
+              {
+                'op': 'set_marker',
+                'ref': 'b1',
+                'marker': {'color': 'pink'},
+              },
+            ],
+          ),
+          throwsA(
+            isA<EditorToolError>()
+                .having((e) => e.code, 'code', EditorToolError.invalidOperation)
+                .having((e) => e.message, 'message', contains('不支持的标记颜色')),
+          ),
+        );
+        expect(
+          () => EditorPatch.apply(
+            project: project,
+            refs: refs,
+            operations: [
+              {'op': 'set_marker', 'ref': 'b1', 'color': 'orange'},
+            ],
+          ),
+          throwsA(
+            isA<EditorToolError>().having(
+              (e) => e.code,
+              'code',
+              EditorToolError.invalidOperation,
+            ),
+          ),
+        );
+      }
+
     });
 
-    test('insert_beat 兼容 beatTitle，rename 支持幕与分镜并拒绝指令引用', () {
-      final project = sampleProject();
-      final refs = EditorRefTable.fromProject(project);
-      final result = EditorPatch.apply(
-        project: project,
-        refs: refs,
-        operations: [
-          {'op': 'insert_beat', 'sceneRef': 's1', 'beatTitle': '备选标题'},
-          {'op': 'insert_beat', 'sceneRef': 's1'},
-          {'op': 'rename', 'ref': 's1', 'title': '改名第一幕'},
-          {'op': 'rename', 'beatRef': 'b1', 'title': '改名分镜'},
-        ],
-      );
-      expect(result.project.scenes[0].title, '改名第一幕');
-      expect(
-        result.project.scenes[0].beats.map((beat) => beat.title).toList(),
-        ['改名分镜', '转景', '备选标题', '新分镜'],
-      );
 
-      expect(
-        () => EditorPatch.apply(
-          project: project,
-          refs: refs,
-          operations: [
-            {'op': 'rename', 'ref': 'c1', 'title': '非法'},
-          ],
-        ),
-        throwsA(
-          isA<EditorToolError>().having(
-            (e) => e.message,
-            'message',
-            contains('重命名仅支持幕或分镜引用'),
-          ),
-        ),
-      );
-      expect(
-        () => EditorPatch.apply(
-          project: project,
-          refs: refs,
-          operations: [
-            {'op': 'rename', 'ref': 's1', 'title': ' '},
-          ],
-        ),
-        throwsA(
-          isA<EditorToolError>().having(
-            (e) => e.code,
-            'code',
-            EditorToolError.invalidOperation,
-          ),
-        ),
-      );
-      expect(
-        () => EditorPatch.apply(
-          project: project,
-          refs: refs,
-          scope: const EditorScope.limited(sceneRefs: {'s1'}),
-          operations: [
-            {'op': 'rename', 'ref': 's2', 'title': '越权'},
-          ],
-        ),
-        throwsA(
-          isA<EditorToolError>().having(
-            (e) => e.code,
-            'code',
-            EditorToolError.permissionDenied,
-          ),
-        ),
-      );
-    });
-
-    test('set_marker 拒绝未知标记颜色而非静默清空', () {
-      final project = sampleProject();
-      final refs = EditorRefTable.fromProject(project);
-      expect(
-        () => EditorPatch.apply(
-          project: project,
-          refs: refs,
-          operations: [
-            {
-              'op': 'set_marker',
-              'ref': 'b1',
-              'marker': {'color': 'pink'},
-            },
-          ],
-        ),
-        throwsA(
-          isA<EditorToolError>()
-              .having((e) => e.code, 'code', EditorToolError.invalidOperation)
-              .having((e) => e.message, 'message', contains('不支持的标记颜色')),
-        ),
-      );
-      expect(
-        () => EditorPatch.apply(
-          project: project,
-          refs: refs,
-          operations: [
-            {'op': 'set_marker', 'ref': 'b1', 'color': 'orange'},
-          ],
-        ),
-        throwsA(
-          isA<EditorToolError>().having(
-            (e) => e.code,
-            'code',
-            EditorToolError.invalidOperation,
-          ),
-        ),
-      );
-    });
 
     test('insert_commands 省略 beatRef 时可从 after/before 反查并校验跨分镜与权限', () {
       final project = sampleProject();

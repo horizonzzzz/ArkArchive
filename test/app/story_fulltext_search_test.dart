@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,108 +8,69 @@ import 'package:arknights_story_player/app/story_index/story_line_replay.dart';
 import 'package:arknights_story_player/app/story_index/story_search_engine.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 
-class _TestIndexReader implements StoryIndexReader {
-  _TestIndexReader(this.metaGz, this.bucketsGz, this.chunksGz);
-  final Uint8List metaGz;
-  final Map<int, Uint8List> bucketsGz;
-  final Map<int, Uint8List> chunksGz;
+import '../helpers/story_index_fixtures.dart';
 
-  @override
-  Future<Uint8List> readMetaCompressed() async => metaGz;
+final _fixtureMeta = StoryIndexMeta(
+  version: storyIndexFormatVersion,
+  bucketCount: 4,
+  storiesPerChunk: 24,
+  stories: const [
+    IndexedStoryMeta(
+      storyId: 0,
+      path: 'activities/act_bb/level_bb_01_beg',
+      groupType: 'ACTIVITY',
+      chapter: '巴别塔',
+      code: 'BB-1',
+      name: '回响',
+      tag: '行动前',
+      scriptHash: 'hash-bb1',
+      chunkId: 0,
+      lineCount: 3,
+    ),
+  ],
+  speakers: const [
+    SpeakerEntry(id: 0, rawName: '凯尔希', personId: 'op:char_003_kalts'),
+    SpeakerEntry(id: 1, rawName: '特蕾西娅', personId: 'npc:theresia'),
+  ],
+  personStories: const {
+    'op:char_003_kalts': [0],
+    'npc:theresia': [0],
+  },
+);
 
-  @override
-  Future<Uint8List> readPostingBucketCompressed(int bucketId) async =>
-      bucketsGz[bucketId]!;
-
-  @override
-  Future<Uint8List> readChunkCompressed(int chunkId) async =>
-      chunksGz[chunkId]!;
-}
-
-Future<StorySearchEngine> _createTestEngine() {
-  const bucketCount = 4;
-  final meta = StoryIndexMeta(
-    version: storyIndexFormatVersion,
-    bucketCount: bucketCount,
-    storiesPerChunk: 24,
-    stories: const [
-      IndexedStoryMeta(
-        storyId: 0,
-        path: 'activities/act_bb/level_bb_01_beg',
-        groupType: 'ACTIVITY',
-        chapter: '巴别塔',
-        code: 'BB-1',
-        name: '回响',
-        tag: '行动前',
-        scriptHash: 'hash-bb1',
-        chunkId: 0,
-        lineCount: 3,
+const _fixtureBlocks = [
+  IndexedStoryBlock(
+    storyId: 0,
+    lines: [
+      IndexedLine(
+        commandIndex: 0,
+        line: 1,
+        type: StoryLineType.dialogue,
+        speakerId: 1,
+        text: '欢迎回到卡兹戴尔。',
+      ),
+      IndexedLine(
+        commandIndex: 2,
+        line: 4,
+        type: StoryLineType.dialogue,
+        speakerId: 0,
+        text: '巴别塔的使命远未结束。',
+      ),
+      IndexedLine(
+        commandIndex: 4,
+        line: 6,
+        type: StoryLineType.narration,
+        speakerId: -1,
+        text: '夜风掠过高塔。',
       ),
     ],
-    speakers: const [
-      SpeakerEntry(id: 0, rawName: '凯尔希', personId: 'op:char_003_kalts'),
-      SpeakerEntry(id: 1, rawName: '特蕾西娅', personId: 'npc:theresia'),
-    ],
-    personStories: const {
-      'op:char_003_kalts': [0],
-      'npc:theresia': [0],
-    },
-  );
-  final blocks = const [
-    IndexedStoryBlock(
-      storyId: 0,
-      lines: [
-        IndexedLine(
-          commandIndex: 0,
-          line: 1,
-          type: StoryLineType.dialogue,
-          speakerId: 1,
-          text: '欢迎回到卡兹戴尔。',
-        ),
-        IndexedLine(
-          commandIndex: 2,
-          line: 4,
-          type: StoryLineType.dialogue,
-          speakerId: 0,
-          text: '巴别塔的使命远未结束。',
-        ),
-        IndexedLine(
-          commandIndex: 4,
-          line: 6,
-          type: StoryLineType.narration,
-          speakerId: -1,
-          text: '夜风掠过高塔。',
-        ),
-      ],
-    ),
-  ];
+  ),
+];
 
-  final buckets = <int, Map<String, List<int>>>{
-    for (var b = 0; b < bucketCount; b++) b: <String, List<int>>{},
-  };
-  for (final block in blocks) {
-    final tokens = <String>{};
-    for (final line in block.lines) {
-      tokens.addAll(tokenizeForIndex(line.text));
-    }
-    for (final token in tokens) {
-      final b = postingBucketOf(token, bucketCount);
-      buckets[b]!.putIfAbsent(token, () => []).add(block.storyId);
-    }
-  }
-
-  final reader = _TestIndexReader(
-    Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(meta.toJson())))),
-    {
-      for (final entry in buckets.entries)
-        entry.key: Uint8List.fromList(
-          gzip.encode(encodePostingBucket(entry.value)),
-        ),
-    },
-    {0: Uint8List.fromList(gzip.encode(encodeStoryChunk(blocks)))},
-  );
-  return StorySearchEngine.open(reader);
-}
+Future<StorySearchEngine> _createTestEngine() async => openTestStorySearchEngine(
+  meta: _fixtureMeta,
+  blocks: _fixtureBlocks,
+);
 
 void main() {
   testWidgets('StoryFulltextPanel 展示引导、检索结果、上下文抽屉并触发回放', (tester) async {
@@ -283,29 +241,10 @@ void main() {
         'op:char_003_kalts': [for (var i = 0; i < storyCount; i++) i],
       },
     );
-    final buckets = <int, Map<String, List<int>>>{
-      for (var b = 0; b < bucketCount; b++) b: <String, List<int>>{},
-    };
-    for (final block in blocks) {
-      final tokens = <String>{};
-      for (final line in block.lines) {
-        tokens.addAll(tokenizeForIndex(line.text));
-      }
-      for (final token in tokens) {
-        final b = postingBucketOf(token, bucketCount);
-        buckets[b]!.putIfAbsent(token, () => []).add(block.storyId);
-      }
-    }
-    final countingReader = _CountingIndexReader(
-      Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(meta.toJson())))),
-      {
-        for (final entry in buckets.entries)
-          entry.key: Uint8List.fromList(
-            gzip.encode(encodePostingBucket(entry.value)),
-          ),
-      },
-      {0: Uint8List.fromList(gzip.encode(encodeStoryChunk(blocks)))},
-      onChunkRead: () => chunkReads++,
+    final countingReader = buildTestStoryIndexReader(
+      meta: meta,
+      blocks: blocks,
+      onChunkRead: (_) => chunkReads++,
     );
 
     tester.view.physicalSize = const Size(390, 844);
@@ -354,21 +293,4 @@ void main() {
     expect(find.byKey(const Key('fulltext-load-more')), findsNothing);
     expect(chunkReads, readsBeforeLoadMore);
   });
-}
-
-class _CountingIndexReader extends _TestIndexReader {
-  _CountingIndexReader(
-    super.metaGz,
-    super.bucketsGz,
-    super.chunksGz, {
-    required this.onChunkRead,
-  });
-
-  final VoidCallback onChunkRead;
-
-  @override
-  Future<Uint8List> readChunkCompressed(int chunkId) {
-    onChunkRead();
-    return super.readChunkCompressed(chunkId);
-  }
 }

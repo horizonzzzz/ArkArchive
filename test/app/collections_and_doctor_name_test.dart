@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -8,10 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/backup/backup_config.dart';
 import 'package:arknights_story_player/app/backup/backup_manifest.dart';
-import 'package:arknights_story_player/app/backup/backup_remote.dart';
 import 'package:arknights_story_player/app/backup/backup_service.dart';
-import 'package:arknights_story_player/app/cache/cache_job.dart';
-import 'package:arknights_story_player/app/cache/cache_page.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/app/collections/collections_model.dart';
 import 'package:arknights_story_player/app/collections/collections_page.dart';
@@ -20,10 +16,7 @@ import 'package:arknights_story_player/app/collections/quote_share_renderer.dart
 import 'package:arknights_story_player/app/home/settings_page.dart';
 import 'package:arknights_story_player/app/home/story_launcher.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
-import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
-import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
-import 'package:arknights_story_player/story_player/data/file_cache.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:arknights_story_player/story_player/data/story_repository.dart';
@@ -34,6 +27,7 @@ import 'package:arknights_story_player/story_player/script.dart';
 import 'package:arknights_story_player/story_player/stage_state.dart';
 import 'package:arknights_story_player/story_player/ui/story_player.dart';
 
+import '../helpers/backup_fakes.dart';
 import '../helpers/memory_cache.dart';
 
 class _DesktopAssetStore extends AssetStore {
@@ -43,137 +37,6 @@ class _DesktopAssetStore extends AssetStore {
   bool get isMobile => false;
 }
 
-class _MemoryFileCache extends FileCache {
-  final Map<Uri, Uint8List> data = {};
-  bool failWrites = false;
-
-  @override
-  Future<void> clear({Set<Uri> keep = const {}}) async {
-    data.removeWhere((uri, _) => !keep.contains(uri));
-  }
-
-  @override
-  Future<void> delete(Uri uri, {String? story}) async => data.remove(uri);
-
-  @override
-  Future<void> deleteStory(String story) async {}
-
-  @override
-  Future<String?> location() async => null;
-
-  @override
-  Future<void> openDirectory() async {}
-
-  @override
-  Future<Uint8List?> read(
-    Uri uri, {
-    String? story,
-    bool allowShared = true,
-  }) async => data[uri];
-
-  @override
-  Future<void> setDirectory(String parentPath) async {}
-
-  @override
-  Future<int> size() async => 0;
-
-  @override
-  Future<void> write(Uri uri, Uint8List bytes, {String? story}) async {
-    if (failWrites) {
-      throw StateError('模拟磁盘写入失败');
-    }
-    data[uri] = Uint8List.fromList(bytes);
-  }
-}
-
-class _MemorySecretStore implements BackupSecretStore {
-  final Map<String, String> values = {};
-
-  @override
-  Future<void> delete(String key) async => values.remove(key);
-
-  @override
-  Future<String?> read(String key) async => values[key];
-
-  @override
-  Future<void> write(String key, String value) async => values[key] = value;
-}
-
-class _MemoryEditorStorage extends EditorStorage {
-  @override
-  Future<int?> storageBytes() async => 0;
-
-  @override
-  Future<Uint8List?> readAssetBytes(String id, String assetKey) async => null;
-
-  @override
-  Future<List<EditorRawDraft>> listRawDrafts() async => const [];
-
-  @override
-  Future<EditorDraftScanResult> scanRawDrafts() async =>
-      const EditorDraftScanResult(drafts: [], skippedCorruptedCount: 0);
-
-  @override
-  Future<void> writeRawDraft({
-    required String id,
-    required Uint8List metadataBytes,
-    Uint8List? positionBytes,
-    Map<String, Uint8List> assets = const {},
-  }) async {}
-
-  @override
-  Future<void> delete(String id) async {}
-}
-
-class _MemoryRemoteClient implements BackupRemoteClient {
-  final Map<String, Uint8List> objects = {};
-
-  @override
-  void close() {}
-
-  @override
-  Future<void> delete(String path, {BackupCancelToken? cancelToken}) async {
-    objects.remove(path);
-  }
-
-  @override
-  Future<void> ensureDirectory(
-    String path, {
-    BackupCancelToken? cancelToken,
-  }) async {}
-
-  @override
-  Future<Uint8List?> get(String path, {BackupCancelToken? cancelToken}) async =>
-      objects[path];
-
-  @override
-  Future<bool> head(String path, {BackupCancelToken? cancelToken}) async =>
-      objects.containsKey(path);
-
-  @override
-  Future<void> put(
-    String path,
-    Uint8List bytes, {
-    String contentType = 'application/octet-stream',
-    BackupCancelToken? cancelToken,
-  }) async {
-    objects[path] = Uint8List.fromList(bytes);
-  }
-
-  @override
-  Future<void> testConnection({BackupCancelToken? cancelToken}) async {}
-
-  @override
-  Future<List<String>> list(
-    String logicalDirPath, {
-    BackupCancelToken? cancelToken,
-  }) async {
-    final prefix = logicalDirPath.endsWith('/')
-        ? logicalDirPath
-        : '$logicalDirPath/';
-    return objects.keys.where((path) => path.startsWith(prefix)).toList();
-  }
-}
 
 void main() {
   group('博士自定义称呼', () {
@@ -237,7 +100,7 @@ void main() {
       expect(engine.state.subtitle?.templateText, '记录对象：{@nickname}');
     });
 
-    testWidgets('SettingsPage 博士称呼聚焦输入期间不覆写输入框，失焦后规范化', (tester) async {
+    testWidgets('SettingsPage 博士称呼聚焦输入保护、失焦规范化与重置', (tester) async {
       var settings = const PlaybackSettings();
       await tester.pumpWidget(
         MaterialApp(
@@ -271,6 +134,7 @@ void main() {
       );
       await tester.tap(find.text('基础设置'));
       await tester.pumpAndSettle();
+      expect(find.text('效果预览：欢迎回来，博士。'), findsOneWidget);
 
       final inputFinder = find.byKey(const ValueKey('setting-doctor-name'));
       await tester.tap(inputFinder);
@@ -289,43 +153,6 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('other-focus-target')));
       await tester.pump();
       expect(editable.controller.text, '指挥官');
-    });
-
-    testWidgets('SettingsPage 基础设置可编辑、预览与重置博士称呼', (tester) async {
-      var settings = const PlaybackSettings();
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildAppTheme(light: false),
-          home: Scaffold(
-            body: StatefulBuilder(
-              builder: (context, setState) => SettingsPage(
-                concurrency: 4,
-                onConcurrencyChanged: (_) {},
-                isMobile: false,
-                isDesktop: true,
-                caching: false,
-                onOpenDirectory: () {},
-                onMoveDirectory: () {},
-                directoryBusy: false,
-                onClearCache: () {},
-                settings: settings,
-                onSettingsChanged: (next) => setState(() => settings = next),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.tap(find.text('基础设置'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('效果预览：欢迎回来，博士。'), findsOneWidget);
-      await tester.enterText(
-        find.byKey(const ValueKey('setting-doctor-name')),
-        '指挥官',
-      );
-      await tester.pump();
-      expect(settings.doctorName, '指挥官');
-      expect(find.text('效果预览：欢迎回来，指挥官。'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('setting-doctor-name-reset')));
       await tester.pump();
@@ -336,7 +163,7 @@ void main() {
 
   group('个人收藏、摘录持久化与 WebDAV/S3 备份同步', () {
     test('CollectionsStore 增删改查且 clearCache 时保留收藏记录', () async {
-      final cache = _MemoryFileCache();
+      final cache = FailingMemoryCache();
       final store = AssetStore(cache: cache);
       final collections = CollectionsStore(store);
 
@@ -393,7 +220,7 @@ void main() {
     });
 
     test('CollectionsStore 写盘失败时抛出异常并回滚到最近一次成功落盘快照', () async {
-      final cache = _MemoryFileCache();
+      final cache = FailingMemoryCache();
       final store = AssetStore(cache: cache);
       final collections = CollectionsStore(store);
       const group = StoryGroup(
@@ -426,7 +253,7 @@ void main() {
     });
 
     test('BackupService 备份与智能合并恢复个人收藏与台词摘录', () async {
-      final remote = _MemoryRemoteClient();
+      final remote = MemoryBackupRemoteClient();
       final config = const BackupConfig(
         activeProvider: BackupProviderType.webdav,
         webdav: WebDavConfig(
@@ -442,7 +269,7 @@ void main() {
       );
 
       // 设备 A：写入收藏与博士名并备份。
-      final storeA = AssetStore(cache: _MemoryFileCache());
+      final storeA = AssetStore(cache: FailingMemoryCache());
       await storeA.setPlaybackSettings(
         const PlaybackSettings(doctorName: '巴别塔恶灵'),
       );
@@ -462,10 +289,10 @@ void main() {
 
       final serviceA = BackupService(
         store: storeA,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: BackupConfigRepository(
           store: storeA,
-          secretStore: _MemorySecretStore(),
+          secretStore: MemoryBackupSecretStore(),
         ),
         collectionsStore: collectionsA,
         remoteFactory: (_) => remote,
@@ -475,7 +302,7 @@ void main() {
       expect(backupResult.collectionTotalCount, 2);
 
       // 设备 B：拥有一条本地独有摘录，智能合并恢复后应同时保留双方数据并同步博士名。
-      final storeB = AssetStore(cache: _MemoryFileCache());
+      final storeB = AssetStore(cache: FailingMemoryCache());
       final collectionsB = CollectionsStore(storeB);
       await collectionsB.saveQuote(
         id: 'quote_local_b',
@@ -488,10 +315,10 @@ void main() {
 
       final serviceB = BackupService(
         store: storeB,
-        editorStorage: _MemoryEditorStorage(),
+        editorStorage: MemoryBackupEditorStorage(),
         configRepository: BackupConfigRepository(
           store: storeB,
-          secretStore: _MemorySecretStore(),
+          secretStore: MemoryBackupSecretStore(),
         ),
         collectionsStore: collectionsB,
         remoteFactory: (_) => remote,
@@ -574,44 +401,9 @@ void main() {
   });
 
   group('UI 集成验证', () {
-    testWidgets('CachePage 在队列 >= 2 时显示批量暂停与取消按钮', (tester) async {
-      var toggleAllCalled = 0;
-      var cancelAllCalled = 0;
-      final job1 = CacheJob(const StoryEntry('幕一', 's/1'))
-        ..status = CacheJobStatus.downloading;
-      final job2 = CacheJob(const StoryEntry('幕二', 's/2'))
-        ..status = CacheJobStatus.waiting;
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildAppTheme(light: false),
-          home: Scaffold(
-            body: CachePage(
-              cached: const [],
-              jobs: {'s/1': job1, 's/2': job2},
-              onBrowse: () {},
-              onRetry: (_) {},
-              onOpen: (_) {},
-              onToggleJob: (_) {},
-              onRemoveJob: (_) {},
-              onToggleAllJobs: () => toggleAllCalled++,
-              onCancelAllJobs: () => cancelAllCalled++,
-              onDeleteCached: (_) {},
-              deleting: false,
-              caching: true,
-              done: 0,
-              total: 2,
-            ),
-          ),
-        ),
-      );
-      await tester.tap(find.byKey(const Key('cache-toggle-all')));
-      await tester.tap(find.byKey(const Key('cache-cancel-all')));
-      expect(toggleAllCalled, 1);
-      expect(cancelAllCalled, 1);
-    });
 
     testWidgets('CollectionsPage 支持三个分段切换与摘录关键词筛选', (tester) async {
-      final store = AssetStore(cache: _MemoryFileCache());
+      final store = AssetStore(cache: FailingMemoryCache());
       final collections = CollectionsStore(store);
       await collections.saveQuote(
         storyPath: 'main/1',
@@ -652,7 +444,7 @@ void main() {
     });
 
     testWidgets('StoryPlayer 顶栏合并为单个摘录与截图图标并弹出三项操作菜单', (tester) async {
-      final store = AssetStore(cache: _MemoryFileCache());
+      final store = AssetStore(cache: FailingMemoryCache());
       final collections = CollectionsStore(store);
       final prepared = PreparedStory(
         StoryDocument(
@@ -705,7 +497,7 @@ void main() {
     });
 
     testWidgets('CollectionsPage 取消收藏写盘失败时回滚并弹出错误提示', (tester) async {
-      final cache = _MemoryFileCache();
+      final cache = FailingMemoryCache();
       final store = AssetStore(cache: cache);
       final collections = CollectionsStore(store);
       await collections.toggleChapter(
@@ -745,7 +537,7 @@ void main() {
     });
 
     testWidgets('StoryPlayer 对话记录多选超过 8 句时明确标注电影长图截取前 8 句', (tester) async {
-      final store = AssetStore(cache: _MemoryFileCache());
+      final store = AssetStore(cache: FailingMemoryCache());
       final collections = CollectionsStore(store);
       final scriptText = [
         for (var i = 1; i <= 10; i++) '[name="阿米娅"]第 $i 句测试台词。',
@@ -867,7 +659,7 @@ void main() {
           theme: buildAppTheme(light: false),
           home: StoryLauncher(
             repository: repo,
-            editorStorage: _MemoryEditorStorage(),
+            editorStorage: MemoryBackupEditorStorage(),
           ),
         ),
       );

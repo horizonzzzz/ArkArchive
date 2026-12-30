@@ -45,6 +45,66 @@ AgentConversationData _conversation(
   },
 );
 
+
+const _projectA = '0123456789abcdef0123456789abcdef';
+const _projectB = 'fedcba9876543210fedcba9876543210';
+
+/// File 与 Memory 共用的删除粒度与跨作品隔离契约。
+Future<void> _runDeleteAndIsolationContract(AgentSessionStore store) async {
+  await store.writeConversation(_projectA, _conversation('conv-1'));
+  await store.writeConversation(_projectA, _conversation('conv-2'));
+  await store.deleteConversation(_projectA, 'conv-1');
+  expect(await store.readConversation(_projectA, 'conv-1'), isNull);
+  expect(await store.readConversation(_projectA, 'conv-2'), isNotNull);
+
+  await store.write(
+    _projectA,
+    AgentProjectSessionData(
+      projectId: _projectA,
+      activeConversationId: 'conv-1',
+      conversations: [_summary('conv-1')],
+    ),
+  );
+  await store.writeConversation(_projectA, _conversation('conv-1'));
+  await store.writeConversation(_projectA, _conversation('conv-2'));
+  await store.writeTemp(_projectA, 'keep.bin', Uint8List.fromList([5, 6]));
+  await store.deleteAllConversations(_projectA);
+  expect(await store.readConversation(_projectA, 'conv-1'), isNull);
+  final session = await store.read(_projectA);
+  expect(session.activeConversationId, 'conv-1');
+  expect(session.conversations.single.id, 'conv-1');
+  expect(await store.readTemp(_projectA, 'keep.bin'), [5, 6]);
+
+  await store.write(_projectB, AgentProjectSessionData(projectId: _projectB));
+  await store.writeConversation(_projectA, _conversation('conv-3'));
+  await store.writeConversation(_projectB, _conversation('conv-1'));
+  await store.writeTemp(_projectA, 'a.bin', Uint8List.fromList([9, 8]));
+  await store.writeTemp(_projectB, 'b.bin', Uint8List.fromList([7, 6]));
+  await store.deleteForProject(_projectA);
+  expect(await store.readConversation(_projectA, 'conv-3'), isNull);
+  expect(await store.readTemp(_projectA, 'a.bin'), isNull);
+  expect((await store.read(_projectA)).activeConversationId, isNull);
+  expect(await store.readConversation(_projectB, 'conv-1'), isNotNull);
+  expect(await store.readTemp(_projectB, 'b.bin'), [7, 6]);
+
+  await store.writeConversation(
+    _projectB,
+    AgentConversationData(
+      conversationId: 'conv-1',
+      summary: _summary('conv-1', title: 'B 的对话'),
+      messages: const [
+        {'id': 'm1', 'role': 'user', 'text': 'B 的消息'},
+      ],
+    ),
+  );
+  await store.writeConversation(_projectA, _conversation('conv-1'));
+  await store.deleteConversation(_projectA, 'conv-1');
+  expect(await store.readConversation(_projectA, 'conv-1'), isNull);
+  final b = await store.readConversation(_projectB, 'conv-1');
+  expect(b!.summary.title, 'B 的对话');
+  expect(b.messages.single['text'], 'B 的消息');
+}
+
 void main() {
   group('FileAgentSessionStore 原子持久化与作品隔离', () {
     late Directory tempDir;
@@ -146,6 +206,16 @@ void main() {
       expect(restored.pendingCandidates.single.payload['proposalId'], 'prop-1');
       expect(restored.workingCopy?.revision, 2);
       expect(await reopened.readTemp(projectA, 'cand_1.png'), [1, 2, 3, 4]);
+
+      // 损坏的作品级 JSON 回退为空数据，不抛未捕获异常。
+      final brokenFile = File('${tempDir.path}/agent_sessions/$projectB.json');
+      await brokenFile.create(recursive: true);
+      await brokenFile.writeAsString('{corrupted json');
+      final fallback = await store.read(projectB);
+      expect(fallback.projectId, projectB);
+      expect(fallback.schemaVersion, 2);
+      expect(fallback.activeConversationId, isNull);
+      expect(fallback.conversations, isEmpty);
     });
 
     test('对话明细往返（压缩摘要与附件元信息）且与作品文件分离', () async {
@@ -204,7 +274,12 @@ void main() {
       expect(await store.readConversation(projectA, 'missing'), isNull);
     });
 
-    test('非法 conversationId 路径穿越被拦截', () async {
+    test('路径穿越与非法 conversationId 在 File/Memory 存储均被拦截', () async {
+      await store.writeConversation(projectA, _conversation('safe'));
+      await store.write(
+        projectA,
+        AgentProjectSessionData(projectId: projectA),
+      );
       for (final bad in [
         '../evil',
         'a/b',
@@ -220,111 +295,53 @@ void main() {
           throwsA(isA<Exception>()),
           reason: 'readConversation 应拒绝 $bad',
         );
-        await expectLater(
-          store.writeConversation(projectA, _conversation('safe')),
-          completes,
-        );
-        await expectLater(
-          store.write(projectA, AgentProjectSessionData(projectId: projectA)),
-          completes,
-        );
         expect(
           () => store.conversationFile(projectA, bad),
           throwsA(isA<Exception>()),
           reason: 'conversationFile 应拒绝 $bad',
         );
       }
-    });
-
-    test('writeConversation 校验 data.conversationId 合法性', () async {
-      final bad = AgentConversationData(
+      final badData = AgentConversationData(
         conversationId: '../evil',
         summary: _summary('../evil'),
       );
       await expectLater(
-        store.writeConversation(projectA, bad),
+        store.writeConversation(projectA, badData),
+        throwsA(isA<Exception>()),
+      );
+
+      final memory = MemoryAgentSessionStore();
+      await expectLater(
+        memory.readConversation(projectA, '../evil'),
+        throwsA(isA<Exception>()),
+      );
+      await expectLater(
+        memory.deleteConversation(projectA, 'a/b'),
+        throwsA(isA<Exception>()),
+      );
+      await expectLater(
+        memory.writeConversation(
+          projectA,
+          AgentConversationData(conversationId: '..', summary: _summary('..')),
+        ),
         throwsA(isA<Exception>()),
       );
     });
 
-    test('deleteConversation 只删除指定对话', () async {
-      await store.writeConversation(projectA, _conversation('conv-1'));
-      await store.writeConversation(projectA, _conversation('conv-2'));
-
-      await store.deleteConversation(projectA, 'conv-1');
-
-      expect(await store.readConversation(projectA, 'conv-1'), isNull);
-      expect(await store.readConversation(projectA, 'conv-2'), isNotNull);
-    });
-
-    test('deleteAllConversations 清空对话目录但保留作品文件与暂存目录', () async {
-      await store.write(
-        projectA,
-        AgentProjectSessionData(
-          projectId: projectA,
-          activeConversationId: 'conv-1',
-          conversations: [_summary('conv-1')],
-        ),
-      );
-      await store.writeConversation(projectA, _conversation('conv-1'));
-      await store.writeConversation(projectA, _conversation('conv-2'));
-      await store.writeTemp(projectA, 'keep.bin', Uint8List.fromList([5, 6]));
-
-      await store.deleteAllConversations(projectA);
-
-      expect(store.conversationsDirectory(projectA).existsSync(), isFalse);
-      expect(await store.readConversation(projectA, 'conv-1'), isNull);
-      final session = await store.read(projectA);
-      expect(session.activeConversationId, 'conv-1');
-      expect(session.conversations.single.id, 'conv-1');
-      expect(await store.readTemp(projectA, 'keep.bin'), [5, 6]);
-    });
-
-    test('deleteForProject 级联清理作品文件、对话目录与临时目录，不影响其他作品', () async {
-      await store.write(projectA, AgentProjectSessionData(projectId: projectA));
-      await store.write(projectB, AgentProjectSessionData(projectId: projectB));
-      await store.writeConversation(projectA, _conversation('conv-1'));
-      await store.writeConversation(projectB, _conversation('conv-1'));
-      await store.writeTemp(projectA, 'a.bin', Uint8List.fromList([9, 8]));
-      await store.writeTemp(projectB, 'b.bin', Uint8List.fromList([7, 6]));
-
-      await store.deleteForProject(projectA);
+    test('删除粒度与跨作品隔离契约（File）', () async {
+      await _runDeleteAndIsolationContract(store);
 
       expect(
         File('${tempDir.path}/agent_sessions/$projectA.json').existsSync(),
         isFalse,
       );
-      expect(store.conversationsDirectory(projectA).existsSync(), isFalse);
-      expect(await store.readConversation(projectA, 'conv-1'), isNull);
-      expect(await store.readTemp(projectA, 'a.bin'), isNull);
-
       expect(
         File('${tempDir.path}/agent_sessions/$projectB.json').existsSync(),
         isTrue,
       );
-      expect(await store.readConversation(projectB, 'conv-1'), isNotNull);
-      expect(await store.readTemp(projectB, 'b.bin'), [7, 6]);
-    });
-
-    test('作品之间相同 conversationId 互不干扰', () async {
-      await store.writeConversation(projectA, _conversation('conv-1'));
-      await store.writeConversation(
-        projectB,
-        AgentConversationData(
-          conversationId: 'conv-1',
-          summary: _summary('conv-1', title: 'B 的对话'),
-          messages: const [
-            {'id': 'm1', 'role': 'user', 'text': 'B 的消息'},
-          ],
-        ),
-      );
-
-      await store.deleteConversation(projectA, 'conv-1');
-
-      expect(await store.readConversation(projectA, 'conv-1'), isNull);
-      final b = await store.readConversation(projectB, 'conv-1');
-      expect(b!.summary.title, 'B 的对话');
-      expect(b.messages.single['text'], 'B 的消息');
+      await store.writeConversation(projectA, _conversation('conv-x'));
+      await store.deleteAllConversations(projectA);
+      expect(store.conversationsDirectory(projectA).existsSync(), isFalse);
     });
 
     test('并发写入同一作品串行执行，不产生 .tmp 残留或损坏文件', () async {
@@ -367,236 +384,180 @@ void main() {
       }
       expect(leftovers, isEmpty);
     });
-
-    test('损坏的作品级 JSON 回退为空数据，不抛未捕获异常', () async {
-      final sessionFile = File('${tempDir.path}/agent_sessions/$projectA.json');
-      await sessionFile.create(recursive: true);
-      await sessionFile.writeAsString('{corrupted json');
-
-      final data = await store.read(projectA);
-      expect(data.projectId, projectA);
-      expect(data.schemaVersion, 2);
-      expect(data.activeConversationId, isNull);
-      expect(data.conversations, isEmpty);
-    });
   });
 
   group('MemoryAgentSessionStore 与模型序列化', () {
     const projectA = '0123456789abcdef0123456789abcdef';
-    const projectB = 'fedcba9876543210fedcba9876543210';
 
-    test('对话读写、删除与 deleteForProject 级联清理且深拷贝隔离', () async {
+    test('删除粒度与跨作品隔离契约（Memory）及深拷贝隔离', () async {
       final store = MemoryAgentSessionStore();
-      await store.write(
-        projectA,
-        AgentProjectSessionData(
-          projectId: projectA,
-          activeConversationId: 'conv-1',
-          conversations: [_summary('conv-1')],
-        ),
-      );
-      await store.write(projectB, AgentProjectSessionData(projectId: projectB));
+      await _runDeleteAndIsolationContract(store);
 
-      final source = _conversation('conv-1');
+      final source = _conversation('conv-d');
       await store.writeConversation(projectA, source);
-      await store.writeConversation(projectB, _conversation('conv-1'));
-
       // 修改写入源对象与读取结果均不影响存储中的副本。
       source.messages.add({'id': 'x', 'text': '外部修改'});
-      final first = await store.readConversation(projectA, 'conv-1');
+      final first = await store.readConversation(projectA, 'conv-d');
       expect(first!.messages.length, 2);
       first.messages.clear();
-      final second = await store.readConversation(projectA, 'conv-1');
+      final second = await store.readConversation(projectA, 'conv-d');
       expect(second!.messages.length, 2);
-
-      await store.deleteConversation(projectA, 'conv-1');
-      expect(await store.readConversation(projectA, 'conv-1'), isNull);
-      expect(await store.readConversation(projectB, 'conv-1'), isNotNull);
-
-      await store.deleteAllConversations(projectA);
-      expect(await store.readConversation(projectA, 'conv-1'), isNull);
-      expect(await store.readConversation(projectB, 'conv-1'), isNotNull);
-      expect((await store.read(projectA)).activeConversationId, 'conv-1');
-
-      await store.writeConversation(projectA, _conversation('conv-3'));
-      await store.deleteForProject(projectA);
-      expect(await store.readConversation(projectA, 'conv-3'), isNull);
-      expect((await store.read(projectA)).activeConversationId, isNull);
-      expect(await store.readConversation(projectB, 'conv-1'), isNotNull);
     });
 
-    test('MemoryAgentSessionStore 校验非法 conversationId', () async {
-      final store = MemoryAgentSessionStore();
-      await expectLater(
-        store.readConversation(projectA, '../evil'),
-        throwsA(isA<Exception>()),
-      );
-      await expectLater(
-        store.deleteConversation(projectA, 'a/b'),
-        throwsA(isA<Exception>()),
-      );
-      await expectLater(
-        store.writeConversation(
-          projectA,
-          AgentConversationData(conversationId: '..', summary: _summary('..')),
-        ),
-        throwsA(isA<Exception>()),
-      );
+    test('模型序列化、decode 容错与非法字段夹紧', () {
+      {
+        final summary = _summary('conv-1', messageCount: 3);
+        final updated = summary.copyWith(
+          title: '自定义标题',
+          isCustomTitle: true,
+          messageCount: 5,
+        );
+        expect(updated.title, '自定义标题');
+        expect(updated.isCustomTitle, isTrue);
+        expect(updated.messageCount, 5);
+        expect(updated.id, 'conv-1');
+
+        final restored = AgentConversationSummary.fromJson(updated.toJson());
+        expect(restored!.title, '自定义标题');
+        expect(restored.isCustomTitle, isTrue);
+        expect(restored.messageCount, 5);
+
+        final clamped = AgentConversationSummary.fromJson({
+          'id': 'conv-2',
+          'messageCount': -3,
+          'turnCount': 'bad',
+          'lastProjectRevision': -1,
+          'previewText': 12,
+          'createdAt': 'not-a-date',
+        });
+        expect(clamped, isNotNull);
+        expect(clamped!.messageCount, 0);
+        expect(clamped.turnCount, 0);
+        expect(clamped.lastProjectRevision, 0);
+        expect(clamped.previewText, '');
+        expect(clamped.updatedAt, clamped.createdAt);
+
+        expect(AgentConversationSummary.fromJson(null), isNull);
+        expect(AgentConversationSummary.fromJson({'id': 1}), isNull);
+        expect(AgentConversationSummary.fromJson({'id': ''}), isNull);
+      }
+      {
+        const attachment = AgentPersistedTurnAttachment(
+          id: 'att-1',
+          name: 'bg.png',
+          mimeType: 'image/png',
+          sizeBytes: 512,
+          usages: ['background', 'preview'],
+          assetCategory: 'background',
+          targetBeatHint: 'b2',
+        );
+        final restored = AgentPersistedTurnAttachment.fromJson(
+          attachment.toJson(),
+        );
+        expect(restored!.id, 'att-1');
+        expect(restored.sizeBytes, 512);
+        expect(restored.usages, ['background', 'preview']);
+        expect(restored.targetBeatHint, 'b2');
+
+        final clamped = AgentPersistedTurnAttachment.fromJson({
+          'id': 'att-2',
+          'sizeBytes': -10,
+          'usages': ['ok', 3, null],
+          'assetCategory': 9,
+        });
+        expect(clamped!.sizeBytes, 0);
+        expect(clamped.usages, ['ok']);
+        expect(clamped.assetCategory, isNull);
+        expect(clamped.targetBeatHint, isNull);
+        expect(AgentPersistedTurnAttachment.fromJson({'name': 'x'}), isNull);
+      }
+      {
+        final data = AgentConversationData(
+          conversationId: 'conv-1',
+          summary: _summary('conv-1'),
+          contextSummary: '摘要',
+          compressedMessageCount: -2,
+        );
+        expect(data.compressedMessageCount, 0);
+        final decoded = AgentConversationData.decode(
+          data.encode(),
+          conversationId: 'conv-1',
+        );
+        expect(decoded, isNotNull);
+        expect(decoded!.compressedMessageCount, 0);
+        expect(decoded.contextSummary, '摘要');
+
+        expect(
+          AgentConversationData.decode('{broken', conversationId: 'conv-1'),
+          isNull,
+        );
+        expect(
+          AgentConversationData.decode('[]', conversationId: 'conv-1'),
+          isNull,
+        );
+        expect(
+          AgentConversationData.decode(data.encode(), conversationId: 'conv-2'),
+          isNull,
+        );
+      }
     });
 
-    test('AgentConversationSummary 序列化、copyWith 与非法字段夹紧', () {
-      final summary = _summary('conv-1', messageCount: 3);
-      final updated = summary.copyWith(
-        title: '自定义标题',
-        isCustomTitle: true,
-        messageCount: 5,
-      );
-      expect(updated.title, '自定义标题');
-      expect(updated.isCustomTitle, isTrue);
-      expect(updated.messageCount, 5);
-      expect(updated.id, 'conv-1');
+    test('作品会话 schema v2 兼容与字段类型损坏容错', () async {
+      {
+        final legacy = AgentProjectSessionData.fromJson({
+          'projectId': projectA,
+          'messages': [
+            {'role': 'user', 'text': '旧消息'},
+          ],
+          'contextSummary': '旧摘要',
+          'compressedMessageCount': 3,
+        }, projectId: projectA);
+        expect(legacy.schemaVersion, 2);
+        expect(legacy.activeConversationId, isNull);
+        expect(legacy.conversations, isEmpty);
 
-      final restored = AgentConversationSummary.fromJson(updated.toJson());
-      expect(restored!.title, '自定义标题');
-      expect(restored.isCustomTitle, isTrue);
-      expect(restored.messageCount, 5);
+        final corrupted = AgentProjectSessionData.decode(
+          '{bad json',
+          projectId: projectA,
+        );
+        expect(corrupted.projectId, projectA);
+        expect(corrupted.conversations, isEmpty);
+      }
+      {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'ark_agent_type_error_test_',
+        );
+        addTearDown(() async {
+          if (await tempDir.exists()) await tempDir.delete(recursive: true);
+        });
+        final store = FileAgentSessionStore(tempDir);
+        final file = store.sessionFile(projectA);
+        await file.parent.create(recursive: true);
+        await file.writeAsString(
+          '{"version":2,"projectId":"$projectA","activeConversationId":"conv-1",'
+          '"conversations":{"bad":true},'
+          '"originalSentences":"not-a-list",'
+          '"unknownBilling":123,'
+          '"pendingCandidates":false,'
+          '"workingCopy":{"copyId":"c1","sourceProjectId":"$projectA",'
+          '"title":"保留标题","revision":3,'
+          '"stagedAssetKeys":"not-a-list",'
+          '"pendingAttachmentKeys":{"k":"v"}}}',
+        );
 
-      final clamped = AgentConversationSummary.fromJson({
-        'id': 'conv-2',
-        'messageCount': -3,
-        'turnCount': 'bad',
-        'lastProjectRevision': -1,
-        'previewText': 12,
-        'createdAt': 'not-a-date',
-      });
-      expect(clamped, isNotNull);
-      expect(clamped!.messageCount, 0);
-      expect(clamped.turnCount, 0);
-      expect(clamped.lastProjectRevision, 0);
-      expect(clamped.previewText, '');
-      expect(clamped.updatedAt, clamped.createdAt);
-
-      expect(AgentConversationSummary.fromJson(null), isNull);
-      expect(AgentConversationSummary.fromJson({'id': 1}), isNull);
-      expect(AgentConversationSummary.fromJson({'id': ''}), isNull);
-    });
-
-    test('AgentPersistedTurnAttachment 序列化与夹紧', () {
-      const attachment = AgentPersistedTurnAttachment(
-        id: 'att-1',
-        name: 'bg.png',
-        mimeType: 'image/png',
-        sizeBytes: 512,
-        usages: ['background', 'preview'],
-        assetCategory: 'background',
-        targetBeatHint: 'b2',
-      );
-      final restored = AgentPersistedTurnAttachment.fromJson(
-        attachment.toJson(),
-      );
-      expect(restored!.id, 'att-1');
-      expect(restored.sizeBytes, 512);
-      expect(restored.usages, ['background', 'preview']);
-      expect(restored.targetBeatHint, 'b2');
-
-      final clamped = AgentPersistedTurnAttachment.fromJson({
-        'id': 'att-2',
-        'sizeBytes': -10,
-        'usages': ['ok', 3, null],
-        'assetCategory': 9,
-      });
-      expect(clamped!.sizeBytes, 0);
-      expect(clamped.usages, ['ok']);
-      expect(clamped.assetCategory, isNull);
-      expect(clamped.targetBeatHint, isNull);
-      expect(AgentPersistedTurnAttachment.fromJson({'name': 'x'}), isNull);
-    });
-
-    test('AgentConversationData 解码容错与字段夹紧', () {
-      final data = AgentConversationData(
-        conversationId: 'conv-1',
-        summary: _summary('conv-1'),
-        contextSummary: '摘要',
-        compressedMessageCount: -2,
-      );
-      expect(data.compressedMessageCount, 0);
-      final decoded = AgentConversationData.decode(
-        data.encode(),
-        conversationId: 'conv-1',
-      );
-      expect(decoded, isNotNull);
-      expect(decoded!.compressedMessageCount, 0);
-      expect(decoded.contextSummary, '摘要');
-
-      expect(
-        AgentConversationData.decode('{broken', conversationId: 'conv-1'),
-        isNull,
-      );
-      expect(
-        AgentConversationData.decode('[]', conversationId: 'conv-1'),
-        isNull,
-      );
-      expect(
-        AgentConversationData.decode(data.encode(), conversationId: 'conv-2'),
-        isNull,
-      );
-    });
-
-    test('AgentProjectSessionData schema v2 解析忽略旧版消息字段并容忍损坏', () {
-      final legacy = AgentProjectSessionData.fromJson({
-        'projectId': projectA,
-        'messages': [
-          {'role': 'user', 'text': '旧消息'},
-        ],
-        'contextSummary': '旧摘要',
-        'compressedMessageCount': 3,
-      }, projectId: projectA);
-      expect(legacy.schemaVersion, 2);
-      expect(legacy.activeConversationId, isNull);
-      expect(legacy.conversations, isEmpty);
-
-      final corrupted = AgentProjectSessionData.decode(
-        '{bad json',
-        projectId: projectA,
-      );
-      expect(corrupted.projectId, projectA);
-      expect(corrupted.conversations, isEmpty);
-    });
-
-    test('会话索引列表字段类型损坏时不抛 TypeError，保留其余合法字段', () async {
-      final tempDir = await Directory.systemTemp.createTemp(
-        'ark_agent_type_error_test_',
-      );
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
-      });
-      final store = FileAgentSessionStore(tempDir);
-      final file = store.sessionFile(projectA);
-      await file.parent.create(recursive: true);
-      await file.writeAsString(
-        '{"version":2,"projectId":"$projectA","activeConversationId":"conv-1",'
-        '"conversations":{"bad":true},'
-        '"originalSentences":"not-a-list",'
-        '"unknownBilling":123,'
-        '"pendingCandidates":false,'
-        '"workingCopy":{"copyId":"c1","sourceProjectId":"$projectA",'
-        '"title":"保留标题","revision":3,'
-        '"stagedAssetKeys":"not-a-list",'
-        '"pendingAttachmentKeys":{"k":"v"}}}',
-      );
-
-      final restored = await store.read(projectA);
-      expect(restored.projectId, projectA);
-      expect(restored.activeConversationId, 'conv-1');
-      expect(restored.conversations, isEmpty);
-      expect(restored.originalSentences, isEmpty);
-      expect(restored.unknownBilling, isEmpty);
-      expect(restored.pendingCandidates, isEmpty);
-      expect(restored.workingCopy, isNotNull);
-      expect(restored.workingCopy!.title, '保留标题');
-      expect(restored.workingCopy!.revision, 3);
-      expect(restored.workingCopy!.stagedAssetKeys, isEmpty);
-      expect(restored.workingCopy!.pendingAttachmentKeys, isEmpty);
+        final restored = await store.read(projectA);
+        expect(restored.projectId, projectA);
+        expect(restored.activeConversationId, 'conv-1');
+        expect(restored.conversations, isEmpty);
+        expect(restored.originalSentences, isEmpty);
+        expect(restored.unknownBilling, isEmpty);
+        expect(restored.pendingCandidates, isEmpty);
+        expect(restored.workingCopy, isNotNull);
+        expect(restored.workingCopy!.title, '保留标题');
+        expect(restored.workingCopy!.revision, 3);
+        expect(restored.workingCopy!.stagedAssetKeys, isEmpty);
+        expect(restored.workingCopy!.pendingAttachmentKeys, isEmpty);
+      }
     });
   });
 }

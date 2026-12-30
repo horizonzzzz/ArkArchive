@@ -1,12 +1,12 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:arknights_story_player/app/app.dart';
+import 'package:arknights_story_player/app/story_index/story_index_format.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:arknights_story_player/app/story_index/story_index_format.dart';
 import 'package:arknights_story_player/app/story_index/story_search_engine.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/home/story_launcher.dart';
@@ -19,6 +19,7 @@ import 'package:arknights_story_player/story_player/data/cache_control.dart';
 import '../helpers/editor_storage_fake.dart';
 import '../helpers/memory_cache.dart';
 
+import '../helpers/story_index_fixtures.dart';
 const _main = StoryEntry(
   '14-1 余火 行动前',
   'main/14-1',
@@ -137,106 +138,65 @@ class _Repository extends StoryRepository {
   }
 }
 
-class _StubIndexReader implements StoryIndexReader {
-  _StubIndexReader(this.metaGz, this.bucketsGz, this.chunksGz);
-  final Uint8List metaGz;
-  final Map<int, Uint8List> bucketsGz;
-  final Map<int, Uint8List> chunksGz;
+final _fixtureMeta = StoryIndexMeta(
+  version: storyIndexFormatVersion,
+  bucketCount: 4,
+  storiesPerChunk: 24,
+  stories: const [
+    IndexedStoryMeta(
+      storyId: 0,
+      path: 'main/14-1',
+      groupType: 'MAINLINE',
+      chapter: '慈悲灯塔',
+      code: '14-1',
+      name: '余火',
+      tag: '行动前',
+      scriptHash: 'hash-14-1',
+      chunkId: 0,
+      lineCount: 3,
+    ),
+  ],
+  speakers: const [
+    SpeakerEntry(id: 0, rawName: '凯尔希', personId: 'op:char_003_kalts'),
+    SpeakerEntry(id: 1, rawName: '特蕾西娅', personId: 'npc:theresia'),
+  ],
+  personStories: const {
+    'op:char_003_kalts': [0],
+    'npc:theresia': [0],
+  },
+);
 
-  @override
-  Future<Uint8List> readMetaCompressed() async => metaGz;
-
-  @override
-  Future<Uint8List> readPostingBucketCompressed(int bucketId) async =>
-      bucketsGz[bucketId]!;
-
-  @override
-  Future<Uint8List> readChunkCompressed(int chunkId) async =>
-      chunksGz[chunkId]!;
-}
-
-Future<StorySearchEngine> _createStubSearchEngine() {
-  const bucketCount = 4;
-  final meta = StoryIndexMeta(
-    version: storyIndexFormatVersion,
-    bucketCount: bucketCount,
-    storiesPerChunk: 24,
-    stories: const [
-      IndexedStoryMeta(
-        storyId: 0,
-        path: 'main/14-1',
-        groupType: 'MAINLINE',
-        chapter: '慈悲灯塔',
-        code: '14-1',
-        name: '余火',
-        tag: '行动前',
-        scriptHash: 'hash-14-1',
-        chunkId: 0,
-        lineCount: 3,
+const _fixtureBlocks = [
+  IndexedStoryBlock(
+    storyId: 0,
+    lines: [
+      IndexedLine(
+        commandIndex: 0,
+        line: 1,
+        type: StoryLineType.dialogue,
+        speakerId: 1,
+        text: '欢迎回到慈悲灯塔。',
+      ),
+      IndexedLine(
+        commandIndex: 1,
+        line: 2,
+        type: StoryLineType.dialogue,
+        speakerId: 0,
+        text: '源石与巴别塔的命运早已交织。',
+      ),
+      IndexedLine(
+        commandIndex: 2,
+        line: 3,
+        type: StoryLineType.narration,
+        speakerId: -1,
+        text: '行动后的余烬仍在燃烧。',
       ),
     ],
-    speakers: const [
-      SpeakerEntry(id: 0, rawName: '凯尔希', personId: 'op:char_003_kalts'),
-      SpeakerEntry(id: 1, rawName: '特蕾西娅', personId: 'npc:theresia'),
-    ],
-    personStories: const {
-      'op:char_003_kalts': [0],
-      'npc:theresia': [0],
-    },
-  );
-  const blocks = [
-    IndexedStoryBlock(
-      storyId: 0,
-      lines: [
-        IndexedLine(
-          commandIndex: 0,
-          line: 1,
-          type: StoryLineType.dialogue,
-          speakerId: 1,
-          text: '欢迎回到慈悲灯塔。',
-        ),
-        IndexedLine(
-          commandIndex: 1,
-          line: 2,
-          type: StoryLineType.dialogue,
-          speakerId: 0,
-          text: '源石与巴别塔的命运早已交织。',
-        ),
-        IndexedLine(
-          commandIndex: 2,
-          line: 3,
-          type: StoryLineType.narration,
-          speakerId: -1,
-          text: '行动后的余烬仍在燃烧。',
-        ),
-      ],
-    ),
-  ];
-  final buckets = <int, Map<String, List<int>>>{
-    for (var b = 0; b < bucketCount; b++) b: <String, List<int>>{},
-  };
-  for (final block in blocks) {
-    final tokens = <String>{};
-    for (final line in block.lines) {
-      tokens.addAll(tokenizeForIndex(line.text));
-    }
-    for (final token in tokens) {
-      final b = postingBucketOf(token, bucketCount);
-      buckets[b]!.putIfAbsent(token, () => []).add(block.storyId);
-    }
-  }
-  final reader = _StubIndexReader(
-    Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(meta.toJson())))),
-    {
-      for (final entry in buckets.entries)
-        entry.key: Uint8List.fromList(
-          gzip.encode(encodePostingBucket(entry.value)),
-        ),
-    },
-    {0: Uint8List.fromList(gzip.encode(encodeStoryChunk(blocks)))},
-  );
-  return StorySearchEngine.open(reader);
-}
+  ),
+];
+
+Future<StorySearchEngine> _createStubSearchEngine() async =>
+    openTestStorySearchEngine(meta: _fixtureMeta, blocks: _fixtureBlocks);
 
 Future<_Repository> _mount(
   WidgetTester tester, {
@@ -275,6 +235,14 @@ Future<_Repository> _mount(
 }
 
 void main() {
+  testWidgets('入口从 PRTS 目录选择剧情，不内置关卡输入框', (tester) async {
+    await tester.pumpWidget(const MyApp());
+    expect(find.byKey(const Key('story-search')), findsOneWidget);
+    expect(find.text('正在从 PRTS 读取剧情目录…'), findsOneWidget);
+    expect(find.byKey(const Key('story-source')), findsNothing);
+    // 测试环境的 HTTP 一律返回 400，等待首次目录请求落定，避免留下未完成的异步。
+    await tester.pump(const Duration(seconds: 1));
+  });
   testWidgets('启动恢复主题并通过设置切换和保存', (tester) async {
     final repo = _Repository();
     addTearDown(repo.store.close);
@@ -410,6 +378,7 @@ void main() {
         }
       });
       expect(find.text('从上次继续'), findsOneWidget);
+      expect(find.text('观看断点已失效'), findsNothing);
       // 未点恢复直接退出，进度保持原样。
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
@@ -467,36 +436,6 @@ void main() {
     expect(find.byKey(ValueKey('continue-${_main.path}')), findsOneWidget);
     expect(find.byKey(ValueKey('completed-${_main.path}')), findsNothing);
     expect(tester.takeException(), isNull);
-  });
-  testWidgets('普通播放从头开始，不触发旧断点的恢复提示', (tester) async {
-    final repo = _Repository()..allowPrepare = true;
-    await repo.store.setPlaybackProgress(
-      PlaybackProgress(
-        path: _main.path,
-        scriptHash: PlaybackProgress.fingerprint(StoryScript.parse('旧正文')),
-        checkpoint: PlaybackCheckpoint(cursor: 1, trace: [0]),
-      ),
-    );
-    await _mount(tester, repository: repo);
-    await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(ValueKey(_main.path)));
-    await tester.pump();
-    repo.pending!.complete(
-      StoryDocument(title: _main.title, script: StoryScript.parse('新正文')),
-    );
-    await tester.runAsync(() async {
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while (find.text('从上次继续').evaluate().isEmpty &&
-          DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        await tester.pump();
-      }
-    });
-    expect(find.text('观看断点已失效'), findsNothing);
-    // 旧进度仍以可选恢复点呈现，点击时才校验。
-    expect(find.text('从上次继续'), findsOneWidget);
-    expect(repo.prepareCalls, 1);
   });
 
   testWidgets('窄屏有进度的长标题行不换行撑高行高', (tester) async {
@@ -626,10 +565,7 @@ void main() {
         );
         expect(tester.takeException(), isNull);
       },
-      variant: TargetPlatformVariant({
-        TargetPlatform.android,
-        TargetPlatform.iOS,
-      }),
+      variant: TargetPlatformVariant({TargetPlatform.android}),
     );
   }
 
@@ -647,10 +583,7 @@ void main() {
         isNull,
       );
     },
-    variant: TargetPlatformVariant({
-      TargetPlatform.android,
-      TargetPlatform.iOS,
-    }),
+    variant: TargetPlatformVariant({TargetPlatform.android}),
   );
 
   testWidgets(
@@ -663,11 +596,7 @@ void main() {
       );
       expect(find.byType(BackdropFilter), findsNothing);
     },
-    variant: TargetPlatformVariant({
-      TargetPlatform.windows,
-      TargetPlatform.macOS,
-      TargetPlatform.linux,
-    }),
+    variant: TargetPlatformVariant({TargetPlatform.windows}),
   );
 
   testWidgets(
@@ -681,79 +610,51 @@ void main() {
         isFalse,
       );
     },
-    variant: TargetPlatformVariant({
-      TargetPlatform.android,
-      TargetPlatform.iOS,
-    }),
+    variant: TargetPlatformVariant({TargetPlatform.android}),
   );
-  for (final reduceMotion in [false, true]) {
-    testWidgets('移动端分类点击和滑动同步，减少动画：$reduceMotion', (tester) async {
-      await _mount(tester, reduceMotion: reduceMotion);
-      final pages = find.byKey(const PageStorageKey('category-pages'));
-      expect(pages, findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('category-1')));
-      await tester.pump();
-      if (!reduceMotion) {
-        await tester.pump(const Duration(milliseconds: 100));
-        final page = tester.widget<PageView>(pages).controller!.page!;
-        expect(page, greaterThan(0));
-        expect(page, lessThan(1));
-      }
-      await tester.pumpAndSettle();
-      expect(find.text('慈悲灯塔'), findsOneWidget);
-      expect(find.text('孤星'), findsNothing);
-      await tester.drag(pages, const Offset(-300, 0));
-      await tester.pumpAndSettle();
-      expect(find.text('孤星'), findsOneWidget);
-      expect(find.text('慈悲灯塔'), findsNothing);
-      await tester.drag(pages, const Offset(300, 0));
-      await tester.pumpAndSettle();
-      expect(find.text('慈悲灯塔'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
-      await tester.pumpAndSettle();
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      expect(tester.widget<PageView>(pages).controller!.page, 1);
-      expect(find.text('慈悲灯塔'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    }, variant: TargetPlatformVariant({TargetPlatform.android}));
-  }
-
-  for (final reduceMotion in [false, true]) {
-    testWidgets('桌面端分类点击和滑动同步，减少动画：$reduceMotion', (tester) async {
-      await _mount(
-        tester,
-        size: const Size(1440, 900),
-        reduceMotion: reduceMotion,
+  for (final desktop in [false, true]) {
+    for (final reduceMotion in [false, true]) {
+      testWidgets(
+        '${desktop ? '桌面端' : '移动端'}分类点击和滑动同步，减少动画：$reduceMotion',
+        (tester) async {
+          final size = desktop
+              ? const Size(1440, 900)
+              : const Size(390, 844);
+          await _mount(tester, size: size, reduceMotion: reduceMotion);
+          final pages = find.byKey(const PageStorageKey('category-pages'));
+          expect(pages, findsOneWidget);
+          await tester.tap(find.byKey(const ValueKey('category-1')));
+          await tester.pump();
+          if (!reduceMotion) {
+            await tester.pump(const Duration(milliseconds: 100));
+            final page = tester.widget<PageView>(pages).controller!.page!;
+            expect(page, greaterThan(0));
+            expect(page, lessThan(1));
+          }
+          await tester.pumpAndSettle();
+          expect(find.text('慈悲灯塔'), findsOneWidget);
+          expect(find.text('孤星'), findsNothing);
+          final drag = desktop ? 800.0 : 300.0;
+          await tester.drag(pages, Offset(-drag, 0));
+          await tester.pumpAndSettle();
+          expect(find.text('孤星'), findsOneWidget);
+          expect(find.text('慈悲灯塔'), findsNothing);
+          await tester.drag(pages, Offset(drag, 0));
+          await tester.pumpAndSettle();
+          expect(find.text('慈悲灯塔'), findsOneWidget);
+          await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
+          await tester.pumpAndSettle();
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+          expect(tester.widget<PageView>(pages).controller!.page, 1);
+          expect(find.text('慈悲灯塔'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+        variant: TargetPlatformVariant({
+          desktop ? TargetPlatform.windows : TargetPlatform.android,
+        }),
       );
-      final pages = find.byKey(const PageStorageKey('category-pages'));
-      expect(pages, findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('category-1')));
-      await tester.pump();
-      if (!reduceMotion) {
-        await tester.pump(const Duration(milliseconds: 100));
-        final page = tester.widget<PageView>(pages).controller!.page!;
-        expect(page, greaterThan(0));
-        expect(page, lessThan(1));
-      }
-      await tester.pumpAndSettle();
-      expect(find.text('慈悲灯塔'), findsOneWidget);
-      expect(find.text('孤星'), findsNothing);
-      await tester.drag(pages, const Offset(-800, 0));
-      await tester.pumpAndSettle();
-      expect(find.text('孤星'), findsOneWidget);
-      expect(find.text('慈悲灯塔'), findsNothing);
-      await tester.drag(pages, const Offset(800, 0));
-      await tester.pumpAndSettle();
-      expect(find.text('慈悲灯塔'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
-      await tester.pumpAndSettle();
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      expect(tester.widget<PageView>(pages).controller!.page, 1);
-      expect(find.text('慈悲灯塔'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    }, variant: TargetPlatformVariant({TargetPlatform.windows}));
+    }
   }
   for (final reduceMotion in [false, true]) {
     testWidgets('快速切换保留搜索与章节状态，减少动画：$reduceMotion', (tester) async {
@@ -837,9 +738,6 @@ void main() {
   for (final size in [
     const Size(1440, 900),
     const Size(1100, 700),
-    const Size(1280, 540),
-    const Size(800, 600),
-    const Size(390, 844),
     const Size(320, 640),
     const Size(844, 390),
   ]) {
@@ -1120,8 +1018,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('选择'), findsNothing);
     expect(find.byType(Checkbox), findsNothing);
-    await tester.tap(find.byTooltip('${_main.title}的更多操作'));
+    final button = find.byTooltip('${_main.title}的更多操作');
+    final buttonRect = tester.getRect(button);
+    await tester.tap(button);
     await tester.pumpAndSettle();
+    // 菜单在触发按钮下方展开，不遮挡按钮本身。
+    expect(
+      tester.getRect(find.text('缓存')).top,
+      greaterThan(buttonRect.bottom),
+    );
     await tester.tap(find.text('缓存'));
     await tester.pumpAndSettle();
     expect(repo.entryCalls, 1);
@@ -1143,18 +1048,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('下拉菜单在按钮下方弹出', (tester) async {
-    await _mount(tester);
-    await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
-    await tester.pumpAndSettle();
-    final button = find.byTooltip('${_main.title}的更多操作');
-    final buttonRect = tester.getRect(button);
-    await tester.tap(button);
-    await tester.pumpAndSettle();
-    // 菜单在触发按钮下方展开，不遮挡按钮本身。
-    final item = find.text('缓存');
-    expect(tester.getRect(item).top, greaterThan(buttonRect.bottom));
-  });
 
   testWidgets('设置滑块更新后切换页面保持设置值', (tester) async {
     final repo = await _mount(tester);

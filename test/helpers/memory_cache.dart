@@ -63,7 +63,7 @@ class MemoryCache extends FileCache {
 
   @override
   Future<int?> sizeOf(Uri uri, {String? story}) async =>
-      (stories[story]?[uri] ?? (story == null ? null : data[uri]))?.length;
+      (stories[story]?[uri] ?? data[uri])?.length;
 
   @override
   Future<Uri> playableUri(Uri uri, {String? story}) async => uri;

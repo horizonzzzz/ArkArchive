@@ -52,23 +52,33 @@ void main() {
       expect(refs.invalidated, containsAll(['s1', 'b1', 'b2', 'c1', 'c2']));
       expect(refs.sceneIndex('s1'), isNull);
       expect(refs.isValid('s2'), isTrue);
+
+      {
+        final refs = EditorRefTable.fromProject(sampleProject());
+        refs.removeCommand(0, 0, 0);
+        expect(refs.commandRefsOf('b1'), ['c2']);
+        expect(refs.invalidated, contains('c1'));
+        expect(refs.isValid('c1'), isFalse);
+
+        refs.removeBeat(0, 1);
+        expect(refs.beatRefsOf('s1'), ['b1']);
+        expect(refs.invalidated, containsAll(['b2', 'c3']));
+
+        refs.removeScene(0);
+        expect(refs.sceneRefs, ['s2']);
+        expect(refs.invalidated, containsAll(['s1', 'b1', 'c2']));
+
+      }
+      {
+        final refs = EditorRefTable.fromProject(sampleProject());
+        final clone = refs.clone();
+        clone.removeBeat(0, 0);
+        expect(refs.isValid('b1'), isTrue);
+        expect(clone.isValid('b1'), isFalse);
+      }
+
     });
 
-    test('删除幕/分镜/指令记录失效集合并使旧引用不可用', () {
-      final refs = EditorRefTable.fromProject(sampleProject());
-      refs.removeCommand(0, 0, 0);
-      expect(refs.commandRefsOf('b1'), ['c2']);
-      expect(refs.invalidated, contains('c1'));
-      expect(refs.isValid('c1'), isFalse);
-
-      refs.removeBeat(0, 1);
-      expect(refs.beatRefsOf('s1'), ['b1']);
-      expect(refs.invalidated, containsAll(['b2', 'c3']));
-
-      refs.removeScene(0);
-      expect(refs.sceneRefs, ['s2']);
-      expect(refs.invalidated, containsAll(['s1', 'b1', 'c2']));
-    });
 
     test('序列化往返校验作品形状', () {
       final project = sampleProject();
@@ -102,31 +112,26 @@ void main() {
       expect(fresh.isValid('s2'), isFalse);
       expect(fresh.invalidated, containsAll(refs.allRefs));
       expect(fresh.realign(changed), same(fresh));
+
+      {
+        final project = sampleProject();
+        final refs = EditorRefTable.fromProject(project);
+        final changed = project.copyWith(
+          scenes: [
+            EditorScene('第一幕', [project.scenes.first.beats.first]),
+            project.scenes.last,
+          ],
+        );
+        expect(refs.matches(changed), isFalse);
+        final realigned = refs.realign(changed);
+        expect(realigned.matches(changed), isTrue);
+        expect(realigned.invalidated, contains('b2'));
+        expect(realigned.isValid('b1'), isFalse);
+      }
+
     });
 
-    test('realign 形状失配时重置并失效旧引用', () {
-      final project = sampleProject();
-      final refs = EditorRefTable.fromProject(project);
-      final changed = project.copyWith(
-        scenes: [
-          EditorScene('第一幕', [project.scenes.first.beats.first]),
-          project.scenes.last,
-        ],
-      );
-      expect(refs.matches(changed), isFalse);
-      final realigned = refs.realign(changed);
-      expect(realigned.matches(changed), isTrue);
-      expect(realigned.invalidated, contains('b2'));
-      expect(realigned.isValid('b1'), isFalse);
-    });
 
-    test('clone 与原表隔离', () {
-      final refs = EditorRefTable.fromProject(sampleProject());
-      final clone = refs.clone();
-      clone.removeBeat(0, 0);
-      expect(refs.isValid('b1'), isTrue);
-      expect(clone.isValid('b1'), isFalse);
-    });
   });
 
   group('选区与权限模型', () {

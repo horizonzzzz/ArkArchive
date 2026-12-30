@@ -49,9 +49,7 @@ CharacterArchiveSnapshot _sampleArchive() => CharacterArchiveSnapshot(
       kind: 'npc',
       name: '共用乙',
       formIds: [],
-      artCandidateUrls: [
-        'https://media.prts.wiki/a/ae/Avg_avg_npc_177.png',
-      ],
+      artCandidateUrls: ['https://media.prts.wiki/a/ae/Avg_avg_npc_177.png'],
     ),
   ],
 );
@@ -79,7 +77,10 @@ Map<String, dynamic> _overlayCharEntry(String baseKey) => {
   ],
 };
 
-Map<String, dynamic> _singleCharEntry(String baseKey, {String alias = 'normal'}) => {
+Map<String, dynamic> _singleCharEntry(
+  String baseKey, {
+  String alias = 'normal',
+}) => {
   'size': {'x': 900.0, 'y': 900.0},
   'pos': {'x': 0.0, 'y': 150.0},
   'groups': <dynamic>[],
@@ -114,14 +115,11 @@ void main() {
         'char_empty': _singleCharEntry('char_empty'),
       };
 
-      final overrides = parseArtOverrides(
-        {
-          'avg_6D5_1': null,
-          'avg_doc_1': 'npc:%E5%8D%9A%E5%A3%AB',
-          'char_empty': null,
-        },
-        archive.peopleById.keys.toSet(),
-      );
+      final overrides = parseArtOverrides({
+        'avg_6D5_1': null,
+        'avg_doc_1': 'npc:%E5%8D%9A%E5%A3%AB',
+        'char_empty': null,
+      }, archive.peopleById.keys.toSet());
 
       final result = mapCharacterArt(
         charactersTable: charactersTable,
@@ -130,24 +128,48 @@ void main() {
       );
 
       // 凯尔希 avg 与 char 分别保留独立基础键，不合并，但同归属 op:char_003_kalts。
-      expect(result.attributions['avg_003_kalts_1']?.personId, 'op:char_003_kalts');
-      expect(result.attributions['char_003_kalts_1']?.personId, 'op:char_003_kalts');
-      expect(result.attributions['avg_1052_kalts2_1']?.personId, 'op:char_003_kalts');
+      expect(
+        result.attributions['avg_003_kalts_1']?.personId,
+        'op:char_003_kalts',
+      );
+      expect(
+        result.attributions['char_003_kalts_1']?.personId,
+        'op:char_003_kalts',
+      );
+      expect(
+        result.attributions['avg_1052_kalts2_1']?.personId,
+        'op:char_003_kalts',
+      );
 
       // forms[].id 与 avg_char_ / avgnew_ 前缀均能命中。
-      expect(result.attributions['avg_1001_amiya2_1']?.personId, 'op:char_002_amiya');
-      expect(result.attributions['avg_char_002_amiya_1']?.personId, 'op:char_002_amiya');
-      expect(result.attributions['avgnew_002_amiya_1']?.personId, 'op:char_002_amiya');
+      expect(
+        result.attributions['avg_1001_amiya2_1']?.personId,
+        'op:char_002_amiya',
+      );
+      expect(
+        result.attributions['avg_char_002_amiya_1']?.personId,
+        'op:char_002_amiya',
+      );
+      expect(
+        result.attributions['avgnew_002_amiya_1']?.personId,
+        'op:char_002_amiya',
+      );
 
       // artCandidates 唯一命中自动归属；多人物共享记录到 ambiguousArtKeys 且不自动绑定。
       expect(result.attributions['avg_npc_426_1']?.personId, 'npc:unique_a');
       expect(result.attributions['avg_npc_426_1']?.source, 'art_candidates');
       expect(result.attributions['avg_npc_177']?.personId, isNull);
       expect(result.attributions['avg_npc_177']?.kind, 'npc');
-      expect(result.ambiguousArtKeys['avg_npc_177'], ['npc:shared_b', 'npc:unique_a']);
+      expect(result.ambiguousArtKeys['avg_npc_177'], [
+        'npc:shared_b',
+        'npc:unique_a',
+      ]);
 
       // 手工覆盖生效，显式 null 禁止回退。
-      expect(result.attributions['avg_doc_1']?.personId, 'npc:%E5%8D%9A%E5%A3%AB');
+      expect(
+        result.attributions['avg_doc_1']?.personId,
+        'npc:%E5%8D%9A%E5%A3%AB',
+      );
       expect(result.attributions['avg_doc_1']?.source, 'override');
       expect(result.attributions['avg_6d5_1']?.personId, isNull);
       expect(result.attributions['avg_6d5_1']?.source, 'override_unattributed');
@@ -166,10 +188,10 @@ void main() {
         throwsFormatException,
       );
       expect(
-        () => parseArtOverrides(
-          {'avg_test_1': 'op:char_002_amiya', 'AVG_TEST_1': null},
-          validIds,
-        ),
+        () => parseArtOverrides({
+          'avg_test_1': 'op:char_002_amiya',
+          'AVG_TEST_1': null,
+        }, validIds),
         throwsFormatException,
       );
     });
@@ -182,14 +204,88 @@ void main() {
           'avg_npc_177': _singleCharEntry('avg_npc_177'),
         },
         archive: archive,
-        overrides: {
-          'avg_003_kalts_1': null,
-          'avg_npc_177': 'npc:unique_a',
-        },
+        overrides: {'avg_003_kalts_1': null, 'avg_npc_177': 'npc:unique_a'},
       );
       expect(result.attributions['avg_003_kalts_1']?.personId, isNull);
       expect(result.attributions['avg_npc_177']?.personId, 'npc:unique_a');
       expect(result.ambiguousArtKeys, isEmpty);
+    });
+    test('sharedPersonIds 自动汇总冲突键、显式 null 通用键与人工共用表', () {
+      final archive = _sampleArchive();
+      final charactersTable = {
+        'avg_npc_177': _singleCharEntry('avg_npc_177'),
+        'avg_npc_426_1': _singleCharEntry('avg_npc_426_1'),
+      };
+      final sharedOverrides = parseSharedArtMap({
+        'avg_npc_426_1': ['npc:shared_b', 'npc:unique_a'],
+      }, archive.peopleById.keys.toSet());
+      final mapping = mapCharacterArt(
+        charactersTable: charactersTable,
+        archive: archive,
+        overrides: const {},
+        sharedOverrides: sharedOverrides,
+      );
+      // 冲突键保留 personId 为 null，并将全部候选人物写入 sharedPersonIds。
+      expect(mapping.attributions['avg_npc_177']?.personId, isNull);
+      expect(mapping.attributions['avg_npc_177']?.sharedPersonIds, [
+        'npc:shared_b',
+        'npc:unique_a',
+      ]);
+      // 已有唯一归属的键剔除自身 personId，仅保留其余共用人物。
+      expect(mapping.attributions['avg_npc_426_1']?.personId, 'npc:unique_a');
+      expect(mapping.attributions['avg_npc_426_1']?.sharedPersonIds, [
+        'npc:shared_b',
+      ]);
+      // null 覆盖但存在 artCandidates 的通用剪影同样保留检索关联。
+      final nullMapping = mapCharacterArt(
+        charactersTable: charactersTable,
+        archive: archive,
+        overrides: const {'avg_npc_426_1': null},
+      );
+      expect(nullMapping.attributions['avg_npc_426_1']?.personId, isNull);
+      expect(nullMapping.attributions['avg_npc_426_1']?.sharedPersonIds, [
+        'npc:unique_a',
+      ]);
+      expect(
+        () => parseSharedArtMap({
+          'avg_npc_426_1': ['npc:missing'],
+        }, archive.peopleById.keys.toSet()),
+        throwsFormatException,
+      );
+    });
+
+    test('findUnboundOperatorAvgCandidates 提示未绑定干员的 avg_npc_* 候选', () {
+      final archive = _sampleArchive();
+      final charactersTable = {'avg_npc_999': _singleCharEntry('avg_npc_999')};
+      final scanner = ScriptMaterialScanner(charactersTable: charactersTable)
+        ..scanStory(
+          storyPath: 'obt/main/sample',
+          chapterTitle: '示例章节',
+          source: '''
+[charslot(slot="m",name="avg_npc_999")]
+[name="阿米娅"]第一句
+[name="阿米娅"]第二句
+[name="阿米娅"]第三句
+[name="阿米娅"]第四句
+[name="阿米娅"]第五句
+[charslot(slot="m",name="avg_npc_999")]
+[name="博士"]旁白
+''',
+        );
+      final mapping = mapCharacterArt(
+        charactersTable: charactersTable,
+        archive: archive,
+        overrides: const {},
+      );
+      final candidates = findUnboundOperatorAvgCandidates(
+        mapping: mapping,
+        archive: archive,
+        scanner: scanner,
+      );
+      expect(candidates, hasLength(1));
+      expect(candidates.single['baseKey'], 'avg_npc_999');
+      expect(candidates.single['candidatePersonId'], 'op:char_002_amiya');
+      expect(candidates.single['matchedLines'], 5);
     });
   });
 
@@ -262,13 +358,16 @@ void main() {
         '叙拉古人',
         '巴别塔',
       ]);
-      expect(scanner.backgrounds.keys, containsAll([
-        'bg_corridor',
-        'bg_a',
-        'bg_b',
-        'bg_interlude',
-        'bg_display',
-      ]));
+      expect(
+        scanner.backgrounds.keys,
+        containsAll([
+          'bg_corridor',
+          'bg_a',
+          'bg_b',
+          'bg_interlude',
+          'bg_display',
+        ]),
+      );
       expect(scanner.backgrounds.containsKey('not_a_bg'), isFalse);
 
       // CG：image + largeimg cggroup 均被收录，键小写。
@@ -289,7 +388,10 @@ void main() {
         'schema': 1,
         'characterArchiveVersion': 'v1',
         'thresholds': {'commonCgMinScripts': 3, 'commonCharacterTopN': 40},
-        'characterArt': {'b': {'kind': 'npc'}, 'a': {'kind': 'operator'}},
+        'characterArt': {
+          'b': {'kind': 'npc'},
+          'a': {'kind': 'operator'},
+        },
         'backgrounds': <String, dynamic>{},
         'cgs': <String, dynamic>{},
         'audio': <String, dynamic>{},
@@ -298,7 +400,10 @@ void main() {
         'audio': <String, dynamic>{},
         'cgs': <String, dynamic>{},
         'backgrounds': <String, dynamic>{},
-        'characterArt': {'a': {'kind': 'operator'}, 'b': {'kind': 'npc'}},
+        'characterArt': {
+          'a': {'kind': 'operator'},
+          'b': {'kind': 'npc'},
+        },
         'thresholds': {'commonCharacterTopN': 40, 'commonCgMinScripts': 3},
         'characterArchiveVersion': 'v1',
         'schema': 1,
@@ -334,6 +439,95 @@ void main() {
         ),
         throwsFormatException,
       );
+    });
+
+    test('parseCuratedScenes 与 parseCuratedExpressions 支持 summary/tags/expressions 并写入索引', () {
+      final scenes = parseCuratedScenes(
+        {
+          'backgrounds': {
+            'bg_rooftop': {
+              'label': '雨夜天台',
+              'category': '城邦·街景',
+              'aliases': ['楼顶'],
+              'summary': '雨夜高楼天台，霓虹微光，氛围压抑。',
+              'tags': ['夜晚', '雨天', '天台', '夜晚'],
+            },
+          },
+          'cgs': {
+            'cg_core': {
+              'label': '发光晶体核心',
+              'category': '物件意象',
+              'summary': '暗室中蓝白发光源石晶体特写。',
+              'tags': ['暗光', '晶体', '特写'],
+            },
+          },
+        },
+        knownBackgrounds: const {'bg_rooftop'},
+        knownCgs: const {'cg_core'},
+      );
+      expect(scenes.backgrounds['bg_rooftop']!.summary, '雨夜高楼天台，霓虹微光，氛围压抑。');
+      expect(scenes.backgrounds['bg_rooftop']!.tags, ['夜晚', '雨天', '天台']);
+      expect(scenes.cgs['cg_core']!.summary, '暗室中蓝白发光源石晶体特写。');
+
+      final expressions = parseCuratedExpressions(
+        {
+          'avg_003_kalts_1': {'#1': '平静', '#2': '闭眼', '#3\$2': '严肃开口'},
+        },
+        knownCharacterArt: const {'avg_003_kalts_1'},
+      );
+      expect(expressions.entries['avg_003_kalts_1'], {
+        '#1': '平静',
+        '#2': '闭眼',
+        '#3\$2': '严肃开口',
+      });
+
+      expect(
+        () => parseCuratedExpressions(
+          {
+            'unknown_char': {'#1': '平静'},
+          },
+          knownCharacterArt: const {'avg_003_kalts_1'},
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => parseCuratedExpressions(
+          {
+            'avg_003_kalts_1': {'bad_key': '平静'},
+          },
+          knownCharacterArt: const {'avg_003_kalts_1'},
+        ),
+        throwsFormatException,
+      );
+
+      final archive = _sampleArchive();
+      final charactersTable = {
+        'avg_003_kalts_1': _overlayCharEntry('avg_003_kalts_1'),
+      };
+      final mapping = mapCharacterArt(
+        charactersTable: charactersTable,
+        archive: archive,
+        overrides: const {},
+      );
+      final scanner = ScriptMaterialScanner(charactersTable: charactersTable);
+      final index = buildMaterialIndex(
+        characterArchiveVersion: archive.version,
+        mapping: mapping,
+        scanner: scanner,
+        backgroundPpu: const {'bg_rooftop': 80.0},
+        exploreCgKeys: const {'cg_core'},
+        scenes: scenes,
+        expressionsData: expressions,
+      );
+      final bgMeta = (index['backgrounds'] as Map)['bg_rooftop'] as Map;
+      expect(bgMeta['summary'], '雨夜高楼天台，霓虹微光，氛围压抑。');
+      expect(bgMeta['tags'], ['夜晚', '雨天', '天台']);
+      final charMeta = (index['characterArt'] as Map)['avg_003_kalts_1'] as Map;
+      expect(charMeta['expressions'], {
+        '#1': '平静',
+        '#2': '闭眼',
+        '#3\$2': '严肃开口',
+      });
     });
 
     test('editor_audio.json 校验键集合与字段合法性', () {
@@ -383,29 +577,10 @@ void main() {
       expect(entry.aliases, ['走路', '步行']);
     });
 
-    test('仓内 editor_audio.json 与 material_index.json 保持一致', () async {
-      final index =
-          jsonDecode(await File('assets/editor/material_index.json').readAsString())
-              as Map<String, dynamic>;
-      final knownAudio = (index['audio'] as Map<String, dynamic>).keys.toSet();
-      final curated = parseCuratedAudio(
-        jsonDecode(await File('tool/data/editor_audio.json').readAsString()),
-        knownAudio: knownAudio,
-      );
-      expect(curated.entries.length, greaterThanOrEqualTo(300));
-      final bgm = curated.entries.entries.where((e) => e.key.startsWith(r'$m'));
-      expect(bgm.length, greaterThanOrEqualTo(300));
-      expect(bgm.every((e) => e.value.category.isNotEmpty), isTrue);
-      for (final entry in curated.entries.entries) {
-        final merged = index['audio'][entry.key] as Map<String, dynamic>;
-        expect(merged['label'], entry.value.label);
-        expect(merged['category'], entry.value.category);
-        expect(merged['aliases'], entry.value.aliases);
-      }
-    });
-
     test('端到端构建、离线字节级复现、--export-candidates 与失败保留旧资产', () async {
-      final root = await Directory.systemTemp.createTemp('editor-materials-test-');
+      final root = await Directory.systemTemp.createTemp(
+        'editor-materials-test-',
+      );
       addTearDown(() => root.delete(recursive: true));
 
       final charsDir = Directory('${root.path}/characters');
@@ -427,13 +602,16 @@ void main() {
           ],
         }),
       );
-      await File('${charsDir.path}/details/op_char_003_kalts.json').writeAsString(
+      await File(
+        '${charsDir.path}/details/op_char_003_kalts.json',
+      ).writeAsString(
         jsonEncode({'id': 'op:char_003_kalts', 'artCandidates': <dynamic>[]}),
       );
 
       final dataDir = Directory('${root.path}/data');
       await dataDir.create(recursive: true);
-      await File('${dataDir.path}/editor_art_overrides.json').writeAsString('{}');
+      await File('${dataDir.path}/editor_art_overrides.json')
+          .writeAsString('{}');
       await File('${dataDir.path}/editor_audio.json').writeAsString(
         jsonEncode({
           r'$d_gen_walk_n': {
@@ -530,13 +708,20 @@ void main() {
       });
 
       final optionsOnline = EditorMaterialsBuildOptions([
-        '--cache', cacheDir,
-        '--stories-cache', storiesDir.path,
-        '--story-review', reviewFile.path,
-        '--characters-dir', charsDir.path,
-        '--data-dir', dataDir.path,
-        '--out', outDir,
-        '--report-dir', reportDir,
+        '--cache',
+        cacheDir,
+        '--stories-cache',
+        storiesDir.path,
+        '--story-review',
+        reviewFile.path,
+        '--characters-dir',
+        charsDir.path,
+        '--data-dir',
+        dataDir.path,
+        '--out',
+        outDir,
+        '--report-dir',
+        reportDir,
         '--export-candidates',
       ]);
 
@@ -547,27 +732,34 @@ void main() {
       );
       expect(run1.exitCode, 0);
 
-      final indexBytes1 = await File('$outDir/material_index.json').readAsBytes();
-      final catalogBytes1 = await File('$outDir/media_catalog.json').readAsBytes();
+      final indexBytes1 = await File('$outDir/material_index.json')
+          .readAsBytes();
+      final catalogBytes1 = await File('$outDir/media_catalog.json')
+          .readAsBytes();
 
       // 校验候选 CSV 已通过 exporter.dart 导出。
       expect(await File('$reportDir/scene_candidates.csv').exists(), isTrue);
       expect(await File('$reportDir/bgm_stories.csv').exists(), isTrue);
-      expect(await File('$reportDir/expression_candidates.csv').exists(), isTrue);
+      expect(
+        await File('$reportDir/expression_candidates.csv').exists(),
+        isTrue,
+      );
       expect(await File('$reportDir/report.json').exists(), isTrue);
 
       // 校验 media_catalog.json 去掉 bodies 且保留原始大小写与 MediaCatalog 可直接读取。
       final decodedCatalog =
           jsonDecode(utf8.decode(catalogBytes1)) as Map<String, dynamic>;
-      expect(
-        decodedCatalog.keys.toSet(),
-        {'characters', 'variables', 'backgroundPpu'},
-      );
+      expect(decodedCatalog.keys.toSet(), {
+        'characters',
+        'variables',
+        'backgroundPpu',
+      });
       final charsMap = decodedCatalog['characters'] as Map<String, dynamic>;
       expect(charsMap.containsKey('AVG_502_Yato_1'), isTrue);
       expect(
-        (charsMap['avg_003_kalts_1'] as Map<String, dynamic>)
-            .containsKey('bodies'),
+        (charsMap['avg_003_kalts_1'] as Map<String, dynamic>).containsKey(
+          'bodies',
+        ),
         isFalse,
       );
       final mediaCatalog = MediaCatalog(
@@ -590,13 +782,20 @@ void main() {
         (_) async => throw StateError('离线模式不应触发网络请求'),
       );
       final optionsOffline = EditorMaterialsBuildOptions([
-        '--cache', cacheDir,
-        '--stories-cache', storiesDir.path,
-        '--story-review', reviewFile.path,
-        '--characters-dir', charsDir.path,
-        '--data-dir', dataDir.path,
-        '--out', outDir,
-        '--report-dir', reportDir,
+        '--cache',
+        cacheDir,
+        '--stories-cache',
+        storiesDir.path,
+        '--story-review',
+        reviewFile.path,
+        '--characters-dir',
+        charsDir.path,
+        '--data-dir',
+        dataDir.path,
+        '--out',
+        outDir,
+        '--report-dir',
+        reportDir,
         '--offline',
       ]);
       final run2 = await buildEditorMaterials(
@@ -605,19 +804,30 @@ void main() {
         verbose: false,
       );
       expect(run2.index['version'], run1.index['version']);
-      expect(await File('$outDir/material_index.json').readAsBytes(), indexBytes1);
-      expect(await File('$outDir/media_catalog.json').readAsBytes(), catalogBytes1);
+      expect(
+        await File('$outDir/material_index.json').readAsBytes(),
+        indexBytes1,
+      );
+      expect(
+        await File('$outDir/media_catalog.json').readAsBytes(),
+        catalogBytes1,
+      );
 
       // 破坏覆盖表后构建失败，必须完整保留先前成功资产。
-      await File('${dataDir.path}/editor_art_overrides.json').writeAsString(
-        jsonEncode({'avg_003_kalts_1': 'op:does_not_exist'}),
-      );
+      await File('${dataDir.path}/editor_art_overrides.json')
+          .writeAsString(jsonEncode({'avg_003_kalts_1': 'op:does_not_exist'}));
       await expectLater(
         buildEditorMaterials(optionsOffline, offlineClient, verbose: false),
         throwsFormatException,
       );
-      expect(await File('$outDir/material_index.json').readAsBytes(), indexBytes1);
-      expect(await File('$outDir/media_catalog.json').readAsBytes(), catalogBytes1);
+      expect(
+        await File('$outDir/material_index.json').readAsBytes(),
+        indexBytes1,
+      );
+      expect(
+        await File('$outDir/media_catalog.json').readAsBytes(),
+        catalogBytes1,
+      );
     });
   });
 
@@ -633,305 +843,143 @@ void main() {
       for (final file in dartFiles) {
         final content = await file.readAsString();
         expect(content, isNot(contains("import 'dart:ui'")), reason: file.path);
+        expect(content, isNot(contains('package:flutter/')), reason: file.path);
+      }
+    });
+
+    test(
+      '真实 assets/editor/material_index.json 与 media_catalog.json 完整且无悬空引用',
+      () async {
+        final materialIndexFile = File('assets/editor/material_index.json');
+        final mediaCatalogFile = File('assets/editor/media_catalog.json');
+        expect(await materialIndexFile.exists(), isTrue);
+        expect(await mediaCatalogFile.exists(), isTrue);
+
+        final indexRaw = await materialIndexFile.readAsString();
+        final catalogRaw = await mediaCatalogFile.readAsString();
+        final index = jsonDecode(indexRaw) as Map<String, dynamic>;
+        final catalogJson = jsonDecode(catalogRaw) as Map<String, dynamic>;
+
+        // 校验 schema 与确定性 version。
+        expect(index['schema'], 1);
+        expect(index['version'], computeMaterialIndexVersion(index));
+
+        // 校验人物档案版本一致且零悬空 personId。
+        final charArchive = jsonDecode(
+          await File('assets/characters/index.json').readAsString(),
+        ) as Map<String, dynamic>;
+        expect(index['characterArchiveVersion'], charArchive['version']);
+        final validPersonIds = {
+          for (final p in charArchive['people'] as List)
+            (p as Map<String, dynamic>)['id'] as String,
+        };
+
+        final characterArt = index['characterArt'] as Map<String, dynamic>;
+        final backgrounds = index['backgrounds'] as Map<String, dynamic>;
+        final cgs = index['cgs'] as Map<String, dynamic>;
+        final audio = index['audio'] as Map<String, dynamic>;
+
+        // 四类键均为小写；audio 含 $ 变量键。
+        for (final table in [characterArt, backgrounds, cgs, audio]) {
+          for (final key in table.keys) {
+            expect(key, key.toLowerCase(), reason: '键必须小写：$key');
+          }
+        }
+        expect(audio.keys.any((k) => k.startsWith(r'$')), isTrue);
+        expect(audio.containsKey(r'$d_gen_walk_n'), isTrue);
         expect(
-          content,
-          isNot(contains('package:flutter/')),
-          reason: file.path,
+          (audio[r'$d_gen_walk_n'] as Map<String, dynamic>)['label'],
+          '脚步·行走',
         );
-      }
-    });
-
-    test('真实 assets/editor/material_index.json 与 media_catalog.json 完整且无悬空引用', () async {
-      final materialIndexFile = File('assets/editor/material_index.json');
-      final mediaCatalogFile = File('assets/editor/media_catalog.json');
-      expect(await materialIndexFile.exists(), isTrue);
-      expect(await mediaCatalogFile.exists(), isTrue);
-
-      final indexRaw = await materialIndexFile.readAsString();
-      final catalogRaw = await mediaCatalogFile.readAsString();
-      final index = jsonDecode(indexRaw) as Map<String, dynamic>;
-      final catalogJson = jsonDecode(catalogRaw) as Map<String, dynamic>;
-
-      // 校验 schema 与确定性 version。
-      expect(index['schema'], 1);
-      expect(index['version'], computeMaterialIndexVersion(index));
-
-      // 校验人物档案版本一致且零悬空 personId。
-      final charArchive = jsonDecode(
-        await File('assets/characters/index.json').readAsString(),
-      ) as Map<String, dynamic>;
-      expect(index['characterArchiveVersion'], charArchive['version']);
-      final validPersonIds = {
-        for (final p in charArchive['people'] as List)
-          (p as Map<String, dynamic>)['id'] as String,
-      };
-
-      final characterArt = index['characterArt'] as Map<String, dynamic>;
-      final backgrounds = index['backgrounds'] as Map<String, dynamic>;
-      final cgs = index['cgs'] as Map<String, dynamic>;
-      final audio = index['audio'] as Map<String, dynamic>;
-
-      // 四类键均为小写；audio 含 $ 变量键。
-      for (final table in [characterArt, backgrounds, cgs, audio]) {
-        for (final key in table.keys) {
-          expect(key, key.toLowerCase(), reason: '键必须小写：$key');
-        }
-      }
-      expect(audio.keys.any((k) => k.startsWith(r'$')), isTrue);
-      expect(audio.containsKey(r'$d_gen_walk_n'), isTrue);
-      expect(
-        (audio[r'$d_gen_walk_n'] as Map<String, dynamic>)['label'],
-        '脚步·行走',
-      );
-      expect(
-        (audio[r'$d_gen_walk_n'] as Map<String, dynamic>)['category'],
-        '动作·脚步',
-      );
-
-      // 校验无悬空 personId 及 avg_* 干员覆盖率 >= 94%。
-      var avgOpTotal = 0;
-      var avgOpMatched = 0;
-      for (final entry in characterArt.entries) {
-        final meta = entry.value as Map<String, dynamic>;
-        final personId = meta['personId'] as String?;
-        if (personId != null) {
-          expect(
-            validPersonIds.contains(personId),
-            isTrue,
-            reason: '悬空 personId：${entry.key} -> $personId',
-          );
-        }
-        if (entry.key.startsWith('avg_') && !entry.key.startsWith('avg_npc_')) {
-          avgOpTotal++;
-          if (personId != null) avgOpMatched++;
-        }
-      }
-      expect(avgOpTotal, greaterThan(300));
-      expect(avgOpMatched / avgOpTotal, greaterThanOrEqualTo(0.94));
-
-      // 凯尔希 avg 与 char 均为独立形象，不合并。
-      final avgKaltsMeta = characterArt['avg_003_kalts_1'] as Map<String, dynamic>?;
-      final charKaltsMeta = characterArt['char_003_kalts_1'] as Map<String, dynamic>?;
-      expect(avgKaltsMeta?['personId'], 'op:char_003_kalts');
-      expect(charKaltsMeta?['personId'], 'op:char_003_kalts');
-      expect(avgKaltsMeta?['scriptCount'], greaterThan(0));
-      expect(charKaltsMeta?['scriptCount'], greaterThan(0));
-
-      // 已知例外键核对。
-      expect((characterArt['avg_6d5_1'] as Map)['personId'], isNull);
-      expect(
-        (characterArt['avg_doc_1'] as Map)['personId'],
-        'npc:%E5%8D%9A%E5%A3%AB',
-      );
-      expect(
-        (characterArt['avg_226_weed_1'] as Map)['personId'],
-        'op:char_261_sddrag',
-      );
-      expect(
-        (backgrounds['bg_corridor'] as Map)['label'],
-        '罗德岛走廊',
-      );
-      expect(
-        (backgrounds['bg_lungmen_n'] as Map)['label'],
-        '龙门夜景街角',
-      );
-      expect(cgs.length, greaterThanOrEqualTo(1900));
-
-      // 校验 media_catalog.json 可直接被 MediaCatalog 加载并解析。
-      expect(
-        catalogJson.keys.toSet(),
-        {'characters', 'variables', 'backgroundPpu'},
-      );
-      final mediaCatalog = MediaCatalog(
-        characters: catalogJson['characters'] as Map<String, dynamic>,
-        variables: catalogJson['variables'] as Map<String, dynamic>,
-        backgroundPpu: catalogJson['backgroundPpu'] as Map<String, dynamic>,
-      );
-      final avgKaltsArt = mediaCatalog.character('avg_003_kalts_1#1');
-      final charKaltsArt = mediaCatalog.character('char_003_kalts_1');
-      expect(avgKaltsArt, isNotNull);
-      expect(charKaltsArt, isNotNull);
-      expect(avgKaltsArt!.body, isNot(equals(charKaltsArt!.body)));
-      expect(avgKaltsArt.face, isNotNull);
-      expect(charKaltsArt.face, isNull);
-      expect(mediaCatalog.character('AVG_char_501_Durin_1'), isNotNull);
-      expect(mediaCatalog.audio(r'$d_gen_walk_n'), isNotNull);
-      expect(mediaCatalog.backgroundPpu['bg_corridor'], isA<num>());
-    });
-
-    test('parseCuratedScenes 与 parseCuratedExpressions 支持 summary/tags/expressions 并写入索引', () {
-      final scenes = parseCuratedScenes(
-        {
-          'backgrounds': {
-            'bg_rooftop': {
-              'label': '雨夜天台',
-              'category': '城邦·街景',
-              'aliases': ['楼顶'],
-              'summary': '雨夜高楼天台，霓虹微光，氛围压抑。',
-              'tags': ['夜晚', '雨天', '天台', '夜晚'],
-            },
-          },
-          'cgs': {
-            'cg_core': {
-              'label': '发光晶体核心',
-              'category': '物件意象',
-              'summary': '暗室中蓝白发光源石晶体特写。',
-              'tags': ['暗光', '晶体', '特写'],
-            },
-          },
-        },
-        knownBackgrounds: const {'bg_rooftop'},
-        knownCgs: const {'cg_core'},
-      );
-      expect(scenes.backgrounds['bg_rooftop']!.summary, '雨夜高楼天台，霓虹微光，氛围压抑。');
-      expect(scenes.backgrounds['bg_rooftop']!.tags, ['夜晚', '雨天', '天台']);
-      expect(scenes.cgs['cg_core']!.summary, '暗室中蓝白发光源石晶体特写。');
-
-      final expressions = parseCuratedExpressions(
-        {
-          'avg_003_kalts_1': {
-            '#1': '平静',
-            '#2': '闭眼',
-            '#3\$2': '严肃开口',
-          },
-        },
-        knownCharacterArt: const {'avg_003_kalts_1'},
-      );
-      expect(expressions.entries['avg_003_kalts_1'], {
-        '#1': '平静',
-        '#2': '闭眼',
-        '#3\$2': '严肃开口',
-      });
-
-      expect(
-        () => parseCuratedExpressions(
-          {'unknown_char': {'#1': '平静'}},
-          knownCharacterArt: const {'avg_003_kalts_1'},
-        ),
-        throwsFormatException,
-      );
-      expect(
-        () => parseCuratedExpressions(
-          {'avg_003_kalts_1': {'bad_key': '平静'}},
-          knownCharacterArt: const {'avg_003_kalts_1'},
-        ),
-        throwsFormatException,
-      );
-
-      final archive = _sampleArchive();
-      final charactersTable = {
-        'avg_003_kalts_1': _overlayCharEntry('avg_003_kalts_1'),
-      };
-      final mapping = mapCharacterArt(
-        charactersTable: charactersTable,
-        archive: archive,
-        overrides: const {},
-      );
-      final scanner = ScriptMaterialScanner(charactersTable: charactersTable);
-      final index = buildMaterialIndex(
-        characterArchiveVersion: archive.version,
-        mapping: mapping,
-        scanner: scanner,
-        backgroundPpu: const {'bg_rooftop': 80.0},
-        exploreCgKeys: const {'cg_core'},
-        scenes: scenes,
-        expressionsData: expressions,
-      );
-      final bgMeta = (index['backgrounds'] as Map)['bg_rooftop'] as Map;
-      expect(bgMeta['summary'], '雨夜高楼天台，霓虹微光，氛围压抑。');
-      expect(bgMeta['tags'], ['夜晚', '雨天', '天台']);
-      final charMeta = (index['characterArt'] as Map)['avg_003_kalts_1'] as Map;
-      expect(charMeta['expressions'], {
-        '#1': '平静',
-        '#2': '闭眼',
-        '#3\$2': '严肃开口',
-      });
-    });
-
-    test('sharedPersonIds 自动汇总冲突键、显式 null 通用键与人工共用表', () {
-      final archive = _sampleArchive();
-      final charactersTable = {
-        'avg_npc_177': _singleCharEntry('avg_npc_177'),
-        'avg_npc_426_1': _singleCharEntry('avg_npc_426_1'),
-      };
-      final sharedOverrides = parseSharedArtMap(
-        {
-          'avg_npc_426_1': ['npc:shared_b', 'npc:unique_a'],
-        },
-        archive.peopleById.keys.toSet(),
-      );
-      final mapping = mapCharacterArt(
-        charactersTable: charactersTable,
-        archive: archive,
-        overrides: const {},
-        sharedOverrides: sharedOverrides,
-      );
-      // 冲突键保留 personId 为 null，并将全部候选人物写入 sharedPersonIds。
-      expect(mapping.attributions['avg_npc_177']?.personId, isNull);
-      expect(
-        mapping.attributions['avg_npc_177']?.sharedPersonIds,
-        ['npc:shared_b', 'npc:unique_a'],
-      );
-      // 已有唯一归属的键剔除自身 personId，仅保留其余共用人物。
-      expect(mapping.attributions['avg_npc_426_1']?.personId, 'npc:unique_a');
-      expect(
-        mapping.attributions['avg_npc_426_1']?.sharedPersonIds,
-        ['npc:shared_b'],
-      );
-      // null 覆盖但存在 artCandidates 的通用剪影同样保留检索关联。
-      final nullMapping = mapCharacterArt(
-        charactersTable: charactersTable,
-        archive: archive,
-        overrides: const {'avg_npc_426_1': null},
-      );
-      expect(nullMapping.attributions['avg_npc_426_1']?.personId, isNull);
-      expect(
-        nullMapping.attributions['avg_npc_426_1']?.sharedPersonIds,
-        ['npc:unique_a'],
-      );
-      expect(
-        () => parseSharedArtMap(
-          {'avg_npc_426_1': ['npc:missing']},
-          archive.peopleById.keys.toSet(),
-        ),
-        throwsFormatException,
-      );
-    });
-
-    test('findUnboundOperatorAvgCandidates 提示未绑定干员的 avg_npc_* 候选', () {
-      final archive = _sampleArchive();
-      final charactersTable = {
-        'avg_npc_999': _singleCharEntry('avg_npc_999'),
-      };
-      final scanner = ScriptMaterialScanner(charactersTable: charactersTable)
-        ..scanStory(
-          storyPath: 'obt/main/sample',
-          chapterTitle: '示例章节',
-          source: '''
-[charslot(slot="m",name="avg_npc_999")]
-[name="阿米娅"]第一句
-[name="阿米娅"]第二句
-[name="阿米娅"]第三句
-[name="阿米娅"]第四句
-[name="阿米娅"]第五句
-[charslot(slot="m",name="avg_npc_999")]
-[name="博士"]旁白
-''',
+        expect(
+          (audio[r'$d_gen_walk_n'] as Map<String, dynamic>)['category'],
+          '动作·脚步',
         );
-      final mapping = mapCharacterArt(
-        charactersTable: charactersTable,
-        archive: archive,
-        overrides: const {},
-      );
-      final candidates = findUnboundOperatorAvgCandidates(
-        mapping: mapping,
-        archive: archive,
-        scanner: scanner,
-      );
-      expect(candidates, hasLength(1));
-      expect(candidates.single['baseKey'], 'avg_npc_999');
-      expect(candidates.single['candidatePersonId'], 'op:char_002_amiya');
-      expect(candidates.single['matchedLines'], 5);
-    });
+
+        // 校验无悬空 personId 及 avg_* 干员覆盖率 >= 94%。
+        var avgOpTotal = 0;
+        var avgOpMatched = 0;
+        for (final entry in characterArt.entries) {
+          final meta = entry.value as Map<String, dynamic>;
+          final personId = meta['personId'] as String?;
+          if (personId != null) {
+            expect(
+              validPersonIds.contains(personId),
+              isTrue,
+              reason: '悬空 personId：${entry.key} -> $personId',
+            );
+          }
+          if (entry.key.startsWith('avg_') &&
+              !entry.key.startsWith('avg_npc_')) {
+            avgOpTotal++;
+            if (personId != null) avgOpMatched++;
+          }
+        }
+        expect(avgOpTotal, greaterThan(300));
+        expect(avgOpMatched / avgOpTotal, greaterThanOrEqualTo(0.94));
+
+        // 凯尔希 avg 与 char 均为独立形象，不合并。
+        final avgKaltsMeta =
+            characterArt['avg_003_kalts_1'] as Map<String, dynamic>?;
+        final charKaltsMeta =
+            characterArt['char_003_kalts_1'] as Map<String, dynamic>?;
+        expect(avgKaltsMeta?['personId'], 'op:char_003_kalts');
+        expect(charKaltsMeta?['personId'], 'op:char_003_kalts');
+        expect(avgKaltsMeta?['scriptCount'], greaterThan(0));
+        expect(charKaltsMeta?['scriptCount'], greaterThan(0));
+
+        // 已知例外键核对。
+        expect((characterArt['avg_6d5_1'] as Map)['personId'], isNull);
+        expect(
+          (characterArt['avg_doc_1'] as Map)['personId'],
+          'npc:%E5%8D%9A%E5%A3%AB',
+        );
+        expect(
+          (characterArt['avg_226_weed_1'] as Map)['personId'],
+          'op:char_261_sddrag',
+        );
+        expect((backgrounds['bg_corridor'] as Map)['label'], '罗德岛走廊');
+        expect((backgrounds['bg_lungmen_n'] as Map)['label'], '龙门夜景街角');
+        expect(cgs.length, greaterThanOrEqualTo(1900));
+
+        // 校验 media_catalog.json 可直接被 MediaCatalog 加载并解析。
+        expect(catalogJson.keys.toSet(), {
+          'characters',
+          'variables',
+          'backgroundPpu',
+        });
+        final mediaCatalog = MediaCatalog(
+          characters: catalogJson['characters'] as Map<String, dynamic>,
+          variables: catalogJson['variables'] as Map<String, dynamic>,
+          backgroundPpu: catalogJson['backgroundPpu'] as Map<String, dynamic>,
+        );
+        final avgKaltsArt = mediaCatalog.character('avg_003_kalts_1#1');
+        final charKaltsArt = mediaCatalog.character('char_003_kalts_1');
+        expect(avgKaltsArt, isNotNull);
+        expect(charKaltsArt, isNotNull);
+        expect(avgKaltsArt!.body, isNot(equals(charKaltsArt!.body)));
+        expect(avgKaltsArt.face, isNotNull);
+        expect(charKaltsArt.face, isNull);
+        expect(mediaCatalog.character('AVG_char_501_Durin_1'), isNotNull);
+        expect(mediaCatalog.audio(r'$d_gen_walk_n'), isNotNull);
+        expect(mediaCatalog.backgroundPpu['bg_corridor'], isA<num>());
+        final curated = parseCuratedAudio(
+          jsonDecode(await File('tool/data/editor_audio.json').readAsString()),
+          knownAudio: audio.keys.toSet(),
+        );
+        expect(curated.entries.length, greaterThanOrEqualTo(300));
+        final bgm = curated.entries.entries.where(
+          (e) => e.key.startsWith(r'$m'),
+        );
+        expect(bgm.length, greaterThanOrEqualTo(300));
+        expect(bgm.every((e) => e.value.category.isNotEmpty), isTrue);
+        for (final entry in curated.entries.entries) {
+          final merged = audio[entry.key] as Map<String, dynamic>;
+          expect(merged['label'], entry.value.label);
+          expect(merged['category'], entry.value.category);
+          expect(merged['aliases'], entry.value.aliases);
+        }
+      },
+    );
   });
 }

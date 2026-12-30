@@ -27,6 +27,44 @@ void main() {
       expect(catalog.command('interlude')!.playable, isFalse);
       expect(catalog.command('not_a_real_tag'), isNull);
       expect(CommandCatalog.unknownCommandNote, contains('仅保留原文'));
+
+      final dialog = catalog.command('dialog')!;
+      expect(dialog.clearsDialogue, isTrue);
+      expect(dialog.arguments, isEmpty);
+      expect(catalog.command('dialogue')!.clearsDialogue, isFalse);
+      expect(catalog.command('background')!.inheritsState, isNotEmpty);
+      expect(catalog.command('playmusic')!.inheritsState, isNotEmpty);
+      expect(
+        catalog.command('cameraeffect')!.inheritsState,
+        contains('cameraEffect'),
+      );
+
+      final background = catalog.command('background')!;
+      expect(background.runtimeSummary, contains('screenadapt="coverall"'));
+      expect(background.runtimeSummary, contains('16:9'));
+      final screenadapt = background.arguments.firstWhere(
+        (arg) => arg.key == 'screenadapt',
+      );
+      expect(screenadapt.runtimeNote, contains('coverall'));
+      expect(screenadapt.runtimeNote, contains('黑边'));
+      expect(
+        background.examples.single,
+        '[background image="bg_corridor" screenadapt="coverall" fadetime=0.4 block=true]',
+      );
+
+      final image = catalog.command('image')!;
+      expect(image.runtimeSummary, contains('screenadapt="coverall"'));
+      expect(image.runtimeSummary, contains('1280×720'));
+      expect(image.runtimeSummary, contains('立绘'));
+      final imageScreenadapt = image.arguments.firstWhere(
+        (arg) => arg.key == 'screenadapt',
+      );
+      expect(imageScreenadapt.runtimeNote, contains('coverall'));
+      expect(imageScreenadapt.runtimeNote, contains('1280×720'));
+      expect(
+        image.examples.single,
+        '[image image="cg_001" screenadapt="coverall" fadetime=0.3 block=true]',
+      );
     });
 
     test('区分检查器初值与运行默认值并提供参数约束', () {
@@ -116,18 +154,6 @@ void main() {
       expect(background.inheritsState, contains('background'));
     });
 
-    test('对白清除与状态继承语义', () {
-      final dialog = catalog.command('dialog')!;
-      expect(dialog.clearsDialogue, isTrue);
-      expect(dialog.arguments, isEmpty);
-      expect(catalog.command('dialogue')!.clearsDialogue, isFalse);
-      expect(catalog.command('background')!.inheritsState, isNotEmpty);
-      expect(catalog.command('playmusic')!.inheritsState, isNotEmpty);
-      expect(
-        catalog.command('cameraeffect')!.inheritsState,
-        contains('cameraEffect'),
-      );
-    });
 
     test('query 支持关键词、分类、指定指令与示例开关', () {
       final byKeyword = catalog.query(keyword: '淡出');
@@ -155,6 +181,23 @@ void main() {
       final unknown = catalog.query(commandName: 'mystery_tag');
       expect(unknown.commands, isEmpty);
       expect(unknown.unknownCommands, ['mystery_tag']);
+
+      final result = catalog.query(
+        commandName: 'background',
+        commandNames: ['BACKGROUND', 'charslot', 'unknown_cmd', 'charslot'],
+      );
+      expect(result.compact, isFalse);
+      expect(result.recipes, isEmpty);
+      expect(
+        result.commands.map((command) => command.name).toList(),
+        ['background', 'charslot'],
+      );
+      expect(result.unknownCommands, ['unknown_cmd']);
+      expect(result.commands.first.examples, isNotEmpty);
+      final json = result.toJson();
+      final jsonCommands = (json['commands'] as List).cast<Map<String, Object?>>();
+      expect(jsonCommands.first['arguments'], isA<List>());
+      expect(json['unknownCommands'], ['unknown_cmd']);
     });
 
     test('无过滤与模糊查询默认返回紧凑索引，精确指定指令或显式关闭时返回完整定义', () {
@@ -221,53 +264,7 @@ void main() {
       expect(byCategoryBytes, lessThan(8 * 1024));
     });
 
-    test('批量 commandNames 查询支持混合已知与未知指令并合并 commandName', () {
-      final result = catalog.query(
-        commandName: 'background',
-        commandNames: ['BACKGROUND', 'charslot', 'unknown_cmd', 'charslot'],
-      );
-      expect(result.compact, isFalse);
-      expect(result.recipes, isEmpty);
-      expect(
-        result.commands.map((command) => command.name).toList(),
-        ['background', 'charslot'],
-      );
-      expect(result.unknownCommands, ['unknown_cmd']);
-      expect(result.commands.first.examples, isNotEmpty);
-      final json = result.toJson();
-      final jsonCommands = (json['commands'] as List).cast<Map<String, Object?>>();
-      expect(jsonCommands.first['arguments'], isA<List>());
-      expect(json['unknownCommands'], ['unknown_cmd']);
-    });
 
-    test('background 与 image 明确说明 screenadapt="coverall" 用法并更新示例', () {
-      final background = catalog.command('background')!;
-      expect(background.runtimeSummary, contains('screenadapt="coverall"'));
-      expect(background.runtimeSummary, contains('16:9'));
-      final screenadapt = background.arguments.firstWhere(
-        (arg) => arg.key == 'screenadapt',
-      );
-      expect(screenadapt.runtimeNote, contains('coverall'));
-      expect(screenadapt.runtimeNote, contains('黑边'));
-      expect(
-        background.examples.single,
-        '[background image="bg_corridor" screenadapt="coverall" fadetime=0.4 block=true]',
-      );
-
-      final image = catalog.command('image')!;
-      expect(image.runtimeSummary, contains('screenadapt="coverall"'));
-      expect(image.runtimeSummary, contains('1280×720'));
-      expect(image.runtimeSummary, contains('立绘'));
-      final imageScreenadapt = image.arguments.firstWhere(
-        (arg) => arg.key == 'screenadapt',
-      );
-      expect(imageScreenadapt.runtimeNote, contains('coverall'));
-      expect(imageScreenadapt.runtimeNote, contains('1280×720'));
-      expect(
-        image.examples.single,
-        '[image image="cg_001" screenadapt="coverall" fadetime=0.3 block=true]',
-      );
-    });
 
     test('常见演出配方齐全且不包含未知指令', () {
       final recipes = catalog.query(compact: false).recipes;

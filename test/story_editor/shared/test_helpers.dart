@@ -1,6 +1,6 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 
@@ -74,4 +74,38 @@ class FakeWorkspaceRepository implements EditorWorkspaceRepository {
   }
 }
 
-String jsonString(Object? value) => jsonEncode(value, toEncodable: (v) => v);
+class FakePreviewFrameRenderer implements PreviewFrameRenderer {
+  FakePreviewFrameRenderer({
+    this.uniqueBytes = false,
+    this.bytes,
+    this.onRender,
+  });
+
+  final bool uniqueBytes;
+  final Uint8List? bytes;
+  Future<void> Function(int call)? onRender;
+  int renderCalls = 0;
+  int sheetCalls = 0;
+  int? sheetTileCount;
+
+  @override
+  Future<Uint8List?> renderFrame(PreviewRenderRequest request) async {
+    renderCalls++;
+    await onRender?.call(renderCalls);
+    if (uniqueBytes) {
+      return Uint8List.fromList([1, 2, 3, renderCalls & 0xff]);
+    }
+    return bytes ?? Uint8List.fromList([9, 9, 9]);
+  }
+
+  @override
+  Future<Uint8List?> composeContactSheet({
+    required List<PreviewFrame> frames,
+    required int width,
+    required int height,
+  }) async {
+    sheetCalls++;
+    sheetTileCount = frames.length;
+    return bytes ?? Uint8List.fromList([7, 7, frames.length]);
+  }
+}

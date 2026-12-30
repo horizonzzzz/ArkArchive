@@ -5,8 +5,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:arknights_story_player/app/character/character_archive_data.dart';
+import 'package:arknights_story_player/app/character/character_archive_paths.dart';
 import 'package:arknights_story_player/story_editor/preview/editor_preview.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline.dart';
 import 'package:arknights_story_player/story_editor/timeline/editor_timeline_materials.dart';
@@ -18,6 +21,40 @@ import 'package:arknights_story_player/story_player/ui/story_stage.dart';
 
 import '../helpers/editor_storage_fake.dart';
 import '../helpers/story_editor_fixtures.dart';
+
+
+EditorMaterialIndex _semanticMaterialIndex() => EditorMaterialIndex(
+  data: const EditorMaterialIndexData(
+    characterArt: {
+      'avg_003_kalts_1': MaterialMetadata(
+        personId: 'op:char_003_kalts',
+        stories: ['第十四章'],
+        scriptCount: 3,
+      ),
+    },
+    backgrounds: {
+      'bg_corridor': MaterialMetadata(
+        label: '罗德岛走廊',
+        stories: ['序章'],
+        scriptCount: 3,
+      ),
+    },
+  ),
+  characters: CharacterIndex.fromJson({
+    'schema': 1,
+    'coverage': {'complete': true},
+    'version': 'test',
+    'people': [
+      {
+        'id': 'op:char_003_kalts',
+        'name': '凯尔希',
+        'kind': 'operator',
+        'detailFile': characterDetailFilename('op:char_003_kalts'),
+      },
+    ],
+    'stories': <String, dynamic>{},
+  }),
+);
 
 void main() {
   testWidgets('编排台 40 分镜共享播放头、拖放背景和裁尾撤销', (tester) async {
@@ -678,5 +715,111 @@ void main() {
     });
     expect(next.value('name'), 'actor_a');
     expect(next.value('name2'), 'actor_c');
+  });
+
+  testWidgets('时间轴素材箱显示语义短名，悬浮提示与右键菜单含原键，复制仍为原始规范键', (tester) async {
+    String? copiedText;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copiedText = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final indexFuture = Future<EditorMaterialIndex>.value(
+      _semanticMaterialIndex(),
+    );
+    final store = AssetStore();
+    addTearDown(store.close);
+    final resources = EditorPreviewResources(store, materialIndex: indexFuture);
+    addTearDown(resources.dispose);
+    final storage = EditorStorageFake();
+    final project = EditorProject.create('素材箱语义测试').copyWith(
+      scenes: const [
+        EditorScene('第一幕', [
+          StoryBeat('分镜一', [
+            EditCommand('background', {'image': 'bg_corridor'}),
+            EditCommand('charslot', {'slot': 'm', 'name': 'avg_003_kalts_1#2'}),
+          ]),
+        ]),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 720,
+            child: TimelineMaterialBox(
+              project: project,
+              resources: resources,
+              storage: storage,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('罗德岛走廊'), findsOneWidget);
+    final bgChip = tester.widget<AkChip>(
+      find.ancestor(of: find.text('罗德岛走廊'), matching: find.byType(AkChip)),
+    );
+    expect(bgChip.tooltip, contains('bg_corridor'));
+
+    final bgTray = find.byKey(
+      const ValueKey((
+        'timeline-material',
+        FieldType.background,
+        'bg_corridor',
+      )),
+    );
+    await tester.tapAt(
+      tester.getCenter(bgTray),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('罗德岛走廊 (bg_corridor)'), findsOneWidget);
+    await tester.tap(find.text('复制素材键名'));
+    await tester.pumpAndSettle();
+    expect(copiedText, 'bg_corridor');
+
+    // 切换至立绘分类并验证表情序号回显与原键复制。
+    await tester.tap(find.text('背景'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('立绘'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('凯尔希 · 表情 2'), findsOneWidget);
+    final charChip = tester.widget<AkChip>(
+      find.ancestor(
+        of: find.text('凯尔希 · 表情 2'),
+        matching: find.byType(AkChip),
+      ),
+    );
+    expect(charChip.tooltip, contains('avg_003_kalts_1#2'));
+
+    final charTray = find.byKey(
+      const ValueKey((
+        'timeline-material',
+        FieldType.character,
+        'avg_003_kalts_1#2',
+      )),
+    );
+    await tester.tapAt(
+      tester.getCenter(charTray),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('凯尔希 · 表情 2 (avg_003_kalts_1#2)'), findsOneWidget);
+    await tester.tap(find.text('复制素材键名'));
+    await tester.pumpAndSettle();
+    expect(copiedText, 'avg_003_kalts_1#2');
   });
 }
