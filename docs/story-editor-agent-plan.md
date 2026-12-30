@@ -21,6 +21,7 @@
 3. **一体式输入区与多选附件**：底部输入区支持多选添加最多 6 个本地文件（PNG/JPEG/WebP 图片、MP3/WAV/M4A/OGG 音频、TXT/MD 剧本，单项上限 `32 MiB`），允许无文字纯附件发送。图片默认标为「理解参考」，音频默认标为「加入作品」，支持在附件芯片上切换「理解参考 / 生图参考 / 加入作品」。输入区底部提供当前模型的思考强度快捷切换器（仅开启思考且已配置候选档位时显示）以及单一双态「发送 / 停止」主按钮；桌面端支持 `Enter` 发送、`Shift+Enter` 换行（需保护中文输入法组合态）和运行中按 `Esc` 停止。
 4. **二元暂停确认**：凡需暂停等待用户决策的卡片（生图请求确认、生图结果采用、附件从「理解参考」升级为「加入作品」确认），底部主操作统一收敛为 **「接受」** 与 **「拒绝」** 两个按钮。
 5. **实时直改与轻量摘要**：每次 `story_patch` 成功后立即同步更新当前打开的 `EditorProject`、舞台画面与结构树高亮（温和自动跟随在用户未聚焦输入框时生效），并按「单次 `story_patch` 一步」压入编辑器左上角统一撤销栈（`Ctrl/Cmd+Z`）。首次产生 AI 写入前，应用在 `agent_temp/<projectId>/` 静默保存会话前快照（最多保留 5 份）。仅当本轮实际修改了作品时，末尾才展示可关闭的轻量「本轮变更摘要」卡（提供「播放」与一键回退同 `turnId` 连续步骤的「撤回本轮」）。
+6. **后台持续运行与一键返回状态条**：按作品 ID 隔离的会话池保留运行中或等待确认的对话，离开作品或切换顶层菜单不中断，补丁持续落盘，空闲会话自动回收；并发上限默认 3 个作品。底部轻量状态条与导航角标汇总非可见任务，支持一键返回、停止与关闭提示；软删除、彻底删除或备份恢复前安全中止对应后台会话。
 
 ---
 
@@ -61,6 +62,8 @@
 | [`lib/story_editor/shared/`](../lib/story_editor/shared/) | `EditorWorkspaceService`、`EditorPatch` 批量编辑事务、`EditorRefTable` 稳定引用表、`SessionPermission` 权限与写租约、`CommandCatalog` 指令目录（支持紧凑索引）、`EditorMediaProbe` 魔数探测、`AgentSessionStore` 会话文件仓储 |
 | [`lib/story_editor/preview_runner/`](../lib/story_editor/preview_runner/) | `StoryPreviewService` 离屏试播与检查报告、`PreviewStagePreparer` 按需准备真实纹理舞台、执行观察者 `StoryEngineObserver` 定义在播放器层 `lib/story_player/runtime/`、`AudioFeatureExtractor` 音频声学特征提取 |
 | [`lib/story_editor/agent/`](../lib/story_editor/agent/) | `BuiltinAgentController` 工具循环与压缩控制、`DartanticChatModelAdapter` / `GuardedAiHttpClient`（含流式 SSE 重复 `tool_call.id` 规范化与 `reasoning_effort` 注入）、`ImageGenService`、`SpriteMatting`、`EditorAgentBridge` 页面桥接及全部 `Ak*` 界面组件 |
+| [`lib/story_editor/agent/editor_agent_session_manager.dart`](../lib/story_editor/agent/editor_agent_session_manager.dart) | `EditorAgentSessionManager` 按 `projectId` 隔离的多作品后台会话池、并发上限（默认 3）、非可见终态通知与微任务安全空闲回收；`EditorAgentHostHandle` 为顶层 `StoryLauncher` 与 `StoryEditorPage` 间的解耦通信句柄（导航角标计数、一键返回、停止、关闭提示、备份恢复前全量中止） |
+| [`lib/story_editor/agent/agent_background_status_bar.dart`](../lib/story_editor/agent/agent_background_status_bar.dart) | `AgentBackgroundStatusBar` 基于 `Ak*` 组件的紧凑底部状态条，按 `awaitingConfirm > running > failed > completed` 优先级排序，支持多任务展开 |
 
 ### 3.1 写租约、双向同步与循环控制
 
