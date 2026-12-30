@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
+import 'package:arknights_story_player/story_editor/preview_runner/audio_feature_extractor.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/agent_session_store.dart';
@@ -71,6 +72,7 @@ class BatchUndoEntry {
     required this.beforeProject,
     required this.beforeRefs,
     required this.changes,
+    this.isUndo = false,
   });
 
   final String sessionId;
@@ -79,6 +81,7 @@ class BatchUndoEntry {
   final EditorProject beforeProject;
   final EditorRefTable beforeRefs;
   final List<Map<String, Object?>> changes;
+  final bool isUndo;
   bool consumed = false;
 }
 
@@ -403,6 +406,7 @@ class EditorWorkspaceService {
     List<AgentConversationSummary> conversations = const [],
     EditorMaterialIndex? materialIndex,
     MediaCatalog? catalog,
+    AudioFeatureExtractor audioFeatureExtractor = const AudioFeatureExtractor(),
     bool dirty = false,
   }) : _project = project,
        _refs = refs,
@@ -418,6 +422,7 @@ class EditorWorkspaceService {
        _stagedAssets = stagedAssets,
        _materialIndex = materialIndex,
        _catalog = catalog,
+       _audioFeatureExtractor = audioFeatureExtractor,
        _dirty = dirty {
     _activeConversationId = activeConversationId;
     _conversations = List.of(conversations);
@@ -442,6 +447,7 @@ class EditorWorkspaceService {
     List<EditorAttachment> attachments = const [],
     EditorMaterialIndex? materialIndex,
     MediaCatalog? catalog,
+    AudioFeatureExtractor audioFeatureExtractor = const AudioFeatureExtractor(),
   }) async {
     final data = await sessionStore.read(project.id);
     final staged = <String, EditorAsset>{};
@@ -512,6 +518,7 @@ class EditorWorkspaceService {
       stagedAssets: staged,
       materialIndex: materialIndex,
       catalog: catalog,
+      audioFeatureExtractor: audioFeatureExtractor,
       activeConversationId: data.activeConversationId,
       conversations: data.conversations,
       dirty: dirty,
@@ -540,6 +547,7 @@ class EditorWorkspaceService {
   final List<BatchUndoEntry> _batches = [];
   final EditorMaterialIndex? _materialIndex;
   final MediaCatalog? _catalog;
+  final AudioFeatureExtractor _audioFeatureExtractor;
 
   String? _activeConversationId;
   List<AgentConversationSummary> _conversations = [];
@@ -850,21 +858,44 @@ class EditorWorkspaceService {
         details: {'currentRevision': _revision},
       );
     }
-    BatchUndoEntry? target;
+    BatchUndoEntry? latest;
     for (final entry in _batches.reversed) {
       if (entry.consumed) continue;
-      if (!restrictToSession || entry.sessionId == sessionId) {
-        target = entry;
-        break;
-      }
+      latest = entry;
+      break;
     }
-    if (target == null) {
-      throw EditorToolError(
+    if (latest == null) {
+      throw const EditorToolError(
         code: EditorToolError.invalidOperation,
-        message: restrictToSession ? '本会话没有可撤销的批次' : '没有可撤销的批次',
+        message: '没有可撤销的批次',
         suggestedAction: '只有最近一次已提交批次可撤销；如需改回更早状态请重新读取并提交',
       );
     }
+    if (latest.isUndo) {
+      throw const EditorToolError(
+        code: EditorToolError.invalidOperation,
+        message: '最近一次操作已是撤销，不能连续撤销',
+        suggestedAction: '如需恢复撤销前内容，请重新读取当前版本并提交新批次',
+      );
+    }
+    if ((restrictToSession && latest.sessionId != sessionId) ||
+        latest.afterRevision != _revision) {
+      final message = latest.afterRevision != _revision
+          ? '最近一次可撤销批次版本为 ${latest.afterRevision}，但当前版本已推进至 $_revision，中间已有其他编辑或用户手动修改，不能越过后续修改撤销'
+          : '最近一次编辑来自其他会话，中间存在其他编辑或用户手动修改，不能越过后续修改撤销';
+      throw EditorToolError(
+        code: EditorToolError.revisionConflict,
+        message: message,
+        retryable: false,
+        details: {
+          'currentRevision': _revision,
+          'latestBatchRevision': latest.afterRevision,
+          'latestBatchSessionId': latest.sessionId,
+        },
+        suggestedAction: '请重新调用 story_read 获取当前版本后再决定后续修改',
+      );
+    }
+    final target = latest;
     final beforeRevision = _revision;
     final beforeProject = _project;
     final beforeRefs = _refs.clone();
@@ -891,6 +922,7 @@ class EditorWorkspaceService {
         beforeProject: beforeProject,
         beforeRefs: beforeRefs,
         changes: changes,
+        isUndo: true,
       ),
     );
     await _persist();
@@ -1838,6 +1870,26 @@ class EditorWorkspaceService {
       }
       preview['usageHint'] =
           'charslot.name 请直接使用 key 或 variants[*].key，不要填写中文显示名';
+    }
+    final localKey = hit?.key ?? requestedKey;
+    final localAsset = localKey == null
+        ? null
+        : (_project.assets[localKey] ?? _stagedAssets[localKey]);
+    if (localAsset != null && audioFormats.containsKey(localAsset.extension)) {
+      try {
+        final features = await _audioFeatureExtractor.analyzeBytes(
+          localAsset.bytes,
+          formatHint: localAsset.extension.isEmpty
+              ? null
+              : localAsset.extension,
+        );
+        preview['audioFeatures'] = features.toJson();
+      } catch (error) {
+        // 音频特征提取失败时优雅降级，保留基础元数据避免中断预览。
+        preview['audioFeatures'] = AudioAcousticFeatures.unavailable(
+          '音频特征提取失败：$error',
+        ).toJson();
+      }
     }
     return preview;
   }

@@ -197,5 +197,55 @@ void main() {
       expect(restored.allowedAttachmentRefs, {'att1'});
       expect(restored.allowedImportDirs, {'C:/imports'});
     });
+
+    test('SessionPermission.allowsImportPath 拦截路径穿越、边界逃逸并规范化分隔符与盘符大小写', () {
+      const permission = SessionPermission.readWrite(
+        allowedImportDirs: {
+          'C:/imports/',
+          '/tmp/foo',
+          r'\\server\share\dir',
+        },
+      );
+      final cases = <(String path, bool allowed)>[
+        ('C:/imports/a.png', true),
+        (r'c:\IMPORTS\sub\a.png', true),
+        ('C:/imports/./a.png', true),
+        ('C:/imports//sub//a.png', true),
+        ('C:/imports/foo..bar.png', true),
+        ('C:/imports', true),
+        ('C:/imports2/a.png', false),
+        ('D:/imports/a.png', false),
+        ('C:/imports/../secret.png', false),
+        (r'C:\imports\sub\..\..\secret.png', false),
+        ('C:/imports/..', false),
+        ('C:/imports/a\u0000.png', false),
+        ('C:imports/a.png', false),
+        ('/tmp/foo', true),
+        ('/tmp/foo/a.png', true),
+        ('/tmp/foobar/a.png', false),
+        ('/tmp/foobar', false),
+        ('/tmp/foo/../bar/a.png', false),
+        ('/tmp/foo/./nested/a.png', true),
+        (r'\\SERVER\share\dir\a.png', true),
+        (r'\\server\share\dir2\a.png', false),
+        (r'\\server\share\dir\..\other\a.png', false),
+      ];
+      for (final (path, expected) in cases) {
+        expect(
+          permission.allowsImportPath(path),
+          expected,
+          reason: '路径判定不符合预期: $path',
+        );
+      }
+
+      const roots = SessionPermission.readWrite(
+        allowedImportDirs: {'/', 'C:/'},
+      );
+      expect(roots.allowsImportPath('/a/b.png'), isTrue);
+      expect(roots.allowsImportPath('relative/a.png'), isFalse);
+      expect(roots.allowsImportPath('c:/a.png'), isTrue);
+      expect(roots.allowsImportPath('d:/a.png'), isFalse);
+      expect(roots.allowsImportPath('C:/a/../b.png'), isFalse);
+    });
   });
 }

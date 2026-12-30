@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
@@ -511,15 +512,71 @@ class SessionPermission {
 
   bool allowsAttachment(String ref) => allowedAttachmentRefs.contains(ref);
 
-  /// 磁盘路径必须落在授权导入目录内，避免把任意路径交给会话。
+  static final _windowsDrivePrefix = RegExp(r'^[a-zA-Z]:/');
+
+  /// 磁盘路径必须落在授权导入目录内，规范化分隔符并拦截 `..` 路径段与目录前缀逃逸。
   bool allowsImportPath(String path) {
-    final normalized = path.replaceAll(r'\', '/');
+    final normalized = _normalizeImportPath(path);
+    if (normalized == null) return false;
+    final targetIsWindowsStyle =
+        _windowsDrivePrefix.hasMatch(normalized) || path.startsWith(r'\\');
     for (final dir in allowedImportDirs) {
-      final base = dir.replaceAll(r'\', '/');
-      if (base.isEmpty) continue;
-      if (normalized == base || normalized.startsWith('$base/')) return true;
+      final base = _normalizeImportPath(dir);
+      if (base == null) continue;
+      final baseIsWindowsStyle =
+          _windowsDrivePrefix.hasMatch(base) || dir.startsWith(r'\\');
+      final caseInsensitive =
+          Platform.isWindows || targetIsWindowsStyle || baseIsWindowsStyle;
+      final compareTarget = caseInsensitive
+          ? normalized.toLowerCase()
+          : normalized;
+      final compareBase = caseInsensitive ? base.toLowerCase() : base;
+      if (compareBase == '/' ||
+          (_windowsDrivePrefix.hasMatch(compareBase) &&
+              compareBase.length == 3)) {
+        if (compareTarget.startsWith(compareBase)) return true;
+        continue;
+      }
+      if (compareTarget == compareBase ||
+          compareTarget.startsWith('$compareBase/')) {
+        return true;
+      }
     }
     return false;
+  }
+
+  /// 规范化导入路径：统一分隔符、折叠重复斜杠、移除 `.` 段，并拒绝 null 字节与 `..` 段。
+  static String? _normalizeImportPath(String raw) {
+    if (raw.isEmpty || raw.contains('\u0000')) return null;
+    final replaced = raw.replaceAll(r'\', '/');
+    final isUnc =
+        replaced.startsWith('//') &&
+        (Platform.isWindows || raw.startsWith(r'\\'));
+    final hasDrive = _windowsDrivePrefix.hasMatch(replaced);
+    final segments = replaced.split('/');
+    final normalized = <String>[];
+    for (final segment in segments) {
+      if (segment.isEmpty || segment == '.') continue;
+      // 仅拦截真正的父目录跳转段，不误伤包含双点的合法文件名（如 a..b.png）。
+      if (segment == '..') return null;
+      normalized.add(segment);
+    }
+    if (hasDrive) {
+      if (normalized.isEmpty) return null;
+      final drive = normalized.first;
+      if (drive.length != 2 || drive[1] != ':') return null;
+      if (normalized.length == 1) return '$drive/';
+      return normalized.join('/');
+    }
+    if (isUnc) {
+      if (normalized.length < 2) return null;
+      return '//${normalized.join('/')}';
+    }
+    if (replaced.startsWith('/')) {
+      return normalized.isEmpty ? '/' : '/${normalized.join('/')}';
+    }
+    if (normalized.isEmpty) return null;
+    return normalized.join('/');
   }
 
   Map<String, Object> toJson() => {

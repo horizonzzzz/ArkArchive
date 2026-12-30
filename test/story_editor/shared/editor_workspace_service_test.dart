@@ -6,6 +6,7 @@ import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/app/character/character_archive_paths.dart';
+import 'package:arknights_story_player/story_editor/preview_runner/audio_feature_extractor.dart';
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
@@ -219,7 +220,7 @@ void main() {
       );
       expect(ws.revision, 1);
 
-      // 新 MCP 会话接管后尝试 restrictToSession=true 撤销 -> 不得撤销用户手动批次
+      // 新 MCP 会话接管后尝试 restrictToSession=true 撤销 -> 不得越过用户手动批次
       final mcp2 = ws.takeover(ownerKind: EditorSessionOwnerKind.mcp);
       await expectLater(
         ws.undoLastBatch(sessionId: mcp2.id, restrictToSession: true),
@@ -227,7 +228,7 @@ void main() {
           isA<EditorToolError>().having(
             (e) => e.code,
             'code',
-            EditorToolError.invalidOperation,
+            EditorToolError.revisionConflict,
           ),
         ),
       );
@@ -252,6 +253,89 @@ void main() {
       );
       expect(undone.revision, 3);
       expect(ws.project.title, '用户手动改名');
+      expect(ws.batches.last.isUndo, isTrue);
+
+      // 禁止连续两次 undo 变成 redo
+      await expectLater(
+        ws.undoLastBatch(sessionId: mcp2.id, restrictToSession: false),
+        throwsA(
+          isA<EditorToolError>().having(
+            (e) => e.code,
+            'code',
+            EditorToolError.invalidOperation,
+          ),
+        ),
+      );
+
+      // 提交新批次后，若中间插入外部手改（syncExternalProject 推进 revision），禁止越过手改撤销
+      await ws.applyPatch(
+        sessionId: mcp2.id,
+        leaseToken: mcp2.leaseToken!,
+        baseRevision: 3,
+        operations: [
+          {'op': 'set_metadata', 'title': 'MCP 第二次改名'},
+        ],
+      );
+      expect(ws.revision, 4);
+      ws.syncExternalProject(ws.project.copyWith(title: '外部手改标题'));
+      expect(ws.revision, 5);
+      await expectLater(
+        ws.undoLastBatch(sessionId: mcp2.id, restrictToSession: true),
+        throwsA(
+          isA<EditorToolError>().having(
+            (e) => e.code,
+            'code',
+            EditorToolError.revisionConflict,
+          ),
+        ),
+      );
+      await expectLater(
+        ws.undoLastBatch(sessionId: mcp2.id, restrictToSession: false),
+        throwsA(
+          isA<EditorToolError>().having(
+            (e) => e.code,
+            'code',
+            EditorToolError.revisionConflict,
+          ),
+        ),
+      );
+    });
+
+    test('undoLastBatch 在无批次时返回 invalidOperation，允许非限定模式撤销最新其他会话批次', () async {
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject(title: '初始标题'),
+        sessionStore: MemoryAgentSessionStore(),
+      );
+      final s1 = ws.openSession(
+        ownerKind: EditorSessionOwnerKind.builtinAgent,
+        permission: const SessionPermission.readWrite(),
+      );
+      await expectLater(
+        ws.undoLastBatch(sessionId: s1.id),
+        throwsA(
+          isA<EditorToolError>().having(
+            (e) => e.code,
+            'code',
+            EditorToolError.invalidOperation,
+          ),
+        ),
+      );
+
+      await ws.applyPatch(
+        sessionId: s1.id,
+        leaseToken: s1.leaseToken!,
+        baseRevision: 0,
+        operations: [
+          {'op': 'set_metadata', 'title': '会话一修改'},
+        ],
+      );
+      final s2 = ws.takeover(ownerKind: EditorSessionOwnerKind.mcp);
+      final undone = await ws.undoLastBatch(
+        sessionId: s2.id,
+        restrictToSession: false,
+      );
+      expect(undone.revision, 2);
+      expect(ws.project.title, '初始标题');
     });
   });
 
@@ -1721,6 +1805,55 @@ void main() {
           expect(direct['variantCount'], 2);
           expect((direct['variants'] as List).first['key'], 'char_002_amiya_1');
         }
+    });
+
+    test('assetPreview 对本地和暂存音频返回声学特征，解析失败时优雅降级', () async {
+      final samples = Float32List(8000);
+      for (var i = 2000; i < samples.length; i++) {
+        samples[i] = 0.25;
+      }
+      final wav = encodePcm16Wav(samples, sampleRate: 8000);
+      final projectAudio = EditorAsset.create('bgm.wav', wav);
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject().copyWith(assets: {projectAudio.key: projectAudio}),
+        sessionStore: MemoryAgentSessionStore(),
+        audioFeatureExtractor: AudioFeatureExtractor(
+          externalDecoder: (bytes, formatHint) async {
+            throw StateError('解码器异常');
+          },
+        ),
+      );
+      final writer = ws.openSession(
+        ownerKind: EditorSessionOwnerKind.mcp,
+        permission: const SessionPermission.readWrite(),
+      );
+      final stagedWav = await ws.assetImport(
+        sessionId: writer.id,
+        leaseToken: writer.leaseToken!,
+        bytes: encodePcm16Wav(Float32List(4000), sampleRate: 8000),
+        name: 'staged.wav',
+      );
+      final stagedMp3 = await ws.assetImport(
+        sessionId: writer.id,
+        leaseToken: writer.leaseToken!,
+        bytes: mp3Bytes(),
+        name: 'fallback.mp3',
+      );
+
+      final localPreview = await ws.assetPreview(assetKey: projectAudio.key);
+      final localFeatures = localPreview['audioFeatures'] as Map;
+      expect(localFeatures['available'], isTrue);
+      expect(localFeatures['totalDurationMs'], 1000.0);
+
+      final stagedPreview = await ws.assetPreview(assetKey: stagedWav.assetKey);
+      final stagedFeatures = stagedPreview['audioFeatures'] as Map;
+      expect(stagedFeatures['available'], isTrue);
+      expect(stagedFeatures['totalDurationMs'], 500.0);
+
+      final failedPreview = await ws.assetPreview(assetKey: stagedMp3.assetKey);
+      final failedFeatures = failedPreview['audioFeatures'] as Map;
+      expect(failedFeatures['available'], isFalse);
+      expect(failedFeatures['unavailableReason'], contains('解码器异常'));
     });
   });
 }
