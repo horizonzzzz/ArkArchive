@@ -1,7 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -15,7 +13,6 @@ import 'package:arknights_story_player/story_editor/agent/editor_lore_provider.d
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/agent/sprite_matting_dialog.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/preview_runner.dart';
-import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 
 Future<Uint8List?> _encodeRgbaAsPng(
@@ -53,38 +50,7 @@ Uint8List? _encodePreviewJpeg(Uint8List png) {
   }
 }
 
-Uint8List? _encodeAssetThumbnailJpeg(Uint8List bytes) {
-  try {
-    final decoded = image.decodeImage(bytes);
-    if (decoded == null) return null;
-    final resized = decoded.width > 480
-        ? image.copyResize(decoded, width: 480)
-        : decoded;
-    return image.encodeJpg(resized, quality: 72);
-  } catch (_) {
-    return null;
-  }
-}
-
 const int maxRetainedPreviewImageMessages = 2;
-
-class _AssetPreviewVisualEntry {
-  const _AssetPreviewVisualEntry({
-    required this.gridIndex,
-    required this.key,
-    required this.label,
-  });
-
-  final int gridIndex;
-  final String key;
-  final String label;
-
-  Map<String, Object?> toJson() => {
-    'gridIndex': gridIndex,
-    'key': key,
-    'label': label,
-  };
-}
 
 class _PendingAssetPreviewVisual {
   const _PendingAssetPreviewVisual({
@@ -95,98 +61,7 @@ class _PendingAssetPreviewVisual {
 
   final AgentImageAttachment image;
   final String gridMode;
-  final List<_AssetPreviewVisualEntry> entries;
-}
-
-class _AssetPreviewQueueResult {
-  const _AssetPreviewQueueResult({
-    this.queued = 0,
-    this.gridMode = '',
-    this.grid = const [],
-  });
-
-  static const empty = _AssetPreviewQueueResult();
-
-  final int queued;
-  final String gridMode;
-  final List<_AssetPreviewVisualEntry> grid;
-}
-
-class _LoadedAssetPreviewThumb {
-  const _LoadedAssetPreviewThumb({
-    required this.key,
-    required this.label,
-    required this.bytes,
-  });
-
-  final String key;
-  final String label;
-  final Uint8List bytes;
-}
-
-Uint8List? _buildAssetContactSheetJpeg(List<Uint8List> encodedImages) {
-  try {
-    final decodedImages = <image.Image>[];
-    for (final bytes in encodedImages) {
-      final decoded = image.decodeImage(bytes);
-      if (decoded != null) decodedImages.add(decoded);
-    }
-    if (decodedImages.isEmpty) return null;
-    const cellWidth = 320;
-    const cellHeight = 180;
-    const gap = 6;
-    final count = decodedImages.length;
-    final cols = count <= 4 ? 2 : 3;
-    final rows = (count / cols).ceil();
-    final width = cols * cellWidth + (cols + 1) * gap;
-    final height = rows * cellHeight + (rows + 1) * gap;
-    final sheet = image.Image(width: width, height: height);
-    image.fill(sheet, color: image.ColorRgb8(24, 28, 34));
-    for (var i = 0; i < count; i++) {
-      final col = i % cols;
-      final row = i ~/ cols;
-      final x = gap + col * (cellWidth + gap);
-      final y = gap + row * (cellHeight + gap);
-      final src = decodedImages[i];
-      final scale = math.min(cellWidth / src.width, cellHeight / src.height);
-      final targetW = math.max(1, (src.width * scale).round());
-      final targetH = math.max(1, (src.height * scale).round());
-      final fitted = image.copyResize(
-        src,
-        width: targetW,
-        height: targetH,
-        interpolation: image.Interpolation.average,
-      );
-      image.compositeImage(
-        sheet,
-        fitted,
-        dstX: x + (cellWidth - targetW) ~/ 2,
-        dstY: y + (cellHeight - targetH) ~/ 2,
-      );
-
-      final tag = '${i + 1}';
-      final badgeW = tag.length == 1 ? 36 : 48;
-      image.fillRect(
-        sheet,
-        x1: x + 4,
-        y1: y + 4,
-        x2: x + 4 + badgeW,
-        y2: y + 36,
-        color: image.ColorRgba8(18, 22, 28, 220),
-      );
-      image.drawString(
-        sheet,
-        tag,
-        font: image.arial24,
-        x: x + 12,
-        y: y + 8,
-        color: image.ColorRgb8(255, 224, 96),
-      );
-    }
-    return Uint8List.fromList(image.encodeJpg(sheet, quality: 78));
-  } catch (_) {
-    return null;
-  }
+  final List<StoryAssetPreviewVisualEntry> entries;
 }
 
 /// 内置对话 Agent 外层循环的运行状态。
@@ -468,10 +343,27 @@ class BuiltinAgentController extends ChangeNotifier {
   PreviewReport? _pendingPreviewFeedback;
   final List<_PendingAssetPreviewVisual> _pendingAssetPreviewVisuals =
       <_PendingAssetPreviewVisual>[];
-  final Set<String> _previewedAssetKeysInTurn = <String>{};
-  final Map<String, int> _loreCallCountsInTurn = <String, int>{};
-  static const int _maxAssetPreviewThumbnails = 9;
-  static const Duration _assetPreviewThumbnailTimeout = Duration(seconds: 10);
+  late final StoryEditorToolExecutor _toolExecutor = StoryEditorToolExecutor(
+    workspace: workspace,
+    previewService: previewService,
+    sessionProvider: () => _session,
+    loreProvider: loreProvider,
+    assetThumbnailLoader: assetThumbnailLoader,
+    assetImportMode: StoryAssetImportMode.attachmentRef,
+    previewChecksProvider: previewChecksProvider,
+    attachmentResolver: _resolveToolAttachment,
+    onBeforePatchApply: onBeforePatchApply,
+    onBeforePatchCheck: _checkRevisionLimitBeforePatch,
+    onBeforeFirstWrite: _runBeforeFirstWriteHook,
+    onPatchCommitted: _handlePatchCommitted,
+    onValidationCompleted: _handleValidationCompleted,
+    onPreviewCompleted: _handlePreviewCompleted,
+    onPreviewError: (message) => _lastPreviewError = message,
+    affectedBeatRefsProvider: () => _turnAffectedBeatRefs,
+    previewReportLookup: _currentPreviewForRoute,
+    activeReportProvider: () => _lastReport,
+    validationProvider: () => (_lastValidate, _lastValidateRevision),
+  );
 
   int _previewRunCount = 0;
   String? _lastPreviewSignature;
@@ -1021,8 +913,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _activeImageCancelToken = null;
     _pendingAttachmentUsageProposal = null;
     _pendingAssetPreviewVisuals.clear();
-    _previewedAssetKeysInTurn.clear();
-    _loreCallCountsInTurn.clear();
+    _toolExecutor.resetAllCaches();
   }
 
   AgentChatMessage _buildUserMessage(
@@ -1413,7 +1304,7 @@ class BuiltinAgentController extends ChangeNotifier {
           final entries = [
             for (final visual in pendingVisuals) ...visual.entries,
           ];
-          String formatEntry(_AssetPreviewVisualEntry entry) {
+          String formatEntry(StoryAssetPreviewVisualEntry entry) {
             final label = entry.label.trim();
             final display = label.isEmpty || label == entry.key
                 ? entry.key
@@ -1539,454 +1430,82 @@ class BuiltinAgentController extends ChangeNotifier {
     EditorSession? session,
     AiSettings settings,
   ) {
+    final shared = StoryEditorToolRegistry.buildSharedToolSpecs(
+      canWrite: session?.canWrite == true,
+      hasLore: loreProvider != null,
+      includeSourceRead: true,
+      assetImportMode: StoryAssetImportMode.attachmentRef,
+    );
     final specs = <AgentToolSpec>[
-      _spec(
-        'source_read',
-        '读取文本附件或原稿正文。图片附件已直接随对话消息提供，无需对图片附件调用此工具（图片和音频仅返回元数据）。',
-        properties: const {
-          'attachmentRef': {'type': 'string', 'description': '附件引用 ID'},
-          'ref': {'type': 'string', 'description': '同 attachmentRef'},
-        },
-      ),
-      _spec(
-        'story_read',
-        '按视图读取当前作品结构、详情、源码或差异。view 可选：outline 看大纲；detail 配合 ref（如 s1 / b2 / c1）看详情；source 看编译源码与行号映射；diff 看版本差异（compareRevision 可省略，默认与版本 0 对比）。',
-        properties: const {
-          'view': {
-            'type': 'string',
-            'enum': ['outline', 'detail', 'source', 'diff'],
-            'description': '读取视图，默认 outline',
-          },
-          'ref': {
-            'type': 'string',
-            'description': 'detail 目标引用（如 s1、b2、c1），其他视图可省略',
-          },
-          'cursor': {'type': 'integer', 'description': '分页游标'},
-          'limit': {'type': 'integer', 'description': '返回条数上限'},
-          'compareRevision': {
-            'type': 'integer',
-            'description': 'diff 对比版本号，省略时默认与版本 0 对比',
-          },
-        },
-      ),
-      _spec(
-        'command_catalog',
-        '查询受支持指令目录、参数键名与示例。常用指令：dialogue(args: name, text)、delay(args: time)、background(args: image)、charslot(args: slot, name, focus)。无过滤或按 category / keyword 检索时返回紧凑索引；传 commands（推荐批量）或 command 获取精确指令的完整参数语义与示例。',
-        properties: const {
-          'keyword': {'type': 'string', 'description': '关键词模糊检索'},
-          'category': {'type': 'string', 'description': '分类过滤'},
-          'command': {'type': 'string', 'description': '精确指令 tag 名'},
-          'commands': {
-            'type': 'array',
-            'items': {'type': 'string'},
-            'description': '批量精确指令 tag 名列表，一次查齐多条指令完整定义',
-          },
-        },
-      ),
-      _spec(
-        'asset_search',
-        '搜索作品素材、可用于作品的附件和官方目录（默认包含官方目录，online 为应用可在线加载的素材键）；返回受控 category、summary、tags、scriptCount 与分类分布 categories',
-        properties: const {
-          'keyword': {'type': 'string', 'description': '关键词'},
-          'type': {
-            'type': 'string',
-            'description': '类型过滤，支持 background / character / cg / music / sound / image / audio',
-          },
-          'category': {
-            'type': 'string',
-            'description': '受控分类筛选（如「室内·建筑」「人物特写」）；可先查看返回中的 categories 分布再筛选',
-          },
-          'includeMaterials': {
-            'type': 'boolean',
-            'description': '是否搜索官方素材目录，默认 true',
-          },
-          'limit': {'type': 'integer', 'description': '返回条数上限，默认 20，上限 50'},
-          'cursor': {'type': 'integer', 'description': '分页起始位置'},
-        },
-      ),
-      _spec(
-        'asset_preview',
-        '查看单个或最多 9 个素材详情；人物立绘同时返回可用形象、差分键与中文表情标签。视觉模式下会把候选背景、CG 或立绘拼成 1 张带 [1]..[N] 编号的 Contact Sheet 对照图（单图则返回轻量缩略图）；同一轮已预览过的素材默认跳过重复拉图',
-        properties: const {
-          'assetKey': {'type': 'string', 'description': '素材键'},
-          'assetKeys': {
-            'type': 'array',
-            'items': {'type': 'string'},
-            'description': '批量素材键列表，去重后最多一次预览 9 个；多图自动拼为 1 张带 [1]..[N] 编号的对照拼图',
-          },
-          'force': {
-            'type': 'boolean',
-            'description': '默认 false；仅当确需重新拉取本轮已看过的素材图时传 true',
-          },
-          'keyword': {'type': 'string', 'description': '素材名称关键词'},
-          'includeMaterials': {
-            'type': 'boolean',
-            'description': '是否搜索官方素材目录，默认 true',
-          },
-        },
-      ),
-      _spec('story_validate', '运行作品静态结构与资源引用校验'),
-      _spec(
-        'story_preview',
-        '对当前作品运行离屏试播并返回轨迹、检查项与画面摘要；可用 route 指定分支选项补跑未覆盖分支',
-        properties: const {
-          'route': {
-            'type': 'object',
-            'additionalProperties': {'type': 'string'},
-            'description':
-                '可选分支路线，键为 decision 指令引用（如 c15），值为要选择的选项 value（如 "2"）',
-          },
-        },
-      ),
-      _spec(
-        'evidence_read',
-        '读取试播报告的时间区间、帧或指令证据',
-        properties: const {
-          'reportId': {'type': 'string', 'description': '试播报告 ID（可省略，默认最新）'},
-          'fromMs': {'type': 'number', 'description': '起始毫秒'},
-          'toMs': {'type': 'number', 'description': '结束毫秒'},
-          'frameId': {'type': 'string', 'description': '帧 ID，如 f001'},
-          'commandRef': {'type': 'string', 'description': '指令引用，如 c0'},
-          'beatRef': {'type': 'string', 'description': '分镜稳定引用，如 b2'},
-        },
-      ),
-    ];
-    if (loreProvider != null) {
-      specs.addAll([
-        _spec(
-          'lore_search',
-          '检索明日方舟原作剧情、人物档案与台词（只读）。用于查证原作剧情、人物设定、台词口吻或官方演出参考；不读取当前作品（用 story_read），也不查素材键（用 asset_search）。query 与 chapter/groupType/speaker/personId 至少填一项。',
-          properties: const {
-            'scope': {
-              'type': 'string',
-              'enum': ['all', 'dialogue', 'story', 'character'],
-              'description': '检索范围，默认 all',
-            },
-            'query': {'type': 'string', 'description': '关键词'},
-            'chapter': {'type': 'string', 'description': '章节过滤'},
-            'groupType': {'type': 'string', 'description': '剧情分组类型过滤'},
-            'speaker': {'type': 'string', 'description': '说话人过滤'},
-            'personId': {'type': 'string', 'description': '人物 ID 过滤'},
-            'lineTypes': {
-              'type': 'array',
-              'items': {'type': 'string'},
-              'description': '台词/行类型过滤列表',
-            },
-            'sort': {
-              'type': 'string',
-              'enum': ['relevance', 'storyOrder'],
-              'description': '排序方式，默认 relevance',
-            },
-            'limit': {'type': 'integer', 'description': '返回条数上限，默认 8，上限 20'},
-            'maxHitsPerStory': {
-              'type': 'integer',
-              'description': '每篇剧情最多命中数，默认 3，上限 5',
-            },
-          },
+      for (final spec in shared) ...[
+        AgentToolSpec(
+          name: spec.name,
+          description: spec.description,
+          inputSchema: spec.inputSchema,
         ),
-        _spec(
-          'lore_read',
-          '展开读取原作剧情文本/原始脚本或人物档案（只读）。target="story" 读取 storyPath 对应剧情：view="text" 查看正文与台词，view="raw" 查看官方的分镜、运镜、转场、音轨节奏或核对原始指令；target="character" 读取人物档案与出场片段。',
-          required: const ['target'],
-          properties: const {
-            'target': {
-              'type': 'string',
-              'enum': ['story', 'character'],
-              'description': '读取目标：story 或 character',
-            },
-            'storyPath': {'type': 'string', 'description': 'target=story 时的剧情路径'},
-            'view': {
-              'type': 'string',
-              'enum': ['text', 'raw'],
-              'description': '剧情读取视图，默认 text',
-            },
-            'anchorCommandIndex': {
-              'type': 'integer',
-              'description': 'raw 视图锚点指令序号',
-            },
-            'anchorLineIndex': {'type': 'integer', 'description': 'text 视图锚点行号'},
-            'before': {'type': 'integer', 'description': 'raw 视图前文行数，默认 20，上限 60'},
-            'after': {'type': 'integer', 'description': 'raw 视图后文行数，默认 40，上限 80'},
-            'startIndex': {'type': 'integer', 'description': 'text 视图起始行，默认 0'},
-            'startCommandIndex': {
-              'type': 'integer',
-              'description': 'raw 视图起始指令序号，默认 0',
-            },
-            'limit': {'type': 'integer', 'description': '返回上限：text 默认 40、上限 100；raw 默认 60、上限 120；character 默认 20、上限 50'},
-            'personId': {'type': 'string', 'description': 'target=character 时的人物 ID'},
-            'section': {
-              'type': 'string',
-              'enum': ['all', 'profile', 'appearances'],
-              'description': '人物档案读取范围，默认 all',
-            },
-            'cursor': {'type': 'integer', 'description': '人物出场分页游标，默认 0'},
-          },
-        ),
-      ]);
-    }
-    if (session?.canWrite == true) {
-      specs.add(
-        _spec(
-          'asset_import',
-          '把已授权且标注为作品素材的附件导入当前作品素材库',
-          required: const ['attachmentRef'],
-          properties: const {
-            'attachmentRef': {'type': 'string', 'description': '已登记的附件 ID'},
-          },
-        ),
-      );
-      specs.add(
-        _spec(
-          'attachment_usage_propose',
-          '当附件仅用于理解/参考但用户希望放入作品时，创建用途升级提议并暂停等待用户确认；确认前不得导入素材库',
-          required: const ['attachmentRef'],
-          properties: const {
-            'attachmentRef': {'type': 'string', 'description': '已登记的附件 ID'},
-            'targetBeatRef': {'type': 'string', 'description': '可选目标分镜引用'},
-            'assetCategory': {'type': 'string', 'description': '可选素材分类'},
-            'reason': {'type': 'string', 'description': '请求升级用途的原因'},
-          },
-        ),
-      );
-      specs.add(
-        _spec(
-          'story_patch',
-          '提交结构化编辑批次，自动落盘、静态校验并触发离屏试播。'
-              'operations 数组每项必须带 op 字段：'
-              'set_metadata / insert_scene / insert_beat / insert_commands / update_args / '
-              'replace_command / replace_raw / move / duplicate / remove / set_marker / '
-              'import_script / insert_dialogues / attach_asset / replace_asset / rename_asset / rename。'
-              'move、duplicate、remove、set_marker、rename 统一用 ref 指定目标；移动或复制可用 parent（幕或分镜父级）与 before/after/index 定位。'
-              'rename 使用 ref（幕 s* 或分镜 b* 引用）与 title 重命名幕或分镜；update_args 仅用于指令引用 c*。'
-              '同批次中 insert_beat 定义的 tempRef 可立即被后续 insert_commands 的 beatRef 引用。'
-              'attach_asset 通过 assetRef 引用已导入/暂存素材键（或改用 base64 提供字节），name 缺少扩展名时会自动按真实格式补齐；不要使用 asset_import 导入 local_* 键。'
-              'insert_commands 的 commands 推荐传 {tag, args} 结构化对象；字符串条目仅当能解析为已知可执行指令且无未知参数/空值时允许，否则直接报错拒绝；确需原样保存文本时必须显式传 {raw: "..."}。'
-              'insert_commands 提供 after/before 指令锚点时可省略 beatRef。',
-          required: const ['operations', 'baseRevision'],
-          properties: {
-            'baseRevision': {
-              'type': 'integer',
-              'description': '当前作品版本号（乐观锁，从 story_read 获取）',
-            },
-            'requestId': {'type': 'string', 'description': '幂等请求 ID'},
-            'dryRun': {'type': 'boolean', 'description': '仅预演不落盘，默认 false'},
-            'operations': {
-              'type': 'array',
-              'description': '结构化编辑操作列表',
-              'items': {
-                'type': 'object',
-                'properties': {
-                  'op': {
-                    'type': 'string',
-                    'enum': [
-                      'set_metadata',
-                      'insert_scene',
-                      'insert_beat',
-                      'insert_commands',
-                      'update_args',
-                      'replace_command',
-                      'replace_raw',
-                      'move',
-                      'duplicate',
-                      'remove',
-                      'set_marker',
-                      'import_script',
-                      'insert_dialogues',
-                      'attach_asset',
-                      'replace_asset',
-                      'rename_asset',
-                      'rename',
-                    ],
-                  },
-                  'ref': {
-                    'type': 'string',
-                    'description': '目标引用；move/duplicate/remove/set_marker/rename 必填，update_args/replace_command/replace_raw 可替代 commandRef',
-                  },
-                  'sceneRef': {'type': 'string'},
-                  'beatRef': {'type': 'string'},
-                  'commandRef': {'type': 'string'},
-                  'parent': {
-                    'type': 'string',
-                    'description': 'move/duplicate 的父级引用（幕或分镜）',
-                  },
-                  'before': {'type': 'string', 'description': '插入/移动/复制到该引用之前'},
-                  'after': {'type': 'string', 'description': '插入/移动/复制到该引用之后'},
-                  'index': {
-                    'type': 'integer',
-                    'description': '插入/移动/复制的数字位置（从 0 开始）',
-                  },
-                  'tempRef': {'type': 'string'},
-                  'tempRefs': {
-                    'type': 'array',
-                    'items': {'type': 'string'},
-                  },
-                  'refKey': {'type': 'string'},
-                  'beatTempRef': {'type': 'string'},
-                  'title': {
-                    'type': 'string',
-                    'description': '标题：用于 set_metadata（放在顶层字段，当前作品模型不支持 description）、insert_scene、insert_beat、rename',
-                  },
-                  'beatTitle': {
-                    'type': 'string',
-                    'description': '仅用于 insert_scene 指定初始分镜标题',
-                  },
-                  'name': {
-                    'type': 'string',
-                    'description': '指令名、素材名或 rename_asset 的新名称',
-                  },
-                  'tag': {'type': 'string'},
-                  'commands': {
-                    'type': 'array',
-                    'description': 'insert_commands 指令列表；推荐传 {tag, args} 结构化对象；字符串条目仅当能解析为已知可执行指令且无未知参数/空值时允许，否则报错拒绝；确需原样保存文本时必须显式传 {raw: "..."}。',
-                    'items': {
-                      'anyOf': [
-                        {'type': 'string'},
-                        {
-                          'type': 'object',
-                          'properties': {
-                            'tag': {'type': 'string'},
-                            'name': {'type': 'string'},
-                            'args': {'type': 'object'},
-                            'raw': {'type': 'string'},
-                          },
-                          'additionalProperties': true,
-                        },
-                      ],
-                    },
-                  },
-                  'args': {'type': 'object'},
-                  'unset': {
-                    'type': 'array',
-                    'items': {'type': 'string'},
-                  },
-                  'raw': {'type': 'string'},
-                  'marker': {
-                    'type': 'object',
-                    'properties': {
-                      'color': {
-                        'type': 'string',
-                        'enum': ['amber', 'red', 'cyan', 'green', 'purple'],
-                        'description': '仅支持这 5 个预设色名，不支持十六进制色值',
-                      },
-                      'note': {'type': 'string'},
-                    },
-                    'additionalProperties': true,
-                  },
-                  'color': {
-                    'type': 'string',
-                    'enum': ['amber', 'red', 'cyan', 'green', 'purple'],
-                    'description': '仅支持这 5 个预设色名，不支持十六进制色值',
-                  },
-                  'note': {'type': 'string'},
-                  'script': {'type': 'string'},
-                  'splitMode': {
-                    'type': 'string',
-                    'enum': ['sentence', 'paragraph'],
-                  },
-                  'split': {
-                    'type': 'string',
-                    'enum': ['sentence', 'paragraph'],
-                  },
-                  'lines': {
-                    'anyOf': [
-                      {'type': 'string'},
-                      {
-                        'type': 'array',
-                        'items': {
-                          'anyOf': [
-                            {'type': 'string'},
-                            {
-                              'type': 'object',
-                              'properties': {
-                                'speaker': {'type': 'string'},
-                                'text': {'type': 'string'},
-                              },
-                              'required': ['text'],
-                              'additionalProperties': true,
-                            },
-                          ],
-                        },
-                      },
-                    ],
-                  },
-                  'text': {'type': 'string'},
-                  'speaker': {'type': 'string'},
-                  'mode': {
-                    'type': 'string',
-                    'enum': ['commands', 'beats'],
-                  },
-                  'key': {'type': 'string'},
-                  'oldKey': {'type': 'string'},
-                  'assetRef': {
-                    'type': 'string',
-                    'description': 'attach_asset 引用的已导入/暂存素材键（与 base64 二选一）；name 缺少扩展名时自动按真实格式补齐',
-                  },
-                  'newKey': {'type': 'string'},
-                  'newAssetRef': {'type': 'string'},
-                  'base64': {'type': 'string'},
-                  'data': {'type': 'string'},
-                  'type': {'type': 'string'},
-                  'modifySource': {'type': 'boolean'},
-                  'scopeRef': {'type': 'string'},
-                },
-                'required': ['op'],
-                'additionalProperties': false,
-                'allOf': _patchOperationRules(),
-              },
-            },
-          },
-        ),
-      );
-      if (settings.image.enabled &&
-          settings.image.baseUrl.trim().isNotEmpty &&
-          settings.image.modelId.trim().isNotEmpty) {
-        specs.add(
+        if (session?.canWrite == true && spec.name == 'asset_import')
           _spec(
-            'image_propose',
-            '创建本地生图提议并暂停等待用户二次确认，绝不自动发起生图请求',
-            required: const ['targetBeatRef', 'prompt', 'usage'],
+            'attachment_usage_propose',
+            '当附件仅用于理解/参考但用户希望放入作品时，创建用途升级提议并暂停等待用户确认；确认前不得导入素材库',
+            required: const ['attachmentRef'],
             properties: const {
-              'targetBeatRef': {
-                'type': 'string',
-                'description': '目标分镜引用（如 b1），可从 story_read 获取；不可省略',
-              },
-              'prompt': {'type': 'string', 'description': '生图提示词'},
-              'usage': {
-                'type': 'string',
-                'enum': ['background', 'character', 'cg', 'prop'],
-                'description':
-                    '素材用途：背景/立绘/CG/道具（兼容别名 portrait 会按 character 处理）',
-              },
-              'size': {'type': 'string', 'description': '尺寸，如 1024x1024'},
-              'count': {
-                'type': 'integer',
-                'minimum': 1,
-                'maximum': 4,
-                'description': '生成张数，范围 1-4，默认 1',
-              },
-              'quality': {'type': 'string', 'description': '可选质量参数，由服务商定义'},
-              'references': {
-                'type': 'array',
-                'description': '可选参考图列表。每项为受控引用字符串或 {ref, role} 对象，仅限已登记附件 ID、已导入素材键或官方素材键，禁止任意路径或 URL',
-                'items': {
-                  'anyOf': [
-                    {'type': 'string'},
-                    {
-                      'type': 'object',
-                      'properties': {
-                        'ref': {'type': 'string'},
-                        'role': {'type': 'string'},
-                      },
-                      'required': ['ref'],
-                      'additionalProperties': true,
-                    },
-                  ],
-                },
-              },
+              'attachmentRef': {'type': 'string', 'description': '已登记的附件 ID'},
+              'targetBeatRef': {'type': 'string', 'description': '可选目标分镜引用'},
+              'assetCategory': {'type': 'string', 'description': '可选素材分类'},
+              'reason': {'type': 'string', 'description': '请求升级用途的原因'},
             },
           ),
-        );
-      }
+      ],
+    ];
+    if (session?.canWrite == true &&
+        settings.image.enabled &&
+        settings.image.baseUrl.trim().isNotEmpty &&
+        settings.image.modelId.trim().isNotEmpty) {
+      specs.add(
+        _spec(
+          'image_propose',
+          '创建本地生图提议并暂停等待用户二次确认，绝不自动发起生图请求',
+          required: const ['targetBeatRef', 'prompt', 'usage'],
+          properties: const {
+            'targetBeatRef': {
+              'type': 'string',
+              'description': '目标分镜引用（如 b1），可从 story_read 获取；不可省略',
+            },
+            'prompt': {'type': 'string', 'description': '生图提示词'},
+            'usage': {
+              'type': 'string',
+              'enum': ['background', 'character', 'cg', 'prop'],
+              'description': '素材用途：背景/立绘/CG/道具（兼容别名 portrait 会按 character 处理）',
+            },
+            'size': {'type': 'string', 'description': '尺寸，如 1024x1024'},
+            'count': {
+              'type': 'integer',
+              'minimum': 1,
+              'maximum': 4,
+              'description': '生成张数，范围 1-4，默认 1',
+            },
+            'quality': {'type': 'string', 'description': '可选质量参数，由服务商定义'},
+            'references': {
+              'type': 'array',
+              'description': '可选参考图列表。每项为受控引用字符串或 {ref, role} 对象，仅限已登记附件 ID、已导入素材键或官方素材键，禁止任意路径或 URL',
+              'items': {
+                'anyOf': [
+                  {'type': 'string'},
+                  {
+                    'type': 'object',
+                    'properties': {
+                      'ref': {'type': 'string'},
+                      'role': {'type': 'string'},
+                    },
+                    'required': ['ref'],
+                    'additionalProperties': true,
+                  },
+                ],
+              },
+            },
+          },
+        ),
+      );
     }
     return specs;
   }
@@ -2007,6 +1526,109 @@ class BuiltinAgentController extends ChangeNotifier {
     },
   );
 
+  StoryToolResolvedAttachment? _resolveToolAttachment(String ref) {
+    final attachment = _resolveAttachment(ref);
+    if (attachment == null) return null;
+    final canImport = attachment.usages.contains(
+      UserAttachmentUsage.projectAsset,
+    );
+    return StoryToolResolvedAttachment(
+      id: attachment.id,
+      name: attachment.name,
+      bytes: attachment.bytes,
+      mimeType: attachment.mimeType,
+      canImportAsProjectAsset: canImport,
+      importDeniedMessage: canImport
+          ? null
+          : '附件 ${attachment.id} 仅用于理解/参考，未标注为作品素材，禁止写入素材库。',
+    );
+  }
+
+  StoryToolExecutionResult? _checkRevisionLimitBeforePatch() {
+    if (_activeIssueCodes.isNotEmpty &&
+        _activeIssueCodes.any(
+          (code) =>
+              (_issueRevisionCounts[code] ?? 0) >= budget.maxRevisionsPerIssue,
+        )) {
+      _earlyStopped = true;
+      return StoryToolExecutionResult(
+        isError: true,
+        payload: {
+          'ok': false,
+          'code': 'REVISION_LIMIT',
+          'message':
+              '同一问题码的修订次数已达到上限 ${budget.maxRevisionsPerIssue}，停止重复修复并交付当前版本。',
+        },
+      );
+    }
+    return null;
+  }
+
+  Future<void> _runBeforeFirstWriteHook() async {
+    if (_firstWriteSnapshotDone) return;
+    await onBeforeFirstWriteInSession?.call();
+    _firstWriteSnapshotDone = true;
+  }
+
+  void _handlePatchCommitted(
+    PatchOutcome outcome,
+    List<Map<String, Object?>> operations,
+  ) {
+    final session = _session;
+    _wroteThisRun = true;
+    _turnPatchCount++;
+    _turnAffectedBeatRefs.addAll(outcome.affectedRefs);
+    _turnAffectedBeatRefs.addAll(outcome.affectedScenes);
+    final patchedRefs = <String>{
+      ...outcome.affectedRefs,
+      ...outcome.affectedScenes,
+    };
+    final changedCount = outcome.changes.isNotEmpty
+        ? outcome.changes.length
+        : operations.length;
+    final refSuffix = patchedRefs.isEmpty
+        ? ''
+        : '（${patchedRefs.take(4).join('、')}）';
+    onPatchCommitted?.call(
+      outcome,
+      _currentTurnId ?? '',
+      '修改 $changedCount 处指令$refSuffix',
+    );
+    if (session != null) {
+      for (final ref in outcome.affectedRefs) {
+        if (!session.scope.allows(workspace.refs, ref)) {
+          _scopeViolations.add(ref);
+        }
+      }
+    }
+    for (final code in _activeIssueCodes) {
+      _issueRevisionCounts[code] = (_issueRevisionCounts[code] ?? 0) + 1;
+    }
+    for (final report in _previewByRoute.values) {
+      previewService.markReportStale(report.reportId);
+    }
+    _previewByRoute.clear();
+  }
+
+  void _handleValidationCompleted(StoryValidateResult result) {
+    _lastValidate = result;
+    _lastValidateRevision = workspace.revision;
+  }
+
+  void _handlePreviewCompleted(
+    PreviewReport report, {
+    required String routeKey,
+    required bool reused,
+  }) {
+    if (!reused) {
+      _previewByRoute[routeKey] = report;
+    }
+    _setActiveReport(report);
+    if (!reused) {
+      _recordPreviewOutcome(report);
+    }
+  }
+
   Future<String> _executeTool(
     AgentToolCall call,
     int generation,
@@ -2014,860 +1636,63 @@ class BuiltinAgentController extends ChangeNotifier {
   ) async {
     try {
       switch (call.name) {
-        case 'source_read':
-          return await _toolSourceRead(call.arguments);
-        case 'story_read':
-          return await _toolStoryRead(call.arguments);
-        case 'command_catalog':
-          final rawCommands = call.arguments['commands'];
-          final commandNames = rawCommands is List
-              ? [
-                  for (final item in rawCommands)
-                    if (item is String && item.trim().isNotEmpty) item.trim(),
-                ]
-              : null;
-          final query = CommandCatalog.instance.query(
-            keyword: _str(call.arguments['keyword']),
-            category: _str(call.arguments['category']),
-            commandName:
-                _str(call.arguments['command']) ??
-                _str(call.arguments['commandName']),
-            commandNames: commandNames,
-          );
-          return jsonEncode(query.toJson());
-        case 'asset_search':
-          final result = await workspace.assetSearch(
-            sessionId: _session?.id,
-            keyword: _str(call.arguments['keyword']),
-            type: _str(call.arguments['type']),
-            category: _str(call.arguments['category']),
-            includeMaterials: call.arguments['includeMaterials'] != false,
-            limit: _int(call.arguments['limit']),
-            cursor: _int(call.arguments['cursor']),
-          );
-          return jsonEncode({
-            ...result.toJson(),
-            'truncated': result.nextCursor != null,
-            'nextCursor': result.nextCursor,
-          });
-        case 'asset_preview':
-          return await _toolAssetPreview(call.arguments, generation, settings);
-        case 'story_validate':
-          final result = await workspace.storyValidate(sessionId: _session?.id);
-          _lastValidate = result;
-          _lastValidateRevision = workspace.revision;
-          return jsonEncode(result.toJson());
-        case 'story_preview':
-          return await _toolStoryPreview(call.arguments, generation);
-        case 'evidence_read':
-          return _toolEvidenceRead(call.arguments);
-        case 'lore_search':
-          return await _toolLoreSearch(call.arguments, generation);
-        case 'lore_read':
-          return await _toolLoreRead(call.arguments, generation);
-        case 'asset_import':
-          return await _toolAssetImport(call.arguments, generation);
         case 'attachment_usage_propose':
           return await _toolAttachmentUsagePropose(call.arguments, generation);
-        case 'story_patch':
-          return await _toolStoryPatch(call.arguments, generation);
         case 'image_propose':
           return await _toolImagePropose(call.arguments, generation, settings);
         default:
-          return _toolError('NOT_AUTHORIZED', '工具 ${call.name} 未授权。');
+          final result = await _toolExecutor.execute(
+            call.name,
+            call.arguments,
+            allowImages: _canSendImages(settings),
+            allowEvidenceImages: false,
+            isActive: () => _isActive(generation),
+            isWriteLeaseValid: _isWriteLeaseValid,
+            addCancelListener: (listener) => _cancelToken?.addListener(listener),
+            removeCancelListener: (listener) =>
+                _cancelToken?.removeListener(listener),
+            onPreviewTokenCreated: (token) {
+              _activePreviewToken?.cancel();
+              _activePreviewToken = token;
+            },
+            onPreviewTokenDisposed: (token) {
+              if (identical(_activePreviewToken, token)) {
+                _activePreviewToken = null;
+              }
+            },
+          );
+          if (call.name == 'asset_preview' &&
+              result.images.isNotEmpty &&
+              _isActive(generation)) {
+            final output = result.images.single;
+            _pendingAssetPreviewVisuals.add(
+              _PendingAssetPreviewVisual(
+                image: AgentImageAttachment(
+                  bytes: output.bytes,
+                  mimeType: output.mimeType,
+                  label: output.label,
+                ),
+                gridMode: result.previewGridMode,
+                entries: result.previewVisualEntries,
+              ),
+            );
+          } else if (call.name == 'story_preview' &&
+              !result.isError &&
+              result.previewReport != null &&
+              !result.reusedPreview) {
+            _pendingPreviewFeedback = result.previewReport;
+          } else if (call.name == 'story_patch' &&
+              !result.isError &&
+              result.previewReport != null) {
+            _pendingPreviewFeedback = result.previewReport;
+          }
+          return result.jsonText;
       }
-    } on EditorToolError catch (error) {
-      final index = error.failedOpIndex;
-      final ops = call.arguments['operations'];
-      final operation =
-          index != null && ops is List && index >= 0 && index < ops.length
-          ? ops[index]
-          : null;
-      final example =
-          call.name == 'story_patch' &&
-              error.code == EditorToolError.invalidOperation &&
-              operation is Map
-          ? _patchExample(operation['op'])
-          : null;
-      return jsonEncode({
-        'ok': false,
-        ...error.toJson(),
-        'revision': workspace.revision,
-        'exampleOperation': ?example,
-      });
-    } on LoreProviderException catch (error) {
-      return _toolError(error.code, error.message);
     } on ImageGenException catch (error) {
       return _toolError(error.code, error.message);
     } catch (error) {
       return _toolError('TOOL_FAILED', '$error');
     }
-  }
-
-  static const int _loreResultBudget = 16000;
-
-  Future<String> _toolLoreSearch(
-    Map<String, Object?> args,
-    int generation,
-  ) async {
-    final provider = loreProvider;
-    if (provider == null) {
-      return _toolError('NOT_AUTHORIZED', 'lore_search 未配置本地档案检索。');
-    }
-    final rawScope = args['scope'];
-    final scope = rawScope == null
-        ? LoreSearchScope.all
-        : switch (_str(rawScope)) {
-            'all' => LoreSearchScope.all,
-            'dialogue' => LoreSearchScope.dialogue,
-            'story' => LoreSearchScope.story,
-            'character' => LoreSearchScope.character,
-            _ => null,
-          };
-    if (scope == null) {
-      return _toolError(
-        'INVALID_OPERATION',
-        'scope 仅支持 all / dialogue / story / character。',
-      );
-    }
-    final rawLineTypes = args['lineTypes'];
-    if (rawLineTypes != null && rawLineTypes is! List) {
-      return _toolError('INVALID_OPERATION', 'lineTypes 必须是字符串数组。');
-    }
-    final lineTypes = rawLineTypes is List
-        ? <String>[
-            for (final item in rawLineTypes)
-              if (item is String && item.trim().isNotEmpty) item.trim(),
-          ]
-        : const <String>[];
-    final sort = args['sort'] == null ? 'relevance' : _str(args['sort']);
-    if (sort != 'relevance' && sort != 'storyOrder') {
-      return _toolError(
-        'INVALID_OPERATION',
-        'sort 仅支持 relevance / storyOrder。',
-      );
-    }
-    final query = _str(args['query']) ?? '';
-    final chapter = _str(args['chapter']);
-    final groupType = _str(args['groupType']);
-    final speaker = _str(args['speaker']);
-    final personId = _str(args['personId']);
-    if (query.isEmpty &&
-        chapter == null &&
-        groupType == null &&
-        speaker == null &&
-        personId == null) {
-      return _toolError(
-        'INVALID_OPERATION',
-        'lore_search 至少需要 query、chapter、groupType、speaker 或 personId 之一。',
-      );
-    }
-    final limit = math.min(20, math.max(1, _int(args['limit']) ?? 8));
-    final maxHitsPerStory = math.min(
-      5,
-      math.max(1, _int(args['maxHitsPerStory']) ?? 3),
-    );
-    final request = LoreSearchRequest(
-      scope: scope,
-      query: query,
-      chapter: chapter,
-      groupType: groupType,
-      speaker: speaker,
-      personId: personId,
-      lineTypes: lineTypes,
-      sort: sort!,
-      limit: limit,
-      maxHitsPerStory: maxHitsPerStory,
-    );
-    final dedupeKey = _loreDedupeKey('lore_search', args);
-    final duplicate = _duplicateLoreNotice('lore_search', dedupeKey);
-    if (duplicate != null) return duplicate;
-    return _executeLoreCall(generation, dedupeKey, (token) async {
-      final result = await provider.search(request, cancelToken: token);
-      return result.toJson();
-    });
-  }
-
-  Future<String> _toolLoreRead(
-    Map<String, Object?> args,
-    int generation,
-  ) async {
-    final provider = loreProvider;
-    if (provider == null) {
-      return _toolError('NOT_AUTHORIZED', 'lore_read 未配置本地档案检索。');
-    }
-    final target = _str(args['target']);
-    if (target != 'story' && target != 'character') {
-      return _toolError('INVALID_OPERATION', 'target 必填，仅支持 story / character。');
-    }
-    if (target == 'story') {
-      final storyPath = _str(args['storyPath']);
-      if (storyPath == null) {
-        return _toolError('INVALID_OPERATION', 'target=story 时 storyPath 必填。');
-      }
-      final view = args['view'] == null
-          ? LoreStoryReadView.text
-          : switch (_str(args['view'])) {
-              'text' => LoreStoryReadView.text,
-              'raw' => LoreStoryReadView.raw,
-              _ => null,
-            };
-      if (view == null) {
-        return _toolError('INVALID_OPERATION', 'view 仅支持 text / raw。');
-      }
-      final limit = view == LoreStoryReadView.raw
-          ? math.min(120, math.max(1, _int(args['limit']) ?? 60))
-          : math.min(100, math.max(1, _int(args['limit']) ?? 40));
-      final before = math.min(60, math.max(0, _int(args['before']) ?? 20));
-      final after = math.min(80, math.max(0, _int(args['after']) ?? 40));
-      final startIndex = math.max(0, _int(args['startIndex']) ?? 0);
-      final startCommandIndex = math.max(
-        0,
-        _int(args['startCommandIndex']) ?? 0,
-      );
-      final request = LoreStoryReadRequest(
-        storyPath: storyPath,
-        view: view,
-        anchorCommandIndex: _int(args['anchorCommandIndex']),
-        anchorLineIndex: _int(args['anchorLineIndex']),
-        before: before,
-        after: after,
-        startIndex: startIndex,
-        startCommandIndex: startCommandIndex,
-        limit: limit,
-      );
-      final dedupeKey = _loreDedupeKey('lore_read', args);
-      final duplicate = _duplicateLoreNotice('lore_read', dedupeKey);
-      if (duplicate != null) return duplicate;
-      return _executeLoreCall(generation, dedupeKey, (token) async {
-        final result = await provider.readStory(request, cancelToken: token);
-        return result.toJson();
-      });
-    }
-    final personId = _str(args['personId']);
-    if (personId == null) {
-      return _toolError('INVALID_OPERATION', 'target=character 时 personId 必填。');
-    }
-    final section = args['section'] == null
-        ? LoreCharacterSection.all
-        : switch (_str(args['section'])) {
-            'all' => LoreCharacterSection.all,
-            'profile' => LoreCharacterSection.profile,
-            'appearances' => LoreCharacterSection.appearances,
-            _ => null,
-          };
-    if (section == null) {
-      return _toolError(
-        'INVALID_OPERATION',
-        'section 仅支持 all / profile / appearances。',
-      );
-    }
-    final cursor = math.max(0, _int(args['cursor']) ?? 0);
-    final limit = math.min(50, math.max(1, _int(args['limit']) ?? 20));
-    final request = LoreCharacterReadRequest(
-      personId: personId,
-      section: section,
-      cursor: cursor,
-      limit: limit,
-    );
-    final dedupeKey = _loreDedupeKey('lore_read', args);
-    final duplicate = _duplicateLoreNotice('lore_read', dedupeKey);
-    if (duplicate != null) return duplicate;
-    return _executeLoreCall(generation, dedupeKey, (token) async {
-      final result = await provider.readCharacter(request, cancelToken: token);
-      return result.toJson();
-    });
-  }
-
-  String _loreDedupeKey(String toolName, Map<String, Object?> args) =>
-      '$toolName|${_canonicalLoreValue(args)}';
-
-  String? _duplicateLoreNotice(String toolName, String key) {
-    final count = _loreCallCountsInTurn[key] ?? 0;
-    if (count < 1) return null;
-    _loreCallCountsInTurn[key] = count + 1;
-    return jsonEncode({
-      'ok': true,
-      'duplicate': true,
-      'notice':
-          '本轮已执行过完全相同的 $toolName 调用，请复用已有结果；如需更多内容请调整检索条件或分页参数。',
-    });
-  }
-
-  String _canonicalLoreValue(Object? value) {
-    if (value is Map) {
-      final entries = <String, Object?>{
-        for (final entry in value.entries) entry.key.toString(): entry.value,
-      };
-      final keys = entries.keys.toList()..sort();
-      return '{${keys.map((key) => '${jsonEncode(key)}:${_canonicalLoreValue(entries[key])}').join(',')}}';
-    }
-    if (value is List) {
-      return '[${value.map(_canonicalLoreValue).join(',')}]';
-    }
-    return jsonEncode(value);
-  }
-
-  Future<String> _executeLoreCall(
-    int generation,
-    String dedupeKey,
-    Future<Map<String, Object?>> Function(LoreCancelToken token) invoke,
-  ) async {
-    final token = LoreCancelToken();
-    void onCancel() => token.cancel();
-    final parentToken = _cancelToken;
-    parentToken?.addListener(onCancel);
-    try {
-      if (token.isCancelled || generation != _runGeneration) {
-        return _toolError('CANCELLED', '运行已停止，已取消档案读取。');
-      }
-      final payload = await invoke(token);
-      if (token.isCancelled || generation != _runGeneration) {
-        return _toolError('CANCELLED', '运行已停止，已取消档案读取。');
-      }
-      final encoded = _encodeLoreBounded(payload);
-      // 仅在调用成功返回后记入本轮去重计数，避免失败或取消后阻塞同参重试。
-      _loreCallCountsInTurn[dedupeKey] =
-          (_loreCallCountsInTurn[dedupeKey] ?? 0) + 1;
-      return encoded;
-    } finally {
-      parentToken?.removeListener(onCancel);
-    }
-  }
-
-  /// 把结果序列化为 JSON，超出预算时按列表尾部批量裁剪，始终保证 JSON 合法。
-  String _encodeLoreBounded(Map<String, Object?> payload) {
-    var encoded = jsonEncode(payload);
-    if (encoded.length <= _loreResultBudget) return encoded;
-    final decoded = jsonDecode(encoded) as Map;
-    final mutable = <String, Object?>{
-      for (final entry in decoded.entries) entry.key.toString(): entry.value,
-    };
-    mutable['truncated'] = true;
-    final notices = <String>[
-      for (final item in (mutable['notices'] as List?) ?? const [])
-        '$item',
-    ];
-    const notice = '返回内容超出 16000 字符预算，已按条目安全裁剪；请收窄范围或使用分页参数继续读取。';
-    if (!notices.contains(notice)) notices.add(notice);
-    mutable['notices'] = notices;
-    encoded = jsonEncode(mutable);
-    while (encoded.length > _loreResultBudget) {
-      if (!_trimLargestLoreList(mutable, encoded.length)) {
-        return _toolError(
-          'RESULT_TOO_LARGE',
-          '结果过大且无法安全裁剪，请收窄检索条件或分页读取。',
-        );
-      }
-      encoded = jsonEncode(mutable);
-    }
-    return encoded;
-  }
-
-  bool _trimLargestLoreList(Map<String, Object?> root, int currentLength) {
-    final candidates = <List<dynamic>>[];
-    void visit(Object? node, String? key) {
-      if (node is Map) {
-        for (final entry in node.entries) {
-          visit(entry.value, entry.key.toString());
-        }
-      } else if (node is List) {
-        if (key != 'notices' && node.isNotEmpty) {
-          candidates.add(node);
-        }
-        for (final item in node) {
-          visit(item, null);
-        }
-      }
-    }
-
-    visit(root, null);
-    if (candidates.isEmpty) return false;
-    List<dynamic>? best;
-    var bestLength = -1;
-    for (final list in candidates) {
-      final length = jsonEncode(list).length;
-      if (length > bestLength) {
-        best = list;
-        bestLength = length;
-      }
-    }
-    if (best == null || bestLength <= 0) return false;
-    final count = best.length;
-    final excess = currentLength - _loreResultBudget;
-    final drop = math.min(
-      count,
-      math.max(1, ((excess + 32) / bestLength * count).ceil()),
-    );
-    best.removeRange(count - drop, count);
-    return true;
-  }
-
-  Future<String> _toolSourceRead(Map<String, Object?> args) async {
-    final ref = _str(args['attachmentRef']) ?? _str(args['ref']);
-    if (ref == null || ref.trim().isEmpty) {
-      return _toolError(
-        'INVALID_OPERATION',
-        'source_read 需要 attachmentRef 或 ref。',
-      );
-    }
-    final attachment = _resolveAttachment(ref);
-    if (attachment != null) {
-      final isImage = attachment.mimeType.startsWith('image/');
-      final text = attachment.mimeType.startsWith('text/')
-          ? utf8.decode(attachment.bytes, allowMalformed: true)
-          : null;
-      return jsonEncode({
-        'ref': attachment.id,
-        'name': attachment.name,
-        'mediaType': attachment.mimeType,
-        'sizeBytes': attachment.bytes.length,
-        'text': text,
-        'note': isImage
-            ? '此工具只返回图片元数据。请读取对话中的图片输入。若看不到任务必需的画面，请说明缺项。'
-            : text == null
-            ? '二进制附件仅返回元数据'
-            : '',
-      });
-    }
-    final result = await workspace.sourceRead(
-      sessionId: _session?.id,
-      attachmentRef: ref,
-    );
-    return jsonEncode({
-      'ref': result.ref,
-      'name': result.name,
-      'mediaType': result.mediaType,
-      'purpose': result.purpose,
-      'sizeBytes': result.sizeBytes,
-      'text': result.text,
-      'note': result.note,
-    });
-  }
-
-  Future<String> _toolStoryRead(Map<String, Object?> args) async {
-    final result = await workspace.storyRead(
-      sessionId: _session?.id,
-      view: _str(args['view']) ?? 'outline',
-      ref: _str(args['ref']),
-      scope: _session?.scope,
-      cursor: _int(args['cursor']),
-      limit: _int(args['limit']),
-      compareRevision: _int(args['compareRevision']),
-    );
-    return jsonEncode({
-      'view': result.view,
-      'revision': result.revision,
-      'items': result.items,
-      if (result.source != null) 'source': result.source,
-      'nextCursor': result.nextCursor,
-      'truncated': result.nextCursor != null,
-      if (result.lineMap.isNotEmpty) 'lineMap': result.lineMap,
-      'note': result.note,
-    });
-  }
-
-  static bool _isImageAssetKind(Object? kind) {
-    final normalized = kind is String ? kind.trim().toLowerCase() : '';
-    return normalized == 'image' ||
-        normalized == 'background' ||
-        normalized == 'cg' ||
-        normalized == 'character';
-  }
-
-  Future<_AssetPreviewQueueResult> _queueAssetPreviewThumbnails(
-    List<({String key, String label})> candidates,
-    int generation,
-  ) async {
-    if (candidates.isEmpty || !_isActive(generation)) {
-      return _AssetPreviewQueueResult.empty;
-    }
-    final unique = <String, ({String key, String label})>{};
-    for (final candidate in candidates) {
-      final trimmed = candidate.key.trim();
-      if (trimmed.isEmpty) continue;
-      unique.putIfAbsent(
-        trimmed.toLowerCase(),
-        () => (key: trimmed, label: candidate.label),
-      );
-    }
-    if (unique.isEmpty) return _AssetPreviewQueueResult.empty;
-
-    final deadline = DateTime.now().add(_assetPreviewThumbnailTimeout);
-    final loaded = await Future.wait<_LoadedAssetPreviewThumb?>(
-      unique.values.map((candidate) async {
-        try {
-          final localAsset =
-              workspace.project.assets[candidate.key] ??
-              workspace.stagedAssets[candidate.key];
-          Uint8List? rawBytes;
-          if (localAsset != null) {
-            if (!localAsset.isImage || localAsset.bytes.isEmpty) return null;
-            rawBytes = localAsset.bytes;
-          } else if (assetThumbnailLoader != null) {
-            final remaining = deadline.difference(DateTime.now());
-            if (remaining <= Duration.zero) return null;
-            rawBytes = await assetThumbnailLoader!(candidate.key)
-                .timeout(remaining);
-          }
-          if (rawBytes == null || rawBytes.isEmpty) return null;
-          final jpeg = await compute(_encodeAssetThumbnailJpeg, rawBytes);
-          if (jpeg == null || jpeg.isEmpty) return null;
-          return _LoadedAssetPreviewThumb(
-            key: candidate.key,
-            label: candidate.label,
-            bytes: jpeg,
-          );
-        } catch (_) {
-          // 单张缩略图加载超时、失败或解码失败时降级为纯文本元数据。
-          return null;
-        }
-      }),
-    );
-    if (!_isActive(generation)) return _AssetPreviewQueueResult.empty;
-    final thumbs = <_LoadedAssetPreviewThumb>[for (final item in loaded) ?item];
-    if (thumbs.isEmpty) return _AssetPreviewQueueResult.empty;
-
-    AgentImageAttachment image;
-    String gridMode;
-    if (thumbs.length == 1) {
-      final single = thumbs.single;
-      gridMode = 'single';
-      image = AgentImageAttachment(
-        bytes: single.bytes,
-        mimeType: 'image/jpeg',
-        label: single.key,
-      );
-    } else {
-      final sheetBytes = await compute(_buildAssetContactSheetJpeg, [
-        for (final thumb in thumbs) thumb.bytes,
-      ]);
-      if (!_isActive(generation)) return _AssetPreviewQueueResult.empty;
-      if (sheetBytes == null || sheetBytes.isEmpty) {
-        return _AssetPreviewQueueResult.empty;
-      }
-      gridMode = 'contact_sheet';
-      image = AgentImageAttachment(
-        bytes: sheetBytes,
-        mimeType: 'image/jpeg',
-        label: 'contact_sheet',
-      );
-    }
-    final grid = <_AssetPreviewVisualEntry>[
-      for (final (index, thumb) in thumbs.indexed)
-        _AssetPreviewVisualEntry(
-          gridIndex: index + 1,
-          key: thumb.key,
-          label: thumb.label,
-        ),
-    ];
-    _pendingAssetPreviewVisuals.add(
-      _PendingAssetPreviewVisual(
-        image: image,
-        gridMode: gridMode,
-        entries: grid,
-      ),
-    );
-    for (final thumb in thumbs) {
-      _previewedAssetKeysInTurn.add(thumb.key.toLowerCase());
-    }
-    return _AssetPreviewQueueResult(
-      queued: thumbs.length,
-      gridMode: gridMode,
-      grid: grid,
-    );
-  }
-
-  Future<String> _toolAssetPreview(
-    Map<String, Object?> args,
-    int generation,
-    AiSettings settings,
-  ) async {
-    final includeMaterials = args['includeMaterials'] != false;
-    final force = args['force'] == true;
-    final canVisual = _canSendImages(settings);
-    final rawKeys = args['assetKeys'];
-    final batchKeys = <String>[];
-    final seenBatchKeys = <String>{};
-    var truncated = false;
-    if (rawKeys is List) {
-      for (final item in rawKeys) {
-        final trimmed = _str(item);
-        if (trimmed == null || !seenBatchKeys.add(trimmed.toLowerCase())) {
-          continue;
-        }
-        if (batchKeys.length >= _maxAssetPreviewThumbnails) {
-          truncated = true;
-          break;
-        }
-        batchKeys.add(trimmed);
-      }
-    }
-    if (batchKeys.isNotEmpty) {
-      final items = <Map<String, Object?>>[];
-      final imageCandidates =
-          <({String key, String label, Map<String, Object?> item})>[];
-      var alreadyPreviewedCount = 0;
-      for (final key in batchKeys) {
-        final preview = await workspace.assetPreview(
-          sessionId: _session?.id,
-          assetKey: key,
-          includeMaterials: includeMaterials,
-        );
-        final item = <String, Object?>{'requestedKey': key, ...preview};
-        items.add(item);
-        if (!canVisual ||
-            !preview.containsKey('key') ||
-            !_isImageAssetKind(preview['kind'])) {
-          continue;
-        }
-        final normalizedKey = key.toLowerCase();
-        if (!force && _previewedAssetKeysInTurn.contains(normalizedKey)) {
-          item['alreadyPreviewedInTurn'] = true;
-          alreadyPreviewedCount++;
-          continue;
-        }
-        imageCandidates.add((
-          key: key,
-          label: _str(preview['semanticLabel']) ?? _str(preview['name']) ?? key,
-          item: item,
-        ));
-      }
-      final queue = canVisual && imageCandidates.isNotEmpty
-          ? await _queueAssetPreviewThumbnails([
-              for (final candidate in imageCandidates)
-                (key: candidate.key, label: candidate.label),
-            ], generation)
-          : _AssetPreviewQueueResult.empty;
-      if (queue.grid.isNotEmpty) {
-        final gridIndexByKey = {
-          for (final entry in queue.grid)
-            entry.key.toLowerCase(): entry.gridIndex,
-        };
-        for (final candidate in imageCandidates) {
-          final gridIndex = gridIndexByKey[candidate.key.toLowerCase()];
-          if (gridIndex != null) {
-            candidate.item['gridIndex'] = gridIndex;
-          }
-        }
-      }
-      final allImageKeysAlreadyPreviewed =
-          canVisual && imageCandidates.isEmpty && alreadyPreviewedCount > 0;
-      final notes = <String>[
-        if (truncated) '每次最多预览 9 个素材键，超出部分已忽略。',
-        if (allImageKeysAlreadyPreviewed)
-          '本轮已预览过这些素材，无需重复拉图；确需重看可传 force=true。',
-      ];
-      return jsonEncode({
-        'ok': true,
-        'items': items,
-        'visualThumbnailsQueued': queue.queued,
-        if (queue.queued > 0) 'gridMode': queue.gridMode,
-        if (queue.queued > 0)
-          'visualGrid': [for (final entry in queue.grid) entry.toJson()],
-        if (allImageKeysAlreadyPreviewed) 'alreadyPreviewedInTurn': true,
-        if (notes.isNotEmpty) 'note': notes.join(' '),
-      });
-    }
-
-    final key = _str(args['assetKey']) ?? _str(args['ref']);
-    final keyword = _str(args['keyword']);
-    final result = await workspace.assetPreview(
-      sessionId: _session?.id,
-      assetKey: key,
-      keyword: keyword,
-      includeMaterials: includeMaterials,
-    );
-    var queued = 0;
-    var gridMode = '';
-    var grid = const <_AssetPreviewVisualEntry>[];
-    var alreadyPreviewed = false;
-    if (canVisual) {
-      final candidates = <({String key, String label})>[];
-      if (result.containsKey('key') && _isImageAssetKind(result['kind'])) {
-        final resolvedKey = key ?? '${result['key']}';
-        if (!force &&
-            _previewedAssetKeysInTurn.contains(resolvedKey.toLowerCase())) {
-          result['alreadyPreviewedInTurn'] = true;
-          alreadyPreviewed = true;
-        } else {
-          candidates.add((
-            key: resolvedKey,
-            label:
-                _str(result['semanticLabel']) ??
-                _str(result['name']) ??
-                resolvedKey,
-          ));
-        }
-      } else if (key == null && result['items'] is List) {
-        var already = 0;
-        for (final item in result['items'] as List) {
-          if (item is! Map || !_isImageAssetKind(item['kind'])) continue;
-          final itemKey = _str(item['key']);
-          if (itemKey == null) continue;
-          if (!force &&
-              _previewedAssetKeysInTurn.contains(itemKey.toLowerCase())) {
-            item['alreadyPreviewedInTurn'] = true;
-            already++;
-            continue;
-          }
-          if (candidates.any(
-            (candidate) => candidate.key.toLowerCase() == itemKey.toLowerCase(),
-          )) {
-            continue;
-          }
-          candidates.add((
-            key: itemKey,
-            label: _str(item['semanticLabel']) ?? _str(item['name']) ?? itemKey,
-          ));
-          if (candidates.length >= _maxAssetPreviewThumbnails) break;
-        }
-        if (candidates.isEmpty && already > 0) {
-          alreadyPreviewed = true;
-          result['alreadyPreviewedInTurn'] = true;
-        }
-      }
-      if (candidates.isNotEmpty) {
-        final queue = await _queueAssetPreviewThumbnails(
-          candidates,
-          generation,
-        );
-        queued = queue.queued;
-        gridMode = queue.gridMode;
-        grid = queue.grid;
-      }
-    }
-    if (queued > 0) {
-      return jsonEncode({
-        ...result,
-        'visualThumbnailsQueued': queued,
-        'gridMode': gridMode,
-        'visualGrid': [for (final entry in grid) entry.toJson()],
-      });
-    }
-    if (alreadyPreviewed) {
-      final existingNote = _str(result['note']);
-      const hint = '本轮已预览过该素材，无需重复拉图；确需重看可传 force=true。';
-      return jsonEncode({
-        ...result,
-        'visualThumbnailsQueued': 0,
-        'alreadyPreviewedInTurn': true,
-        'note': existingNote == null ? hint : '$existingNote $hint',
-      });
-    }
-    return jsonEncode({...result, 'visualThumbnailsQueued': 0});
-  }
-
-  Future<String> _toolStoryPreview(
-    Map<String, Object?> args,
-    int generation,
-  ) async {
-    final rawRoute = args['route'];
-    final route = <String, String>{};
-    if (rawRoute != null && rawRoute is! Map) {
-      return _toolError('INVALID_OPERATION', 'route 应为指令引用到选项值的对象。');
-    }
-    if (rawRoute is Map) {
-      for (final entry in rawRoute.entries) {
-        final key = _str(entry.key);
-        final value = _str(entry.value);
-        final location = key == null
-            ? null
-            : workspace.refs.commandLocation(key);
-        final command = location == null
-            ? null
-            : workspace
-                  .project
-                  .scenes[location.scene]
-                  .beats[location.beat]
-                  .commands[location.command];
-        if ((command?.parsedRaw?.tag ?? command?.tag) != 'decision' ||
-            value == null) {
-          return _toolError(
-            'INVALID_OPERATION',
-            '路线键必须是当前作品的 decision 指令引用，值须为非空选项字符串。请用 story_read 核对 $key。',
-          );
-        }
-        route[key!] = value;
-      }
-    }
-    final cached = _currentPreviewForRoute(_routeKey(route));
-    final report = await _runPreview(
-      generation: generation,
-      route: route.isEmpty ? null : route,
-    );
-    if (report == null) {
-      return _toolError('PREVIEW_FAILED', _lastPreviewError ?? '试播失败');
-    }
-    final reused = identical(cached, report);
-    if (!reused) _pendingPreviewFeedback = report;
-    return jsonEncode({
-      'ok': true,
-      'preview': _previewSummary(report),
-      if (reused) 'note': '已复用当前版本和路线的试播证据。可调用 evidence_read 核对细节。',
-    });
-  }
-
-  String _toolEvidenceRead(Map<String, Object?> args) {
-    final reportId = _str(args['reportId']) ?? _lastReport?.reportId;
-    if (reportId == null || reportId.isEmpty) {
-      return _toolError('INVALID_OPERATION', '缺少 reportId。');
-    }
-    final slice = previewService.evidenceRead(
-      reportId,
-      fromMs: _num(args['fromMs']),
-      toMs: _num(args['toMs']),
-      frameId: _str(args['frameId']),
-      commandIndex: _int(args['commandIndex']),
-      commandRef: _str(args['commandRef']),
-      beatRef: _str(args['beatRef']),
-      includePng: false,
-    );
-    return jsonEncode(slice.toJson());
-  }
-
-  Future<String> _toolAssetImport(
-    Map<String, Object?> args,
-    int generation,
-  ) async {
-    if (!_isWriteLeaseValid()) {
-      return _toolError('NOT_AUTHORIZED', '当前会话无写入许可、已停止或写租约已被接管。');
-    }
-    if (_str(args['directoryPath']) != null) {
-      return _toolError('NOT_AUTHORIZED', '内置 Agent 不允许导入任意磁盘路径。');
-    }
-    final ref = _str(args['attachmentRef']) ?? _str(args['ref']);
-    if (ref == null || ref.trim().isEmpty) {
-      return _toolError('INVALID_OPERATION', 'asset_import 需要 attachmentRef。');
-    }
-    final attachment = _resolveAttachment(ref);
-    if (attachment == null) {
-      return _toolError('NOT_AUTHORIZED', '附件未在本轮登记，禁止导入素材库。');
-    }
-    if (!attachment.usages.contains(UserAttachmentUsage.projectAsset)) {
-      // 用途隔离：仅理解或仅参考的附件绝不能经 asset_import 写入作品素材库。
-      return _toolError(
-        'NOT_AUTHORIZED',
-        '附件 ${attachment.id} 仅用于理解/参考，未标注为作品素材，禁止写入素材库。',
-      );
-    }
-    final session = _session!;
-    final result = await workspace.assetImport(
-      sessionId: session.id,
-      leaseToken: session.leaseToken!,
-      bytes: attachment.bytes,
-      name: attachment.name,
-    );
-    if (!_isActive(generation)) {
-      return _toolError('SESSION_REVOKED', '运行已终止，导入结果未生效。');
-    }
-    return jsonEncode({
-      'ok': true,
-      'assetKey': result.assetKey,
-      'name': result.name,
-      'sizeBytes': result.sizeBytes,
-      'reused': result.reused,
-    });
   }
 
   Future<String> _toolAttachmentUsagePropose(
@@ -2914,151 +1739,6 @@ class BuiltinAgentController extends ChangeNotifier {
       'proposalId': proposal.proposalId,
       'status': 'awaiting_user_confirmation',
       'note': '已创建附件用途升级提议，等待用户确认；确认前不会导入作品素材库。',
-    });
-  }
-
-  Future<String> _toolStoryPatch(
-    Map<String, Object?> args,
-    int generation,
-  ) async {
-    // 写前再次核对代际、写入许可与有效租约；即使版本号未变，被接管也拒绝。
-    if (!_isActive(generation) || !_isWriteLeaseValid()) {
-      return _toolError('NOT_AUTHORIZED', '当前会话无写入许可、已停止或写租约已被接管，拒绝写入。');
-    }
-    final rawOps = args['operations'];
-    if (rawOps is! List) {
-      return _toolError('INVALID_OPERATION', 'story_patch 需要 operations 数组。');
-    }
-    final operations = <Map<String, Object?>>[];
-    for (final item in rawOps) {
-      if (item is! Map) {
-        return _toolError('INVALID_OPERATION', 'operations 中的每个操作必须是对象。');
-      }
-      operations.add(item.map((key, value) => MapEntry(key.toString(), value)));
-    }
-    final dryRun = args['dryRun'] == true;
-    final baseRevision = _int(args['baseRevision']);
-    if (baseRevision == null) {
-      // 不回退当前版本号：漏传时拿最新版本提交旧计划会绕过冲突检测，静默覆盖用户手改。
-      return _toolError(
-        'INVALID_OPERATION',
-        'story_patch 必须携带 baseRevision（从 story_read 获取的当前作品版本号）。',
-      );
-    }
-    final requestId = _str(args['requestId']);
-
-    // 先把编辑器未失焦的手改提交到工作区，再按已记录的 baseRevision 落盘，
-    // 这样提交导致版本号递增时会返回 REVISION_CONFLICT 而不是静默覆盖用户输入。
-    if (!dryRun) {
-      await onBeforePatchApply?.call();
-      if (!_isActive(generation) || !_isWriteLeaseValid()) {
-        return _toolError('NOT_AUTHORIZED', '当前会话无写入许可、已停止或写租约已被接管，拒绝写入。');
-      }
-    }
-
-    if (!dryRun &&
-        _activeIssueCodes.isNotEmpty &&
-        _activeIssueCodes.any(
-          (code) =>
-              (_issueRevisionCounts[code] ?? 0) >= budget.maxRevisionsPerIssue,
-        )) {
-      _earlyStopped = true;
-      return _toolError(
-        'REVISION_LIMIT',
-        '同一问题码的修订次数已达到上限 ${budget.maxRevisionsPerIssue}，停止重复修复并交付当前版本。',
-      );
-    }
-
-    if (!dryRun && !_firstWriteSnapshotDone) {
-      await onBeforeFirstWriteInSession?.call();
-      if (!_isActive(generation) || !_isWriteLeaseValid()) {
-        return _toolError('NOT_AUTHORIZED', '当前会话无写入许可、已停止或写租约已被接管，拒绝写入。');
-      }
-      _firstWriteSnapshotDone = true;
-    }
-    final session = _session!;
-    final outcome = await workspace.applyPatch(
-      sessionId: session.id,
-      leaseToken: session.leaseToken!,
-      baseRevision: baseRevision,
-      operations: operations,
-      requestId: requestId,
-      dryRun: dryRun,
-    );
-    if (!_isActive(generation)) {
-      return _toolError('SESSION_REVOKED', '运行已终止，迟到写入结果被丢弃。');
-    }
-
-    Map<String, Object?>? validationJson;
-    Map<String, Object?>? previewJson;
-    if (outcome.applied && !outcome.dryRun) {
-      _wroteThisRun = true;
-      _turnPatchCount++;
-      _turnAffectedBeatRefs.addAll(outcome.affectedRefs);
-      _turnAffectedBeatRefs.addAll(outcome.affectedScenes);
-      final patchedRefs = <String>{
-        ...outcome.affectedRefs,
-        ...outcome.affectedScenes,
-      };
-      final changedCount = outcome.changes.isNotEmpty
-          ? outcome.changes.length
-          : operations.length;
-      final refSuffix = patchedRefs.isEmpty
-          ? ''
-          : '（${patchedRefs.take(4).join('、')}）';
-      onPatchCommitted?.call(
-        outcome,
-        _currentTurnId ?? '',
-        '修改 $changedCount 处指令$refSuffix',
-      );
-      for (final ref in outcome.affectedRefs) {
-        if (!session.scope.allows(workspace.refs, ref)) {
-          _scopeViolations.add(ref);
-        }
-      }
-      for (final code in _activeIssueCodes) {
-        _issueRevisionCounts[code] = (_issueRevisionCounts[code] ?? 0) + 1;
-      }
-      for (final report in _previewByRoute.values) {
-        previewService.markReportStale(report.reportId);
-      }
-      _previewByRoute.clear();
-
-      // 写后自动校验与试播：先把旧报告标记过期，再跑新一轮证据。
-      final validation = await workspace.storyValidate(sessionId: session.id);
-      if (!_isActive(generation)) {
-        return _toolError('SESSION_REVOKED', '运行已终止，迟到验证结果被丢弃。');
-      }
-      _lastValidate = validation;
-      _lastValidateRevision = workspace.revision;
-      validationJson = {
-        'ok': validation.ok,
-        'revision': validation.revision,
-        'issues': validation.issues,
-        'missingAssets': validation.missingAssets,
-      };
-      final report = await _runPreview(generation: generation);
-      if (report != null) {
-        _pendingPreviewFeedback = report;
-        previewJson = _previewSummary(report);
-      } else {
-        previewJson = {'error': _lastPreviewError ?? '试播未完成', 'stale': true};
-      }
-    }
-
-    return jsonEncode({
-      'ok': outcome.dryRun ? true : outcome.applied,
-      'applied': outcome.applied,
-      'dryRun': outcome.dryRun,
-      'replayed': outcome.replayed,
-      'revision': outcome.revision,
-      'warnings': outcome.warnings,
-      'changes': outcome.changes,
-      'affectedRefs': outcome.affectedRefs,
-      'affectedScenes': outcome.affectedScenes,
-      'removedRefs': outcome.removedRefs,
-      'validation': ?validationJson,
-      'preview': ?previewJson,
     });
   }
 
@@ -3256,35 +1936,19 @@ class BuiltinAgentController extends ChangeNotifier {
   Future<PreviewReport?> _runPreview({
     required int generation,
     Map<String, String>? route,
-  }) async {
-    if (!_isActive(generation)) return null;
-    final routeKey = _routeKey(route);
-    final cached = _currentPreviewForRoute(routeKey);
-    if (cached != null) {
-      _setActiveReport(cached);
-      return cached;
-    }
-    _activePreviewToken?.cancel();
-    final token = PreviewCancellationToken();
-    _activePreviewToken = token;
-    try {
-      final request = _buildPreviewRequest(route: route);
-      final report = await previewService.run(request, cancelToken: token);
-      if (!_isActive(generation)) return null;
-      _previewByRoute[routeKey] = report;
-      _setActiveReport(report);
-      _recordPreviewOutcome(report);
-      return report;
-    } catch (error) {
-      if (!_isActive(generation)) return null;
-      _lastPreviewError = '试播失败：$error';
-      return null;
-    } finally {
+  }) => _toolExecutor.runPreview(
+    route: route,
+    isActive: () => _isActive(generation),
+    onPreviewTokenCreated: (token) {
+      _activePreviewToken?.cancel();
+      _activePreviewToken = token;
+    },
+    onPreviewTokenDisposed: (token) {
       if (identical(_activePreviewToken, token)) {
         _activePreviewToken = null;
       }
-    }
-  }
+    },
+  );
 
   PreviewReport? _currentPreviewForRoute(String routeKey) {
     final report = _previewByRoute[routeKey];
@@ -3293,12 +1957,6 @@ class BuiltinAgentController extends ChangeNotifier {
             report.revision == workspace.revision
         ? report
         : null;
-  }
-
-  String _routeKey(Map<String, String>? route) {
-    final entries = (route?.entries.toList() ?? <MapEntry<String, String>>[])
-      ..sort((a, b) => a.key.compareTo(b.key));
-    return jsonEncode(Map<String, String>.fromEntries(entries));
   }
 
   void _setActiveReport(PreviewReport report) {
@@ -3320,181 +1978,6 @@ class BuiltinAgentController extends ChangeNotifier {
       );
       break;
     }
-  }
-
-  PreviewRequest _buildPreviewRequest({Map<String, String>? route}) {
-    final project = workspace.project;
-    final samples = _defaultSamples(project);
-    final commandRefByIndex = <int, String>{};
-    final beatRefByCoord = <String, String>{};
-    var flatIndex = 0;
-    for (var s = 0; s < project.scenes.length; s++) {
-      final scene = project.scenes[s];
-      for (var b = 0; b < scene.beats.length; b++) {
-        final beatRef = workspace.refs.beatRefAt(s, b);
-        if (beatRef != null) beatRefByCoord['$s.$b'] = beatRef;
-        final beat = scene.beats[b];
-        for (var c = 0; c < beat.commands.length; c++) {
-          final cmdRef = workspace.refs.commandRefAt(s, b, c);
-          if (cmdRef != null) commandRefByIndex[flatIndex] = cmdRef;
-          flatIndex++;
-        }
-      }
-    }
-    final routeByIndex = <int, String>{};
-    final routeByRef = <String, String>{};
-    if (route != null && route.isNotEmpty) {
-      final indexByRef = <String, int>{
-        for (final entry in commandRefByIndex.entries) entry.value: entry.key,
-      };
-      for (final entry in route.entries) {
-        final index = indexByRef[entry.key];
-        if (index != null) {
-          routeByIndex[index] = entry.value;
-        } else {
-          routeByRef[entry.key] = entry.value;
-        }
-      }
-    }
-    final previewRoute = PreviewRoute(
-      byCommandIndex: routeByIndex,
-      byCommandRef: routeByRef,
-    );
-    final checks =
-        previewChecksProvider?.call(workspace) ?? const PreviewChecks();
-    return PreviewRequest(
-      project: project,
-      revision: workspace.revision,
-      range: const PreviewRange(),
-      profile: PreviewProfile.export,
-      route: previewRoute,
-      playback: const PreviewPlaybackSettings(
-        typingIntervalMs: 1,
-        autoWaitSeconds: 0.02,
-      ),
-      samples: samples,
-      sampleRouteEnd: true,
-      width: 960,
-      height: 540,
-      evidence: const {PreviewEvidenceKind.trace, PreviewEvidenceKind.frames},
-      checks: checks,
-      maxFrames: 6,
-      commandRefByIndex: commandRefByIndex,
-      beatRefByCoord: beatRefByCoord,
-    );
-  }
-
-  List<PreviewSample> _defaultSamples(EditorProject project) {
-    const sampleTags = {
-      'dialogue',
-      'dialog',
-      'subtitle',
-      'sticker',
-      'charslot',
-      'character',
-      'background',
-      'image',
-      'show',
-      'scene',
-      'title',
-      'cg',
-      'decision',
-      'choice',
-    };
-    const transitionTags = {'background', 'image', 'cg', 'scene', 'title'};
-    final candidates =
-        <({int index, double offsetMs, String label, int priority})>[];
-    var index = 0;
-    for (var s = 0; s < project.scenes.length; s++) {
-      final scene = project.scenes[s];
-      for (var b = 0; b < scene.beats.length; b++) {
-        final beat = scene.beats[b];
-        for (var c = 0; c < beat.commands.length; c++) {
-          final edit = beat.commands[c];
-          final raw = edit.parsedRaw;
-          final tag = raw?.tag ?? edit.tag;
-          String value(String key) => raw?.value(key) ?? edit.value(key);
-          if (sampleTags.contains(tag)) {
-            if ((tag == 'subtitle' || tag == 'sticker') &&
-                value('text').trim().isEmpty) {
-              index++;
-              continue;
-            }
-            final priority = switch (tag) {
-              'subtitle' || 'sticker' => 5,
-              'decision' || 'choice' => 4,
-              'charslot' || 'character' when value('focus').isNotEmpty => 4,
-              _ when transitionTags.contains(tag) => 3,
-              'dialogue'
-                  when value('text').isNotEmpty ||
-                      raw?.text.isNotEmpty == true =>
-                2,
-              _ => 1,
-            };
-            final ref = workspace.refs.commandRefAt(s, b, c);
-            final baseLabel = ref ?? '第 ${index + 1} 条';
-            if (tag == 'subtitle' && c + 1 < beat.commands.length) {
-              final next = beat.commands[c + 1];
-              final delaySec = next.tag == 'delay'
-                  ? (double.tryParse(next.value('time')) ?? 0)
-                  : 0.0;
-              if (delaySec > 0) {
-                // 有额外固定停留时，在 delay 内取样，避开字幕刚开始显示的时刻。
-                candidates.add((
-                  index: index + 1,
-                  offsetMs: ((delaySec * 1000) / 2).clamp(0, 2000).toDouble(),
-                  label: '$baseLabel(字幕停留)',
-                  priority: priority,
-                ));
-                index++;
-                continue;
-              }
-            }
-            var offsetMs = 0.0;
-            if (transitionTags.contains(tag)) {
-              final fadeSec =
-                  double.tryParse(value('fadetime')) ??
-                  double.tryParse(value('duration')) ??
-                  0.0;
-              if (fadeSec.isFinite && fadeSec > 0) {
-                offsetMs = fadeSec * 1000;
-              }
-            }
-            candidates.add((
-              index: index,
-              offsetMs: offsetMs,
-              label: baseLabel,
-              priority: priority,
-            ));
-          }
-          index++;
-        }
-      }
-    }
-    if (candidates.isEmpty) return const [];
-    final best = List.of(candidates)
-      ..sort((a, b) {
-        final score = b.priority.compareTo(a.priority);
-        return score == 0 ? a.index.compareTo(b.index) : score;
-      });
-    final picked = {
-      candidates.first.index: candidates.first,
-      candidates.last.index: candidates.last,
-    };
-    for (final item in best) {
-      if (picked.length >= 5) break;
-      picked.putIfAbsent(item.index, () => item);
-    }
-    final ordered = picked.values.toList()
-      ..sort((a, b) => a.index.compareTo(b.index));
-    return [
-      for (final item in ordered)
-        PreviewSample.atCommand(
-          item.index,
-          offset: item.offsetMs,
-          label: item.label,
-        ),
-    ];
   }
 
   bool _isTexturelessFramesOnly(PreviewReport report) =>
@@ -3535,198 +2018,6 @@ class BuiltinAgentController extends ChangeNotifier {
     }
   }
 
-  /// 静态校验未通过时生成醒目警告，避免被 preview.verdict=passed 掩盖。
-  String? _staticValidationWarning() {
-    final validation = _lastValidate;
-    if (validation == null ||
-        _lastValidateRevision != workspace.revision ||
-        validation.ok) {
-      return null;
-    }
-    final details = <String>[
-      for (final issue in validation.issues) '${issue['message'] ?? '静态校验错误'}',
-      for (final issue in validation.missingAssets)
-        issue['assetKey'] != null
-            ? '缺失素材 ${issue['assetKey']}：${issue['message'] ?? ''}'
-            : '${issue['message'] ?? '缺失素材'}',
-    ].where((item) => item.trim().isNotEmpty).toList();
-    final head = details.take(3).join('；');
-    final suffix = details.isEmpty
-        ? ''
-        : '：$head${details.length > 3 ? ' 等 ${details.length} 项' : ''}';
-    return '警告：静态校验未通过（不可视为可交付）$suffix';
-  }
-
-  Map<String, Object?> _previewSummary(PreviewReport report) {
-    final validationWarning = _staticValidationWarning();
-    final (beats, omittedBeats) = _selectedBeatSummaries(report);
-    final issues = _visiblePreviewIssues(report);
-    return {
-      'validationWarning': ?validationWarning,
-      'reportId': report.reportId,
-      'revision': report.revision,
-      'status': report.status.name,
-      'verdict': report.verdict.name,
-      'stale': report.stale,
-      'totalDurationMs': report.totalDurationMs,
-      'autoSweepMs': report.totalDurationMs,
-      'fixedDelayMs': report.fixedDelayMs,
-      'estimatedReadingSeconds': report.estimatedReadingSeconds,
-      'framesRenderedWithAssets': report.framesRenderedWithAssets,
-      'issues': [for (final issue in issues) issue.toJson()],
-      'issueTotal': report.issues.length,
-      'issuesOmitted': report.issues.length - issues.length,
-      'route': report.request.route.toJson(),
-      'coveredDecisions': [
-        for (final decision in report.coveredDecisions.take(12))
-          decision.toJson(),
-      ],
-      'coveredDecisionTotal': report.coveredDecisions.length,
-      'coveredBeatCount': report.coveredBeats.length,
-      'beatSummaries': [for (final beat in beats) beat.toJson()],
-      'beatSummariesOmitted': omittedBeats,
-      'musicAtEnd': report.musicAtEnd,
-      'partialVerification': report.partialVerification,
-      'skippedVideoCommands': report.skippedVideoCommands,
-      'nextCursor': null,
-      'truncated':
-          report.status == PreviewStatus.truncated ||
-          omittedBeats > 0 ||
-          report.trace.length > 20 ||
-          issues.length < report.issues.length ||
-          report.uncoveredDecisions.length > 12 ||
-          report.coveredDecisions.length > 12,
-      'note':
-          '仅覆盖报告中的路线，快扫和作品预计时长均无法验证成片时长。'
-          '演出 warning 按意图判断。可用 evidence_read 按 beatRef、commandRef 或时间查询细节。',
-      'uncoveredDecisions': [
-        for (final decision in report.uncoveredDecisions.take(12))
-          decision.toJson(),
-      ],
-      'uncoveredDecisionTotal': report.uncoveredDecisions.length,
-      'conditions': [
-        for (final condition in report.conditions) condition.toJson(),
-      ],
-      if (report.uncheckedConditions.isNotEmpty)
-        'uncheckedConditions': report.uncheckedConditions,
-      'frames': [
-        for (final frame in report.frames)
-          {
-            'frameId': frame.frameId,
-            'timecode': frame.timecode,
-            'actualMs': frame.actualMs,
-            'beatRef': frame.beatRef,
-            'beatLabel': frame.beatLabel,
-            'commandRef': frame.commandRef,
-            'label': frame.label,
-            'hasPng': frame.pngBytes != null && !frame.imageOmitted,
-          },
-      ],
-      'trace': [
-        for (final entry in _sliceTraceHeadTail(
-          report.trace,
-          head: 10,
-          tail: 10,
-        ))
-          {
-            'commandRef': entry.commandRef,
-            'tag': entry.tag,
-            'startMs': entry.startMs,
-            'endMs': entry.endMs,
-          },
-      ],
-      'traceTotal': report.trace.length,
-      'traceTruncated': report.trace.length > 20,
-      if (report.trace.length > 20)
-        ..._traceTruncationMeta(report, head: 10, tail: 10),
-    };
-  }
-
-  List<PreviewIssue> _visiblePreviewIssues(PreviewReport report) {
-    final counts = <String, int>{};
-    final result = <PreviewIssue>[];
-    for (final issue in [
-      ...report.blockingIssues,
-      ...report.issues.where((issue) => !issue.isBlocking),
-    ]) {
-      final count = counts[issue.code] ?? 0;
-      if ((count >= 3 && !issue.isBlocking) || result.length >= 20) continue;
-      counts[issue.code] = count + 1;
-      result.add(issue);
-    }
-    return result;
-  }
-
-  (List<PreviewBeatSummary>, int) _selectedBeatSummaries(PreviewReport report) {
-    final beats = report.beatSummaries;
-    if (beats.length <= 8) return (beats, 0);
-    final selected = <int>{0, beats.length - 1};
-    final edited = <String>{};
-    for (final ref in _turnAffectedBeatRefs) {
-      final beat = workspace.refs.beatLocation(ref);
-      final command = workspace.refs.commandLocation(ref);
-      if (beat != null) {
-        edited.add(ref);
-      } else if (command != null) {
-        final beatRef = workspace.refs.beatRefAt(command.scene, command.beat);
-        if (beatRef != null) edited.add(beatRef);
-      }
-    }
-    for (final (index, beat) in beats.indexed) {
-      if (selected.length >= 7) break;
-      if (!edited.contains(beat.beatRef)) continue;
-      selected.add(index);
-    }
-    for (final index in selected.toList()) {
-      if (index > 0 && selected.length < 8) selected.add(index - 1);
-      if (index + 1 < beats.length && selected.length < 8) {
-        selected.add(index + 1);
-      }
-    }
-    final indexes = selected.toList()..sort();
-    return (
-      [for (final index in indexes) beats[index]],
-      beats.length - indexes.length,
-    );
-  }
-
-  List<PreviewCommandTrace> _sliceTraceHeadTail(
-    List<PreviewCommandTrace> trace, {
-    required int head,
-    required int tail,
-  }) {
-    if (trace.length <= head + tail) return trace;
-    return [...trace.take(head), ...trace.skip(trace.length - tail)];
-  }
-
-  Map<String, Object?> _traceTruncationMeta(
-    PreviewReport report, {
-    required int head,
-    required int tail,
-  }) {
-    final trace = report.trace;
-    final omittedStart = trace[head];
-    final omittedEnd = trace[trace.length - tail - 1];
-    final omittedCount = trace.length - head - tail;
-    final fromMs = omittedStart.startMs.round();
-    final toMs = (omittedEnd.endMs ?? omittedEnd.startMs).round();
-    return {
-      'traceHeadCount': head,
-      'traceTailCount': tail,
-      'traceOmittedCount': omittedCount,
-      'traceOmittedRange': {
-        'fromRef': omittedStart.commandRef,
-        'toRef': omittedEnd.commandRef,
-        'fromMs': fromMs,
-        'toMs': toMs,
-      },
-      'traceNote':
-          '轨迹共 ${trace.length} 条，已保留前 $head 条与末 $tail 条，'
-          '省略中间 $omittedCount 条（${omittedStart.commandRef}..${omittedEnd.commandRef} @$fromMs-${toMs}ms）。'
-          '如需查看省略区段，请调用 evidence_read(reportId="${report.reportId}", fromMs=$fromMs, toMs=$toMs) 或传 commandRef。',
-    };
-  }
-
   Future<void> _deliverPreviewFeedback(
     PreviewReport report,
     AiSettings settings,
@@ -3742,7 +2033,7 @@ class BuiltinAgentController extends ChangeNotifier {
       '自动试播结果（reportId=${report.reportId}，revision=${report.revision}，'
       '判定=${report.verdict.name}，状态=${report.status.name}）：',
     );
-    final validationWarning = _staticValidationWarning();
+    final validationWarning = _toolExecutor.staticValidationWarning();
     if (validationWarning != null) {
       buffer
         ..writeln()
@@ -3754,7 +2045,7 @@ class BuiltinAgentController extends ChangeNotifier {
     if (report.issues.any((issue) => !issue.isBlocking)) {
       buffer.writeln('演出提示可结合创作意图判断。有意安排可保留，验证缺口需说明。');
     }
-    final issues = _visiblePreviewIssues(report);
+    final issues = _toolExecutor.visiblePreviewIssues(report);
     for (final issue in issues) {
       buffer.writeln(
         '- [${issue.severity.name}] ${issue.code} ${issue.message}'
@@ -3765,7 +2056,7 @@ class BuiltinAgentController extends ChangeNotifier {
     if (issues.length < report.issues.length) {
       buffer.writeln('另有 ${report.issues.length - issues.length} 条提示未展开。');
     }
-    final (beats, omittedBeats) = _selectedBeatSummaries(report);
+    final (beats, omittedBeats) = _toolExecutor.selectedBeatSummaries(report);
     if (beats.isNotEmpty) {
       buffer.writeln(
         '本路线分镜摘要 ${jsonEncode(beats.map((beat) => beat.toJson()).toList())}',
@@ -4963,7 +3254,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _lastGeneratedImages = const [];
     _generatedImages.clear();
     _pendingAssetPreviewVisuals.clear();
-    _previewedAssetKeysInTurn.clear();
+    _toolExecutor.clearPreviewedAssets();
     _state = BuiltinAgentRunState.stopped;
     _pendingAttachmentUsageProposal = null;
     final stopSummary = _lastNotice ?? '已停止当前运行。';
@@ -5035,8 +3326,7 @@ class BuiltinAgentController extends ChangeNotifier {
     _generatedImages.clear();
     _attachmentsById.clear();
     _pendingAssetPreviewVisuals.clear();
-    _previewedAssetKeysInTurn.clear();
-    _loreCallCountsInTurn.clear();
+    _toolExecutor.resetAllCaches();
     _turnModelContexts.clear();
     _turnAttachmentSummaries.clear();
     _turnAttachmentInputs.clear();
@@ -5642,196 +3932,6 @@ class BuiltinAgentController extends ChangeNotifier {
 
   String? _str(Object? value) =>
       value is String && value.trim().isNotEmpty ? value.trim() : null;
-
-  double? _num(Object? value) =>
-      value is num ? value.toDouble() : double.tryParse('${value ?? ''}');
-
-  int? _int(Object? value) =>
-      value is num && value.isFinite && value == value.truncate()
-      ? value.toInt()
-      : null;
-
-  static List<Map<String, Object?>> _patchOperationRules() {
-    const position = ['before', 'after', 'index'];
-    const temp = ['tempRef', 'refKey'];
-    const target = ['ref', 'commandRef'];
-    return [
-      _patchRule(
-        'set_metadata',
-        ['title', 'args'],
-        oneOfFields: ['title', 'args'],
-      ),
-      _patchRule('insert_scene', [
-        'title',
-        'beatTitle',
-        'beatTempRef',
-        ...position,
-        ...temp,
-      ]),
-      _patchRule(
-        'insert_beat',
-        ['sceneRef', 'title', 'beatTitle', ...position, ...temp],
-        required: ['sceneRef'],
-      ),
-      _patchRule(
-        'insert_commands',
-        ['beatRef', 'commands', 'tempRef', 'tempRefs', ...position],
-        required: ['commands'],
-        oneOfFields: ['beatRef', 'before', 'after'],
-      ),
-      _patchRule('update_args', [
-        ...target,
-        'args',
-        'unset',
-      ], oneOfFields: target),
-      _patchRule(
-        'replace_command',
-        [...target, 'name', 'tag', 'args'],
-        oneOfFields: target,
-        anotherGroup: ['name', 'tag'],
-      ),
-      _patchRule(
-        'replace_raw',
-        [...target, 'raw'],
-        required: ['raw'],
-        oneOfFields: target,
-      ),
-      for (final op in ['move', 'duplicate'])
-        _patchRule(
-          op,
-          ['ref', 'parent', 'sceneRef', 'beatRef', ...position, ...temp],
-          required: ['ref'],
-        ),
-      _patchRule('remove', ['ref'], required: ['ref']),
-      _patchRule(
-        'set_marker',
-        ['ref', 'marker', 'color', 'note'],
-        required: ['ref'],
-      ),
-      _patchRule(
-        'import_script',
-        ['script', 'title', 'splitMode', 'split', 'tempRef', 'tempRefs'],
-        required: ['script'],
-      ),
-      _patchRule(
-        'insert_dialogues',
-        ['beatRef', 'lines', 'text', 'speaker', 'mode', ...position],
-        required: ['beatRef'],
-        oneOfFields: ['lines', 'text'],
-      ),
-      _patchRule(
-        'attach_asset',
-        ['name', 'key', 'assetRef', 'base64', 'data'],
-        required: ['name'],
-        oneOfFields: ['key', 'assetRef', 'base64', 'data'],
-      ),
-      _patchRule(
-        'replace_asset',
-        [
-          'key',
-          'oldKey',
-          'newKey',
-          'newAssetRef',
-          'assetRef',
-          'base64',
-          'data',
-          'name',
-          'type',
-          'modifySource',
-          'scopeRef',
-          'sceneRef',
-          'beatRef',
-        ],
-        oneOfFields: ['key', 'oldKey'],
-        anotherGroup: ['newKey', 'newAssetRef', 'assetRef', 'base64', 'data'],
-      ),
-      _patchRule('rename_asset', ['key', 'name'], required: ['key', 'name']),
-      _patchRule(
-        'rename',
-        ['ref', 'sceneRef', 'beatRef', 'title'],
-        required: ['title'],
-        oneOfFields: ['ref', 'sceneRef', 'beatRef'],
-      ),
-    ];
-  }
-
-  static Map<String, Object?> _patchRule(
-    String op,
-    List<String> fields, {
-    List<String> required = const [],
-    List<String> oneOfFields = const [],
-    List<String> anotherGroup = const [],
-  }) => {
-    'if': {
-      'properties': {
-        'op': {'const': op},
-      },
-    },
-    'then': {
-      'properties': {'op': true, for (final field in fields) field: true},
-      'additionalProperties': false,
-      if (required.isNotEmpty) 'required': required,
-      if (oneOfFields.isNotEmpty || anotherGroup.isNotEmpty)
-        'allOf': [
-          for (final alternatives in [oneOfFields, anotherGroup])
-            if (alternatives.isNotEmpty)
-              {
-                'anyOf': [
-                  for (final field in alternatives)
-                    {
-                      'required': [field],
-                    },
-                ],
-              },
-        ],
-    },
-  };
-
-  Map<String, Object?>? _patchExample(Object? op) => switch (op) {
-    'set_metadata' => {'op': op, 'title': '作品名'},
-    'insert_commands' => {
-      'op': op,
-      'beatRef': 'b2',
-      'commands': [
-        {
-          'tag': 'dialogue',
-          'args': {'text': '台词'},
-        },
-      ],
-    },
-    'insert_beat' => {'op': op, 'sceneRef': 's1', 'title': '分镜名'},
-    'insert_scene' => {'op': op, 'title': '幕名'},
-    'update_args' => {
-      'op': op,
-      'commandRef': 'c3',
-      'args': {'text': '新台词'},
-    },
-    'replace_command' => {
-      'op': op,
-      'commandRef': 'c3',
-      'tag': 'dialogue',
-      'args': {'text': '新台词'},
-    },
-    'replace_raw' => {'op': op, 'commandRef': 'c3', 'raw': '[Dialog]'},
-    'move' || 'duplicate' => {'op': op, 'ref': 'c3', 'after': 'c4'},
-    'remove' => {'op': op, 'ref': 'c3'},
-    'set_marker' => {'op': op, 'ref': 'b2', 'color': 'cyan'},
-    'import_script' => {'op': op, 'script': '[name="旁白"] 远处亮起了灯。'},
-    'insert_dialogues' => {
-      'op': op,
-      'beatRef': 'b2',
-      'lines': ['一行台词'],
-    },
-    'attach_asset' => {'op': op, 'name': '背景.png', 'assetRef': 'local_素材键'},
-    'replace_asset' => {
-      'op': op,
-      'oldKey': 'local_原素材键',
-      'newAssetRef': 'local_新素材键',
-    },
-    'rename_asset' => {'op': op, 'key': 'local_素材键', 'name': '新的素材名.png'},
-    'rename' => {'op': op, 'ref': 'b2', 'title': '分镜名'},
-    _ => null,
-  };
 
   String _toolError(String code, String message) =>
       jsonEncode({'ok': false, 'code': code, 'message': message});
