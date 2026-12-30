@@ -562,5 +562,41 @@ void main() {
       expect(corrupted.projectId, projectA);
       expect(corrupted.conversations, isEmpty);
     });
+
+    test('会话索引列表字段类型损坏时不抛 TypeError，保留其余合法字段', () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'ark_agent_type_error_test_',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+      final store = FileAgentSessionStore(tempDir);
+      final file = store.sessionFile(projectA);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(
+        '{"version":2,"projectId":"$projectA","activeConversationId":"conv-1",'
+        '"conversations":{"bad":true},'
+        '"originalSentences":"not-a-list",'
+        '"unknownBilling":123,'
+        '"pendingCandidates":false,'
+        '"workingCopy":{"copyId":"c1","sourceProjectId":"$projectA",'
+        '"title":"保留标题","revision":3,'
+        '"stagedAssetKeys":"not-a-list",'
+        '"pendingAttachmentKeys":{"k":"v"}}}',
+      );
+
+      final restored = await store.read(projectA);
+      expect(restored.projectId, projectA);
+      expect(restored.activeConversationId, 'conv-1');
+      expect(restored.conversations, isEmpty);
+      expect(restored.originalSentences, isEmpty);
+      expect(restored.unknownBilling, isEmpty);
+      expect(restored.pendingCandidates, isEmpty);
+      expect(restored.workingCopy, isNotNull);
+      expect(restored.workingCopy!.title, '保留标题');
+      expect(restored.workingCopy!.revision, 3);
+      expect(restored.workingCopy!.stagedAssetKeys, isEmpty);
+      expect(restored.workingCopy!.pendingAttachmentKeys, isEmpty);
+    });
   });
 }

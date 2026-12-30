@@ -608,6 +608,8 @@ class AgentProjectSessionData {
       return fromJson(Map<String, dynamic>.from(raw), projectId: projectId);
     } on FormatException {
       return AgentProjectSessionData(projectId: projectId);
+    } on TypeError {
+      return AgentProjectSessionData(projectId: projectId);
     }
   }
 
@@ -630,20 +632,20 @@ class AgentProjectSessionData {
           ? json['activeConversationId'] as String
           : null,
       conversations: [
-        for (final item in json['conversations'] as List? ?? const [])
+        for (final item in _asList(json['conversations']))
           ?AgentConversationSummary.fromJson(item),
       ],
       originalSentences: [
-        for (final item in json['originalSentences'] as List? ?? const [])
+        for (final item in _asList(json['originalSentences']))
           ?OriginalSentenceEntry.fromJson(item),
       ],
       requestRecords: requestRecords,
       unknownBilling: [
-        for (final item in json['unknownBilling'] as List? ?? const [])
+        for (final item in _asList(json['unknownBilling']))
           ?UnknownBillingRecord.fromJson(item),
       ],
       pendingCandidates: [
-        for (final item in json['pendingCandidates'] as List? ?? const [])
+        for (final item in _asList(json['pendingCandidates']))
           ?PendingCandidate.fromJson(item),
       ],
       workingCopy: WorkingCopyMeta.fromJson(json['workingCopy']),
@@ -662,8 +664,10 @@ class AgentProjectSessionData {
 
 int _nonNegativeInt(Object? raw) => raw is int && raw > 0 ? raw : 0;
 
+List<Object?> _asList(Object? raw) => raw is List ? raw : const [];
+
 List<String> _stringList(Object? raw) => [
-  for (final item in raw as List? ?? const [])
+  for (final item in _asList(raw))
     if (item is String) item,
 ];
 

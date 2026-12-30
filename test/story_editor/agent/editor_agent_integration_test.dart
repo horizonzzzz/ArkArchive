@@ -48,6 +48,13 @@ class _DelayedSessionStore extends MemoryAgentSessionStore {
   }
 }
 
+class _ThrowingSessionStore extends MemoryAgentSessionStore {
+  @override
+  Future<AgentProjectSessionData> read(String projectId) async {
+    throw StateError('simulated session read failure');
+  }
+}
+
 class _FakeRenderer implements PreviewFrameRenderer {
   @override
   Future<Uint8List?> renderFrame(PreviewRenderRequest request) async =>
@@ -1993,5 +2000,41 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  test('桥接层：会话存储读取异常时 bindProject 降级为空白会话且手动同步不卡死', () async {
+    final storage = EditorStorageFake();
+    final project = sampleProject(title: '会话异常降级');
+    storage.projects[project.id] = project;
+    final store = AssetStore(cache: MemoryCache());
+    addTearDown(store.close);
+    final settings = await _settingsRepository(store);
+    final bridge = EditorAgentBridge(
+      storage: storage,
+      store: store,
+      aiSettingsRepository: settings,
+      chatModelAdapter: _FakeAdapter(const []),
+      imageGenService: ImageGenService(),
+      agentSessionStore: _ThrowingSessionStore(),
+      previewService: StoryPreviewService(renderer: _FakeRenderer()),
+      activeContextProvider: () => const EditorActiveContext(),
+      onProjectMerged: (_) {},
+      onProjectSavedAsNew: (_) {},
+      onPlayWorkingCopy: (_) async {},
+      onCompareBeforeAfter: (_, _) {},
+      onLocateIssue: (_) {},
+      onNotice: (_, {isError = false}) {},
+    );
+    addTearDown(bridge.dispose);
+
+    await bridge.bindProject(project);
+
+    expect(bridge.isReady, isTrue);
+    expect(bridge.errorText, contains('读取历史会话失败'));
+
+    final edited = project.copyWith(title: '手动修改后的标题');
+    bridge.syncManualProject(edited);
+    expect(bridge.workspace?.project.title, '手动修改后的标题');
+    expect(bridge.originalProject?.title, '手动修改后的标题');
   });
 }

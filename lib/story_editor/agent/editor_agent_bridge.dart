@@ -654,103 +654,136 @@ class EditorAgentBridge extends ChangeNotifier {
     _highlightedBeatRefs.clear();
     _hasRollbackSnapshot = false;
     await _detachController();
-    final loaded = await _loadMaterialsWithTimeout();
-    final workspace = await EditorWorkspaceService.open(
-      project: project,
-      sessionStore: _sessionStore,
-      assetLimitProvider: _assetLimit,
-      repository: EditorStorageWorkspaceRepository(_storage),
-      materialIndex: loaded[0] as EditorMaterialIndex?,
-      catalog: loaded[1] as MediaCatalog?,
-    );
-    if (_disposed || generation != _bindGeneration) return;
-    _workspace = workspace;
-    _bindingProjectId = null;
-    var effectiveProject = project;
-    final pendingManual = _pendingManualProject;
-    _pendingManualProject = null;
-    if (pendingManual != null &&
-        _manualSyncEpoch != bindStartEpoch &&
-        pendingManual.id == workspace.projectId) {
+    _workspace = null;
+    try {
+      final loaded = await _loadMaterialsWithTimeout();
+      if (_disposed || generation != _bindGeneration) return;
+      var effectiveSessionStore = _sessionStore;
+      String? sessionFallbackError;
+      EditorWorkspaceService workspace;
       try {
-        workspace.syncExternalProject(pendingManual, bumpRevision: true);
-        effectiveProject = pendingManual;
+        workspace = await EditorWorkspaceService.open(
+          project: project,
+          sessionStore: effectiveSessionStore,
+          assetLimitProvider: _assetLimit,
+          repository: EditorStorageWorkspaceRepository(_storage),
+          materialIndex: loaded[0] as EditorMaterialIndex?,
+          catalog: loaded[1] as MediaCatalog?,
+        );
+      } catch (error) {
+        if (_disposed || generation != _bindGeneration) return;
+        // 会话存储异常时降级为空白内存会话，防止作品助手永久卡在「正在准备」。
+        effectiveSessionStore = MemoryAgentSessionStore();
+        sessionFallbackError = '读取历史会话失败，已以空白会话打开：$error';
+        workspace = await EditorWorkspaceService.open(
+          project: project,
+          sessionStore: effectiveSessionStore,
+          assetLimitProvider: _assetLimit,
+          repository: EditorStorageWorkspaceRepository(_storage),
+          materialIndex: loaded[0] as EditorMaterialIndex?,
+          catalog: loaded[1] as MediaCatalog?,
+        );
+      }
+      if (_disposed || generation != _bindGeneration) return;
+      _workspace = workspace;
+      _bindingProjectId = null;
+      var effectiveProject = project;
+      final pendingManual = _pendingManualProject;
+      _pendingManualProject = null;
+      if (pendingManual != null &&
+          _manualSyncEpoch != bindStartEpoch &&
+          pendingManual.id == workspace.projectId) {
+        try {
+          workspace.syncExternalProject(pendingManual, bumpRevision: true);
+          effectiveProject = pendingManual;
+        } catch (_) {
+          // 同步失败时保留原始 project，避免绑定流程被手动同步异常阻断。
+        }
+      }
+      _originalProject = effectiveProject;
+      try {
+        _hasRollbackSnapshot =
+            (await workspace.listRollbackSnapshots()).isNotEmpty;
       } catch (_) {
-        // 同步失败时保留原始 project，避免绑定流程被手动同步异常阻断。
+        _hasRollbackSnapshot = false;
+      }
+      if (_disposed || generation != _bindGeneration) return;
+      final controller = BuiltinAgentController(
+        workspace: workspace,
+        previewService:
+            _previewService ??
+            _buildFallbackPreviewService(
+              loaded[1] as MediaCatalog?,
+              materialIndex: loaded[0] as EditorMaterialIndex?,
+            ),
+        imageGenService: _imageGenService,
+        sessionStore: effectiveSessionStore,
+        modelAdapter: _modelAdapter,
+        loreProvider: _loreProvider,
+        settingsProvider: () => _settingsRepository.current,
+        chatApiKeyProvider: _settingsRepository.readChatApiKey,
+        imageApiKeyProvider: _settingsRepository.readImageApiKey,
+        activeContextProvider: () => _activeContextProvider(),
+        assetThumbnailLoader: _previewResources == null
+            ? null
+            : (key) => _loadOfficialAssetThumbnail(
+                key,
+                loadedCatalog: loaded[1] as MediaCatalog?,
+                generation: generation,
+              ),
+        onBeforeFirstWriteInSession: () async {
+          try {
+            await workspace.saveRollbackSnapshot(label: 'session_start');
+            _hasRollbackSnapshot = true;
+            if (!_disposed) notifyListeners();
+          } catch (_) {
+            // 快照写入失败不能阻断正常写入，面板仅不再提示可恢复。
+          }
+        },
+        onBeforePatchApply: _onBeforePatchApply,
+        onPatchCommitted: (outcome, turnId, summary) {
+          if (_disposed || generation != _bindGeneration) return;
+          _originalProject = outcome.project;
+          final affected = _extractBeatRefs(outcome);
+          _highlightedBeatRefs.addAll(affected);
+          _onLivePatchApplied?.call(
+            outcome.project,
+            turnId: turnId,
+            summary: summary,
+            affectedBeatRefs: affected,
+          );
+          notifyListeners();
+        },
+        onTurnCompleted: (turnId, summary) {
+          if (_disposed || generation != _bindGeneration) return;
+          _onTurnFinished?.call();
+          notifyListeners();
+        },
+      );
+      _controller = controller;
+      controller.addListener(_onControllerChanged);
+      try {
+        await controller.restoreFromStore();
+      } catch (_) {
+        // 会话记录损坏时从空白历史继续，不影响编辑。
+      }
+      if (_disposed || generation != _bindGeneration) return;
+      _lastActionMessage = null;
+      _lastErrorText = sessionFallbackError;
+      _attachWritableSession(workspace);
+      notifyListeners();
+    } catch (error) {
+      if (_disposed || generation != _bindGeneration) return;
+      _lastErrorText = '初始化剧情助手失败：$error';
+      notifyListeners();
+    } finally {
+      if (!_disposed &&
+          generation == _bindGeneration &&
+          _bindingProjectId == project.id) {
+        _bindingProjectId = null;
+        _pendingManualProject = null;
       }
     }
-    _originalProject = effectiveProject;
-    try {
-      _hasRollbackSnapshot =
-          (await workspace.listRollbackSnapshots()).isNotEmpty;
-    } catch (_) {
-      _hasRollbackSnapshot = false;
-    }
-    if (_disposed || generation != _bindGeneration) return;
-    final controller = BuiltinAgentController(
-      workspace: workspace,
-      previewService:
-          _previewService ??
-          _buildFallbackPreviewService(
-            loaded[1] as MediaCatalog?,
-            materialIndex: loaded[0] as EditorMaterialIndex?,
-          ),
-      imageGenService: _imageGenService,
-      sessionStore: _sessionStore,
-      modelAdapter: _modelAdapter,
-      loreProvider: _loreProvider,
-      settingsProvider: () => _settingsRepository.current,
-      chatApiKeyProvider: _settingsRepository.readChatApiKey,
-      imageApiKeyProvider: _settingsRepository.readImageApiKey,
-      activeContextProvider: () => _activeContextProvider(),
-      assetThumbnailLoader: _previewResources == null
-          ? null
-          : (key) => _loadOfficialAssetThumbnail(
-              key,
-              loadedCatalog: loaded[1] as MediaCatalog?,
-              generation: generation,
-            ),
-      onBeforeFirstWriteInSession: () async {
-        try {
-          await workspace.saveRollbackSnapshot(label: 'session_start');
-          _hasRollbackSnapshot = true;
-          if (!_disposed) notifyListeners();
-        } catch (_) {
-          // 快照写入失败不能阻断正常写入，面板仅不再提示可恢复。
-        }
-      },
-      onBeforePatchApply: _onBeforePatchApply,
-      onPatchCommitted: (outcome, turnId, summary) {
-        if (_disposed || generation != _bindGeneration) return;
-        _originalProject = outcome.project;
-        final affected = _extractBeatRefs(outcome);
-        _highlightedBeatRefs.addAll(affected);
-        _onLivePatchApplied?.call(
-          outcome.project,
-          turnId: turnId,
-          summary: summary,
-          affectedBeatRefs: affected,
-        );
-        notifyListeners();
-      },
-      onTurnCompleted: (turnId, summary) {
-        if (_disposed || generation != _bindGeneration) return;
-        _onTurnFinished?.call();
-        notifyListeners();
-      },
-    );
-    _controller = controller;
-    controller.addListener(_onControllerChanged);
-    try {
-      await controller.restoreFromStore();
-    } catch (_) {
-      // 会话记录损坏时从空白历史继续，不影响编辑。
-    }
-    if (_disposed || generation != _bindGeneration) return;
-    _attachWritableSession(workspace);
-    _lastActionMessage = null;
-    _lastErrorText = null;
-    notifyListeners();
   }
 
   List<String> _extractBeatRefs(PatchOutcome outcome) {
