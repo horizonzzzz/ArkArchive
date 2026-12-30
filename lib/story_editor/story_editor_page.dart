@@ -20,6 +20,8 @@ import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.da
 import 'package:arknights_story_player/story_editor/agent/editor_agent_session_manager.dart';
 import 'package:arknights_story_player/story_editor/agent/editor_lore_provider.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/agent/mcp_editor_widgets.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/story_preview_service.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
@@ -55,7 +57,7 @@ enum _EditorWorkspace { stage, board, script }
 
 typedef _Selection = (EditorProject, int, int, int);
 
-enum _UndoSource { manual, builtinAgent }
+enum _UndoSource { manual, builtinAgent, mcp }
 
 class _UndoEntry {
   const _UndoEntry(
@@ -189,6 +191,8 @@ class StoryEditorPage extends StatefulWidget {
     this.previewService,
     this.loreProvider,
     this.agentHostHandle,
+    this.mcpHostController,
+    this.onOpenMcpSettings,
   });
   final EditorStorage storage;
   final AssetStore store;
@@ -211,6 +215,8 @@ class StoryEditorPage extends StatefulWidget {
   final StoryPreviewService? previewService;
   final EditorLoreProvider? loreProvider;
   final EditorAgentHostHandle? agentHostHandle;
+  final EditorMcpHostController? mcpHostController;
+  final VoidCallback? onOpenMcpSettings;
 
   @override
   State<StoryEditorPage> createState() => _StoryEditorPageState();
@@ -244,6 +250,25 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             widget.active && _project?.id == projectId && _agentPanelOpen,
         onBackgroundEvent: _onAgentBackgroundEvent,
       );
+  late final McpLiveEditorBinding _mcpBinding = McpLiveEditorBinding(
+    activeProjectId: () => _project?.id,
+    workspaceForProject: (projectId) =>
+        _agentSessionManager.bridgeFor(projectId)?.workspace,
+    liveProjectForProject: (projectId) =>
+        _project?.id == projectId ? _project : _drafts[projectId],
+    isBuiltinAgentActive: (projectId) =>
+        _agentSessionManager.isProjectActive(projectId),
+    activeContextForProject: (projectId) => _project?.id == projectId
+        ? _buildAgentActiveContext()
+        : const EditorActiveContext(),
+    onBeforePatchApply: (projectId) {
+      if (_project?.id == projectId) _commitPendingEdits();
+    },
+    onMaterializeTransient: _materializeTransientProject,
+    onPatchApplied: _onMcpLivePatchApplied,
+    onFocusTarget: _onMcpFocusTarget,
+    onBackgroundProjectSaved: _onMcpBackgroundProjectSaved,
+  );
   EditorAgentBridge? get _agentBridge =>
       _project == null ? null : _agentSessionManager.bridgeFor(_project!.id);
   bool _agentPanelOpen = false;
@@ -425,6 +450,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _resources.mediaAvailability.addListener(_refreshTimelineAvailability);
     _agentSessionManager.addListener(_onAgentSessionManagerChanged);
     _attachAgentHostHandlers();
+    widget.mcpHostController?.addListener(_onMcpHostChanged);
+    widget.mcpHostController?.attachEditor(_mcpBinding);
     unawaited(_load());
     _publishAgentHostTasks();
   }
@@ -436,6 +463,12 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       oldWidget.agentHostHandle?.detachHandlers(this);
       _attachAgentHostHandlers();
       _publishAgentHostTasks();
+    }
+    if (oldWidget.mcpHostController != widget.mcpHostController) {
+      oldWidget.mcpHostController?.removeListener(_onMcpHostChanged);
+      oldWidget.mcpHostController?.detachEditor(_mcpBinding);
+      widget.mcpHostController?.addListener(_onMcpHostChanged);
+      widget.mcpHostController?.attachEditor(_mcpBinding);
     }
     if (oldWidget.active && !widget.active) {
       _commitPendingEdits();
@@ -495,6 +528,14 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
           if (sessionStore != null) {
             unawaited(
               sessionStore.deleteForProject(draft.id).catchError((Object _) {}),
+            );
+          }
+          final mcpController = widget.mcpHostController;
+          if (mcpController != null) {
+            unawaited(
+              mcpController
+                  .handleProjectDeleted(draft.id)
+                  .catchError((Object _) {}),
             );
           }
         } else {
@@ -694,6 +735,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     });
     _agentBridge?.clearHighlights();
     _agentBridge?.syncManualProject(next);
+    widget.mcpHostController?.syncManualProject(next);
     if (next.title != _drafts[next.id]?.title) {
       _agentSessionManager.updateProjectTitle(next.id, next.title);
     }
@@ -725,6 +767,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _scriptState.clearUndoHint();
     setState(() => _restore(entry.selection));
     _agentBridge?.syncManualProject(project);
+    widget.mcpHostController?.syncManualProject(project);
     _queueSave(project);
     _scheduleValidation(project);
   }
@@ -826,6 +869,8 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   @override
   void dispose() {
+    widget.mcpHostController?.removeListener(_onMcpHostChanged);
+    widget.mcpHostController?.detachEditor(_mcpBinding);
     widget.agentHostHandle?.detachHandlers(this);
     _agentSessionManager.removeListener(_onAgentSessionManagerChanged);
     _agentSessionManager.dispose();
@@ -2956,6 +3001,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             child: Column(
               children: [
                 _toolbar(wide: wide, compact: !wide && !landscape),
+                ?_buildMcpCollaborationBanner(),
                 if (wide) _breadcrumbBar(),
                 if (_busy)
                   const AkProgress(value: null, height: 2)

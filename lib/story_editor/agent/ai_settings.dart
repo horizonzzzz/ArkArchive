@@ -2497,7 +2497,10 @@ class AiSettingsRepository {
               ? local.configVersion
               : settings.configVersion) +
           1;
-      await _writeSettings(settings.copyWith(configVersion: nextVersion));
+      // 本机 MCP 开关、端口、导入目录与作品授权属于设备本地状态，不被远端备份覆盖。
+      await _writeSettings(
+        settings.copyWith(mcp: local.mcp, configVersion: nextVersion),
+      );
       return;
     }
 

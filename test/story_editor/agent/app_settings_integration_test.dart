@@ -5,12 +5,15 @@ import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp.dart';
+import 'package:arknights_story_player/story_editor/shared/agent_session_store.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../helpers/editor_storage_fake.dart';
 import '../../helpers/memory_cache.dart';
 
 AssetStore _newStore() {
@@ -33,6 +36,7 @@ Widget _settingsApp({
   AiSettingsRepository? aiSettingsRepository,
   ChatModelAdapter? chatModelAdapter,
   ImageGenService? imageGenService,
+  EditorMcpHostController? mcpHostController,
 }) {
   return MaterialApp(
     theme: buildAppTheme(light: false),
@@ -50,6 +54,7 @@ Widget _settingsApp({
         aiSettingsRepository: aiSettingsRepository,
         chatModelAdapter: chatModelAdapter,
         imageGenService: imageGenService,
+        mcpHostController: mcpHostController,
       ),
     ),
   );
@@ -496,5 +501,48 @@ void main() {
     expect(await repo.readImageApiKey(), '');
     expect(find.text('图片密钥已保存'), findsNothing);
     expect(find.textContaining('已自动清除旧密钥'), findsOneWidget);
+  });
+
+  testWidgets('桌面端展示外部 Agent（MCP）子页入口且移动端隐藏', (tester) async {
+    _setLargeSurface(tester);
+    final store = _newStore();
+    final repo = await _newRepository(store);
+    final mcpController = EditorMcpHostController(
+      storage: EditorStorageFake(),
+      store: store,
+      aiSettingsRepository: repo,
+      agentSessionStore: MemoryAgentSessionStore(),
+    );
+    addTearDown(mcpController.dispose);
+
+    await tester.pumpWidget(
+      _settingsApp(
+        isDesktop: true,
+        aiSettingsRepository: repo,
+        mcpHostController: mcpController,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('editor-subpage-mcp')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('editor-subpage-mcp')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mcp-enabled-switch')), findsOneWidget);
+
+    await tester.pumpWidget(
+      _settingsApp(
+        isDesktop: false,
+        aiSettingsRepository: repo,
+        mcpHostController: mcpController,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('创作设置'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('editor-subpage-mcp')), findsNothing);
   });
 }

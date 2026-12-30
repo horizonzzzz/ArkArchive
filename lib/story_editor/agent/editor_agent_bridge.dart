@@ -65,6 +65,7 @@ class EditorAgentBridge extends ChangeNotifier {
     bool Function()? canStartNewRun,
     String? Function()? startRunBlockedReason,
     VoidCallback? onRunStarting,
+    FutureOr<void> Function()? onTakeOverFromMcp,
     EditorLoreProvider? loreProvider,
     this.onOpenAiSettings,
   }) : _previewService = previewService,
@@ -90,6 +91,7 @@ class EditorAgentBridge extends ChangeNotifier {
        _canStartNewRun = canStartNewRun,
        _startRunBlockedReason = startRunBlockedReason,
        _onRunStarting = onRunStarting,
+       _onTakeOverFromMcp = onTakeOverFromMcp,
        _settingsRepository =
            aiSettingsRepository ??
            AiSettingsRepository(
@@ -145,6 +147,7 @@ class EditorAgentBridge extends ChangeNotifier {
   final bool Function()? _canStartNewRun;
   final String? Function()? _startRunBlockedReason;
   final VoidCallback? _onRunStarting;
+  final FutureOr<void> Function()? _onTakeOverFromMcp;
 
   /// 打开 AI 设置页的可选回调；未注入时底栏隐藏「管理模型配置」入口。
   final VoidCallback? onOpenAiSettings;
@@ -1641,10 +1644,37 @@ class EditorAgentBridge extends ChangeNotifier {
       );
       return;
     }
-    if (_activeWriterSession() == null &&
-        workspace.currentWriter == null &&
-        (controller.session == null || !controller.session!.canWrite)) {
-      _attachWritableSession(workspace);
+    if (_activeWriterSession() == null) {
+      final writer = workspace.currentWriter;
+      if (writer != null && writer.ownerKind == EditorSessionOwnerKind.mcp) {
+        await _onTakeOverFromMcp?.call();
+        if (_disposed ||
+            !identical(_controller, controller) ||
+            !canManageConversations) {
+          return;
+        }
+      }
+      final currentWriter = workspace.currentWriter;
+      if (currentWriter == null) {
+        if (controller.session == null || !controller.session!.canWrite) {
+          _attachWritableSession(workspace);
+        }
+      } else if (currentWriter.ownerKind !=
+              EditorSessionOwnerKind.builtinAgent ||
+          !currentWriter.permission.canWrite) {
+        // MCP 或其接管留下的 manual 写租约在内置助手发送时平滑切回内置助手。
+        try {
+          final session = workspace.takeover(
+            ownerKind: EditorSessionOwnerKind.builtinAgent,
+            permission: const SessionPermission.readWrite(),
+          );
+          controller.attachSession(session);
+        } on EditorToolError catch (error) {
+          _lastErrorText = error.message;
+          _setNotice(error.message, isError: true);
+          return;
+        }
+      }
     }
     _lastErrorText = null;
     _onRunStarting?.call();

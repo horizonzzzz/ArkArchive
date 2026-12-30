@@ -7,8 +7,12 @@ import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings_panel.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/agent/mcp_settings_panel.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp.dart';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/backup/backup_config.dart';
@@ -21,7 +25,7 @@ import 'package:arknights_story_player/app/update/app_update.dart';
 enum _UpdatePhase { idle, checking, latest, available, failed }
 
 /// 创作设置的二级子页面。
-enum _EditorSubpage { chat, image }
+enum _EditorSubpage { chat, image, mcp }
 
 /// 单个更新资产的下载状态。
 class _AssetDownload {
@@ -76,6 +80,9 @@ class SettingsPage extends StatefulWidget {
     this.aiSettingsRepository,
     this.chatModelAdapter,
     this.imageGenService,
+    this.mcpHostController,
+    this.pickMcpImportDir,
+    this.openMcpSettingsNonce = 0,
   });
   final bool concurrencyBusy;
   final bool active;
@@ -129,6 +136,15 @@ class SettingsPage extends StatefulWidget {
   final AiSettingsRepository? aiSettingsRepository;
   final ChatModelAdapter? chatModelAdapter;
   final ImageGenService? imageGenService;
+
+  /// 桌面端 MCP 宿主控制器；仅桌面端且非空时展示「外部 Agent（MCP）」入口。
+  final EditorMcpHostController? mcpHostController;
+
+  /// 选取 MCP 导入目录白名单的回调；为空时默认使用系统目录选择器。
+  final Future<String?> Function()? pickMcpImportDir;
+
+  /// 每次递增时，设置页自动跳转至「创作设置 → 外部 Agent（MCP）」。
+  final int openMcpSettingsNonce;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -162,6 +178,10 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _aiSaveQueue = Future<void>.value();
   String? _aiNotice;
   AkNoticeTone _aiNoticeTone = AkNoticeTone.info;
+  List<McpProjectSummary> _mcpProjects = const [];
+  bool _loadingMcpProjects = false;
+
+  bool get _canShowMcp => widget.isDesktop && widget.mcpHostController != null;
 
   /// Android 支持应用内下载并拉起系统安装器；iOS 仍交给系统浏览器。
   bool get _androidInApp => defaultTargetPlatform == TargetPlatform.android;
@@ -172,6 +192,11 @@ class _SettingsPageState extends State<SettingsPage> {
     _doctorNameFocus.addListener(_onDoctorNameFocusChanged);
     if (widget.androidAbi == null) unawaited(_detectAndroidAbi());
     unawaited(_loadAiSettings());
+    if (widget.openMcpSettingsNonce > 0 && _canShowMcp) {
+      _category = 1;
+      _editorSubpage = _EditorSubpage.mcp;
+      unawaited(_loadMcpProjects());
+    }
   }
 
   void _normalizeDoctorNameInput() {
@@ -210,6 +235,22 @@ class _SettingsPageState extends State<SettingsPage> {
 
   void _openEditorSubpage(_EditorSubpage subpage) {
     setState(() => _editorSubpage = subpage);
+    if (subpage == _EditorSubpage.mcp) {
+      unawaited(_loadMcpProjects());
+    }
+  }
+
+  Future<void> _loadMcpProjects() async {
+    final controller = widget.mcpHostController;
+    if (controller == null || _loadingMcpProjects) return;
+    _loadingMcpProjects = true;
+    try {
+      final list = await controller.listProjects();
+      if (!mounted) return;
+      setState(() => _mcpProjects = list);
+    } finally {
+      _loadingMcpProjects = false;
+    }
   }
 
   void _popSettingsPage() {
@@ -274,6 +315,12 @@ class _SettingsPageState extends State<SettingsPage> {
     if (oldWidget.aiSettingsRepository != widget.aiSettingsRepository) {
       unawaited(_loadAiSettings());
     }
+    if (oldWidget.openMcpSettingsNonce != widget.openMcpSettingsNonce &&
+        _canShowMcp) {
+      _category = 1;
+      _editorSubpage = _EditorSubpage.mcp;
+      unawaited(_loadMcpProjects());
+    }
     if (oldWidget.active && !widget.active) {
       _category = null;
       _editorSubpage = null;
@@ -310,12 +357,16 @@ class _SettingsPageState extends State<SettingsPage> {
         final c = AkControlTheme.colorsOf(context);
         final wide = constraints.maxWidth >= 880;
         final activeEditorSubpage =
-            _category == 1 && widget.aiSettingsRepository != null
+            _category == 1 &&
+                (_editorSubpage == _EditorSubpage.mcp
+                    ? _canShowMcp
+                    : widget.aiSettingsRepository != null)
             ? _editorSubpage
             : null;
         final headerTitle = switch (activeEditorSubpage) {
           _EditorSubpage.chat => '对话模型',
           _EditorSubpage.image => '图片生成',
+          _EditorSubpage.mcp => '外部 Agent（MCP）',
           null => _category == null ? '系统设置' : categories[_category!].$2,
         };
         final headerSubtitle = activeEditorSubpage == null ? '' : '创作设置';
@@ -1580,50 +1631,74 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
         ),
-        if (widget.aiSettingsRepository != null) ...[
+        if (widget.aiSettingsRepository != null || _canShowMcp) ...[
           const SizedBox(height: 12),
           AkPanel(
             title: 'AI 与扩展',
             titleTrailing: const AkHelpTip(
-              title: '剧情助手',
-              message: '配置内置剧情助手的对话模型与图片生成服务。',
+              title: '剧情助手与外部 Agent',
+              message: '配置内置剧情助手的对话模型、图片生成服务与桌面 MCP 服务。',
             ),
             padding: EdgeInsets.zero,
             child: Column(
               children: [
-                AkListItem(
-                  key: const ValueKey('editor-subpage-chat'),
-                  leading: Icon(
-                    Icons.forum_outlined,
-                    size: 19,
-                    color: c.fgMuted,
+                if (widget.aiSettingsRepository != null) ...[
+                  AkListItem(
+                    key: const ValueKey('editor-subpage-chat'),
+                    leading: Icon(
+                      Icons.forum_outlined,
+                      size: 19,
+                      color: c.fgMuted,
+                    ),
+                    title: const Text('对话模型'),
+                    subtitle: Text(_chatSummary()),
+                    trailing: Icon(
+                      Icons.chevron_right,
+                      size: 18,
+                      color: c.fgMuted,
+                    ),
+                    onTap: () => _openEditorSubpage(_EditorSubpage.chat),
                   ),
-                  title: const Text('对话模型'),
-                  subtitle: Text(_chatSummary()),
-                  trailing: Icon(
-                    Icons.chevron_right,
-                    size: 18,
-                    color: c.fgMuted,
+                  const AkDivider(),
+                  AkListItem(
+                    key: const ValueKey('editor-subpage-image'),
+                    leading: Icon(
+                      Icons.image_outlined,
+                      size: 19,
+                      color: c.fgMuted,
+                    ),
+                    title: const Text('图片生成'),
+                    subtitle: Text(_imageSummary()),
+                    trailing: Icon(
+                      Icons.chevron_right,
+                      size: 18,
+                      color: c.fgMuted,
+                    ),
+                    onTap: () => _openEditorSubpage(_EditorSubpage.image),
                   ),
-                  onTap: () => _openEditorSubpage(_EditorSubpage.chat),
-                ),
-                const AkDivider(),
-                AkListItem(
-                  key: const ValueKey('editor-subpage-image'),
-                  leading: Icon(
-                    Icons.image_outlined,
-                    size: 19,
-                    color: c.fgMuted,
+                ],
+                if (_canShowMcp) ...[
+                  if (widget.aiSettingsRepository != null) const AkDivider(),
+                  ListenableBuilder(
+                    listenable: widget.mcpHostController!,
+                    builder: (context, _) => AkListItem(
+                      key: const ValueKey('editor-subpage-mcp'),
+                      leading: Icon(
+                        Icons.hub_outlined,
+                        size: 19,
+                        color: c.fgMuted,
+                      ),
+                      title: const Text('外部 Agent（MCP）'),
+                      subtitle: Text(_mcpSummary(widget.mcpHostController!)),
+                      trailing: Icon(
+                        Icons.chevron_right,
+                        size: 18,
+                        color: c.fgMuted,
+                      ),
+                      onTap: () => _openEditorSubpage(_EditorSubpage.mcp),
+                    ),
                   ),
-                  title: const Text('图片生成'),
-                  subtitle: Text(_imageSummary()),
-                  trailing: Icon(
-                    Icons.chevron_right,
-                    size: 18,
-                    color: c.fgMuted,
-                  ),
-                  onTap: () => _openEditorSubpage(_EditorSubpage.image),
-                ),
+                ],
               ],
             ),
           ),
@@ -1679,10 +1754,79 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  String _mcpSummary(EditorMcpHostController controller) {
+    final authorizedCount = controller.config.authorizedProjects.length;
+    return switch (controller.runtimeState) {
+      McpServerRuntimeState.error => '启动异常',
+      McpServerRuntimeState.starting => '正在启动',
+      McpServerRuntimeState.running =>
+        authorizedCount > 0 ? '运行中 · 已授权 $authorizedCount 部作品' : '运行中',
+      McpServerRuntimeState.stopped =>
+        controller.config.enabled ? '未运行' : '未启用',
+    };
+  }
+
   Widget _editorSubpageView(_EditorSubpage subpage) {
+    if (subpage == _EditorSubpage.mcp) {
+      final controller = widget.mcpHostController!;
+      return ListenableBuilder(
+        listenable: controller,
+        builder: (context, _) {
+          void copyText(String? value, String label) {
+            if (value == null || value.trim().isEmpty) return;
+            unawaited(Clipboard.setData(ClipboardData(text: value)));
+            AkToast.show(context, '已复制$label', tone: AkToastTone.success);
+          }
+
+          return McpSettingsPanel(
+            config: controller.config,
+            runtimeState: controller.runtimeState,
+            endpointUrl: controller.endpointUrl,
+            runtimeError: controller.runtimeError,
+            bearerToken: controller.bearerToken,
+            clientConfigJson: controller.clientConfigJson,
+            projects: controller.buildProjectEntriesFromSummaries(_mcpProjects),
+            activeSessions: controller.activeSessionViews,
+            onEnabledChanged: (enabled) =>
+                unawaited(controller.setEnabled(enabled)),
+            onPortChanged: (port) => unawaited(controller.setPort(port)),
+            onFollowFocusChanged: (value) =>
+                unawaited(controller.setFollowFocus(value)),
+            onAllowImageReturnChanged: (value) =>
+                unawaited(controller.setAllowImageReturn(value)),
+            onCopyConfig: () =>
+                copyText(controller.clientConfigJson, '客户端配置'),
+            onCopyEndpoint: () => copyText(controller.endpointUrl, '本机地址'),
+            onCopyToken: () => copyText(controller.bearerToken, 'Bearer Token'),
+            onRotateToken: () => unawaited(
+              controller.rotateToken().then((_) {
+                if (context.mounted) {
+                  AkToast.show(
+                    context,
+                    '已重置 MCP 令牌',
+                    tone: AkToastTone.success,
+                  );
+                }
+              }),
+            ),
+            onAuthorizeProject: (projectId, {required canWrite}) => unawaited(
+              controller.authorizeProject(projectId, canWrite: canWrite),
+            ),
+            onRevokeProject: (projectId) =>
+                unawaited(controller.revokeProject(projectId)),
+            onAddImportDir: () => unawaited(_handleAddMcpImportDir(controller)),
+            onRemoveImportDir: (dir) =>
+                unawaited(controller.removeImportDir(dir)),
+            onStopAndTakeOverSession: controller.stopAndTakeOverSession,
+            onRevokeSession: controller.revokeSession,
+          );
+        },
+      );
+    }
     final section = switch (subpage) {
       _EditorSubpage.chat => AiSettingsSection.chat,
       _EditorSubpage.image => AiSettingsSection.image,
+      _EditorSubpage.mcp => AiSettingsSection.chat,
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1717,6 +1861,23 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       ],
     );
+  }
+
+  Future<void> _handleAddMcpImportDir(
+    EditorMcpHostController controller,
+  ) async {
+    final picker =
+        widget.pickMcpImportDir ??
+        () => getDirectoryPath(confirmButtonText: '选择允许导入的素材目录');
+    try {
+      final path = await picker();
+      if (path == null || path.trim().isEmpty) return;
+      await controller.addImportDir(path);
+    } catch (error) {
+      if (mounted) {
+        AkToast.show(context, '添加目录失败：$error', tone: AkToastTone.danger);
+      }
+    }
   }
 
   Future<void> _editAssetLimit() async {

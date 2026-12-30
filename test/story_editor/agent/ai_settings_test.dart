@@ -1425,5 +1425,80 @@ void main() {
       expect(sanitized, isNot(contains(rotated)));
       expect(sanitized, contains('[REDACTED]'));
     });
+
+    test('exportSnapshot 不导出 MCP 令牌且 importSnapshot 保留本机 MCP 配置', () async {
+      final assetStore = _newAssetStore();
+      final secretStore = MemoryAiSecretStore();
+      final repo = _newRepository(assetStore, secretStore: secretStore);
+      final localMcp = const AiMcpConfig(
+        enabled: true,
+        port: 41234,
+        followFocus: false,
+        allowImageReturn: false,
+        authorizedProjects: {
+          'local_p1': AiMcpProjectGrantConfig(
+            projectId: 'local_p1',
+            canWrite: true,
+          ),
+        },
+        allowedImportDirs: ['/local/assets'],
+      );
+      await repo.saveMcpConfig(localMcp);
+      final localToken = await repo.ensureMcpToken();
+
+      final exported = await repo.exportSnapshot();
+      expect(exported.providerApiKeys.values, isNot(contains(localToken)));
+      expect(exported.imageApiKey, isNot(localToken));
+
+      final remoteSettings = AiSettings(
+        chat: const AiChatConfig(
+          enabled: true,
+          activeProviderId: 'remote_p',
+          providers: [
+            AiChatProviderProfile(
+              id: 'remote_p',
+              name: '远端模型',
+              baseUrl: 'https://example.com/v1',
+              activeModelId: 'model-r',
+            ),
+          ],
+        ),
+        mcp: const AiMcpConfig(
+          enabled: false,
+          port: 50000,
+          followFocus: true,
+          allowImageReturn: true,
+          authorizedProjects: {
+            'remote_p1': AiMcpProjectGrantConfig(
+              projectId: 'remote_p1',
+              canWrite: false,
+            ),
+          },
+          allowedImportDirs: ['/remote/assets'],
+        ),
+        configVersion: 10,
+      );
+
+      await repo.importSnapshot(
+        settings: remoteSettings,
+        providerApiKeys: const {'remote_p': 'remote-key'},
+        imageApiKey: 'remote-img-key',
+        overwrite: true,
+      );
+      final afterOverwrite = await repo.loadSettings();
+      expect(afterOverwrite.mcp, localMcp);
+      expect(afterOverwrite.chat.activeProviderId, 'remote_p');
+      expect(await repo.readMcpToken(), localToken);
+
+      await repo.importSnapshot(
+        settings: remoteSettings.copyWith(configVersion: 20),
+        providerApiKeys: const {},
+        imageApiKey: '',
+        overwrite: false,
+      );
+      final afterMerge = await repo.loadSettings();
+      expect(afterMerge.mcp, localMcp);
+      expect(await repo.readMcpToken(), localToken);
+    });
   });
 }

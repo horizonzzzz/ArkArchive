@@ -203,6 +203,8 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       );
       deletedOk = await _persistProjectChange(deleted);
       if (deletedOk && mounted) {
+        await widget.mcpHostController?.handleProjectDeleted(current.id);
+        if (!mounted) return;
         setState(() {
           _drafts[current.id] = deleted;
           if (current.id == _project?.id) {
@@ -320,6 +322,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       }
       _unsavedProjects.remove(draft.id);
       _positions.remove(draft.id);
+      await widget.mcpHostController?.handleProjectDeleted(draft.id);
       if (!mounted) return;
       setState(() => _drafts.remove(draft.id));
       _message('已彻底删除');

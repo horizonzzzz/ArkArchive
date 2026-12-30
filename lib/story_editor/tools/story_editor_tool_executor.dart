@@ -27,6 +27,19 @@ Uint8List? _encodeAssetThumbnailJpeg(Uint8List bytes) {
   }
 }
 
+/// 在独立顶层函数内调用 `Isolate.run`，避免捕获实例方法的 `this` 上下文导致无法跨 Isolate 传递。
+Future<Uint8List?> _runEncodeAssetThumbnailJpeg(Uint8List bytes) {
+  final copy = Uint8List.fromList(bytes);
+  return Isolate.run(() => _encodeAssetThumbnailJpeg(copy));
+}
+
+Future<Uint8List?> _runBuildAssetContactSheetJpeg(
+  List<Uint8List> encodedImages,
+) {
+  final copies = [for (final item in encodedImages) Uint8List.fromList(item)];
+  return Isolate.run(() => _buildAssetContactSheetJpeg(copies));
+}
+
 Uint8List? _buildAssetContactSheetJpeg(List<Uint8List> encodedImages) {
   try {
     final decodedImages = <image.Image>[];
@@ -1048,10 +1061,7 @@ class StoryEditorToolExecutor {
             ).timeout(remaining);
           }
           if (rawBytes == null || rawBytes.isEmpty) return null;
-          final bytesToEncode = rawBytes;
-          final jpeg = await Isolate.run(
-            () => _encodeAssetThumbnailJpeg(bytesToEncode),
-          );
+          final jpeg = await _runEncodeAssetThumbnailJpeg(rawBytes);
           if (jpeg == null || jpeg.isEmpty) return null;
           return _LoadedAssetPreviewThumb(
             key: candidate.key,
@@ -1092,9 +1102,7 @@ class StoryEditorToolExecutor {
       );
     } else {
       final encodedThumbs = [for (final thumb in thumbs) thumb.bytes];
-      final sheetBytes = await Isolate.run(
-        () => _buildAssetContactSheetJpeg(encodedThumbs),
-      );
+      final sheetBytes = await _runBuildAssetContactSheetJpeg(encodedThumbs);
       if (!isActive()) return _AssetPreviewBuildResult.empty;
       if (sheetBytes == null || sheetBytes.isEmpty) {
         return _AssetPreviewBuildResult.empty;
@@ -1244,11 +1252,67 @@ class StoryEditorToolExecutor {
     );
   }
 
+  /// 执行只读考据工具（`lore_search` / `lore_read`），供工作区与 MCP 全局模式复用。
+  static Future<StoryToolExecutionResult> executeLoreTool({
+    required EditorLoreProvider? loreProvider,
+    required String toolName,
+    required Map<String, Object?> arguments,
+    bool Function()? isActive,
+    void Function(void Function() listener)? addCancelListener,
+    void Function(void Function() listener)? removeCancelListener,
+    Map<String, int>? dedupeCounts,
+  }) async {
+    final activeCheck = isActive ?? () => true;
+    try {
+      if (toolName == 'lore_search') {
+        return await _executeLoreSearch(
+          loreProvider: loreProvider,
+          args: arguments,
+          isActive: activeCheck,
+          addCancelListener: addCancelListener,
+          removeCancelListener: removeCancelListener,
+          dedupeCounts: dedupeCounts,
+        );
+      }
+      if (toolName == 'lore_read') {
+        return await _executeLoreRead(
+          loreProvider: loreProvider,
+          args: arguments,
+          isActive: activeCheck,
+          addCancelListener: addCancelListener,
+          removeCancelListener: removeCancelListener,
+          dedupeCounts: dedupeCounts,
+        );
+      }
+      return _toolError('NOT_AUTHORIZED', '工具 $toolName 不是受支持的考据工具。');
+    } on LoreProviderException catch (error) {
+      return _toolError(error.code, error.message);
+    } catch (error) {
+      return _toolError('TOOL_FAILED', '$error');
+    }
+  }
+
   Future<StoryToolExecutionResult> _toolLoreSearch(
     Map<String, Object?> args, {
     required bool Function() isActive,
     void Function(void Function() listener)? addCancelListener,
     void Function(void Function() listener)? removeCancelListener,
+  }) => _executeLoreSearch(
+    loreProvider: loreProvider,
+    args: args,
+    isActive: isActive,
+    addCancelListener: addCancelListener,
+    removeCancelListener: removeCancelListener,
+    dedupeCounts: _loreCallCountsInTurn,
+  );
+
+  static Future<StoryToolExecutionResult> _executeLoreSearch({
+    required EditorLoreProvider? loreProvider,
+    required Map<String, Object?> args,
+    required bool Function() isActive,
+    void Function(void Function() listener)? addCancelListener,
+    void Function(void Function() listener)? removeCancelListener,
+    Map<String, int>? dedupeCounts,
   }) async {
     final provider = loreProvider;
     if (provider == null) {
@@ -1320,10 +1384,15 @@ class StoryEditorToolExecutor {
       maxHitsPerStory: maxHitsPerStory,
     );
     final dedupeKey = _loreDedupeKey('lore_search', args);
-    final duplicate = _duplicateLoreNotice('lore_search', dedupeKey);
+    final duplicate = _duplicateLoreNotice(
+      'lore_search',
+      dedupeKey,
+      dedupeCounts,
+    );
     if (duplicate != null) return duplicate;
     return _executeLoreCall(
       dedupeKey,
+      dedupeCounts: dedupeCounts,
       isActive: isActive,
       addCancelListener: addCancelListener,
       removeCancelListener: removeCancelListener,
@@ -1339,6 +1408,22 @@ class StoryEditorToolExecutor {
     required bool Function() isActive,
     void Function(void Function() listener)? addCancelListener,
     void Function(void Function() listener)? removeCancelListener,
+  }) => _executeLoreRead(
+    loreProvider: loreProvider,
+    args: args,
+    isActive: isActive,
+    addCancelListener: addCancelListener,
+    removeCancelListener: removeCancelListener,
+    dedupeCounts: _loreCallCountsInTurn,
+  );
+
+  static Future<StoryToolExecutionResult> _executeLoreRead({
+    required EditorLoreProvider? loreProvider,
+    required Map<String, Object?> args,
+    required bool Function() isActive,
+    void Function(void Function() listener)? addCancelListener,
+    void Function(void Function() listener)? removeCancelListener,
+    Map<String, int>? dedupeCounts,
   }) async {
     final provider = loreProvider;
     if (provider == null) {
@@ -1385,10 +1470,15 @@ class StoryEditorToolExecutor {
         limit: limit,
       );
       final dedupeKey = _loreDedupeKey('lore_read', args);
-      final duplicate = _duplicateLoreNotice('lore_read', dedupeKey);
+      final duplicate = _duplicateLoreNotice(
+        'lore_read',
+        dedupeKey,
+        dedupeCounts,
+      );
       if (duplicate != null) return duplicate;
       return _executeLoreCall(
         dedupeKey,
+        dedupeCounts: dedupeCounts,
         isActive: isActive,
         addCancelListener: addCancelListener,
         removeCancelListener: removeCancelListener,
@@ -1425,10 +1515,15 @@ class StoryEditorToolExecutor {
       limit: limit,
     );
     final dedupeKey = _loreDedupeKey('lore_read', args);
-    final duplicate = _duplicateLoreNotice('lore_read', dedupeKey);
+    final duplicate = _duplicateLoreNotice(
+      'lore_read',
+      dedupeKey,
+      dedupeCounts,
+    );
     if (duplicate != null) return duplicate;
     return _executeLoreCall(
       dedupeKey,
+      dedupeCounts: dedupeCounts,
       isActive: isActive,
       addCancelListener: addCancelListener,
       removeCancelListener: removeCancelListener,
@@ -1642,13 +1737,18 @@ class StoryEditorToolExecutor {
         : null;
   }
 
-  String _loreDedupeKey(String toolName, Map<String, Object?> args) =>
+  static String _loreDedupeKey(String toolName, Map<String, Object?> args) =>
       '$toolName|${_canonicalLoreValue(args)}';
 
-  StoryToolExecutionResult? _duplicateLoreNotice(String toolName, String key) {
-    final count = _loreCallCountsInTurn[key] ?? 0;
+  static StoryToolExecutionResult? _duplicateLoreNotice(
+    String toolName,
+    String key,
+    Map<String, int>? dedupeCounts,
+  ) {
+    if (dedupeCounts == null) return null;
+    final count = dedupeCounts[key] ?? 0;
     if (count < 1) return null;
-    _loreCallCountsInTurn[key] = count + 1;
+    dedupeCounts[key] = count + 1;
     return StoryToolExecutionResult(
       payload: {
         'ok': true,
@@ -1659,7 +1759,7 @@ class StoryEditorToolExecutor {
     );
   }
 
-  String _canonicalLoreValue(Object? value) {
+  static String _canonicalLoreValue(Object? value) {
     if (value is Map) {
       final entries = <String, Object?>{
         for (final entry in value.entries) entry.key.toString(): entry.value,
@@ -1673,10 +1773,11 @@ class StoryEditorToolExecutor {
     return jsonEncode(value);
   }
 
-  Future<StoryToolExecutionResult> _executeLoreCall(
+  static Future<StoryToolExecutionResult> _executeLoreCall(
     String dedupeKey, {
     required bool Function() isActive,
     required Future<Map<String, Object?>> Function(LoreCancelToken token) invoke,
+    Map<String, int>? dedupeCounts,
     void Function(void Function() listener)? addCancelListener,
     void Function(void Function() listener)? removeCancelListener,
   }) async {
@@ -1699,8 +1800,9 @@ class StoryEditorToolExecutor {
         );
       }
       // 仅在调用成功返回后记入本轮去重计数，避免失败或取消后阻塞同参重试。
-      _loreCallCountsInTurn[dedupeKey] =
-          (_loreCallCountsInTurn[dedupeKey] ?? 0) + 1;
+      if (dedupeCounts != null) {
+        dedupeCounts[dedupeKey] = (dedupeCounts[dedupeKey] ?? 0) + 1;
+      }
       return StoryToolExecutionResult(
         payload: bounded.$1,
         jsonText: bounded.$2,
@@ -1711,7 +1813,7 @@ class StoryEditorToolExecutor {
   }
 
   /// 将档案结果控制在字符预算内，超出时按列表尾部批量裁剪并保持 JSON 合法。
-  (Map<String, Object?>, String)? _boundLorePayload(
+  static (Map<String, Object?>, String)? _boundLorePayload(
     Map<String, Object?> payload,
   ) {
     var encoded = jsonEncode(payload);
@@ -1739,7 +1841,10 @@ class StoryEditorToolExecutor {
     return (mutable, encoded);
   }
 
-  bool _trimLargestLoreList(Map<String, Object?> root, int currentLength) {
+  static bool _trimLargestLoreList(
+    Map<String, Object?> root,
+    int currentLength,
+  ) {
     final candidates = <List<dynamic>>[];
     void visit(Object? node, String? key) {
       if (node is Map) {

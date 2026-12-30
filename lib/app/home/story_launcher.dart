@@ -50,6 +50,7 @@ import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/editor_agent_session_manager.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp.dart';
 import 'package:arknights_story_player/story_editor/shared/agent_session_store.dart';
 import 'package:arknights_story_player/story_player/data/asset_package.dart';
 import 'package:arknights_story_player/story_player/data/cache_control.dart';
@@ -141,6 +142,20 @@ class _StoryLauncherState extends State<StoryLauncher> {
   );
   late final EditorAgentHostHandle _editorAgentHostHandle =
       EditorAgentHostHandle();
+  late final EditorMcpHostController? _mcpHostController =
+      _repository.store.isDesktop
+      ? EditorMcpHostController(
+          storage: _editorStorage,
+          store: _repository.store,
+          aiSettingsRepository: _aiSettingsRepository,
+          agentSessionStore: _agentSessionStore,
+          loreProvider: _loreProvider,
+          materialIndexProvider: _ensureEditorMaterialIndex,
+          catalogProvider: _ensureOfficialMediaCatalog,
+          officialThumbnailLoader: _resolveOfficialAsset,
+        )
+      : null;
+  int _openMcpSettingsNonce = 0;
   late final CollectionsStore _collections = CollectionsStore(
     _repository.store,
   );
@@ -444,8 +459,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
   Future<void> _initializeAi() async {
     try {
       await _aiSettingsRepository.loadSettings();
+      await _mcpHostController?.initializeFromSettings();
     } catch (_) {
-      // AI 设置初始化失败不阻塞应用首屏。
+      // AI / MCP 初始化失败不阻塞应用首屏。
     }
   }
 
@@ -575,6 +591,14 @@ class _StoryLauncherState extends State<StoryLauncher> {
       }
     }
     return null;
+  }
+
+  void _openMcpSettings() {
+    if (!mounted) return;
+    setState(() {
+      _openMcpSettingsNonce++;
+      _page = 3;
+    });
   }
 
   void _openEditorSourceStory(String path) {
@@ -746,6 +770,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
         result.deletedProjects > 0;
     if (creationsChanged) {
       unawaited(_editorAgentHostHandle.requestStopAll());
+      _mcpHostController?.handleExternalProjectsReloaded();
       _editorReloadRevision++;
     }
     if (mounted) {
@@ -2495,6 +2520,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     aiSettingsRepository: _aiSettingsRepository,
                                     chatModelAdapter: _chatModelAdapter,
                                     imageGenService: _imageGenService,
+                                    mcpHostController: _mcpHostController,
+                                    openMcpSettingsNonce: _openMcpSettingsNonce,
                                     directoryBusy:
                                         _movingDirectory ||
                                         _hasActiveJobs ||
@@ -2525,6 +2552,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                         loreProvider: _loreProvider,
                                         agentSessionStore: _agentSessionStore,
                                         agentHostHandle: _editorAgentHostHandle,
+                                        mcpHostController: _mcpHostController,
+                                        onOpenMcpSettings: _openMcpSettings,
                                       ),
                                     )
                                   else
@@ -3768,6 +3797,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _collections.dispose();
     _editorAgentHostHandle.removeListener(_onEditorAgentHostChanged);
     _editorAgentHostHandle.dispose();
+    _mcpHostController?.dispose();
     _searchFocus.removeListener(_onSearchFocusChanged);
     _searchFocus.dispose();
     _search.dispose();

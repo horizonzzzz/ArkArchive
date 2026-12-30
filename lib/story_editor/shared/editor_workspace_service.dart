@@ -562,6 +562,8 @@ class EditorWorkspaceService {
 
   EditorProject get project => _project;
   EditorRefTable get refs => _refs;
+  EditorMaterialIndex? get materialIndex => _materialIndex;
+  MediaCatalog? get catalog => _catalog;
   int get revision => _revision;
   bool get dirty => _dirty;
   String get baseFingerprint => _baseFingerprint;

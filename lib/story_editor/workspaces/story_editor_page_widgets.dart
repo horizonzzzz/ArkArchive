@@ -820,6 +820,13 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             icon: Icons.search,
           ),
         ],
+        if (widget.store.isDesktop &&
+            widget.mcpHostController != null &&
+            _project != null &&
+            !compact) ...[
+          const SizedBox(width: 4),
+          _buildMcpToolbarChip(widget.mcpHostController!, _project!),
+        ],
         if (compact)
           AkIconButton(
             key: const Key('editor-agent-toggle'),
@@ -2140,8 +2147,204 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       canStartNewRun: () => manager.canStartRun(projectId),
       startRunBlockedReason: () => manager.startRunBlockedReason(projectId),
       onRunStarting: () => _materializeTransientProject(projectId),
+      onTakeOverFromMcp: () =>
+          widget.mcpHostController?.stopAndTakeOverProject(projectId),
     );
   }
+
+  void _onMcpHostChanged() {
+    if (!mounted) return;
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+    setState(() {});
+  }
+
+  Widget _buildMcpToolbarChip(
+    EditorMcpHostController controller,
+    EditorProject current,
+  ) {
+    final config = controller.config;
+    return McpEditorToolbarChip(
+      isAuthorized: config.isProjectAuthorized(current.id),
+      canWrite: config.isProjectWritable(current.id),
+      hasActiveSession: controller.hasActiveWritableSessionForProject(
+        current.id,
+      ),
+      serviceEnabled: config.enabled,
+      onPressed: () => unawaited(
+        showMcpProjectAuthDialog(
+          context: context,
+          projectId: current.id,
+          projectTitle: current.title,
+          config: controller.config,
+          runtimeState: controller.runtimeState,
+          activeSessions: controller.activeSessionsForProject(current.id),
+          onAuthorizeProject: (projectId, {required canWrite}) => unawaited(
+            controller.authorizeProject(
+              projectId,
+              title: current.title,
+              canWrite: canWrite,
+            ),
+          ),
+          onRevokeProject: (projectId) =>
+              unawaited(controller.revokeProject(projectId)),
+          onStopAndTakeOverSession: controller.stopAndTakeOverSession,
+          onOpenMcpSettings: widget.onOpenMcpSettings,
+        ),
+      ),
+    );
+  }
+
+  Widget? _buildMcpCollaborationBanner() {
+    final controller = widget.mcpHostController;
+    final current = _project;
+    if (!widget.store.isDesktop || controller == null || current == null) {
+      return null;
+    }
+    final writable = controller
+        .activeSessionsForProject(current.id)
+        .where((session) => session.canWrite)
+        .toList(growable: false);
+    if (writable.isEmpty) return null;
+    final active = writable.first;
+    return McpActiveCollaborationBanner(
+      clientName: active.clientName,
+      writeCount: active.writeCount,
+      canWrite: active.canWrite,
+      onStopAndTakeOver: () => controller.stopAndTakeOverProject(current.id),
+    );
+  }
+
+  void _onMcpLivePatchApplied(
+    String projectId,
+    EditorProject next, {
+    required String summary,
+    required List<String> affectedBeatRefs,
+    required bool isUndo,
+  }) {
+    if (!mounted || projectId != next.id || _isProjectMutating(next.id)) return;
+    _transientIds.remove(next.id);
+    _drafts[next.id] = next;
+    final isCurrent = _project?.id == next.id;
+    if (!isCurrent) {
+      if (_project == null) setState(() {});
+      return;
+    }
+    _undo.add(
+      _UndoEntry(
+        _selection,
+        source: _UndoSource.mcp,
+        summary: isUndo ? '撤回外部 MCP 修改' : summary,
+      ),
+    );
+    if (_undo.length > 60) _undo.removeAt(0);
+    _redo.clear();
+    _aiHighlightedBeatRefs
+      ..clear()
+      ..addAll(affectedBeatRefs);
+    setState(() {
+      _restoreClampedProject(next);
+      _scriptState.syncProject(next);
+      _validationCache = const [];
+      _validationByAddress = const {};
+    });
+    _queueSave(next, updatePosition: true);
+    _scheduleValidation(next);
+    final bridge = _agentSessionManager.bridgeFor(projectId);
+    if (bridge != null && !bridge.isSameProjectSnapshot(next)) {
+      bridge.syncManualProject(next);
+    }
+    if (widget.active &&
+        (widget.mcpHostController?.config.followFocus ?? true) &&
+        !_isEditingTextField() &&
+        affectedBeatRefs.isNotEmpty) {
+      final location = _refsForProject(
+        projectId,
+      )?.beatLocation(affectedBeatRefs.first);
+      if (location != null) {
+        _navigateTo(location.scene, location.beat, commandIndex: -1);
+      }
+    }
+  }
+
+  void _onMcpBackgroundProjectSaved(EditorProject saved) {
+    if (!mounted || _project?.id == saved.id || _isProjectMutating(saved.id)) {
+      return;
+    }
+    setState(() => _drafts[saved.id] = saved);
+  }
+
+  Future<Map<String, Object?>> _onMcpFocusTarget(
+    String projectId, {
+    String? sceneRef,
+    String? beatRef,
+    String? commandRef,
+  }) async {
+    if (!mounted || _project?.id != projectId) {
+      return {
+        'ok': true,
+        'focused': false,
+        'projectId': projectId,
+        'note': '目标作品当前未在剧情编辑器打开',
+      };
+    }
+    final refs = _refsForProject(projectId);
+    if (refs == null) {
+      return {
+        'ok': true,
+        'focused': false,
+        'projectId': projectId,
+        'note': '作品引用表尚未就绪',
+      };
+    }
+    ({int scene, int beat})? target;
+    var commandIndex = -1;
+    if (commandRef != null && commandRef.isNotEmpty) {
+      final cmdLoc = refs.commandLocation(commandRef);
+      if (cmdLoc != null) {
+        target = (scene: cmdLoc.scene, beat: cmdLoc.beat);
+        commandIndex = cmdLoc.command;
+      }
+    }
+    if (target == null && beatRef != null && beatRef.isNotEmpty) {
+      target = refs.beatLocation(beatRef);
+    }
+    if (target == null && sceneRef != null && sceneRef.isNotEmpty) {
+      final sceneIndex = refs.sceneIndex(sceneRef);
+      if (sceneIndex != null) {
+        target = (scene: sceneIndex, beat: 0);
+      }
+    }
+    if (target == null) {
+      return {
+        'ok': false,
+        'focused': false,
+        'code': 'INVALID_ARGUMENT',
+        'message': '无法解析指定的定位引用',
+      };
+    }
+    _navigateTo(target.scene, target.beat, commandIndex: commandIndex);
+    return {
+      'ok': true,
+      'focused': true,
+      'projectId': projectId,
+      'sceneIndex': target.scene,
+      'beatIndex': target.beat,
+      'commandIndex': commandIndex,
+      'sceneRef': ?sceneRef,
+      'beatRef': ?beatRef,
+      'commandRef': ?commandRef,
+    };
+  }
+
+  EditorRefTable? _refsForProject(String projectId) =>
+      _agentSessionManager.bridgeFor(projectId)?.workspace?.refs ??
+      widget.mcpHostController?.refsForProject(projectId);
 
   /// 临时作品（如示例工程）在启动后台助手前转正落盘，防止离开列表时被丢弃。
   void _materializeTransientProject(String projectId) {
@@ -2467,20 +2670,21 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     _scriptState.clearUndoHint();
     setState(() => _restore(current));
     _agentBridge?.syncManualProject(project);
+    widget.mcpHostController?.syncManualProject(project);
     _queueSave(project);
     _scheduleValidation(project);
     _message('已撤回本轮修改（$count 步）');
   }
 
   bool _isAiHighlightedBeat() {
-    if (_aiHighlightedBeatRefs.isEmpty) return false;
-    final ref = _agentBridge?.workspace?.refs.beatRefAt(_scene, _beat);
+    if (_aiHighlightedBeatRefs.isEmpty || _project == null) return false;
+    final ref = _refsForProject(_project!.id)?.beatRefAt(_scene, _beat);
     return ref != null && _aiHighlightedBeatRefs.contains(ref);
   }
 
   void _locateBeatRefs(List<String> beatRefs) {
     if (!mounted || _project == null) return;
-    final refs = _agentBridge?.workspace?.refs;
+    final refs = _refsForProject(_project!.id);
     if (refs == null) return;
     ({int scene, int beat})? location;
     int commandIndex = -1;
@@ -2728,6 +2932,11 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
         summary.isNotEmpty) {
       return '撤回：AI 修改「$summary」';
     }
+    if (entry.source == _UndoSource.mcp &&
+        summary != null &&
+        summary.isNotEmpty) {
+      return '撤回：外部 MCP 修改「$summary」';
+    }
     return '撤销';
   }
 
@@ -2739,6 +2948,11 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
         summary != null &&
         summary.isNotEmpty) {
       return '重做：AI 修改「$summary」';
+    }
+    if (entry.source == _UndoSource.mcp &&
+        summary != null &&
+        summary.isNotEmpty) {
+      return '重做：外部 MCP 修改「$summary」';
     }
     return '重做';
   }
