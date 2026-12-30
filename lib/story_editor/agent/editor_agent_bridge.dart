@@ -62,6 +62,9 @@ class EditorAgentBridge extends ChangeNotifier {
     void Function(EditorProject restored)? onSnapshotRestored,
     void Function(List<String> beatRefs)? onLocateBeatRefs,
     VoidCallback? onTurnFinished,
+    bool Function()? canStartNewRun,
+    String? Function()? startRunBlockedReason,
+    VoidCallback? onRunStarting,
     EditorLoreProvider? loreProvider,
     this.onOpenAiSettings,
   }) : _previewService = previewService,
@@ -84,6 +87,9 @@ class EditorAgentBridge extends ChangeNotifier {
        _onSnapshotRestored = onSnapshotRestored,
        _onLocateBeatRefs = onLocateBeatRefs,
        _onTurnFinished = onTurnFinished,
+       _canStartNewRun = canStartNewRun,
+       _startRunBlockedReason = startRunBlockedReason,
+       _onRunStarting = onRunStarting,
        _settingsRepository =
            aiSettingsRepository ??
            AiSettingsRepository(
@@ -136,6 +142,9 @@ class EditorAgentBridge extends ChangeNotifier {
   final void Function(EditorProject restored)? _onSnapshotRestored;
   final void Function(List<String> beatRefs)? _onLocateBeatRefs;
   final VoidCallback? _onTurnFinished;
+  final bool Function()? _canStartNewRun;
+  final String? Function()? _startRunBlockedReason;
+  final VoidCallback? _onRunStarting;
 
   /// 打开 AI 设置页的可选回调；未注入时底栏隐藏「管理模型配置」入口。
   final VoidCallback? onOpenAiSettings;
@@ -168,6 +177,27 @@ class EditorAgentBridge extends ChangeNotifier {
   EditorProject? get originalProject => _originalProject;
   BuiltinAgentController? get controller => _controller;
   bool get isReady => _workspace != null && _controller != null;
+  String? get boundProjectId =>
+      _workspace?.projectId ?? _bindingProjectId ?? _originalProject?.id;
+  String get boundProjectTitle =>
+      _workspace?.project.title ?? _originalProject?.title ?? '';
+  bool get isActiveInBackground => isRunning || _preparingSend;
+
+  /// 仅在作品于目录页重命名时同步展示标题，不改动工作副本与版本号。
+  void updateBoundProjectTitle(String title) {
+    if (_disposed) return;
+    final original = _originalProject;
+    if (original != null && original.title != title) {
+      _originalProject = original.copyWith(title: title);
+      notifyListeners();
+    }
+  }
+
+  /// 判断当前工作区作品是否就是传入的同一快照对象，避免无意义递增版本。
+  bool isSameProjectSnapshot(EditorProject project) =>
+      _workspace != null &&
+      _workspace!.projectId == project.id &&
+      identical(_workspace!.project, project);
 
   /// 本次绑定是否因读取官方素材超时而降级为空目录。
   bool get materialsTimedOut => _materialsTimedOut;
@@ -1601,12 +1631,28 @@ class EditorAgentBridge extends ChangeNotifier {
     if (!canManageConversations) return;
     final trimmed = text.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
+    if (_canStartNewRun != null && !_canStartNewRun()) {
+      final reason = _startRunBlockedReason?.call()?.trim();
+      _setNotice(
+        (reason != null && reason.isNotEmpty)
+            ? reason
+            : '同时运行的剧情助手已达上限，请等待或停止其他作品的助手后再试',
+        isError: true,
+      );
+      return;
+    }
     if (_activeWriterSession() == null &&
         workspace.currentWriter == null &&
         (controller.session == null || !controller.session!.canWrite)) {
       _attachWritableSession(workspace);
     }
     _lastErrorText = null;
+    _onRunStarting?.call();
+    if (_disposed ||
+        !identical(_controller, controller) ||
+        !canManageConversations) {
+      return;
+    }
     // 发送前先提交编辑器里未失焦的手改，避免模型基于旧画面规划修改。
     _preparingSend = true;
     notifyListeners();
