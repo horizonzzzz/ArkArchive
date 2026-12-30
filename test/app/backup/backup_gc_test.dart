@@ -1,11 +1,15 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'package:arknights_story_player/app/backup/backup_config.dart';
 import 'package:arknights_story_player/app/backup/backup_manifest.dart';
 import 'package:arknights_story_player/app/backup/backup_remote.dart';
 import 'package:arknights_story_player/app/backup/backup_service.dart';
+import 'package:arknights_story_player/app/backup/webdav_client.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/platform/editor_platform.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
@@ -137,6 +141,8 @@ class _MemoryEditorStorage extends EditorStorage {
 
 class _MemoryRemoteClient implements BackupRemoteClient {
   final Map<String, Uint8List> objects = {};
+  final List<String> extraListedPaths = [];
+  final List<String> deletedPaths = [];
   bool failList = false;
   final Set<String> failDeletePaths = {};
 
@@ -149,6 +155,7 @@ class _MemoryRemoteClient implements BackupRemoteClient {
     BackupCancelToken? cancelToken,
   }) async {
     cancelToken?.throwIfCancelled();
+    deletedPaths.add(logicalPath);
     if (failDeletePaths.contains(logicalPath)) {
       throw const BackupException('模拟单条删除失败');
     }
@@ -183,7 +190,10 @@ class _MemoryRemoteClient implements BackupRemoteClient {
     final prefix = logicalDirPath.endsWith('/')
         ? logicalDirPath
         : '$logicalDirPath/';
-    return objects.keys.where((path) => path.startsWith(prefix)).toList();
+    return [
+      ...objects.keys.where((path) => path.startsWith(prefix)),
+      ...extraListedPaths.where((path) => path.startsWith(prefix)),
+    ];
   }
 
   @override
@@ -472,6 +482,205 @@ void main() {
         remote.objects[BackupRemotePaths.manifest]!,
       );
       expect(second.settings!.sha256, isNot(first.settings!.sha256));
+    });
+
+    test('WebDAV 集合 href 不带尾斜杠时，GC 绝不递归删除分片目录且能清理真实孤儿对象', () async {
+      // 模拟真实树形 WebDAV：PROPFIND Depth: 1 对集合返回不带尾斜杠的 href，
+      // 且 DELETE 集合时会按 RFC 4918 递归清空整棵子树。
+      final dirs = <String>{'/dav', '/dav/ArkArchive'};
+      final files = <String, Uint8List>{};
+      final deletedRequests = <String>[];
+
+      String normDir(String path) {
+        final trimmed = path.endsWith('/') && path.length > 1
+            ? path.substring(0, path.length - 1)
+            : path;
+        return trimmed.isEmpty ? '/' : trimmed;
+      }
+
+      void putFile(String fullPath, Uint8List bytes) {
+        final parts = fullPath.split('/').where((s) => s.isNotEmpty).toList();
+        var acc = '';
+        for (var i = 0; i < parts.length - 1; i++) {
+          acc = '$acc/${parts[i]}';
+          dirs.add(acc);
+        }
+        files[fullPath] = Uint8List.fromList(bytes);
+      }
+
+      final orphanSha = 'cc${'9' * 62}';
+      final orphanObjectPath = '/dav/ArkArchive/${BackupRemotePaths.object(orphanSha)}';
+      putFile(orphanObjectPath, Uint8List.fromList([9, 9, 9]));
+
+      final mockHttp = MockClient((request) async {
+        final path = request.url.path;
+        final dirKey = normDir(path);
+        switch (request.method) {
+          case 'MKCOL':
+            dirs.add(dirKey);
+            return http.Response('', 201);
+          case 'HEAD':
+            if (files.containsKey(dirKey) || dirs.contains(dirKey)) {
+              return http.Response('', 200);
+            }
+            return http.Response('', 404);
+          case 'GET':
+            final data = files[dirKey];
+            if (data == null) return http.Response('', 404);
+            return http.Response.bytes(data, 200);
+          case 'PUT':
+            putFile(dirKey, request.bodyBytes);
+            return http.Response('', 201);
+          case 'DELETE':
+            deletedRequests.add(dirKey);
+            if (dirs.contains(dirKey)) {
+              // 模拟 WebDAV DELETE 集合的递归删除行为。
+              dirs.removeWhere(
+                (d) => d == dirKey || d.startsWith('$dirKey/'),
+              );
+              files.removeWhere((f, _) => f.startsWith('$dirKey/'));
+              return http.Response('', 204);
+            }
+            if (files.remove(dirKey) != null) {
+              return http.Response('', 204);
+            }
+            return http.Response('', 404);
+          case 'PROPFIND':
+            if (!dirs.contains(dirKey)) return http.Response('', 404);
+            final prefix = '$dirKey/';
+            final buffer = StringBuffer(
+              '<?xml version="1.0" encoding="utf-8"?>'
+              '<d:multistatus xmlns:d="DAV:">'
+              '<d:response><d:href>$dirKey</d:href>'
+              '<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>'
+              '</d:response>',
+            );
+            for (final d in dirs) {
+              if (!d.startsWith(prefix)) continue;
+              final rest = d.substring(prefix.length);
+              if (rest.contains('/')) continue;
+              // 故意不带尾斜杠。
+              buffer.write(
+                '<d:response><d:href>$d</d:href>'
+                '<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>'
+                '</d:response>',
+              );
+            }
+            for (final f in files.keys) {
+              if (!f.startsWith(prefix)) continue;
+              final rest = f.substring(prefix.length);
+              if (rest.contains('/')) continue;
+              buffer.write(
+                '<d:response><d:href>$f</d:href>'
+                '<d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat>'
+                '</d:response>',
+              );
+            }
+            buffer.write('</d:multistatus>');
+            return http.Response.bytes(
+              utf8.encode(buffer.toString()),
+              207,
+              headers: {'content-type': 'application/xml; charset=utf-8'},
+            );
+          default:
+            return http.Response('', 405);
+        }
+      });
+
+      final store = AssetStore(cache: _MemoryFileCache());
+      addTearDown(store.close);
+      await store.setPlaybackSettings(
+        const PlaybackSettings(lightTheme: true, master: 0.6),
+      );
+      final editor = _MemoryEditorStorage();
+      final asset = EditorAsset.create(
+        'bg.png',
+        Uint8List.fromList([11, 22, 33, 44]),
+        width: 1280,
+        height: 720,
+      );
+      final project = _buildProject(
+        id: '22222222222222222222222222222222',
+        title: '单设备活备份保护',
+        updatedAt: DateTime.utc(2026, 12, 15, 12),
+        lineText: '测试活对象保留',
+        asset: asset,
+      );
+      await editor.writeRawDraft(
+        id: project.id,
+        metadataBytes: project.encodeDraft(),
+        assets: {asset.key: asset.bytes},
+      );
+
+      final service = BackupService(
+        store: store,
+        editorStorage: editor,
+        configRepository: BackupConfigRepository(
+          store: store,
+          secretStore: _MemorySecretStore(),
+        ),
+        remoteFactory: (config) => WebDavClient(
+          config: config.webdav,
+          client: mockHttp,
+        ),
+        appVersion: '1.5.1',
+        deviceName: 'TestPC',
+      );
+
+      await service.backup(_allScopeConfig);
+
+      final manifestBytes = files['/dav/ArkArchive/manifest.json'];
+      expect(manifestBytes, isNotNull);
+      final manifest = BackupManifest.decodeBytes(manifestBytes!);
+      // 所有活对象与活素材必须仍在远端，未被误删。
+      expect(
+        files.containsKey('/dav/ArkArchive/${manifest.playbackSettingsPath()}'),
+        isTrue,
+      );
+      expect(
+        files.containsKey(
+          '/dav/ArkArchive/${manifest.projectMetaPath(manifest.projects.single)}',
+        ),
+        isTrue,
+      );
+      expect(
+        files.containsKey(
+          '/dav/ArkArchive/${BackupRemotePaths.blob(manifest.blobs.keys.single)}',
+        ),
+        isTrue,
+      );
+      // 历史孤儿对象应被清理，且绝未对任何分片目录发起 DELETE。
+      expect(files.containsKey(orphanObjectPath), isFalse);
+      expect(deletedRequests, [orphanObjectPath]);
+    });
+
+    test('远端列举异常返回分片目录路径时，GC 白名单拦截绝不删除目录', () async {
+      final remote = _MemoryRemoteClient();
+      final store = AssetStore(cache: _MemoryFileCache());
+      addTearDown(store.close);
+      await store.setPlaybackSettings(
+        const PlaybackSettings(lightTheme: true, master: 0.5),
+      );
+      remote.extraListedPaths.addAll([
+        'objects/ab',
+        'blobs/cd',
+        'objects/ab/not-a-sha',
+        'objects/cd/ab${'0' * 62}',
+      ]);
+      final service = BackupService(
+        store: store,
+        editorStorage: _MemoryEditorStorage(),
+        configRepository: BackupConfigRepository(
+          store: store,
+          secretStore: _MemorySecretStore(),
+        ),
+        remoteFactory: (_) => remote,
+        appVersion: '1.5.1',
+        deviceName: 'TestPC',
+      );
+
+      await service.backup(_allScopeConfig);
+      expect(remote.deletedPaths, isEmpty);
     });
   });
 }

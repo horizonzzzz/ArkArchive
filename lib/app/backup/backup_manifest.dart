@@ -12,6 +12,9 @@ const int backupSchemaVersion = 1;
 
 final _validSha256Pattern = RegExp(r'^[a-f0-9]{64}$');
 final _validAssetKeyPattern = RegExp(r'^(local|prts)_[a-f0-9]{64}$');
+final _validContentAddressedPathPattern = RegExp(
+  r'^(objects|blobs)/([a-f0-9]{2})/([a-f0-9]{64})$',
+);
 
 /// 校验 64 位小写十六进制 SHA-256 摘要，防止畸形清单引发越界或路径穿越。
 bool isValidBackupSha256(String value) => _validSha256Pattern.hasMatch(value);
@@ -19,6 +22,22 @@ bool isValidBackupSha256(String value) => _validSha256Pattern.hasMatch(value);
 /// 远端对象逻辑路径约定（WebDAV 与 S3 共用）。
 abstract final class BackupRemotePaths {
   static const manifest = 'manifest.json';
+
+  /// 校验路径是否严格符合内容寻址对象布局（`objects/<2位hex>/<64位sha>` 或 `blobs/<2位hex>/<64位sha>`）。
+  ///
+  /// 用于 GC 删除前做白名单保护，防止分片目录（如 `objects/ab`）或非对象路径被误删。
+  static bool isValidContentAddressedPath(
+    String logicalPath, {
+    String? dir,
+  }) {
+    final match = _validContentAddressedPathPattern.firstMatch(logicalPath);
+    if (match == null) return false;
+    final actualDir = match.group(1)!;
+    final shard = match.group(2)!;
+    final hash = match.group(3)!;
+    if (dir != null && actualDir != dir) return false;
+    return hash.startsWith(shard);
+  }
 
   /// 内容寻址结构化对象路径（阅读进度、收藏、偏好、AI 配置、作品元数据与游标），
   /// 写入时不覆盖旧快照引用的对象，确保中途取消/失败后远端仍保持一致。

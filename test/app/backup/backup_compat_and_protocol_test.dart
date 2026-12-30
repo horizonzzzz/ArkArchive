@@ -40,23 +40,65 @@ void main() {
   });
 
   group('WebDavClient.list', () {
-    test('PROPFIND 解析命名空间 href、解码 URL 并跳过目录自身与子目录', () async {
-      late http.Request seen;
+    test('PROPFIND 逐层展开分片目录、解码 URL 并跳过目录自身与集合节点', () async {
+      final seenRequests = <http.Request>[];
       final mock = MockClient((request) async {
-        seen = request;
-        return http.Response.bytes(
-          utf8.encode(
-            '<?xml version="1.0" encoding="utf-8"?>'
-            '<d:multistatus xmlns:d="DAV:">'
-            '<d:response><d:href>/dav/ArkArchive/objects/</d:href></d:response>'
-            '<d:response><d:href>/dav/ArkArchive/objects/ab/</d:href></d:response>'
-            '<d:response><d:href>/dav/ArkArchive/objects/ab/abc%20def</d:href></d:response>'
-            '<D:response><D:href>/dav/ArkArchive/objects/cd/hash-cd</D:href></D:response>'
-            '</d:multistatus>',
-          ),
-          207,
-          headers: {'content-type': 'application/xml; charset=utf-8'},
-        );
+        seenRequests.add(request);
+        expect(request.method, 'PROPFIND');
+        expect(request.headers['Depth'], '1');
+        if (request.url.path == '/dav/ArkArchive/objects/') {
+          return http.Response.bytes(
+            utf8.encode(
+              '<?xml version="1.0" encoding="utf-8"?>'
+              '<d:multistatus xmlns:d="DAV:">'
+              '<d:response><d:href>/dav/ArkArchive/objects/</d:href>'
+              '<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>'
+              '</d:response>'
+              '<d:response><d:href>/dav/ArkArchive/objects/ab/</d:href>'
+              '<d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat>'
+              '</d:response>'
+              '<D:response><D:href>/dav/ArkArchive/objects/cd</D:href>'
+              '<D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>'
+              '</D:response>'
+              '</d:multistatus>',
+            ),
+            207,
+            headers: {'content-type': 'application/xml; charset=utf-8'},
+          );
+        }
+        if (request.url.path == '/dav/ArkArchive/objects/ab/') {
+          return http.Response.bytes(
+            utf8.encode(
+              '<?xml version="1.0" encoding="utf-8"?>'
+              '<d:multistatus xmlns:d="DAV:">'
+              '<d:response><d:href>/dav/ArkArchive/objects/ab/</d:href></d:response>'
+              '<d:response><d:href>/dav/ArkArchive/objects/ab/abc%20def</d:href>'
+              '<d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat>'
+              '</d:response>'
+              '</d:multistatus>',
+            ),
+            207,
+            headers: {'content-type': 'application/xml; charset=utf-8'},
+          );
+        }
+        if (request.url.path == '/dav/ArkArchive/objects/cd/') {
+          return http.Response.bytes(
+            utf8.encode(
+              '<?xml version="1.0" encoding="utf-8"?>'
+              '<D:multistatus xmlns:D="DAV:">'
+              '<D:response><D:href>/dav/ArkArchive/objects/cd</D:href>'
+              '<D:propstat><D:prop><D:resourcetype><D:collection></D:collection></D:resourcetype></D:prop></D:propstat>'
+              '</D:response>'
+              '<D:response><D:href>/dav/ArkArchive/objects/cd/hash-cd</D:href>'
+              '<D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat>'
+              '</D:response>'
+              '</D:multistatus>',
+            ),
+            207,
+            headers: {'content-type': 'application/xml; charset=utf-8'},
+          );
+        }
+        return http.Response('', 404);
       });
       final client = WebDavClient(
         config: const WebDavConfig(
@@ -68,13 +110,63 @@ void main() {
         client: mock,
       );
       final paths = await client.list('objects');
-      expect(seen.method, 'PROPFIND');
-      expect(seen.headers['Depth'], '1');
-      expect(seen.url.path, '/dav/ArkArchive/objects/');
+      expect(
+        seenRequests.map((r) => r.url.path),
+        unorderedEquals([
+          '/dav/ArkArchive/objects/',
+          '/dav/ArkArchive/objects/ab/',
+          '/dav/ArkArchive/objects/cd/',
+        ]),
+      );
       expect(paths, unorderedEquals([
         'objects/ab/abc def',
         'objects/cd/hash-cd',
       ]));
+    });
+
+    test('BackupRemotePaths.isValidContentAddressedPath 拒绝分片目录与畸形路径', () {
+      final validSha = 'ab${'0' * 62}';
+      expect(
+        BackupRemotePaths.isValidContentAddressedPath(
+          'objects/ab/$validSha',
+          dir: 'objects',
+        ),
+        isTrue,
+      );
+      expect(
+        BackupRemotePaths.isValidContentAddressedPath(
+          'blobs/ab/$validSha',
+          dir: 'blobs',
+        ),
+        isTrue,
+      );
+      expect(
+        BackupRemotePaths.isValidContentAddressedPath(
+          'objects/ab/$validSha',
+          dir: 'blobs',
+        ),
+        isFalse,
+      );
+      expect(
+        BackupRemotePaths.isValidContentAddressedPath('objects/ab'),
+        isFalse,
+      );
+      expect(
+        BackupRemotePaths.isValidContentAddressedPath('blobs/ab'),
+        isFalse,
+      );
+      expect(
+        BackupRemotePaths.isValidContentAddressedPath('objects/cd/$validSha'),
+        isFalse,
+      );
+      expect(
+        BackupRemotePaths.isValidContentAddressedPath('manifest.json'),
+        isFalse,
+      );
+      expect(
+        BackupRemotePaths.isValidContentAddressedPath('objects/ab/not-a-sha'),
+        isFalse,
+      );
     });
 
     test('目录不存在或服务端不支持 PROPFIND 时返回空列表', () async {

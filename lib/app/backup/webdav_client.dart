@@ -144,9 +144,94 @@ class WebDavClient implements BackupRemoteClient {
     throw mapHttpStatusError('WebDAV', resp.statusCode);
   }
 
+  static const _maxListDepth = 4;
+  static const _maxListConcurrency = 4;
+
+  static final _responsePattern = RegExp(
+    r'<(?:[A-Za-z0-9_.-]+:)?response(?:\s[^>]*)?>(.*?)</(?:[A-Za-z0-9_.-]+:)?response>',
+    caseSensitive: false,
+    dotAll: true,
+  );
+  static final _hrefPattern = RegExp(
+    r'<(?:[A-Za-z0-9_.-]+:)?href(?:\s[^>]*)?>(.*?)</(?:[A-Za-z0-9_.-]+:)?href>',
+    caseSensitive: false,
+    dotAll: true,
+  );
+  static final _resourcetypePattern = RegExp(
+    r'<(?:[A-Za-z0-9_.-]+:)?resourcetype(?:\s[^>]*)?>(.*?)</(?:[A-Za-z0-9_.-]+:)?resourcetype>',
+    caseSensitive: false,
+    dotAll: true,
+  );
+  static final _collectionPattern = RegExp(
+    r'<(?:[A-Za-z0-9_.-]+:)?collection(?:\s[^>]*)?(?:/>|>)',
+    caseSensitive: false,
+  );
+
   @override
   Future<List<String>> list(
     String logicalDirPath, {
+    BackupCancelToken? cancelToken,
+  }) async {
+    final rootSegments = _resolveUri('', trailingSlash: true)
+        .pathSegments
+        .where((segment) => segment.isNotEmpty)
+        .toList();
+    final initialDir = splitLogicalPath(logicalDirPath).join('/');
+    final files = <String>{};
+    final visitedDirs = <String>{initialDir};
+    var currentLayer = <String>[initialDir];
+
+    // 许多 WebDAV 服务拒绝 Depth: infinity；逐层使用 Depth: 1 展开分片子目录，
+    // 并同时解析 <resourcetype><collection/> 与尾斜杠，避免将不带尾斜杠的目录误判为文件。
+    for (var depth = 0; depth <= _maxListDepth && currentLayer.isNotEmpty; depth++) {
+      final nextLayer = <String>[];
+      var nextIndex = 0;
+      Object? firstError;
+      StackTrace? firstStack;
+
+      Future<void> worker() async {
+        while (firstError == null) {
+          final index = nextIndex++;
+          if (index >= currentLayer.length) return;
+          final dir = currentLayer[index];
+          try {
+            cancelToken?.throwIfCancelled();
+            final parsed = await _propfindDirectory(
+              dir,
+              rootSegments: rootSegments,
+              cancelToken: cancelToken,
+            );
+            files.addAll(parsed.files);
+            if (depth < _maxListDepth) {
+              for (final subDir in parsed.directories) {
+                if (visitedDirs.add(subDir)) {
+                  nextLayer.add(subDir);
+                }
+              }
+            }
+          } catch (error, stack) {
+            firstError ??= error;
+            firstStack ??= stack;
+            return;
+          }
+        }
+      }
+
+      final workerCount = currentLayer.length < _maxListConcurrency
+          ? currentLayer.length
+          : _maxListConcurrency;
+      await Future.wait([for (var i = 0; i < workerCount; i++) worker()]);
+      if (firstError != null) {
+        Error.throwWithStackTrace(firstError!, firstStack!);
+      }
+      currentLayer = nextLayer;
+    }
+    return files.toList();
+  }
+
+  Future<({List<String> files, List<String> directories})> _propfindDirectory(
+    String logicalDirPath, {
+    required List<String> rootSegments,
     BackupCancelToken? cancelToken,
   }) async {
     final dirUri = _resolveUri(logicalDirPath, trailingSlash: true);
@@ -160,28 +245,22 @@ class WebDavClient implements BackupRemoteClient {
     if (resp.statusCode == 404 ||
         resp.statusCode == 405 ||
         resp.statusCode == 501) {
-      return const <String>[];
+      return (files: const <String>[], directories: const <String>[]);
     }
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw mapHttpStatusError('WebDAV', resp.statusCode);
     }
     final body = utf8.decode(resp.bodyBytes, allowMalformed: true);
-    final hrefPattern = RegExp(
-      r'<(?:[A-Za-z0-9_]+:)?href[^>]*>(.*?)</(?:[A-Za-z0-9_]+:)?href>',
-      caseSensitive: false,
-      dotAll: true,
-    );
-    final rootSegments = _resolveUri('', trailingSlash: true)
-        .pathSegments
-        .where((segment) => segment.isNotEmpty)
-        .toList();
     final targetSegments = splitLogicalPath(logicalDirPath);
-    final results = <String>{};
-    for (final match in hrefPattern.allMatches(body)) {
-      final decoded = _decodeXmlEntities((match.group(1) ?? '').trim());
+    final files = <String>{};
+    final directories = <String>{};
+
+    for (final responseMatch in _responsePattern.allMatches(body)) {
+      final block = responseMatch.group(1) ?? '';
+      final hrefMatch = _hrefPattern.firstMatch(block);
+      if (hrefMatch == null) continue;
+      final decoded = _decodeXmlEntities((hrefMatch.group(1) ?? '').trim());
       if (decoded.isEmpty) continue;
-      // 目录自身或子目录（以斜杠结尾）不视为可清理对象。
-      if (decoded.endsWith('/')) continue;
       Uri? hrefUri;
       try {
         hrefUri = dirUri.resolve(decoded);
@@ -210,9 +289,24 @@ class WebDavClient implements BackupRemoteClient {
         }
       }
       if (!inDir) continue;
-      results.add(relative.join('/'));
+      final logicalPath = relative.join('/');
+      final isCollection =
+          decoded.endsWith('/') || _hasCollectionResourceType(block);
+      if (isCollection) {
+        directories.add(logicalPath);
+      } else {
+        files.add(logicalPath);
+      }
     }
-    return results.toList();
+    return (files: files.toList(), directories: directories.toList());
+  }
+
+  static bool _hasCollectionResourceType(String responseBlock) {
+    for (final match in _resourcetypePattern.allMatches(responseBlock)) {
+      final inner = match.group(1) ?? '';
+      if (_collectionPattern.hasMatch(inner)) return true;
+    }
+    return false;
   }
 
   static String _decodeXmlEntities(String input) => input

@@ -1338,7 +1338,8 @@ class BackupService {
       try {
         final listed = await remote.list(dir, cancelToken: cancelToken);
         for (final path in listed) {
-          if (path.startsWith('$dir/') && !referenced.contains(path)) {
+          if (BackupRemotePaths.isValidContentAddressedPath(path, dir: dir) &&
+              !referenced.contains(path)) {
             stale.add(path);
           }
         }
@@ -1348,7 +1349,10 @@ class BackupService {
     }
     if (previous != null) {
       for (final path in _manifestReferencedPaths(previous)) {
-        if (!referenced.contains(path)) stale.add(path);
+        if (BackupRemotePaths.isValidContentAddressedPath(path) &&
+            !referenced.contains(path)) {
+          stale.add(path);
+        }
       }
     }
     if (stale.isEmpty) return;
