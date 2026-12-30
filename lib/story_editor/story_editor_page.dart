@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,11 +11,13 @@ import 'package:arknights_story_player/app/theme/app_theme.dart';
 
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/media_catalog.dart';
+import 'package:arknights_story_player/story_editor/agent/agent_background_status_bar.dart';
 import 'package:arknights_story_player/story_editor/agent/agent_chat_panel.dart';
 import 'package:arknights_story_player/story_editor/agent/agent_conversation_history_dialog.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_editor/agent/editor_agent_bridge.dart';
+import 'package:arknights_story_player/story_editor/agent/editor_agent_session_manager.dart';
 import 'package:arknights_story_player/story_editor/agent/editor_lore_provider.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/story_preview_service.dart';
@@ -148,6 +151,26 @@ class _GuardedAction<T extends Intent> extends Action<T> {
   Object? invoke(T intent) => handler(intent);
 }
 
+/// 将后台任务信息映射为底部状态条展示项。
+List<AgentBackgroundBarItem> agentBackgroundBarItems(
+  List<AgentBackgroundTaskInfo> tasks,
+) => [
+  for (final task in tasks)
+    AgentBackgroundBarItem(
+      projectId: task.projectId,
+      projectTitle: task.projectTitle,
+      state: switch (task.state) {
+        AgentBackgroundTaskState.running => AgentBackgroundBarState.running,
+        AgentBackgroundTaskState.awaitingConfirm =>
+          AgentBackgroundBarState.awaitingConfirm,
+        AgentBackgroundTaskState.completed => AgentBackgroundBarState.completed,
+        AgentBackgroundTaskState.failed => AgentBackgroundBarState.failed,
+      },
+      statusLabel: task.statusLabel,
+      conversationTitle: task.activeConversationTitle,
+    ),
+];
+
 class StoryEditorPage extends StatefulWidget {
   const StoryEditorPage({
     super.key,
@@ -165,6 +188,7 @@ class StoryEditorPage extends StatefulWidget {
     this.agentSessionStore,
     this.previewService,
     this.loreProvider,
+    this.agentHostHandle,
   });
   final EditorStorage storage;
   final AssetStore store;
@@ -186,6 +210,7 @@ class StoryEditorPage extends StatefulWidget {
   final AgentSessionStore? agentSessionStore;
   final StoryPreviewService? previewService;
   final EditorLoreProvider? loreProvider;
+  final EditorAgentHostHandle? agentHostHandle;
 
   @override
   State<StoryEditorPage> createState() => _StoryEditorPageState();
@@ -212,7 +237,15 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       EditorPosition(scene: _scene, beat: _beat, command: _command);
   Timer? _validationTimer;
   final _drafts = <String, EditorProject>{};
-  EditorAgentBridge? _agentBridge;
+  late final EditorAgentSessionManager _agentSessionManager =
+      EditorAgentSessionManager(
+        bridgeFactory: _createAgentBridgeForProject,
+        isProjectAgentVisible: (projectId) =>
+            widget.active && _project?.id == projectId && _agentPanelOpen,
+        onBackgroundEvent: _onAgentBackgroundEvent,
+      );
+  EditorAgentBridge? get _agentBridge =>
+      _project == null ? null : _agentSessionManager.bridgeFor(_project!.id);
   bool _agentPanelOpen = false;
   bool _rightDockAgent = true;
   final bool _agentFollowEnabled = true;
@@ -299,13 +332,15 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _flush();
     _rememberProject(null);
     _dropTransientDrafts();
-    unawaited(_agentBridge?.unbind());
-    _agentPanelOpen = false;
+    _agentSessionManager.setFocusedProject(null);
     setState(() {
       _project = null;
       _playing = false;
+      _agentPanelOpen = false;
       _workspace = _EditorWorkspace.stage;
     });
+    _agentSessionManager.syncVisibility();
+    _publishAgentHostTasks();
   }
 
   /// 记住最后打开的作品，供切回底部 Tab 或下次进入时恢复编辑态。
@@ -322,12 +357,13 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     );
   }
 
-  /// 丢弃从未落盘的临时作品，避免它出现在「本地作品」列表里。
+  /// 丢弃从未落盘且没有后台活跃助手的临时作品，避免它出现在「本地作品」列表里。
   void _dropTransientDrafts() {
     for (final id in _transientIds.toList()) {
+      if (_agentSessionManager.isProjectActive(id)) continue;
       _drafts.remove(id);
+      _transientIds.remove(id);
     }
-    _transientIds.clear();
   }
 
   final _scriptKey = GlobalKey<EditorScriptViewState>();
@@ -387,32 +423,40 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   void initState() {
     super.initState();
     _resources.mediaAvailability.addListener(_refreshTimelineAvailability);
+    _agentSessionManager.addListener(_onAgentSessionManagerChanged);
+    _attachAgentHostHandlers();
     unawaited(_load());
-    unawaited(_ensureAgentBridge().loadSettingsIfNeeded());
+    _publishAgentHostTasks();
   }
 
   @override
   void didUpdateWidget(StoryEditorPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.active && !widget.active) {
-      unawaited(_agentBridge?.unbind());
-      _agentPanelOpen = false;
+    if (oldWidget.agentHostHandle != widget.agentHostHandle) {
+      oldWidget.agentHostHandle?.detachHandlers(this);
+      _attachAgentHostHandlers();
+      _publishAgentHostTasks();
     }
     if (oldWidget.active && !widget.active) {
       _commitPendingEdits();
       _flush();
       _rememberProject(_project?.id);
-      _dropTransientDrafts();
-      setState(() {
-        _project = null;
-        _playing = false;
-        _workspace = _EditorWorkspace.stage;
-      });
+      if (_playing) {
+        setState(() => _playing = false);
+      }
+      _agentSessionManager.syncVisibility();
+      _publishAgentHostTasks();
     }
-    if (!oldWidget.active && widget.active && _project == null) {
-      final lastId = widget.store.playbackSettings.editorLastProjectId;
-      final draft = lastId == null ? null : _drafts[lastId];
-      if (draft != null && draft.deletedAt == null) _open(draft);
+    if (!oldWidget.active && widget.active) {
+      if (_project == null) {
+        final lastId = widget.store.playbackSettings.editorLastProjectId;
+        final draft = lastId == null ? null : _drafts[lastId];
+        if (draft != null && draft.deletedAt == null) _open(draft);
+      } else {
+        unawaited(_agentSessionManager.refreshAiSettings());
+      }
+      _agentSessionManager.syncVisibility();
+      _publishAgentHostTasks();
     }
     if (oldWidget.settings.editorBoardTimelineRatio !=
         widget.settings.editorBoardTimelineRatio) {
@@ -480,15 +524,44 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   void _toast(String text) => _message(text);
 
-  void _open(EditorProject next, {bool save = false, bool transient = false}) {
+  void _open(
+    EditorProject next, {
+    bool save = false,
+    bool transient = false,
+    bool openAgentPanel = false,
+  }) {
+    if (_project?.id == next.id) {
+      final W = _lastLayoutWidth;
+      final desktopFocus = W >= 1040 && W < 1440;
+      setState(() {
+        if (openAgentPanel && !_agentPanelOpen) {
+          if (desktopFocus) {
+            _structureCollapsedBeforeAgent = _structureCollapsed;
+            _structureCollapsed = true;
+            _rightDockAgent = true;
+            _structureDrawerOpen = false;
+          }
+          _agentPanelOpen = true;
+        }
+      });
+      _agentSessionManager.setFocusedProject(next.id);
+      if (openAgentPanel) {
+        _agentSessionManager.dismissNotice(next.id);
+      }
+      _agentSessionManager.syncVisibility();
+      _publishAgentHostTasks();
+      return;
+    }
     _commitPendingEdits();
     _flush();
+    // 始终优先采用草稿表中的最新版本，避免目录卡片旧引用覆盖后台补丁。
+    final effectiveNext = save ? next : (_drafts[next.id] ?? next);
     // P1-4：重开作品恢复上次停留的幕/分镜/指令位置。
-    final pos = _positions[next.id] ?? next.lastPosition;
+    final pos = _positions[effectiveNext.id] ?? effectiveNext.lastPosition;
     var s = 0, b = 0, c = -1;
-    if (pos != null && next.scenes.isNotEmpty) {
-      s = pos.scene.clamp(0, next.scenes.length - 1);
-      final beats = next.scenes[s].beats;
+    if (pos != null && effectiveNext.scenes.isNotEmpty) {
+      s = pos.scene.clamp(0, effectiveNext.scenes.length - 1);
+      final beats = effectiveNext.scenes[s].beats;
       if (beats.isNotEmpty) {
         b = pos.beat.clamp(0, beats.length - 1);
         final cmds = beats[b].commands;
@@ -497,10 +570,15 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             : pos.command.clamp(0, cmds.length - 1);
       }
     }
+    final shouldOpenAgent =
+        openAgentPanel ||
+        _agentSessionManager.isProjectActive(effectiveNext.id);
+    final W = _lastLayoutWidth;
+    final desktopFocus = W >= 1040 && W < 1440;
     setState(() {
-      _restore((next, s, b, c));
-      _scriptState.syncProject(next);
-      _drafts[next.id] = next;
+      _restore((effectiveNext, s, b, c));
+      _scriptState.syncProject(effectiveNext);
+      _drafts[effectiveNext.id] = effectiveNext;
       _undo.clear();
       _redo.clear();
       _aiHighlightedBeatRefs.clear();
@@ -512,16 +590,31 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       _validationCache = const [];
       _validationByAddress = const {};
       _status = save ? '待保存' : '本地草稿';
+      if (shouldOpenAgent) {
+        if (desktopFocus) {
+          _structureCollapsedBeforeAgent = _structureCollapsed;
+          _structureCollapsed = true;
+          _rightDockAgent = true;
+        }
+        _agentPanelOpen = true;
+      } else {
+        _agentPanelOpen = false;
+      }
     });
     if (save) {
-      _queueSave(next);
+      _queueSave(effectiveNext);
     } else if (transient) {
-      _transientIds.add(next.id);
+      _transientIds.add(effectiveNext.id);
     } else {
-      _transientIds.remove(next.id);
+      _transientIds.remove(effectiveNext.id);
     }
-    _scheduleValidation(next);
-    unawaited(_ensureAgentBridge().bindProject(next));
+    _scheduleValidation(effectiveNext);
+    _agentSessionManager.acquire(
+      effectiveNext,
+      clearNoticeOnAcquire: openAgentPanel,
+    );
+    _agentSessionManager.syncVisibility();
+    _publishAgentHostTasks();
   }
 
   void _restore(_Selection value) {
@@ -601,6 +694,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     });
     _agentBridge?.clearHighlights();
     _agentBridge?.syncManualProject(next);
+    if (next.title != _drafts[next.id]?.title) {
+      _agentSessionManager.updateProjectTitle(next.id, next.title);
+    }
     _queueSave(next);
     _scheduleValidation(next);
   }
@@ -730,12 +826,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   @override
   void dispose() {
-    final agentBridge = _agentBridge;
-    _agentBridge = null;
-    if (agentBridge != null) {
-      agentBridge.removeListener(_onAgentBridgeChanged);
-      agentBridge.dispose();
-    }
+    widget.agentHostHandle?.detachHandlers(this);
+    _agentSessionManager.removeListener(_onAgentSessionManagerChanged);
+    _agentSessionManager.dispose();
     _videoExportController?.removeListener(_onVideoExportBackgroundChanged);
     _videoExportController?.cancelToken.cancel();
     _flush();
@@ -1759,6 +1852,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       await widget.storage.save(next);
       if (!mounted) return;
       setState(() => _drafts[target.id] = next);
+      _agentSessionManager.updateProjectTitle(next.id, next.title);
     } catch (_) {
       _message('重命名失败，请稍后重试');
     }
@@ -1879,7 +1973,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                             '${draft.scenes.length} 幕 · 最近修改 ${draft.updatedAt.toLocal().toString().split('.').first}',
                           ),
                           const SizedBox(height: 4),
-                          Row(
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               AkTag(
                                 draft.derivedFrom == null ? '原创' : '派生',
@@ -1887,15 +1984,37 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                                     ? AkTagTone.subtle
                                     : AkTagTone.accentSoft,
                               ),
-                              if (draft.derivedFrom != null) ...[
-                                const SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    '来源：${_sourceTitle(draft.derivedFrom!)}',
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
+                              if (_agentSessionManager.taskForProject(
+                                    draft.id,
+                                  )
+                                  case final bgTask?)
+                                switch (bgTask.state) {
+                                  AgentBackgroundTaskState.running =>
+                                    const AkTag(
+                                      '助手运行中',
+                                      tone: AkTagTone.accentSoft,
+                                    ),
+                                  AgentBackgroundTaskState.awaitingConfirm =>
+                                    const AkTag(
+                                      '助手待确认',
+                                      tone: AkTagTone.warningSoft,
+                                    ),
+                                  AgentBackgroundTaskState.completed =>
+                                    const AkTag(
+                                      '助手已完成',
+                                      tone: AkTagTone.successSoft,
+                                    ),
+                                  AgentBackgroundTaskState.failed =>
+                                    const AkTag(
+                                      '助手失败',
+                                      tone: AkTagTone.dangerSoft,
+                                    ),
+                                },
+                              if (draft.derivedFrom != null)
+                                Text(
+                                  '来源：${_sourceTitle(draft.derivedFrom!)}',
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                              ],
                             ],
                           ),
                         ],
@@ -2046,12 +2165,21 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   @override
   Widget build(BuildContext context) {
+    final embeddedBar = _buildEmbeddedAgentBackgroundBar();
     if (_project == null) {
-      return _loaded
+      final content = _loaded
           ? _drafts.isEmpty
                 ? _emptyState()
                 : _worksState()
           : const Center(child: AkSpinner(size: 28));
+      if (embeddedBar == null) return content;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: content),
+          embeddedBar,
+        ],
+      );
     }
     // 播放头快捷键的默认焦点。文本框聚焦时方向键/空格交还给文本编辑
     //（Action.isEnabled=false 时快捷键系统继续向上冒泡）；舞台聚焦时方向键让位微调。
@@ -2819,6 +2947,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
             )
           : null;
 
+      final embeddedBar = _buildEmbeddedAgentBackgroundBar();
       return Stack(
         fit: StackFit.expand,
         children: [
@@ -2901,6 +3030,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                         )
                       : displayedWorkspace,
                 ),
+                ?embeddedBar,
               ],
             ),
           ),

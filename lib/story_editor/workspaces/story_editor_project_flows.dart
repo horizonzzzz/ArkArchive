@@ -143,6 +143,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
   Future<void> _deleteProject([EditorProject? target]) async {
     final current = target ?? _project;
     if (current == null) return;
+    final agentActive = _agentSessionManager.isProjectActive(current.id);
 
     final confirmed = await showAkDialog<bool>(
       context: context,
@@ -150,7 +151,11 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
         title: '删除「${current.title}」？',
         size: AkDialogSize.sm,
         accentColor: AkControlTheme.colorsOf(dialog).danger,
-        content: const Text('作品会移入「最近删除」，30 天内可随时恢复；已导出的作品不受影响。'),
+        content: Text(
+          agentActive
+              ? '该作品的剧情助手正在后台运行，删除将立即终止当前对话。作品会移入「最近删除」，30 天内可随时恢复；已导出的作品不受影响。'
+              : '作品会移入「最近删除」，30 天内可随时恢复；已导出的作品不受影响。',
+        ),
         actions: [
           AkButton(
             variant: AkButtonVariant.ghost,
@@ -187,6 +192,9 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       _mutatingProjectIds.add(current.id);
       _busy = true;
     });
+    // 写盘前终止后台助手会话，防止后台补丁继续覆写已删除状态。
+    await _agentSessionManager.stopAndDispose(current.id);
+    _publishAgentHostTasks();
     var deletedOk = false;
     try {
       final deleted = current.copyWith(
@@ -200,12 +208,15 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
           if (current.id == _project?.id) {
             _rememberProject(null);
             _project = null;
+            _agentPanelOpen = false;
             _playing = false;
             _scene = _beat = 0;
             _command = -1;
             _status = '';
           }
         });
+        _agentSessionManager.syncVisibility();
+        _publishAgentHostTasks();
         _message('已移入最近删除，30 天内可恢复');
       }
     } finally {
@@ -267,13 +278,18 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
   }
 
   Future<void> _purgeProject(EditorProject draft) async {
+    final agentActive = _agentSessionManager.isProjectActive(draft.id);
     final confirmed = await showAkDialog<bool>(
       context: context,
       builder: (dialog) => AkDialog(
         title: '彻底删除「${draft.title}」？',
         size: AkDialogSize.sm,
         accentColor: AkControlTheme.colorsOf(dialog).danger,
-        content: const Text('彻底删除后无法恢复，已导出的作品不受影响。'),
+        content: Text(
+          agentActive
+              ? '该作品的剧情助手正在后台运行，删除将立即终止当前对话。彻底删除后无法恢复，已导出的作品不受影响。'
+              : '彻底删除后无法恢复，已导出的作品不受影响。',
+        ),
         actions: [
           AkButton(
             variant: AkButtonVariant.ghost,
@@ -292,6 +308,8 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       ),
     );
     if (!mounted || confirmed != true) return;
+    await _agentSessionManager.stopAndDispose(draft.id);
+    _publishAgentHostTasks();
     try {
       await widget.storage.delete(draft.id);
       final sessionStore = widget.agentSessionStore;

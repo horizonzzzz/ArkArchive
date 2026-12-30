@@ -2083,10 +2083,11 @@ class _BatchSpeakerDialogState extends State<_BatchSpeakerDialog> {
 }
 
 extension _StoryEditorAgentUi on _StoryEditorPageState {
-  EditorAgentBridge _ensureAgentBridge() {
-    final existing = _agentBridge;
-    if (existing != null) return existing;
-    final bridge = EditorAgentBridge(
+  EditorAgentBridge _createAgentBridgeForProject(
+    String projectId,
+    EditorAgentSessionManager manager,
+  ) {
+    return EditorAgentBridge(
       storage: widget.storage,
       store: widget.store,
       aiSettingsRepository: widget.aiSettingsRepository,
@@ -2098,30 +2099,173 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       previewResources: _resources,
       materialIndexProvider: () => _resources.materialIndex,
       catalogProvider: () => _mediaCatalog,
-      onProjectMerged: _onAgentProjectMerged,
+      onProjectMerged: (merged) => _onAgentProjectMerged(projectId, merged),
       onProjectSavedAsNew: _onAgentProjectSavedAsNew,
-      onLivePatchApplied: _onAgentLivePatchApplied,
-      onBeforePatchApply: _commitPendingEdits,
-      onUndoTurnRequested: _undoAgentTurn,
-      onSnapshotRestored: _onAgentSnapshotRestored,
-      onLocateBeatRefs: _locateBeatRefs,
+      onLivePatchApplied:
+          (
+            next, {
+            required turnId,
+            required summary,
+            required affectedBeatRefs,
+          }) => _onAgentLivePatchApplied(
+            projectId,
+            next,
+            turnId: turnId,
+            summary: summary,
+            affectedBeatRefs: affectedBeatRefs,
+          ),
+      onBeforePatchApply: () {
+        if (_project?.id == projectId) _commitPendingEdits();
+      },
+      onUndoTurnRequested: (turnId) {
+        if (_project?.id == projectId) _undoAgentTurn(turnId);
+      },
+      onSnapshotRestored: (restored) =>
+          _onAgentSnapshotRestored(projectId, restored),
+      onLocateBeatRefs: (refs) {
+        if (_project?.id == projectId) _locateBeatRefs(refs);
+      },
       onTurnFinished: _flush,
-      activeContextProvider: _buildAgentActiveContext,
+      activeContextProvider: () => _project?.id == projectId
+          ? _buildAgentActiveContext()
+          : const EditorActiveContext(),
       onPlayWorkingCopy: _onAgentPlayWorkingCopy,
       onCompareBeforeAfter: _onAgentCompareBeforeAfter,
       onLocateIssue: _onAgentLocateIssue,
       onNotice: (message, {isError = false}) {
-        if (mounted) _message(message);
+        if (mounted && widget.active && _project?.id == projectId) {
+          _message(message);
+        }
       },
+      canStartNewRun: () => manager.canStartRun(projectId),
+      startRunBlockedReason: () => manager.startRunBlockedReason(projectId),
+      onRunStarting: () => _materializeTransientProject(projectId),
     );
-    bridge.addListener(_onAgentBridgeChanged);
-    _agentBridge = bridge;
-    return bridge;
   }
 
-  void _onAgentBridgeChanged() {
+  /// 临时作品（如示例工程）在启动后台助手前转正落盘，防止离开列表时被丢弃。
+  void _materializeTransientProject(String projectId) {
+    if (!_transientIds.contains(projectId)) return;
+    final target = _project?.id == projectId ? _project : _drafts[projectId];
+    if (target == null) return;
+    _transientIds.remove(projectId);
+    _queueSave(target, updatePosition: _project?.id == projectId);
+  }
+
+  EditorAgentBridge _ensureAgentBridge() {
+    final current = _project;
+    if (current == null) {
+      throw StateError('当前未打开作品，无法获取剧情助手会话');
+    }
+    return _agentSessionManager.bridgeFor(current.id) ??
+        _agentSessionManager.acquire(current);
+  }
+
+  void _onAgentSessionManagerChanged() {
+    _publishAgentHostTasks();
     if (!mounted) return;
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+      return;
+    }
     setState(() {});
+  }
+
+  void _attachAgentHostHandlers() {
+    widget.agentHostHandle?.attachHandlers(
+      owner: this,
+      onOpenProject: _openProjectFromBackgroundBar,
+      onStopProject: _stopProjectFromBackgroundBar,
+      onDismissNotice: _agentSessionManager.dismissNotice,
+      onStopAll: _agentSessionManager.stopAndDisposeAll,
+    );
+  }
+
+  void _publishAgentHostTasks() {
+    final handle = widget.agentHostHandle;
+    if (handle == null) return;
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.agentHostHandle?.publishTasks(
+          _agentSessionManager.activeTasks(excludeVisible: true),
+          hasRunning: _agentSessionManager.hasActiveTasks,
+        );
+      });
+      return;
+    }
+    handle.publishTasks(
+      _agentSessionManager.activeTasks(excludeVisible: true),
+      hasRunning: _agentSessionManager.hasActiveTasks,
+    );
+  }
+
+  void _openProjectFromBackgroundBar(String projectId) {
+    final target = _project?.id == projectId ? _project : _drafts[projectId];
+    if (target == null || target.deletedAt != null) {
+      _agentSessionManager.dismissNotice(projectId);
+      _publishAgentHostTasks();
+      return;
+    }
+    _open(target, openAgentPanel: true);
+  }
+
+  Future<void> _stopProjectFromBackgroundBar(String projectId) async {
+    if (projectId == _project?.id) {
+      _agentSessionManager.bridgeFor(projectId)?.stop();
+    } else {
+      await _agentSessionManager.stopAndDispose(projectId);
+    }
+    _publishAgentHostTasks();
+  }
+
+  void _onAgentBackgroundEvent(AgentBackgroundTaskInfo info) {
+    if (!mounted || !widget.active) return;
+    final title = info.projectTitle.isEmpty ? '未命名作品' : info.projectTitle;
+    final (message, tone) = switch (info.state) {
+      AgentBackgroundTaskState.awaitingConfirm => (
+        '《$title》剧情助手等待确认',
+        AkToastTone.warning,
+      ),
+      AgentBackgroundTaskState.completed => (
+        '《$title》剧情助手已完成',
+        AkToastTone.success,
+      ),
+      AgentBackgroundTaskState.failed => (
+        '《$title》剧情助手运行失败',
+        AkToastTone.danger,
+      ),
+      AgentBackgroundTaskState.running => (
+        '《$title》剧情助手运行中',
+        AkToastTone.info,
+      ),
+    };
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !widget.active) return;
+      AkToast.show(
+        context,
+        message,
+        tone: tone,
+        actionLabel: '前往查看',
+        onAction: () => _openProjectFromBackgroundBar(info.projectId),
+      );
+    });
+  }
+
+  Widget? _buildEmbeddedAgentBackgroundBar() {
+    if (widget.agentHostHandle != null) return null;
+    final tasks = _agentSessionManager.activeTasks(excludeVisible: true);
+    if (tasks.isEmpty) return null;
+    return AgentBackgroundStatusBar(
+      items: agentBackgroundBarItems(tasks),
+      onReturnToProject: _openProjectFromBackgroundBar,
+      onStopProject: (id) => unawaited(_stopProjectFromBackgroundBar(id)),
+      onDismissItem: _agentSessionManager.dismissNotice,
+    );
   }
 
   void _toggleAgentPanel() {
@@ -2131,10 +2275,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       return;
     }
     if (_project != null) {
-      final bridge = _ensureAgentBridge();
-      if (bridge.workspace?.projectId != _project!.id) {
-        unawaited(bridge.bindProject(_project!));
-      }
+      _agentSessionManager.acquire(_project!, clearNoticeOnAcquire: true);
     }
     final W = _lastLayoutWidth;
     final desktopFocus = W >= 1040 && W < 1440;
@@ -2145,6 +2286,8 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       _structureDrawerOpen = false;
     }
     setState(() => _agentPanelOpen = true);
+    _agentSessionManager.syncVisibility();
+    _publishAgentHostTasks();
   }
 
   void _closeAgentPanel() {
@@ -2158,6 +2301,8 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
         _structureCollapsedBeforeAgent = null;
       }
     });
+    _agentSessionManager.syncVisibility();
+    _publishAgentHostTasks();
   }
 
   void _toggleStructureTree() {
@@ -2204,12 +2349,22 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
   }
 
   void _onAgentLivePatchApplied(
+    String projectId,
     EditorProject next, {
     required String turnId,
     required String summary,
     required List<String> affectedBeatRefs,
   }) {
-    if (!mounted || _project?.id != next.id) return;
+    if (!mounted || projectId != next.id || _isProjectMutating(next.id)) return;
+    // 无论当前是否正展示该作品，后台补丁都要更新草稿并安全落盘。
+    _transientIds.remove(next.id);
+    _drafts[next.id] = next;
+    final isCurrent = _project?.id == next.id;
+    _queueSave(next, updatePosition: isCurrent);
+    if (!isCurrent) {
+      if (_project == null) setState(() {});
+      return;
+    }
     _undo.add(
       _UndoEntry(
         _selection,
@@ -2225,27 +2380,40 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       ..addAll(affectedBeatRefs);
     setState(() {
       _restoreClampedProject(next);
-      _drafts[next.id] = next;
       _scriptState.syncProject(next);
       _validationCache = const [];
       _validationByAddress = const {};
     });
-    _queueSave(next);
     _scheduleValidation(next);
-    if (_agentFollowEnabled &&
+    if (widget.active &&
+        _agentFollowEnabled &&
         !_isEditingTextField() &&
         affectedBeatRefs.isNotEmpty) {
-      final location = _agentBridge?.workspace?.refs.beatLocation(
-        affectedBeatRefs.first,
-      );
+      final location = _agentSessionManager
+          .bridgeFor(projectId)
+          ?.workspace
+          ?.refs
+          .beatLocation(affectedBeatRefs.first);
       if (location != null) {
         _navigateTo(location.scene, location.beat, commandIndex: -1);
       }
     }
   }
 
-  void _onAgentSnapshotRestored(EditorProject restored) {
-    if (!mounted || _project?.id != restored.id) return;
+  void _onAgentSnapshotRestored(String projectId, EditorProject restored) {
+    if (!mounted ||
+        projectId != restored.id ||
+        _isProjectMutating(restored.id)) {
+      return;
+    }
+    _transientIds.remove(restored.id);
+    _drafts[restored.id] = restored;
+    final isCurrent = _project?.id == restored.id;
+    _queueSave(restored, updatePosition: isCurrent);
+    if (!isCurrent) {
+      if (_project == null) setState(() {});
+      return;
+    }
     _undo.add(
       _UndoEntry(
         _selection,
@@ -2258,14 +2426,12 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     _aiHighlightedBeatRefs.clear();
     setState(() {
       _restoreClampedProject(restored);
-      _drafts[restored.id] = restored;
       _scriptState.syncProject(restored);
       _validationCache = const [];
       _validationByAddress = const {};
       _status = '已恢复快照';
     });
-    _agentBridge?.syncManualProject(restored);
-    _queueSave(restored);
+    _agentSessionManager.bridgeFor(projectId)?.syncManualProject(restored);
     _scheduleValidation(restored);
   }
 
@@ -2437,14 +2603,22 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     );
   }
 
-  void _onAgentProjectMerged(EditorProject merged) {
-    if (!mounted) return;
-    _saveTimer?.cancel();
+  void _onAgentProjectMerged(String projectId, EditorProject merged) {
+    if (!mounted || projectId != merged.id || _isProjectMutating(merged.id)) {
+      return;
+    }
+    if (_pending?.id == merged.id) {
+      _saveTimer?.cancel();
+      _pending = null;
+    }
+    if (_pendingPosition?.$1 == merged.id) {
+      _pendingPosition = null;
+    }
     _saveGenerations[merged.id] = (_saveGenerations[merged.id] ?? 0) + 1;
     _unsavedProjects.remove(merged.id);
-    _failedSave = null;
-    _pending = null;
-    _pendingPosition = null;
+    if (_failedSave?.id == merged.id) {
+      _failedSave = null;
+    }
     setState(() {
       _drafts[merged.id] = merged;
       if (_project?.id == merged.id) {
@@ -2664,7 +2838,21 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
   }
 
   Widget _agentPanelPane() {
-    final bridge = _ensureAgentBridge();
+    final current = _project;
+    if (current == null) return const SizedBox.shrink();
+    final bridge = _agentSessionManager.bridgeFor(current.id);
+    if (bridge == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _project?.id == current.id) {
+          _agentSessionManager.acquire(current);
+        }
+      });
+      return const AkEmpty(
+        icon: Icons.smart_toy_outlined,
+        title: '正在准备剧情助手',
+        message: '剧情助手正在绑定当前作品上下文，修改会实时写入并支持撤回。',
+      );
+    }
     final c = AkControlTheme.colorsOf(context);
     final panel = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

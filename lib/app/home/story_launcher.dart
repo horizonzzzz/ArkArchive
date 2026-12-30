@@ -45,8 +45,10 @@ import 'package:arknights_story_player/story_editor/preview/editor_preview.dart'
 import 'package:arknights_story_player/story_editor/project/editor_material_index.dart';
 import 'package:arknights_story_player/story_editor/project/editor_project.dart';
 import 'package:arknights_story_player/story_editor/story_editor_page.dart';
+import 'package:arknights_story_player/story_editor/agent/agent_background_status_bar.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
+import 'package:arknights_story_player/story_editor/agent/editor_agent_session_manager.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/shared/agent_session_store.dart';
 import 'package:arknights_story_player/story_player/data/asset_package.dart';
@@ -137,6 +139,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
   late final _agentSessionStore = _LazyFileAgentSessionStore(
     directoryProvider: _editorStorage.directoryPath,
   );
+  late final EditorAgentHostHandle _editorAgentHostHandle =
+      EditorAgentHostHandle();
   late final CollectionsStore _collections = CollectionsStore(
     _repository.store,
   );
@@ -236,12 +240,17 @@ class _StoryLauncherState extends State<StoryLauncher> {
   void initState() {
     super.initState();
     _collections.addListener(_onCollectionsChanged);
+    _editorAgentHostHandle.addListener(_onEditorAgentHostChanged);
     _searchFocus.addListener(_onSearchFocusChanged);
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     _initialize();
   }
 
   void _onCollectionsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onEditorAgentHostChanged() {
     if (mounted) setState(() {});
   }
 
@@ -736,6 +745,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
         result.conflictCopies > 0 ||
         result.deletedProjects > 0;
     if (creationsChanged) {
+      unawaited(_editorAgentHostHandle.requestStopAll());
       _editorReloadRevision++;
     }
     if (mounted) {
@@ -1874,6 +1884,26 @@ class _StoryLauncherState extends State<StoryLauncher> {
     await _cacheEntry(entry, deriveOnComplete: true);
   }
 
+  Widget? _buildAgentBackgroundStatusBar({required bool bottomSafeArea}) {
+    final tasks = _editorAgentHostHandle.tasks;
+    if (tasks.isEmpty) return null;
+    return AgentBackgroundStatusBar(
+      items: agentBackgroundBarItems(tasks),
+      bottomSafeArea: bottomSafeArea,
+      onReturnToProject: (projectId) {
+        setState(() {
+          _page = 4;
+          _editorOpened = true;
+        });
+        _editorAgentHostHandle.requestOpenProject(projectId);
+      },
+      onStopProject: (projectId) {
+        unawaited(_editorAgentHostHandle.requestStopProject(projectId));
+      },
+      onDismissItem: _editorAgentHostHandle.requestDismissNotice,
+    );
+  }
+
   Widget? _buildDeriveStatusBar({required bool bottomSafeArea}) {
     Widget wrap(Widget bar) => bottomSafeArea
         ? SafeArea(top: false, left: false, right: false, child: bar)
@@ -2318,9 +2348,15 @@ class _StoryLauncherState extends State<StoryLauncher> {
           !desktop &&
           _repository.store.isMobile &&
           !MediaQuery.highContrastOf(context);
+      final deriveBar = _buildDeriveStatusBar(bottomSafeArea: glassNavigation);
       final navDestinations = [
-        for (final item in _navigation)
-          AkNavDestination(icon: item.$1, label: item.$2, code: item.$3),
+        for (var i = 0; i < _navigation.length; i++)
+          AkNavDestination(
+            icon: _navigation[i].$1,
+            label: _navigation[i].$2,
+            code: _navigation[i].$3,
+            badgeCount: i == 2 ? _editorAgentHostHandle.navBadgeCount : 0,
+          ),
       ];
       final navigationBar = AkBottomNav(
         destinations: navDestinations,
@@ -2488,6 +2524,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                         imageGenService: _imageGenService,
                                         loreProvider: _loreProvider,
                                         agentSessionStore: _agentSessionStore,
+                                        agentHostHandle: _editorAgentHostHandle,
                                       ),
                                     )
                                   else
@@ -2517,9 +2554,11 @@ class _StoryLauncherState extends State<StoryLauncher> {
                               ),
                             ),
                           ),
-                          ?_buildDeriveStatusBar(
-                            bottomSafeArea: glassNavigation,
+                          ?_buildAgentBackgroundStatusBar(
+                            bottomSafeArea:
+                                glassNavigation && deriveBar == null,
                           ),
+                          ?deriveBar,
                         ],
                       ),
                     ),
@@ -3727,6 +3766,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _categoryPageController.dispose();
     _collections.removeListener(_onCollectionsChanged);
     _collections.dispose();
+    _editorAgentHostHandle.removeListener(_onEditorAgentHostChanged);
+    _editorAgentHostHandle.dispose();
     _searchFocus.removeListener(_onSearchFocusChanged);
     _searchFocus.dispose();
     _search.dispose();
