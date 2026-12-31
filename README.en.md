@@ -102,9 +102,9 @@ ArkArchive runs natively on Android, Windows, macOS, and Linux. The Settings pag
 
 ## Roadmap
 
+- **Story Timeline & Region Index**: Organize stories by chronology and region to support browsing along timelines and locations.
+- **Music Asset Classification & Tagging**: Add categories and tags for BGM and other music assets to improve searching and selection in the Story Editor.
 - **Expand Story Staging Parity**: Continue improving unsupported or partially supported theatrical commands and visual effects.
-- **Advanced Story Editor Workflows**: Add keyframe curves, visual branch graphs, and layered draft version history.
-- **Additional PRTS Archive Content**: Support browsing additional archive resources from PRTS beyond story scripts.
 
 ## Download & Installation
 
