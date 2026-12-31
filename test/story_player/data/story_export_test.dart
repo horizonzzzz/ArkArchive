@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -471,8 +472,16 @@ void main() {
   });
 
   test('取消导出抛出并清理未完成的目录', () async {
+    final firstRequestStarted = Completer<void>();
+    final releaseFirstRequest = Completer<void>();
     final store = AssetStore(
-      client: MockClient((request) async => http.Response('net', 200)),
+      client: MockClient((request) async {
+        if (!firstRequestStarted.isCompleted) {
+          firstRequestStarted.complete();
+        }
+        await releaseFirstRequest.future;
+        return http.Response('net', 200);
+      }),
     );
     addTearDown(store.close);
     final package = AssetPackage.fromRefs(
@@ -485,6 +494,12 @@ void main() {
           AssetFile(
             Uri.parse('https://example.test/a.png'),
             'images/background/a.png',
+          ),
+        ]),
+        AssetRef(AssetKind.background, 'b', [
+          AssetFile(
+            Uri.parse('https://example.test/b.png'),
+            'images/background/b.png',
           ),
         ]),
       ],
@@ -505,8 +520,10 @@ void main() {
       parentPath: dir.path,
       control: control,
     );
-    await pumpEventQueue();
+    // 等首个请求挂起后再取消，确保下一文件在 checkpoint() 处确定性中断。
+    await firstRequestStarted.future;
     control.cancel();
+    releaseFirstRequest.complete();
     await expectLater(pending, throwsA(isA<CacheCancelled>()));
     // 取消后由调用方清理未完成的目录，不留半成品。
     final rootPath = target.rootPath;

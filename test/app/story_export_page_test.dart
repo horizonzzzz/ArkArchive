@@ -307,15 +307,16 @@ void main() {
   test('本地文件打不开时回退网络地址，回退也失败才报错', () {
     fakeAsync((async) {
       final backend = _FakeBackend()..failOnFile = true;
+      final localFileUri = Uri.file(r'C:\缓存\a.mp3', windows: true);
       final controller = AudioPreviewController(
-        resolveSource: (uri) async => Uri.file(r'C:\缓存\a.mp3'),
+        resolveSource: (uri) async => localFileUri,
         initialBackend: backend,
       );
 
       controller.toggle('a', Uri.parse('https://x.test/a.mp3'));
       async.elapse(const Duration(milliseconds: 20));
       expect(backend.sources, [
-        Uri.file(r'C:\缓存\a.mp3'),
+        localFileUri,
         Uri.parse('https://x.test/a.mp3'),
       ]);
       expect(controller.errorOf('a'), isNull);

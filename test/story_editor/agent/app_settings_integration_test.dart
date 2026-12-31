@@ -516,47 +516,52 @@ void main() {
       aiSettingsRepository: repo,
       agentSessionStore: MemoryAgentSessionStore(),
     );
-    addTearDown(mcpController.dispose);
 
-    await tester.pumpWidget(
-      _settingsApp(
-        isDesktop: true,
-        aiSettingsRepository: repo,
-        mcpHostController: mcpController,
-      ),
-    );
-    await tester.pumpAndSettle();
+    try {
+      await tester.pumpWidget(
+        _settingsApp(
+          isDesktop: true,
+          aiSettingsRepository: repo,
+          mcpHostController: mcpController,
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('创作设置'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('editor-subpage-mcp')), findsOneWidget);
+      await tester.tap(find.text('创作设置'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('editor-subpage-mcp')), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('editor-subpage-mcp')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('mcp-enabled-switch')), findsOneWidget);
-    expect(find.textContaining('令牌'), findsNothing);
-    expect(find.textContaining('Bearer'), findsNothing);
-    final authSwitch = find.byKey(Key('mcp-project-auth-${project.id}'));
-    expect(authSwitch, findsOneWidget);
-    await tester.tap(authSwitch);
-    await tester.pumpAndSettle();
-    expect(repo.current.mcp.authorizedProjectIds, {project.id});
-    await tester.tap(find.byKey(const Key('mcp-advanced-toggle')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('mcp-port-input')), findsOneWidget);
-    expect(find.byKey(const Key('mcp-port-save')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('editor-subpage-mcp')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('mcp-enabled-switch')), findsOneWidget);
+      expect(find.textContaining('令牌'), findsNothing);
+      expect(find.textContaining('Bearer'), findsNothing);
+      final authSwitch = find.byKey(Key('mcp-project-auth-${project.id}'));
+      expect(authSwitch, findsOneWidget);
+      await tester.tap(authSwitch);
+      await tester.pumpAndSettle();
+      expect(repo.current.mcp.authorizedProjectIds, {project.id});
+      await tester.tap(find.byKey(const Key('mcp-advanced-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('mcp-port-input')), findsOneWidget);
+      expect(find.byKey(const Key('mcp-port-save')), findsOneWidget);
 
-    await tester.pumpWidget(
-      _settingsApp(
-        isDesktop: false,
-        aiSettingsRepository: repo,
-        mcpHostController: mcpController,
-      ),
-    );
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        _settingsApp(
+          isDesktop: false,
+          aiSettingsRepository: repo,
+          mcpHostController: mcpController,
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('创作设置'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('editor-subpage-mcp')), findsNothing);
+      await tester.tap(find.text('创作设置'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('editor-subpage-mcp')), findsNothing);
+    } finally {
+      // 在 testWidgets 结束校验 pending timers 前先卸载组件并销毁定时器。
+      await tester.pumpWidget(const SizedBox.shrink());
+      mcpController.dispose();
+    }
   });
 }
