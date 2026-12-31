@@ -382,9 +382,10 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       (current) => current.copyWith(enabled: enabled),
     );
     if (updated == null || _disposed) return;
-    _syncAuthFromConfig(updated);
-    if (enabled) {
-      await _startServerSafely(updated.port);
+    final latest = config;
+    _syncAuthFromConfig(latest);
+    if (latest.enabled) {
+      await _startServerSafely(latest.port);
     } else {
       _runtimeError = null;
       await server.stop();
@@ -400,12 +401,13 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       (current) => current.copyWith(port: port),
     );
     if (updated == null || _disposed) return;
-    _syncAuthFromConfig(updated);
-    if (updated.enabled) {
+    final latest = config;
+    _syncAuthFromConfig(latest);
+    if (latest.enabled) {
       if (server.isRunning) {
         await server.stop();
       }
-      await _startServerSafely(port);
+      await _startServerSafely(latest.port);
     } else if (!_disposed) {
       notifyListeners();
     }
@@ -423,9 +425,12 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       (current) => current.withProjectGrant(id),
     );
     if (updated == null || _disposed) return;
-    _deletingProjects.remove(id);
-    auth.allowedImportDirs = updated.allowedImportDirs;
-    auth.authorizeProject(id, title: _projectTitles[id]);
+    final latest = config;
+    _syncAuthFromConfig(latest);
+    if (latest.isProjectAuthorized(id)) {
+      _deletingProjects.remove(id);
+      auth.authorizeProject(id, title: _projectTitles[id]);
+    }
     notifyListeners();
   }
 
@@ -436,10 +441,13 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       (current) => current.withoutProjectGrant(id),
     );
     if (updated == null || _disposed) return;
-    auth.allowedImportDirs = updated.allowedImportDirs;
-    auth.revokeProject(id);
-    _relinquishMcpWriterIfAny(id);
-    _disposeManagedWorkspace(id);
+    final latest = config;
+    _syncAuthFromConfig(latest);
+    if (!latest.isProjectAuthorized(id)) {
+      auth.revokeProject(id);
+      _relinquishMcpWriterIfAny(id);
+      _disposeManagedWorkspace(id);
+    }
     notifyListeners();
   }
 
@@ -538,6 +546,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     final id = projectId.trim();
     if (id.isEmpty) return;
     _deletingProjects.add(id);
+    _openingWorkspaces.remove(id);
     auth.revokeProject(id);
     server.cancelInflightForProject(id, reason: 'project deleting');
     _relinquishMcpWriterIfAny(id);
@@ -614,6 +623,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       session.leaseToken = null;
     }
     _pendingManualProjects.clear();
+    _openingWorkspaces.clear();
   }
 
   /// 同步编辑器手动编辑/撤销/重做后的最新作品到控制器独立托管的工作区。
@@ -1189,10 +1199,19 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   }
 
   Future<_ManagedWorkspaceEntry> _openOwnedWorkspace(String projectId) async {
+    final startGen = _generation;
     final project = await _loadProjectForWorkspace(projectId);
     final materialIndex = await _loadMaterialIndexSafely();
     final catalog = await _loadCatalogSafely();
-    final startGen = _generation;
+    if (_disposed ||
+        startGen != _generation ||
+        _deletingProjects.contains(projectId)) {
+      throw const McpToolError(
+        code: 'CANCELLED',
+        message: '工作区已重新加载，请重试',
+        retryable: true,
+      );
+    }
     final workspace = await EditorWorkspaceService.open(
       project: project,
       sessionStore: agentSessionStore,

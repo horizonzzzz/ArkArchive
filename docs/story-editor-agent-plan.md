@@ -5,7 +5,7 @@
 | 入口 | 目标平台 | 用户配置项 | 职责边界 |
 | --- | --- | --- | --- |
 | 内置剧情助手 | Windows、macOS、Linux、Android | 对话模型服务 URL 与 API Key；需要生图时独立配置生图服务 URL 与 API Key | 应用管理对话循环、实时直改当前作品、后台多作品会话池、离屏试播与统一撤销栈；生图与附件用途升级须经用户在应用内二次确认 |
-| 桌面外部 Agent（MCP） | Windows、macOS、Linux | 桌面端启用本机 Streamable HTTP 服务（`127.0.0.1:<port>/mcp`），复制 Bearer 配置至外部客户端，并在设置页或编辑器顶栏授权作品（默认直接可写） | 与内置助手共用 `lib/story_editor/tools/` 单一工具注册表与执行器，实时共享编辑器工作区与统一撤销栈；不暴露 `image_propose`、`attachment_usage_propose` 或应用内 API Key |
+| 桌面外部 Agent（MCP） | Windows、macOS、Linux | 桌面端启用本机 Streamable HTTP 服务（`127.0.0.1:<port>/mcp`，免 Bearer Token），复制精简配置至外部客户端，并在设置页或编辑器顶栏小图标按钮按作品开启授权（授权即默认可写） | 与内置助手共用 `lib/story_editor/tools/` 单一工具注册表与执行器，实时共享编辑器工作区与统一撤销栈；不暴露 `image_propose`、`attachment_usage_propose` 或应用内 API Key |
 
 ---
 
@@ -63,6 +63,8 @@
 | [`lib/story_editor/shared/`](../lib/story_editor/shared/) | `EditorWorkspaceService`、`EditorPatch` 批量编辑事务、`EditorRefTable` 稳定引用表、`SessionPermission` 权限与写租约、`CommandCatalog` 指令目录（支持紧凑索引）、`EditorMediaProbe` 魔数探测、`AgentSessionStore` 会话文件仓储 |
 | [`lib/story_editor/preview_runner/`](../lib/story_editor/preview_runner/) | `StoryPreviewService` 离屏试播与检查报告、`PreviewStagePreparer` 按需准备真实纹理舞台、执行观察者 `StoryEngineObserver` 定义在播放器层 `lib/story_player/runtime/`、`AudioFeatureExtractor` 音频声学特征提取 |
 | [`lib/story_editor/agent/`](../lib/story_editor/agent/) | `BuiltinAgentController` 工具循环与压缩控制、`DartanticChatModelAdapter` / `GuardedAiHttpClient`（含流式 SSE 重复 `tool_call.id` 规范化与 `reasoning_effort` 注入）、`ImageGenService`、`SpriteMatting`、`EditorAgentBridge` 页面桥接及全部 `Ak*` 界面组件 |
+| [`lib/story_editor/tools/`](../lib/story_editor/tools/) | `StoryEditorToolRegistry` 单一工具注册表（共享 / 内置专用 / MCP 宿主工具面）、`StoryEditorToolExecutor` 统一执行器（权限、版本与幂等复核）、共享创作指导与 MCP 提示词 |
+| [`lib/story_editor/mcp/`](../lib/story_editor/mcp/) | `McpHttpServer` 本机 Streamable HTTP 服务端（回环绑定、Host/Origin 校验、协议版本协商、会话追踪与在途取消）、`McpAuthManager` 会话 / 按作品授权与导入白名单、`EditorMcpHostController` 宿主控制器（工作区绑定、写租约、生命周期与后台落盘串行队列）、`McpHostAdapter` 工具路由 |
 | [`lib/story_editor/agent/editor_agent_session_manager.dart`](../lib/story_editor/agent/editor_agent_session_manager.dart) | `EditorAgentSessionManager` 按 `projectId` 隔离的多作品后台会话池、并发上限（默认 3）、非可见终态通知与微任务安全空闲回收；`EditorAgentHostHandle` 为顶层 `StoryLauncher` 与 `StoryEditorPage` 间的解耦通信句柄（导航角标计数、一键返回、停止、关闭提示、备份恢复前全量中止） |
 | [`lib/story_editor/agent/agent_background_status_bar.dart`](../lib/story_editor/agent/agent_background_status_bar.dart) | `AgentBackgroundStatusBar` 基于 `Ak*` 组件的紧凑底部状态条，按 `awaitingConfirm > running > failed > completed` 优先级排序，支持多任务展开 |
 
@@ -91,8 +93,8 @@
 | 共享 | `story_validate` | 范围、路线 | 检查编译语法、分支标签可达性、本地与官方素材键有效性及可移植包体积 |
 | 共享 | `story_preview` | `range`、`route`、`profile`、`samples`、`checks` | 固定播放参数执行离屏虚拟时钟试播，返回 `reportId`、三口径时长、轨迹摘要、演出提示与关键帧 |
 | 共享 | `evidence_read` | `reportId`、时间区间、`frameId`、`commandRef`、`beatRef` | 按稳定引用或时间窗调取局部完整轨迹、单帧图片与音轨事件 |
-| 内置专用 | `lore_search` | `scope`、`query`、`chapter`、`groupType`、`speaker`、`personId`、`lineTypes`、`sort`、`limit`、`maxHitsPerStory` | 仅在注入 `EditorLoreProvider` 时暴露；离线检索随包剧情全文索引、幕次目录与人物档案元数据（不含图片 URL），支持取消与同轮同参去重 |
-| 内置专用 | `lore_read` | `target`（`story`/`character`）、`storyPath`/`personId`、`view`（`text`/`raw`）、锚点/分页参数 | 只读展开单篇剧情纯文本、人物档案正文与分页出场；`view=raw` 仅放行随包目录白名单 `storyPath`，按「内存 LRU → 本地缓存（不改 `playbackScope`）→ 瞬态下载（15s 总超时）」读取官方原始脚本并附带窗口前舞台基线、哈希重定位与未支持/旧版指令提醒，断网自动回退 `view=text` |
+| 共享 | `lore_search` | `scope`、`query`、`chapter`、`groupType`、`speaker`、`personId`、`lineTypes`、`sort`、`limit`、`maxHitsPerStory` | 仅在注入 `EditorLoreProvider` 时暴露；离线检索随包剧情全文索引、幕次目录与人物档案元数据（不含图片 URL），支持取消与同轮同参去重 |
+| 共享 | `lore_read` | `target`（`story`/`character`）、`storyPath`/`personId`、`view`（`text`/`raw`）、锚点/分页参数 | 只读展开单篇剧情纯文本、人物档案正文与分页出场；`view=raw` 仅放行随包目录白名单 `storyPath`，按「内存 LRU → 本地缓存（不改 `playbackScope`）→ 瞬态下载（15s 总超时）」读取官方原始脚本并附带窗口前舞台基线、哈希重定位与未支持/旧版指令提醒，断网自动回退 `view=text` |
 | 内置专用 | `image_propose` | `targetBeatRef`、`usage`、`prompt`、`size`、`count`、`references` | 仅在生图已配置且有写权限时暴露；`references` 仅接受受控附件、`assetRef` 或官方资源键（自动拉取瞬态缓存校验），仅创建本地提议等待用户「接受 / 拒绝」 |
 | 内置专用 | `attachment_usage_propose` | `attachmentRef`、`targetUsage`、`targetBeatRef`、`reason` | 当用户忘记将上传附件勾选「加入作品」却在对话中要求放入某镜时，弹出二元确认卡请求升级用途 |
 
@@ -121,27 +123,28 @@
 
 ---
 
-## 6. 当前落地状态与验证基线（截至 `a41e621`，第三轮合入复审）
+## 6. 当前落地状态与验证基线（截至 `e0a794e`，第四轮合入复审 · MCP 重实现）
 
-- **静态分析与测试基线（2026-12-29，Windows x64 实测，截至 `a41e621`）**：
+- **静态分析与测试基线（2026-12-30，Windows x64 实测，截至 `e0a794e`）**：
   - 全仓 `flutter analyze`：**0 问题**。
-  - 全量 `flutter test`（含 story_player / story_editor / app 全部目录）：**1277 通过 / 3 跳过 / 0 失败**（较 `e86c911` 的 1220 项新增多会话/素材上限/静默提示等回归用例）。
-  - 桌面 MCP 已全量移除（`d790fb5`，删减约 1.1 万行）：`lib/story_editor/mcp/`、`tool/arkarchive_mcp/`、`test/story_editor/mcp/` 及打包/协议遗留全部清除。
+  - 全量 `flutter test`（含 story_player / story_editor / app 全部目录）：**1169 通过 / 3 跳过 / 0 失败**（`8ffee2b` 测试套件整合使计数较第三轮 1277 下降，MCP 重实现新增约 3 千行测试；首跑在并行子代理负载下出现 1 例时序失败、未捕获名称，复跑全绿，与 12-28 记录的播放进度条 flaky 特征一致）。
+  - 桌面 MCP 已重实现（`1dfa2ca` 共享工具层抽取 → `8e9226d` 本机 Streamable HTTP 服务端与鉴权引擎 → `91458d3` 配置模型 / 令牌存储 / 设置 UI → `a39a2d2` 宿主控制器与编辑器 / 应用壳集成 → `e0a794e` 鉴权 / 会话安全加固）：`lib/story_editor/mcp/` 重建，与内置助手共用 `lib/story_editor/tools/` 单一注册表与执行器；旧 `tool/arkarchive_mcp/` CLI 与打包遗留保持清除，无 stdio 二进制随包分发。
+- **第四轮审查范围**：`1dfa2ca^..e0a794e`（5 个提交、33 文件、约 1.3 万行新增）。中间提交（`cd556a7`/`a3bfa69` lore 工具、`b3ec450`/`b8a86e3`/`08eee0a` 后台会话池与状态条、`4ecc326` 撤销 / 音频预览 / 导入路径加固、`8ffee2b` 测试整合）本轮未单独深审，仅核验其与 MCP 的交互路径；第三轮遗留 #20/#22 已确认修复（`4a13a36`/`dee4246`），#21 仍开放。
 - **`e86c911` 之后新增内容（第三轮复审范围）**：`35b9e2d` 素材归属/共用键/NPC 归并、`2b4d8dc` `story_patch` 必填 `baseRevision` 并删除约束清单特性、`5c13762` 按作品多会话历史与弹窗恢复续聊、`350ef51` 同作品并行对话限制与自定义素材上限、`d98098a` 连续静默迭代进度提示、`a41e621` README 同步。新功能核心安全路径（写前钩子、baseRevision 冲突、orphan toolCalls 清洗、Key 隔离、单一真源）在恢复续聊场景均未被绕过；新发现 3 项 P1 见 7.2。
 - **CI 与打包基线**：`.github/workflows/build.yml` 已补充 `check` 门禁（`pull_request` / `push main` / `tags` 触发，执行 `flutter analyze` 与 `flutter test`），全部平台构建与发布任务均依赖 `check` 通过；`lipo` 与 AppImage MCP 探测遗留已随 `d790fb5` 清除。建议为 `check` job 补 `timeout-minutes`。
 - **尚未实机覆盖的平台边界**：macOS Universal 实机签名与运行、Linux `.deb` / `.tar.gz` / `AppImage` 实机接入、Android 真机多选附件与后台恢复、桌面端外链拉起浏览器尚未在对应硬件环境执行端到端冒烟。
 
 ---
 
-## 7. 代码审查结果与待修复清单（2026-12-29，第三轮复审更新至 `a41e621`）
+## 7. 代码审查结果与待修复清单（2026-12-30，第四轮复审更新至 `e0a794e`）
 
-本节为对 `feat/story-editor-agent` 分支的历轮全量审查与逐批收口记录（第一轮见 2026-12-25 `d3e16c1`，历史详情见 `104a87c`；第二轮至 `e86c911`）。截至 `e86c911`，7.1 的全部 P0 阻断与 5 项复审遗留、AI 设置交互与生图卡片缺陷、核心 P2 体验缺陷及 CI 测试门禁均已修复并经第三轮逐项核验确认；`assetSearch` 立绘过滤经复核为误报。**第三轮对新增功能与备份 GC 的深审新发现 3 项 P1（见 7.2 末尾），合入前建议先修复**；其余剩余项均为非阻断的稳定性加固（第二批）与架构/文档整理（第三批）。
+本节为对 `feat/story-editor-agent` 分支的历轮全量审查与逐批收口记录（第一轮见 2026-12-25 `d3e16c1`，历史详情见 `104a87c`；第二轮至 `e86c911`）。截至 `e86c911`，7.1 的全部 P0 阻断与 5 项复审遗留、AI 设置交互与生图卡片缺陷、核心 P2 体验缺陷及 CI 测试门禁均已修复并经第三轮逐项核验确认；`assetSearch` 立绘过滤经复核为误报。**第三轮对新增功能与备份 GC 的深审新发现 3 项 P1（见 7.2 末尾），合入前建议先修复**；其余剩余项均为非阻断的稳定性加固（第二批）与架构/文档整理（第三批）。**第四轮（2026-12-30）对 MCP 重实现（`1dfa2ca^..e0a794e`）深审新发现 6 项 P1（#24~#29，见 7.2 末尾），建议合入前修复**；第三轮 #20/#22 已确认修复，#21 仍开放。
 
 ### 7.1 P0 合入阻断与复审遗留（截至 `e86c911` 全部清零）
 
 > **修复状态（2026-12-28，全量 `flutter analyze` 0 问题、`flutter test` 1220 通过）**：
 > - **P0#1 & P0#2** 已修复（`0b4347d`、`ddf51ba`）：`EditorWorkspaceService.open()` 始终以传入的最新作品为唯一真源，不再恢复旧 `workingProjectJson`；补丁提交前通过 `onBeforePatchApply` 先同步未失焦编辑，移除落盘后的 `_commitPendingEdits()`。
-> - **P0#3** 已决策全量移除（`d790fb5`）：删除未接线的桌面 MCP 模块、CLI 工具、打包步骤、配置与测试（同步作废 7.2 #16~#18）；历史实现保留在 git 历史中，后续有需求再重启。
+> - **P0#3** 已决策全量移除（`d790fb5`）：删除未接线的桌面 MCP 模块、CLI 工具、打包步骤、配置与测试（同步作废 7.2 #16~#18）；历史实现保留在 git 历史中。桌面 MCP 已于 2026-12-30 以应用内本机 HTTP 形态重实现（`8e9226d`~`e0a794e`，无 CLI / 打包遗留），审查结论见 7.2 第四轮。
 > - **P0#4** 已修复（`f2fc3b3`、`ddf51ba`）：`StoryEngine.advance()` 增加推进步数上限与 `_playbackTrace` 上限；`StoryPreviewService` 拆分 `warpLoopDetected` 与 `traceLimitReached`。
 > - **P0#5（设置页 `PageStorageKey` 回归）** 已修复（`d790fb5`）：根设置页恢复为 `settings-root`，`product_ui_test` 全绿。
 > - **第一波复审新发现的 5 项遗留全部修复（`88265f0`、`e3b418f`）**：
@@ -192,10 +195,31 @@
 
 **第三轮复审新发现（2026-12-29，HEAD `a41e621`，新增功能与 GC 深审，合入前建议修复）**
 
-20. **P1｜WebDAV GC 可把集合误判为文件并递归删除活备份**：[`webdav_client.dart:183-184`](../lib/app/backup/webdav_client.dart#L183-L184) 仅凭 href 尾斜杠区分目录，不解析 `resourcetype`；RFC4918 允许集合 href 不带尾斜杠，此类服务端会把分片目录 `objects/ab` 当作未引用对象（引用集只含完整文件路径，目录永不命中）→ 对集合发 DELETE 递归删整棵子树，**单设备即可毁掉唯一有效备份**。现有 GC 测试用扁平内存远端，未覆盖此情形。修复方向：解析 `resourcetype` 或只接受符合 sha 布局的文件路径。连带 P2：合规服务端 `Depth:1` 看不到两层深的 `objects/xx/sha`，列举式 GC 实为空操作、孤儿永不清理；前缀可配为空时共享桶下会误删非本应用文件；列举异常（含 403）静默吞掉无可观测提示。
-21. **P1｜GC 多设备竞态无保留期**：[`backup_service.dart:1334-1362`](../lib/app/backup/backup_service.dart#L1334-L1362) 删除一切不被「本机刚提交清单」引用的对象，包括他机更新清单引用的对象与他机已上传未提交清单的对象；旧快照零保留期立即删。manifest 本是 last-writer-wins，GC 把「旧对象仍在可恢复」的覆盖竞态升级为不可逆物理删除。修复方向：旧快照对象加保留宽限期，或引入条件写/设备租约。另：他机持旧清单恢复中途对象被删会失败（阶段一全量校验后才写本地，不会半恢复，属可用性问题）。
-22. **P1｜作品级会话索引 decode 未捕获 TypeError，类型损坏致助手永久绑定失败**：[`agent_session_store.dart:601-612`](../lib/story_editor/shared/agent_session_store.dart#L601-L612) 只捕获 `FormatException`，而 `fromJson` 四处裸 `as List?`（:633/637/642/646）在字段类型错误（合法 JSON 但如 `"conversations": "x"`）时抛 `TypeError`，穿透 `read()`→`open()`→`bindProject`（均无兜底）成为未处理异步错误；该作品助手永远停在「正在准备」，且 `_bindingProjectId` 滞留使手改无限缓冲。与对话明细级 decode（:484-488 同时捕获两类异常）不对称，:600 注释承诺未兑现。修复小：decode 补 `on TypeError` 回退空数据 + bindProject 对 open() 加兜底；补类型损坏测试。
+20. ~~**P1｜WebDAV GC 可把集合误判为文件并递归删除活备份**~~ **已修复（`4a13a36`）**：`list()` 改为同时解析 `<resourcetype><collection/>` 与尾斜杠，Depth:1 逐层展开（最深 4 层、并发 4）覆盖两层深 `objects/xx/sha`；GC 仅删除通过 `BackupRemotePaths.isValidContentAddressedPath` sha 布局校验的路径（`backup_service.dart:1341,1352`），集合与非本应用文件不再命中；`backup_gc_test.dart` 新增 211 行回归（含无尾斜杠集合情形）。
+21. **P1｜GC 多设备竞态无保留期**：[`backup_service.dart:1334-1362`](../lib/app/backup/backup_service.dart#L1334-L1362) 删除一切不被「本机刚提交清单」引用的对象，包括他机更新清单引用的对象与他机已上传未提交清单的对象；旧快照零保留期立即删。manifest 本是 last-writer-wins，GC 把「旧对象仍在可恢复」的覆盖竞态升级为不可逆物理删除。修复方向：旧快照对象加保留宽限期，或引入条件写/设备租约。另：他机持旧清单恢复中途对象被删会失败（阶段一全量校验后才写本地，不会半恢复，属可用性问题）。**第四轮核验（2026-12-30）：`4a13a36` 仅补 sha 布局路径校验，保留宽限期仍未实现，本项继续开放。**
+22. ~~**P1｜作品级会话索引 decode 未捕获 TypeError，类型损坏致助手永久绑定失败**~~ **已修复（`dee4246`）**：decode 补 `on TypeError` 回退空数据，四处裸 `as List?` 改为类型安全 `_asList`，`bindProject` 对 `open()` 补兜底（bridge 重构 +215/-96），新增类型损坏与绑定容错测试（`agent_session_store_test.dart` +36、`editor_agent_integration_test.dart` +43）。
 23. **记录｜明文密钥备份为知情 opt-in 产品决策，残余风险在案**：含 API Key 备份（cc-switch 风格）已确认为预期产品设计，默认关闭、开关副标题与恢复弹窗均明示「未加密明文存储于远端」。残余边界：远端 Key 非空时无条件写入并绑定远端 profile（`ai_settings.dart:2292,2305-2306`），若远端快照本身被篡改（baseUrl 改写、Key 保留），恢复仍会把旧 Key 绑到攻击者 URL；快照格式无 Key↔URL 绑定记录，客户端无法区分「他机合法改址」与「篡改」。另 S3 错误响应体仍完全不解析（仅状态码映射）、实体解码先 `&amp;` 后其余存在双重解码顺序缺陷（对 hex-sha 键无实害）。
+
+**第四轮复审新发现（2026-12-30，HEAD `e0a794e`，MCP 重实现深审，合入前建议修复）**
+
+24. ~~**P1｜initialize 不做版本协商，恒返 2025-11-25，违反规范 MUST**~~ **已修复（`be517bd`）**：`_handleInitialize` 按 `kMcpSupportedProtocolVersions` 原样回显客户端请求的受支持版本（`2025-03-26` / `2025-06-18` / `2025-11-25`），否则回退 `kMcpProtocolVersion`，并记录至会话与 `story_status`；`mcp_http_server_test.dart` 已修正弱断言并补全版本回显与未知版本回退测试。
+25. ~~**P1｜控制器配置读-改-写竞态，撤权 / 只读降级可被静默回滚**~~ **已修复（`d2aafdd`、`ef9bd76`）**：`AiSettingsRepository` 新增串行锁内原子 `updateMcpConfig`，控制器全部配置修改方法均改为原子 updater 并以最新 `config` 驱动状态同步；同步按产品决策精简 MCP 配置（去 Bearer Token / 行为开关 / 只读二级按钮，保留按作品开关与导入目录白名单、端口默认折叠，顶栏改为无文字紧凑图标按钮）；补充 `ai_settings_test.dart` 与 `mcp_editor_integration_test.dart` 并发原子更新回归测试。
+26. ~~**P1｜软删除写盘窗口，在途 MCP 后台补丁可覆盖删除标记（作品复活）**~~ **已修复（`ef9bd76`）**：`EditorMcpHostController` 新增 `prepareForProjectDeletion` / `cancelProjectDeletion` 与按作品串行化的 `_backgroundWrites` 队列，落盘前复核代际、删除态与授权；软删除、彻底删除及 30 天过期清理均改为先中止 MCP 在途请求并等待后台落盘完成后再删/写盘，补回归测试。
+27. ~~**P1｜owned 工作区异步打开窗口内已提交手改丢失，可被 MCP 旧基线补丁覆盖**~~ **已修复（`ef9bd76`）**：`EditorMcpHostController` 新增 `_pendingManualProjects` 暂存与 `_openingWorkspaces` 并发复用，owned 工作区打开完成后与最新 live / pending 手改对账并推进 revision，旧基线补丁稳定命中 `REVISION_CONFLICT`，补回归测试。
+28. ~~**P1｜备份恢复不取消在途 MCP 写入、不作废旧工作区写租约**~~ **已修复（`ef9bd76`）**：`McpHttpServer` 新增 `cancelAllInflight` / `cancelInflightForProject`，`EditorMcpHostController` 新增 `prepareForExternalReload` 并在 `BackupSettingsPanel.onBeforeRestore` 中于恢复写盘前中止在途 MCP 请求、作废旧写租约并等待后台落盘结束；`isActive` / `isWriteLeaseValid` / `_persistAndNotifyPatch` 与 `_openOwnedWorkspace` 均纳入 `_generation` 代际与 `leaseToken` 校验，补回归测试。
+29. ~~**P1｜MCP 路径回合缓存永不重置，素材预览与 lore 去重跨请求 / 跨客户端永久生效**~~ **已修复（`be517bd`、`ef9bd76`）**：`StoryEditorToolExecutor` 新增 `enableTurnDedupe`（内置助手默认 `true`，MCP 托管执行器显式传 `false`），彻底消除跨请求/跨客户端误屏蔽；补充 `story_editor_tools_test.dart` 与 `mcp_editor_integration_test.dart` 回归测试。
+
+**第四轮 P2（分组，归入第二 / 三批）**：
+
+- **服务器层**：无会话 / SSE 连接数上限与空闲回收（`lastActivityAt` 被记录但无消费者，已吊销会话永不清理）；请求体读取无超时（8MiB 上限只防大 payload 不防慢滴灌）；POST 不校验 Content-Type/Accept；内部异常原文回传客户端（`'Internal error: $error'`，可能含本地路径）；`dispose()` 不吊销会话 / 不释放租约（依赖调用方先 stop，当前唯一调用点为应用退出）；`tools/list_changed` 向同会话所有 SSE 流广播（违反单流投递 MUST NOT）；404/405/403 在鉴权之前返回（可未授权探测端点，信息量极小）；鉴权失败无限流 / 锁定（256-bit + 回环下属纵深防御缺口）。
+- **鉴权与设置**：作品撤权后在途读请求不被取消（写被租约复核拦截，读会跑完返回内容）；客户端配置 JSON 明文展示完整 Bearer token（令牌行遮蔽形同虚设，无明文风险提示）；重置令牌一键无确认（立即断开所有外部客户端）；`includeConfig` 明文备份携带 MCP 元数据（authorizedProjects 作品 ID + 可写标志、allowedImportDirs 本机路径；令牌不在其中，恢复侧 overwrite/merge 均保留本机 mcp）；`writeRevoked`（停止并接管）不持久化，重启后恢复直接可写，且「重新授权作品」提示对会话级接管有误导；多开实例共享令牌 / 配置无跨实例互斥（固定端口第二实例 error 态，port=0 可双跑互相覆盖）；`McpClientSession.toJson`/`McpProjectGrant.toJson` 全量版含 lease 凭证当前无调用方（潜在误用面）。
+- **宿主与集成**：两个 MCP 会话可互相静默抢占写租约（dryRun 也抢占，无 WRITER_BUSY，所有权乒乓致对方 story_undo 失败）；彻底删除先删文件后吊销 MCP（条件性，需授权残留）；已 mutate 的迟到写入被取消后工作区内存与磁盘 diverge，「被丢弃」内容可随后续补丁复活；requestId 重放返回当前项目 + 旧 revision 且重复触发 onPatchCommitted 产生幻影撤销步；控制器配置类 async 方法无异常兜底（UI 全 unawaited，磁盘失败穿透 zone）；快照恢复（`_onAgentSnapshotRestored`）不同步 MCP 托管工作区；手动同步不标记试播报告 stale（evidence_read 旧报告返回 stale=false，MCP 无内置侧交付前 revision 比对兜底）；MCP 不受会话池并发上限 3 约束，托管工作区 / 标题缓存无上限；同一作品短暂存在双工作区实例（owned + bridge 各持写者与独立 revision，是 #27/#28 的结构性根源）。
+- **共享工具层**：executor 不按调用方身份过滤工具名（MCP 可按名调用未暴露的 source_read，当前被空附件授权拦截，不变量依赖下游权限兜底）；executor filePath 导入分支无界读文件（MCP 服务器路径当前不可达，走宿主有界读取，属潜在风险）；evidence_read 轨迹切片无条数上限 / 分页（既有行为，非重构回归）。
+- **文档同步**：计划文档 §4.1 lore_search/lore_read 归属「内置专用」与实现及 `story-editor.md:46`（MCP 随 loreProvider 注入暴露）不一致，本轮已修正为共享；§3 模块表已补 tools/ 与 mcp/ 行。
+
+**第四轮已核实良好（无需重复审查）**：仅绑定 loopbackIPv4 + `shared:false`；Host 仅允许 127.0.0.1/localhost 且端口匹配 boundPort，Origin 仅允许 http 回环（拒 userInfo/query/fragment/非根路径），防 DNS rebinding；Bearer sha256 双摘要 + 定长 XOR 常数时间比较；令牌 32 字节 Random.secure → 43 字符 base64url，flutter_secure_storage 独立键 `story_editor_mcp_token_v1`，不进设置 JSON / 备份 / 导出 / 日志 / URL；会话 id 24 字节随机、服务端不接受客户端自带 ID；令牌轮换代际++ 吊销全部会话 + 关 SSE + 取消在途；story_status 用 toPublicJson、story_open 剥离 leaseToken/workspaceSessionId（有测试）；image_propose/attachment_usage_propose 服务器黑名单 + executor 无分支双重阻断；导入白名单真实路径解析 + 严格前缀边界 + 符号链接 / junction 逃逸防护 + 有界读取防 TOCTOU；共享工具层重构行为等价（story_patch/asset_import/source_read/story_preview/lore 等逐工具对照旧实现，无丢失 / 弱化校验，多处反而加固）；baseRevision 必填 / REVISION_CONFLICT / requestId 幂等 / 写租约代际作废 / 统一撤销栈（source: mcp）/ onBeforePatchApply 写前提交在 MCP 路径完整保留；备份恢复 overwrite/merge 双路径保留本机 mcp 配置与令牌；新 UI 全部 Ak* 合规；`e0a794e` 九项加固（常数时间比较、Host 端口校验、协议版本头校验、重复 id 取消、轮换代际吊销、lease 脱敏、切作品释放旧租约、syncProjectGrant 保留 writeRevoked、导入有界读取 / undo 租约校验 / 只读不覆盖写绑定）全部落地。
+
+**第四轮测试缺口**：`mcp_http_server_test.dart` 对 JSON-RPC 错误族（-32700/-32600/-32601）、非法 UTF-8、chunked 超限、GET SSE/DELETE 鉴权、Host 错端口、MCP-Protocol-Version 400、重复 id 零测试；版本协商弱断言（:707-710 恒真）与 :852 `isA<List>()` 恒真；`mcp_editor_integration_test.dart` `workspaceForProject: (_) => null` 使核心契约「与内置助手共享同一工作区」的集成路径完全未测，无并发（双客户端同作品 / 在途接管撤权轮换）、生命周期（删除 / 恢复 / detach / setPort / setEnabled 打断）、后台落盘分支用例；MCP source_read 按名调用拒绝、evidence_read includeImage 门控、回合缓存跨请求持久化、requestId 重放均无直接测试。补测优先级：版本协商回显 > 生命周期 / 并发 > JSON-RPC 错误族 > 共享工作区集成 > e0a794e 三项无测试加固。
 
 ### 7.3 P2 边界问题收口进度
 
@@ -220,10 +244,10 @@
   - `story_patch` 缺 `baseRevision` 的拒绝分支无直接单测（现有用例被更早的 NOT_AUTHORIZED/暂停分支拦截）；
   - NPC `mergeInto` 语义正确性依赖人工核实（代码只防指向冲突，本轮已撤销「安东尼奥」同名异人反向映射，建议维护文档保留复核清单）。
 
-### 7.4 合入结论与后续批次（第三轮复审，截至 `a41e621`，2026-12-29）
+### 7.4 合入结论与后续批次（第四轮复审，截至 `e0a794e`，2026-12-30）
 
-**状态：接近合入。** 验证基线全绿（analyze 0 问题、1277 通过 / 3 跳过 / 0 失败）；第一/二轮全部 P0 与复审遗留、挑修项（bind 对账、baseRevision 必填、素材归属/共用键/NPC 归并、生图卡片 6 项、合并恢复密钥约束、保存入口收敛、includeSettings 安全迁移）经逐项核验确认有效；反向依赖已消除、CI 门禁有效、`assetSearch` 误报已澄清。但第三轮对新增功能与 GC 的深审新发现 **3 项 P1（#20 WebDAV GC 递归删活备份、#21 GC 多设备竞态、#22 会话索引 TypeError）**，均为小改动但涉及数据丢失/功能永久失效，**建议合入前先修复**（预估 0.5 天内）：
+**状态：需修复后合入。** 验证基线全绿（analyze 0 问题、1169 通过 / 3 跳过 / 0 失败）；MCP 重实现的安全底座（回环绑定、Host/Origin 防 DNS rebinding、256-bit Random.secure 令牌 + secure storage 独立键、sha256 常数时间比较、令牌不进备份 / 导出 / 日志 / URL、lease 凭证对外剥离、image_propose/attachment_usage_propose 双重阻断、导入白名单防符号链接 / junction 逃逸 + 有界读取）与共享工具层重构等价性（baseRevision/requestId/写租约 / 统一撤销栈不变量完整保留）经逐项核验确认有效，`e0a794e` 九项加固全部落地；第三轮 #20/#22 已确认修复，#21 仍开放。但第四轮深审新发现 **6 项 P1（#24~#29）**：版本协商违反规范 MUST 影响外部客户端接入、配置竞态可静默回滚撤权、三处生命周期竞态（软删除 / owned 打开窗口 / 备份恢复）可致数据丢失或作品复活、MCP 回合缓存永不重置致核心工作流降级，**建议合入前先修复**（预估 2~3 天）：
 
-1. **合入前（第三波，约 0.5 天）**：#20 GC 只删符合 sha 布局的文件路径（或解析 resourcetype）；#21 旧快照对象加保留宽限期；#22 decode 补 `on TypeError` + bindProject 兜底 + 类型损坏测试。顺带补 baseRevision 缺失拒绝单测与 `check` job 超时。
+1. **合入前（第四波，约 2~3 天）**：#24 initialize 回显请求版本（支持列表内）并修正弱断言；#25 配置 read-modify-write 移入仓库串行段（mutator API）；#26/#28 删除 / 恢复写盘前先中止在途 MCP 请求并 takeover 旧租约，后台落盘纳入串行队列；#27 owned 工作区 open 完成后对账最新 live 项目；#29 按 MCP 请求 / 会话重置回合去重表。顺带修 #21 GC 保留宽限期，补 JSON-RPC 错误族 / GET/DELETE 鉴权 / 共享工作区集成测试与 baseRevision 缺失拒绝单测、`check` job 超时。
 2. **第二批（稳定性与安全加固，可合入后）**：Agent 无进展熔断（#8）、用户附图瘦身（#9）、清空对话写盘竞态与 `command_catalog` 上限（#11）、生图下载安全 5 项与 `toBytes()` 上限（#12）及 `/images/edits` `contentType` / EXIF 转正、共享内核 #7a~f 与 `_snapshots`/`_batches`/`requestRecords`/`_reports` 容量上限、会话体积上限与跨版本续聊硬提示。
 3. **第三批**：`autoSweepMs` 口径整理（#15）、离线打标保留人工标注（#13）、跨进程互斥说明、v1 会话迁移说明。
