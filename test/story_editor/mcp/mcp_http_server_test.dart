@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:arknights_story_player/story_editor/mcp/mcp.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_auth.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_host_adapter.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_http_server.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeHostAdapter implements McpHostAdapter {
@@ -40,7 +42,10 @@ class _FakeHostAdapter implements McpHostAdapter {
   final List<String> calls = <String>[];
   final List<Map<String, Object?>> executedCalls = <Map<String, Object?>>[];
   Completer<void>? slowStarted;
-
+  int slowProbeStarted = 0;
+  int globalSlowStarted = 0;
+  final Map<String, McpCancelToken> lastTokensBySession = {};
+  McpCancelToken? lastGlobalCancelToken;
   Map<String, Object?>? lastFocus;
   String? lastImportPath;
   String? lastImportDisplayName;
@@ -101,6 +106,7 @@ class _FakeHostAdapter implements McpHostAdapter {
     lastExecuteAllowImages = allowImages;
     lastExecuteSession = session;
     lastCancelToken = cancelToken;
+    lastTokensBySession[session.mcpSessionId] = cancelToken;
     executedCalls.add({
       'projectId': projectId,
       'sessionId': session.mcpSessionId,
@@ -110,6 +116,7 @@ class _FakeHostAdapter implements McpHostAdapter {
     });
 
     if (toolName == 'slow_probe') {
+      slowProbeStarted++;
       final started = slowStarted;
       if (started != null && !started.isCompleted) started.complete();
       await cancelToken.whenCancelled;
@@ -150,6 +157,12 @@ class _FakeHostAdapter implements McpHostAdapter {
     lastExecuteToolName = toolName;
     lastExecuteArguments = Map<String, Object?>.of(arguments);
     lastCancelToken = cancelToken;
+    lastGlobalCancelToken = cancelToken;
+    if (arguments['slow'] == true) {
+      globalSlowStarted++;
+      await cancelToken.whenCancelled;
+      return const McpToolCallResult(payload: {'cancelled': true});
+    }
     return McpToolCallResult(
       payload: {
         'globalLore': true,
@@ -258,10 +271,9 @@ class _Response {
 }
 
 class _TestClient {
-  _TestClient(this.port, this.token);
+  _TestClient(this.port);
 
   final int port;
-  final String token;
   final HttpClient _http = HttpClient();
   Uri get baseUri => Uri.parse('http://127.0.0.1:$port/');
   Uri get endpointUri => Uri.parse('http://127.0.0.1:$port/mcp');
@@ -272,19 +284,9 @@ class _TestClient {
     Map<String, String>? headers,
     Object? body,
     String? rawBody,
-    String? authHeader,
-    bool includeAuth = true,
     String? origin,
   }) async {
     final request = await _http.openUrl(method, baseUri.resolve(path));
-    if (includeAuth) {
-      request.headers.set(
-        HttpHeaders.authorizationHeader,
-        authHeader ?? 'Bearer $token',
-      );
-    } else if (authHeader != null) {
-      request.headers.set(HttpHeaders.authorizationHeader, authHeader);
-    }
     headers?.forEach(request.headers.set);
     if (origin != null) {
       request.headers.set('origin', origin);
@@ -394,7 +396,7 @@ class _InitSession {
 Future<_InitSession> _initializeSession(
   _TestClient client, {
   String clientName = 'test-client',
-  String protocolVersion = '2025-11-25',
+  String? protocolVersion = '2025-11-25',
 }) async {
   final response = await client.postRpc(
     body: {
@@ -402,7 +404,7 @@ Future<_InitSession> _initializeSession(
       'id': 1,
       'method': 'initialize',
       'params': {
-        'protocolVersion': protocolVersion,
+        'protocolVersion': ?protocolVersion,
         'capabilities': <String, Object?>{},
         'clientInfo': {'name': clientName, 'version': '1.2.3'},
       },
@@ -481,10 +483,6 @@ class _SseStream {
 Future<_SseStream> _openSse(_TestClient client, String sessionId) async {
   final http = HttpClient();
   final request = await http.getUrl(client.endpointUri);
-  request.headers.set(
-    HttpHeaders.authorizationHeader,
-    'Bearer ${client.token}',
-  );
   request.headers.set('mcp-session-id', sessionId);
   request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
   final response = await request.close();
@@ -529,8 +527,7 @@ void main() {
   late int port;
 
   setUp(() async {
-    auth = McpAuthManager(autoGenerateToken: false)
-      ..setToken('test-token-0123456789');
+    auth = McpAuthManager();
     adapter = _FakeHostAdapter();
     server = McpHttpServer(
       auth: auth,
@@ -539,7 +536,7 @@ void main() {
     );
     await server.start(port: 0);
     port = server.boundPort!;
-    client = _TestClient(port, auth.token!);
+    client = _TestClient(port);
   });
 
   tearDown(() async {
@@ -550,49 +547,21 @@ void main() {
   });
 
   group('HTTP 安全防线', () {
-    test('缺少或错误 Bearer 令牌返回 401 并附带 WWW-Authenticate', () async {
-      final missing = await client.send(
-        'POST',
-        body: {
-          'jsonrpc': '2.0',
-          'id': 1,
-          'method': 'initialize',
-          'params': <String, Object?>{},
-        },
-        includeAuth: false,
-      );
-      expect(missing.status, 401);
-      expect(missing.headers['www-authenticate'], contains('Bearer'));
+    test('无 Authorization 头可直接访问本机回环端点', () async {
+      final options = await client.send('OPTIONS');
+      expect(options.status, 204);
+      expect(options.headers['allow'], contains('POST'));
 
-      final wrong = await client.send(
-        'POST',
-        body: {
-          'jsonrpc': '2.0',
-          'id': 1,
-          'method': 'initialize',
-          'params': <String, Object?>{},
-        },
-        authHeader: 'Bearer wrong-token',
-      );
-      expect(wrong.status, 401);
-
-      final malformed = await client.send(
-        'OPTIONS',
-        authHeader: 'Basic test-token-0123456789',
-      );
-      expect(malformed.status, 401);
-
-      final valid = await client.send('OPTIONS');
-      expect(valid.status, 204);
-      expect(valid.headers['allow'], contains('POST'));
+      final init = await _initializeSession(client);
+      expect(init.response.status, 200);
+      final pong = await init.session.request('ping');
+      expect(pong, isEmpty);
     });
-
     test('Host 与 Origin 校验防御 DNS Rebinding 与跨站请求', () async {
       final evilHost = await _rawStatus(
         port,
         'OPTIONS /mcp HTTP/1.1\r\n'
         'Host: evil.example\r\n'
-        'Authorization: Bearer ${client.token}\r\n'
         'Connection: close\r\n\r\n',
       );
       expect(evilHost, 403);
@@ -601,7 +570,6 @@ void main() {
         port,
         'OPTIONS /mcp HTTP/1.1\r\n'
         'Host: 127.0.0.1.evil.example:$port\r\n'
-        'Authorization: Bearer ${client.token}\r\n'
         'Connection: close\r\n\r\n',
       );
       expect(evilHostWithPort, 403);
@@ -610,7 +578,6 @@ void main() {
         port,
         'OPTIONS /mcp HTTP/1.1\r\n'
         'Host: localhost:$port\r\n'
-        'Authorization: Bearer ${client.token}\r\n'
         'Connection: close\r\n\r\n',
       );
       expect(localhostHost, 204);
@@ -649,8 +616,7 @@ void main() {
       final options = await client.send('OPTIONS');
       expect(options.status, 204);
 
-      final smallAuth = McpAuthManager(autoGenerateToken: false)
-        ..setToken('small-limit-token');
+      final smallAuth = McpAuthManager();
       final smallAdapter = _FakeHostAdapter();
       final smallServer = McpHttpServer(
         auth: smallAuth,
@@ -658,7 +624,7 @@ void main() {
         maxRequestBytes: 64,
       );
       await smallServer.start(port: 0);
-      final smallClient = _TestClient(smallServer.boundPort!, smallAuth.token!);
+      final smallClient = _TestClient(smallServer.boundPort!);
       addTearDown(() async {
         smallClient.close();
         await smallServer.stop();
@@ -680,10 +646,10 @@ void main() {
   });
 
   group('Streamable HTTP 协议', () {
-    test('initialize 返回协议能力并注册客户端会话', () async {
+    test('initialize 协商受支持的协议版本并回退默认版本', () async {
       final init = await _initializeSession(client, clientName: 'claude-desktop');
       final result = (init.response.json['result'] as Map).cast<String, Object?>();
-      expect(result['protocolVersion'], '2025-11-25');
+      expect(result['protocolVersion'], kMcpProtocolVersion);
       expect(result['serverInfo'], {
         'name': 'arkarchive-mcp',
         'version': '2.0.0',
@@ -697,17 +663,38 @@ void main() {
       expect(session, isNotNull);
       expect(session!.clientName, 'claude-desktop');
       expect(session.clientVersion, '1.2.3');
+      expect(session.protocolVersion, kMcpProtocolVersion);
 
-      final oldVersion = await _initializeSession(
+      for (final version in kMcpSupportedProtocolVersions) {
+        final negotiated = await _initializeSession(
+          client,
+          protocolVersion: version,
+        );
+        final negotiatedResult =
+            (negotiated.response.json['result'] as Map).cast<String, Object?>();
+        expect(
+          negotiatedResult['protocolVersion'],
+          version,
+          reason: '请求版本 $version 应原样回显',
+        );
+        expect(
+          auth.session(negotiated.session.sessionId)!.protocolVersion,
+          version,
+        );
+      }
+
+      final unsupported = await _initializeSession(
         client,
-        protocolVersion: '2025-03-26',
+        protocolVersion: '2099-01-01',
       );
-      final oldResult =
-          (oldVersion.response.json['result'] as Map).cast<String, Object?>();
-      expect(
-        kMcpSupportedProtocolVersions,
-        contains(oldResult['protocolVersion']),
-      );
+      final unsupportedResult =
+          (unsupported.response.json['result'] as Map).cast<String, Object?>();
+      expect(unsupportedResult['protocolVersion'], kMcpProtocolVersion);
+
+      final omitted = await _initializeSession(client, protocolVersion: null);
+      final omittedResult =
+          (omitted.response.json['result'] as Map).cast<String, Object?>();
+      expect(omittedResult['protocolVersion'], kMcpProtocolVersion);
     });
 
     test('缺少或未知会话返回明确错误且 ping 可用', () async {
@@ -814,6 +801,73 @@ void main() {
       expect(adapter.lastCancelToken!.isCancelled, isTrue);
     });
 
+    test('cancelAllInflight 取消所有在途请求并返回 -32800', () async {
+      auth.authorizeProject('p1');
+      auth.authorizeProject('p2');
+      final first = await _initializeSession(client);
+      final second = await _initializeSession(client);
+      await first.session.callTool('story_open', {'projectId': 'p1'});
+      await second.session.callTool('story_open', {'projectId': 'p2'});
+      adapter.slowStarted = Completer<void>();
+
+      final pendingFirst = first.session.callToolResponse('slow_probe');
+      final pendingSecond = second.session.callToolResponse('slow_probe');
+      await adapter.slowStarted!.future.timeout(const Duration(seconds: 5));
+      await _waitUntil(() => adapter.slowProbeStarted == 2);
+
+      server.cancelAllInflight(reason: '服务接管');
+
+      for (final response in await Future.wait([pendingFirst, pendingSecond])) {
+        expect(response.status, 200);
+        expect(response.error?['code'], -32800);
+        expect(response.error?['message'], '服务接管');
+      }
+    });
+
+    test('cancelInflightForProject 仅取消目标作品与未绑定会话的在途请求', () async {
+      auth.authorizeProject('p1');
+      auth.authorizeProject('p2');
+      final onP1 = await _initializeSession(client);
+      final onP2 = await _initializeSession(client);
+      final unbound = await _initializeSession(client);
+      await onP1.session.callTool('story_open', {'projectId': 'p1'});
+      await onP2.session.callTool('story_open', {'projectId': 'p2'});
+      adapter.slowStarted = Completer<void>();
+
+      final pendingP1 = onP1.session.callToolResponse('slow_probe');
+      final pendingP2 = onP2.session.callToolResponse('slow_probe');
+      final pendingUnbound = unbound.session.callToolResponse('lore_search', {
+        'query': '源石',
+        'slow': true,
+      });
+      await adapter.slowStarted!.future.timeout(const Duration(seconds: 5));
+      await _waitUntil(
+        () => adapter.slowProbeStarted == 2 && adapter.globalSlowStarted == 1,
+      );
+
+      server.cancelInflightForProject('p1', reason: '作品已关闭');
+
+      final p1Response = await pendingP1.timeout(const Duration(seconds: 5));
+      expect(p1Response.status, 200);
+      expect(p1Response.error?['code'], -32800);
+      expect(p1Response.error?['message'], '作品已关闭');
+
+      final p2Token = adapter.lastTokensBySession[onP2.session.sessionId]!;
+      expect(p2Token.isCancelled, isFalse);
+
+      final unboundResponse =
+          await pendingUnbound.timeout(const Duration(seconds: 5));
+      expect(unboundResponse.status, 200);
+      expect(unboundResponse.error?['code'], -32800);
+      expect(unboundResponse.error?['message'], '作品已关闭');
+      expect(adapter.lastGlobalCancelToken!.isCancelled, isTrue);
+
+      server.cancelAllInflight(reason: '测试清理');
+      final p2Response = await pendingP2.timeout(const Duration(seconds: 5));
+      expect(p2Response.error?['code'], -32800);
+      expect(p2Response.error?['message'], '测试清理');
+    });
+
     test('SSE 通道接收权限变更通知并在会话吊销时关闭', () async {
       final init = await _initializeSession(client);
       final sse = await _openSse(client, init.session.sessionId);
@@ -853,31 +907,16 @@ void main() {
       expect(adapter.lastListHasLore, isFalse);
     });
 
-    test('只读授权、停止接管与写权限恢复会同步工具列表并拒绝写入', () async {
-      auth.authorizeProject('p1', title: '作品一', canWrite: false);
+    test('停止接管与重新授权会同步工具列表并拒绝或恢复写入', () async {
+      auth.authorizeProject('p1', title: '作品一');
       final init = await _initializeSession(client);
 
-      final readonlyList = await init.session.request('tools/list');
-      final readonlyNames = (readonlyList['tools'] as List)
-          .map((tool) => (tool as Map)['name'] as String)
-          .toList();
-      expect(readonlyNames, isNot(contains('story_undo')));
-      expect(readonlyNames, contains('readonly_probe'));
-      expect(adapter.lastListCanWrite, isFalse);
-
-      final denied = await init.session.callTool('story_patch', {
-        'projectId': 'p1',
-        'patch': 'value',
-      });
-      expect(_toolErrorPayload(denied)['code'], 'NOT_AUTHORIZED');
-      expect(adapter.calls.where((call) => call == 'shared:story_patch'), isEmpty);
-
-      auth.setProjectWritable('p1', true);
       final writableList = await init.session.request('tools/list');
       final writableNames = (writableList['tools'] as List)
           .map((tool) => (tool as Map)['name'] as String)
           .toList();
       expect(writableNames, contains('story_undo'));
+      expect(writableNames, isNot(contains('readonly_probe')));
       expect(adapter.lastListCanWrite, isTrue);
 
       auth.stopAndTakeOverProject('p1');
@@ -886,6 +925,7 @@ void main() {
           .map((tool) => (tool as Map)['name'] as String)
           .toList();
       expect(takeoverNames, isNot(contains('story_undo')));
+      expect(takeoverNames, contains('readonly_probe'));
       expect(adapter.lastListCanWrite, isFalse);
 
       final takeoverDenied = await init.session.callTool('story_patch', {
@@ -894,7 +934,22 @@ void main() {
       });
       final takeoverError = _toolErrorPayload(takeoverDenied);
       expect(takeoverError['code'], 'NOT_AUTHORIZED');
+      expect(takeoverError['message'], contains('停止并接管'));
       expect(adapter.calls.where((call) => call == 'shared:story_patch'), isEmpty);
+
+      auth.authorizeProject('p1', title: '作品一');
+      final restoredList = await init.session.request('tools/list');
+      final restoredNames = (restoredList['tools'] as List)
+          .map((tool) => (tool as Map)['name'] as String)
+          .toList();
+      expect(restoredNames, contains('story_undo'));
+      expect(adapter.lastListCanWrite, isTrue);
+
+      final patched = await init.session.callTool('story_patch', {
+        'projectId': 'p1',
+        'patch': 'value',
+      });
+      expect(_toolPayload(patched)['applied'], isTrue);
     });
 
     test('story_open 与 story_status 管理绑定、租约和写计数', () async {
@@ -1118,7 +1173,7 @@ void main() {
       );
     });
 
-    test('工具结果按全局与单会话返图开关返回文本和图片内容块', () async {
+    test('工具结果始终返回文本和图片内容块', () async {
       auth.authorizeProject('p1');
       final init = await _initializeSession(client);
 
@@ -1132,21 +1187,6 @@ void main() {
       expect((content[1] as Map)['data'], base64Encode([1, 2, 3]));
       expect((content[1] as Map)['mimeType'], 'image/png');
       expect(withImages['isError'], isNull);
-
-      auth.setDefaultAllowImageReturn(false);
-      final withoutImages = await init.session.callTool('image_tool');
-      expect(adapter.lastExecuteAllowImages, isFalse);
-      expect(withoutImages['content'], hasLength(1));
-
-      auth.setSessionAllowImageReturn(init.session.sessionId, true);
-      final overridden = await init.session.callTool('image_tool');
-      expect(adapter.lastExecuteAllowImages, isTrue);
-      expect(overridden['content'], hasLength(2));
-
-      auth.setSessionAllowImageReturn(init.session.sessionId, null);
-      final followGlobal = await init.session.callTool('image_tool');
-      expect(adapter.lastExecuteAllowImages, isFalse);
-      expect(followGlobal['content'], hasLength(1));
     });
 
     test('停止并接管会话后写操作被拒绝但读取仍可用', () async {
@@ -1176,8 +1216,7 @@ void main() {
     test('start 与 stop 幂等，端口冲突可回退到系统分配端口', () async {
       final blocker = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(blocker.close);
-      final otherAuth = McpAuthManager(autoGenerateToken: false)
-        ..setToken('other-token');
+      final otherAuth = McpAuthManager();
       final otherAdapter = _FakeHostAdapter();
       final otherServer = McpHttpServer(auth: otherAuth, adapter: otherAdapter);
       addTearDown(() async {
@@ -1212,18 +1251,19 @@ void main() {
       expect(otherServer.isRunning, isFalse);
     });
 
-    test('buildMcpClientConfigJson 生成标准 Streamable HTTP 配置片段', () {
+    test('buildMcpClientConfigJson 生成无鉴权头的标准 Streamable HTTP 配置片段', () {
       final json = buildMcpClientConfigJson(
         endpointUrl: 'http://127.0.0.1:38471/mcp',
-        token: 'abc-token',
       );
       final decoded = (jsonDecode(json) as Map).cast<String, Object?>();
       final servers = (decoded['mcpServers'] as Map).cast<String, Object?>();
       final arkarchive = (servers['arkarchive'] as Map).cast<String, Object?>();
-      expect(arkarchive['type'], 'http');
-      expect(arkarchive['url'], 'http://127.0.0.1:38471/mcp');
-      final headers = (arkarchive['headers'] as Map).cast<String, Object?>();
-      expect(headers['Authorization'], 'Bearer abc-token');
+      expect(arkarchive, {
+        'type': 'http',
+        'url': 'http://127.0.0.1:38471/mcp',
+      });
+      expect(json.contains('headers'), isFalse);
+      expect(json.contains('Authorization'), isFalse);
     });
   });
 }

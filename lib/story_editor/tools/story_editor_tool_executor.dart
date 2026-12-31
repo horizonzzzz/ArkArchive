@@ -252,6 +252,7 @@ class StoryEditorToolExecutor {
     this.previewReportLookup,
     this.activeReportProvider,
     this.validationProvider,
+    this.enableTurnDedupe = true,
   });
 
   static const int _maxAssetPreviewThumbnails = 9;
@@ -305,6 +306,9 @@ class StoryEditorToolExecutor {
   final PreviewReport? Function(String routeKey)? previewReportLookup;
   final PreviewReport? Function()? activeReportProvider;
   final (StoryValidateResult?, int?) Function()? validationProvider;
+
+  /// 是否启用“同一回合”去重；内置对话助手为 true，MCP 无回合边界时传 false。
+  final bool enableTurnDedupe;
 
   final Map<String, PreviewReport> _previewByRoute = <String, PreviewReport>{};
   final Set<String> _previewedAssetKeysInTurn = <String>{};
@@ -882,7 +886,9 @@ class StoryEditorToolExecutor {
           continue;
         }
         final normalizedKey = key.toLowerCase();
-        if (!force && _previewedAssetKeysInTurn.contains(normalizedKey)) {
+        if (!force &&
+            enableTurnDedupe &&
+            _previewedAssetKeysInTurn.contains(normalizedKey)) {
           item['alreadyPreviewedInTurn'] = true;
           alreadyPreviewedCount++;
           continue;
@@ -950,6 +956,7 @@ class StoryEditorToolExecutor {
       if (result.containsKey('key') && _isImageAssetKind(result['kind'])) {
         final resolvedKey = key ?? '${result['key']}';
         if (!force &&
+            enableTurnDedupe &&
             _previewedAssetKeysInTurn.contains(resolvedKey.toLowerCase())) {
           result['alreadyPreviewedInTurn'] = true;
           alreadyPreviewed = true;
@@ -969,6 +976,7 @@ class StoryEditorToolExecutor {
           final itemKey = _str(item['key']);
           if (itemKey == null) continue;
           if (!force &&
+              enableTurnDedupe &&
               _previewedAssetKeysInTurn.contains(itemKey.toLowerCase())) {
             item['alreadyPreviewedInTurn'] = true;
             already++;
@@ -1118,8 +1126,10 @@ class StoryEditorToolExecutor {
         },
       );
     }
-    for (final thumb in thumbs) {
-      _previewedAssetKeysInTurn.add(thumb.key.toLowerCase());
+    if (enableTurnDedupe) {
+      for (final thumb in thumbs) {
+        _previewedAssetKeysInTurn.add(thumb.key.toLowerCase());
+      }
     }
     return _AssetPreviewBuildResult(
       queued: thumbs.length,
@@ -1303,7 +1313,7 @@ class StoryEditorToolExecutor {
     isActive: isActive,
     addCancelListener: addCancelListener,
     removeCancelListener: removeCancelListener,
-    dedupeCounts: _loreCallCountsInTurn,
+    dedupeCounts: enableTurnDedupe ? _loreCallCountsInTurn : null,
   );
 
   static Future<StoryToolExecutionResult> _executeLoreSearch({
@@ -1414,7 +1424,7 @@ class StoryEditorToolExecutor {
     isActive: isActive,
     addCancelListener: addCancelListener,
     removeCancelListener: removeCancelListener,
-    dedupeCounts: _loreCallCountsInTurn,
+    dedupeCounts: enableTurnDedupe ? _loreCallCountsInTurn : null,
   );
 
   static Future<StoryToolExecutionResult> _executeLoreRead({

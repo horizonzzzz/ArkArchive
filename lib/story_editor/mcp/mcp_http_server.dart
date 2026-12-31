@@ -13,7 +13,7 @@ import 'mcp_host_adapter.dart';
 /// 当前实现的 MCP 协议版本。
 const String kMcpProtocolVersion = '2025-11-25';
 
-/// 支持协商的 MCP 协议版本集合；服务端统一以 [kMcpProtocolVersion] 响应。
+/// 支持协商的 MCP 协议版本集合；受支持时原样回显客户端版本，否则回退到 [kMcpProtocolVersion]。
 const List<String> kMcpSupportedProtocolVersions = [
   '2025-03-26',
   '2025-06-18',
@@ -34,18 +34,12 @@ const Set<String> kMcpForbiddenTools = {
 };
 
 /// 生成 Streamable HTTP MCP 客户端配置 JSON 片段。
-String buildMcpClientConfigJson({
-  required String endpointUrl,
-  required String token,
-}) {
+String buildMcpClientConfigJson({required String endpointUrl}) {
   final config = <String, Object?>{
     'mcpServers': <String, Object?>{
       'arkarchive': <String, Object?>{
         'type': 'http',
         'url': endpointUrl,
-        'headers': <String, Object?>{
-          'Authorization': 'Bearer $token',
-        },
       },
     },
   };
@@ -53,9 +47,10 @@ String buildMcpClientConfigJson({
 }
 
 /// 本机 Streamable HTTP MCP 服务端。
+/// 本机 Streamable HTTP MCP 服务端。
 ///
-/// 只绑定 `127.0.0.1`，并通过 Host/Origin/Bearer Token/会话校验保护本机
-/// 编辑器，避免 DNS Rebinding、跨站请求与未授权访问。
+/// 只绑定 `127.0.0.1`，并通过 Host/Origin 与会话校验保护本机编辑器，
+/// 避免 DNS Rebinding 与跨站请求；本机回环访问无需额外令牌。
 class McpHttpServer extends ChangeNotifier {
   McpHttpServer({
     required McpAuthManager auth,
@@ -66,7 +61,6 @@ class McpHttpServer extends ChangeNotifier {
        _adapter = adapter,
        _maxRequestBytes = maxRequestBytes,
        _sseKeepAliveInterval = sseKeepAliveInterval {
-    _lastTokenGeneration = _auth.tokenGeneration;
     _auth.addListener(_handleAuthChanged);
     _lastToolsSignature = _toolPermissionSignature();
   }
@@ -140,7 +134,6 @@ class McpHttpServer extends ChangeNotifier {
   final Map<String, McpCancelToken> _inflight = {};
   final Set<String> _closedSessionIds = {};
   String? _lastToolsSignature;
-  int _lastTokenGeneration = 0;
 
   bool get isRunning => _server != null;
   int? get boundPort => _boundPort;
@@ -220,6 +213,40 @@ class McpHttpServer extends ChangeNotifier {
   /// 停止服务并终止所有会话、SSE 流与在途请求；重复调用安全。
   Future<void> stop() {
     return _enqueueLifecycle(_stopInternal);
+  }
+
+  /// 取消所有在途请求并清空映射；供宿主在服务不可用或接管时调用。
+  void cancelAllInflight({String reason = 'cancelled'}) {
+    final tokens = _inflight.values.toList(growable: false);
+    _inflight.clear();
+    for (final token in tokens) {
+      token.cancel(reason);
+    }
+  }
+
+  /// 取消指定作品以及尚未绑定作品会话的全部在途请求。
+  void cancelInflightForProject(
+    String projectId, {
+    String reason = 'project unavailable',
+  }) {
+    final normalized = projectId.trim();
+    if (normalized.isEmpty) return;
+    final sessionIds = <String>{
+      for (final session in _auth.sessions)
+        if (session.boundProjectId == normalized ||
+            session.boundProjectId == null)
+          session.mcpSessionId,
+    };
+    final keys = _inflight.keys
+        .where(
+          (key) => sessionIds.any(
+            (id) => key.startsWith('$id${String.fromCharCode(0)}'),
+          ),
+        )
+        .toList(growable: false);
+    for (final key in keys) {
+      _inflight.remove(key)?.cancel(reason);
+    }
   }
 
   Future<void> _stopInternal() async {
@@ -338,15 +365,6 @@ class McpHttpServer extends ChangeNotifier {
         );
         return;
       }
-      if (!_isAuthorizedRequest(request)) {
-        await _sendHttpError(
-          request,
-          HttpStatus.unauthorized,
-          '需要有效的 Bearer 令牌',
-          headers: const {'WWW-Authenticate': 'Bearer'},
-        );
-        return;
-      }
       switch (method) {
         case 'OPTIONS':
           request.response.statusCode = HttpStatus.noContent;
@@ -410,17 +428,6 @@ class McpHttpServer extends ChangeNotifier {
     if (uri.path.isNotEmpty && uri.path != '/') return false;
     final host = uri.host.toLowerCase();
     return host == '127.0.0.1' || host == 'localhost';
-  }
-
-  bool _isAuthorizedRequest(HttpRequest request) {
-    final header = request.headers.value(HttpHeaders.authorizationHeader);
-    if (header == null) return false;
-    final trimmed = header.trim();
-    if (trimmed.length <= 7) return false;
-    if (trimmed.substring(0, 7).toLowerCase() != 'bearer ') return false;
-    final candidate = trimmed.substring(7).trim();
-    if (candidate.isEmpty) return false;
-    return _auth.verifyToken(candidate);
   }
 
   Future<McpClientSession?> _requireSession(HttpRequest request) async {
@@ -745,6 +752,18 @@ class McpHttpServer extends ChangeNotifier {
     }
   }
 
+  /// 协商 MCP 协议版本：受支持时原样回显客户端版本，否则回退到默认版本。
+  String _negotiateProtocolVersion(Object? rawVersion) {
+    if (rawVersion is String) {
+      final candidate = rawVersion.trim();
+      if (candidate.isNotEmpty &&
+          kMcpSupportedProtocolVersions.contains(candidate)) {
+        return candidate;
+      }
+    }
+    return kMcpProtocolVersion;
+  }
+
   Future<void> _handleInitialize(
     HttpRequest request,
     Object? id,
@@ -763,12 +782,16 @@ class McpHttpServer extends ChangeNotifier {
         clientVersion = rawVersion.trim();
       }
     }
+    final negotiatedVersion = _negotiateProtocolVersion(
+      params['protocolVersion'],
+    );
     final session = _auth.registerSession(
       clientName: clientName,
       clientVersion: clientVersion,
+      protocolVersion: negotiatedVersion,
     );
     final result = <String, Object?>{
-      'protocolVersion': kMcpProtocolVersion,
+      'protocolVersion': negotiatedVersion,
       'capabilities': <String, Object?>{
         'tools': <String, Object?>{'listChanged': true},
         'prompts': <String, Object?>{'listChanged': false},
@@ -1027,7 +1050,9 @@ class McpHttpServer extends ChangeNotifier {
         'name': kMcpServerName,
         'version': kMcpServerVersion,
       },
-      'protocolVersion': kMcpProtocolVersion,
+      'protocolVersion': current.protocolVersion.isEmpty
+          ? kMcpProtocolVersion
+          : current.protocolVersion,
       'endpointUrl': endpointUrl,
       'activeEditorProjectId': _adapter.activeEditorProjectId,
       'boundProjectId': boundId,
@@ -1400,10 +1425,8 @@ class McpHttpServer extends ChangeNotifier {
         code: 'NOT_AUTHORIZED',
         message: takeover
             ? '写权限已被用户停止并接管'
-            : '当前对作品 $projectId 只有只读权限，不能执行写入操作',
-        hint: takeover
-            ? '如需继续写入，请重新授权作品或重新建立 MCP 会话'
-            : '如需写入，请在方舟档案室的 MCP 面板中开启该作品的写入授权',
+            : '当前会话对作品 $projectId 无写入许可',
+        hint: '如需继续写入，请重新授权作品或重新建立 MCP 会话',
       );
     }
   }
@@ -1591,14 +1614,6 @@ class McpHttpServer extends ChangeNotifier {
 
   void _handleAuthChanged() {
     if (_disposed) return;
-    if (_auth.tokenGeneration != _lastTokenGeneration) {
-      _lastTokenGeneration = _auth.tokenGeneration;
-      // 令牌变更或轮换后立即吊销所有旧会话、关闭 SSE 并取消在途请求。
-      final sessionsToRevoke = List<McpClientSession>.of(_auth.activeSessions);
-      for (final session in sessionsToRevoke) {
-        unawaited(_terminateSession(session));
-      }
-    }
     for (final session in _auth.sessions) {
       if (session.revoked && _closedSessionIds.add(session.mcpSessionId)) {
         unawaited(_handleExternallyRevokedSession(session));
@@ -1632,7 +1647,7 @@ class McpHttpServer extends ChangeNotifier {
 
   String _toolPermissionSignature() {
     final grants = _auth.grants
-        .map((grant) => '${grant.projectId}:${grant.canWrite}:${grant.writeRevoked}')
+        .map((grant) => '${grant.projectId}:${grant.writable}:${grant.writeRevoked}')
         .join(',');
     final writeRevokedSessions = _auth.sessions
         .where((session) => session.writeRevoked)

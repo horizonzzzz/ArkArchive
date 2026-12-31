@@ -1,7 +1,7 @@
-import 'dart:convert';
 import 'dart:io';
 
-import 'package:arknights_story_player/story_editor/mcp/mcp.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_auth.dart';
+import 'package:arknights_story_player/story_editor/mcp/mcp_host_adapter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Matcher _throwsMcpError(String code, {String? messageContains}) {
@@ -17,52 +17,9 @@ Matcher _throwsMcpError(String code, {String? messageContains}) {
 }
 
 void main() {
-  group('McpAuthManager 令牌管理', () {
-    test('自动生成高熵令牌并支持设置、轮换与校验', () {
-      final auth = McpAuthManager();
-      addTearDown(auth.dispose);
-
-      final first = auth.token;
-      expect(first, isNotNull);
-      expect(first, isNotEmpty);
-      final decoded = base64Url.decode(base64Url.normalize(first!));
-      expect(decoded.length, greaterThanOrEqualTo(32));
-      expect(auth.verifyToken(first), isTrue);
-      expect(auth.verifyToken('$first-x'), isFalse);
-      expect(auth.verifyToken(''), isFalse);
-      expect(auth.verifyToken(null), isFalse);
-
-      final rotated = auth.rotateToken();
-      expect(rotated, isNot(first));
-      expect(auth.verifyToken(first), isFalse);
-      expect(auth.verifyToken(rotated), isTrue);
-      expect(auth.pairingToken, rotated);
-    });
-
-    test('关闭自动生成时不暴露令牌，明文设置后校验区分内容', () {
-      final auth = McpAuthManager(autoGenerateToken: false);
-      addTearDown(auth.dispose);
-
-      expect(auth.hasToken, isFalse);
-      expect(auth.verifyToken('anything'), isFalse);
-
-      auth.setToken('secret-token');
-      expect(auth.hasToken, isTrue);
-      expect(auth.verifyToken('secret-token'), isTrue);
-      expect(auth.verifyToken('secret-tokem'), isFalse);
-      expect(auth.verifyToken('secret-token-longer'), isFalse);
-
-      expect(() => auth.setToken('   '), throwsArgumentError);
-
-      auth.clearToken();
-      expect(auth.hasToken, isFalse);
-      expect(auth.verifyToken('secret-token'), isFalse);
-    });
-  });
-
   group('McpAuthManager 作品授权', () {
-    test('默认授权直接可写，可降级为只读并可撤销', () {
-      final auth = McpAuthManager(autoGenerateToken: false);
+    test('授权即默认可写，重复授权更新标题并支持撤销', () {
+      final auth = McpAuthManager();
       addTearDown(auth.dispose);
 
       auth.authorizeProject('p1', title: '第一幕');
@@ -75,34 +32,41 @@ void main() {
       expect(auth.canWriteProject('p1'), isTrue);
       expect(auth.isAuthorized('p2'), isFalse);
 
-      auth.setProjectWritable('p1', false);
-      expect(auth.canWriteProject('p1'), isFalse);
-      expect(auth.grantFor('p1')!.canWrite, isFalse);
-
-      auth.setProjectWritable('p1', true);
+      auth.authorizeProject('p1', title: '新标题');
+      expect(auth.grants, hasLength(1));
+      expect(auth.grantFor('p1')!.projectTitle, '新标题');
       expect(auth.canWriteProject('p1'), isTrue);
 
       auth.revokeProject('p1');
       expect(auth.isAuthorized('p1'), isFalse);
       expect(auth.grantFor('p1'), isNull);
       expect(auth.grants, isEmpty);
-    });
-
-    test('重复授权更新标题与权限，空作品 ID 被拒绝', () {
-      final auth = McpAuthManager(autoGenerateToken: false);
-      addTearDown(auth.dispose);
-
-      auth.authorizeProject('p1', title: '旧标题');
-      auth.authorizeProject('p1', title: '新标题', canWrite: false);
-      expect(auth.grants, hasLength(1));
-      expect(auth.grantFor('p1')!.projectTitle, '新标题');
-      expect(auth.canWriteProject('p1'), isFalse);
 
       expect(() => auth.authorizeProject('  '), throwsArgumentError);
     });
 
+    test('syncProjectGrant 同步标题且保留已触发的 writeRevoked', () {
+      final auth = McpAuthManager();
+      addTearDown(auth.dispose);
+
+      auth.authorizeProject('p1', title: '原标题');
+      expect(auth.stopAndTakeOverProject('p1'), isTrue);
+      expect(auth.grantFor('p1')!.writeRevoked, isTrue);
+
+      auth.syncProjectGrant('p1', title: '持久化标题');
+      final grant = auth.grantFor('p1')!;
+      expect(grant.projectTitle, '持久化标题');
+      expect(grant.writeRevoked, isTrue);
+      expect(auth.canWriteProject('p1'), isFalse);
+
+      auth.syncProjectGrant('p2', title: '新同步作品');
+      expect(auth.isAuthorized('p2'), isTrue);
+      expect(auth.canWriteProject('p2'), isTrue);
+      expect(auth.grantFor('p2')!.projectTitle, '新同步作品');
+    });
+
     test('停止并接管作品后旧会话立即失去写许可但保留只读访问', () {
-      final auth = McpAuthManager(autoGenerateToken: false);
+      final auth = McpAuthManager();
       addTearDown(auth.dispose);
 
       auth.authorizeProject('p1');
@@ -127,9 +91,12 @@ void main() {
   });
 
   group('McpAuthManager 会话追踪', () {
-    test('注册会话生成唯一 ID 并记录客户端信息', () {
-      final auth = McpAuthManager(autoGenerateToken: false);
+    test('注册会话生成唯一 ID、记录客户端信息且返图固定开启', () {
+      final auth = McpAuthManager();
       addTearDown(auth.dispose);
+
+      expect(auth.defaultAllowImageReturn, isTrue);
+      expect(auth.allowImageReturn, isTrue);
 
       final first = auth.registerSession(clientName: 'claude', clientVersion: '0.1');
       final second = auth.registerSession(clientName: 'codex', clientVersion: '2.0');
@@ -139,12 +106,17 @@ void main() {
       expect(first.clientVersion, '0.1');
       expect(first.boundProjectId, isNull);
       expect(first.revoked, isFalse);
+      expect(first.allowImageReturn, isTrue);
+      expect(first.toJson().containsKey('allowImageReturnOverridden'), isFalse);
       expect(auth.activeSessions, hasLength(2));
-      expect(() => auth.registerSession(mcpSessionId: first.mcpSessionId), throwsArgumentError);
+      expect(
+        () => auth.registerSession(mcpSessionId: first.mcpSessionId),
+        throwsArgumentError,
+      );
     });
 
     test('绑定作品切换租约并支持写入计数', () {
-      final auth = McpAuthManager(autoGenerateToken: false);
+      final auth = McpAuthManager();
       addTearDown(auth.dispose);
 
       final session = auth.registerSession();
@@ -189,32 +161,8 @@ void main() {
       expect(session.leaseToken, isNull);
     });
 
-    test('单会话可覆盖返图开关并恢复跟随全局配置', () {
-      final auth = McpAuthManager(autoGenerateToken: false);
-      addTearDown(auth.dispose);
-
-      final session = auth.registerSession();
-      expect(session.allowImageReturn, isTrue);
-      expect(session.allowImageReturnOverridden, isFalse);
-
-      expect(auth.setSessionAllowImageReturn(session.mcpSessionId, false), isTrue);
-      expect(session.allowImageReturn, isFalse);
-      expect(session.allowImageReturnOverridden, isTrue);
-
-      auth.setDefaultAllowImageReturn(true);
-      expect(session.allowImageReturn, isFalse);
-
-      expect(auth.setSessionAllowImageReturn(session.mcpSessionId, null), isTrue);
-      expect(session.allowImageReturn, isTrue);
-      expect(session.allowImageReturnOverridden, isFalse);
-
-      auth.setDefaultAllowImageReturn(false);
-      expect(session.allowImageReturn, isFalse);
-      expect(auth.registerSession().allowImageReturn, isFalse);
-    });
-
     test('停止并接管会话或吊销会话会阻止后续写入与访问', () {
-      final auth = McpAuthManager(autoGenerateToken: false);
+      final auth = McpAuthManager();
       addTearDown(auth.dispose);
 
       auth.authorizeProject('p1');
@@ -259,7 +207,6 @@ void main() {
       final file = File('${allowedDir.path}${Platform.pathSeparator}image.png')
         ..writeAsBytesSync([1, 2, 3, 4]);
       final auth = McpAuthManager(
-        autoGenerateToken: false,
         allowedImportDirs: [allowedDir.path],
       );
       addTearDown(auth.dispose);
@@ -278,7 +225,6 @@ void main() {
 
     test('拒绝空路径、相对路径、父目录、URL 与空字节', () {
       final auth = McpAuthManager(
-        autoGenerateToken: false,
         allowedImportDirs: [allowedDir.path],
       );
       addTearDown(auth.dispose);
@@ -310,7 +256,7 @@ void main() {
     test('拒绝未配置白名单、不存在的文件和目录目标', () {
       final file = File('${allowedDir.path}${Platform.pathSeparator}image.png')
         ..writeAsBytesSync([1]);
-      final noDirs = McpAuthManager(autoGenerateToken: false);
+      final noDirs = McpAuthManager();
       addTearDown(noDirs.dispose);
       expect(
         () => noDirs.validateImportFilePath(file.path),
@@ -318,7 +264,6 @@ void main() {
       );
 
       final auth = McpAuthManager(
-        autoGenerateToken: false,
         allowedImportDirs: [allowedDir.path],
       );
       addTearDown(auth.dispose);
@@ -340,7 +285,6 @@ void main() {
       final outsideFile = File('${root.path}${Platform.pathSeparator}outside.png')
         ..writeAsBytesSync([1, 2, 3]);
       final auth = McpAuthManager(
-        autoGenerateToken: false,
         allowedImportDirs: [allowedDir.path],
       );
       addTearDown(auth.dispose);
@@ -370,7 +314,6 @@ void main() {
       final oversized = File('${allowedDir.path}${Platform.pathSeparator}big.bin')
         ..writeAsBytesSync([1, 2, 3, 4, 5]);
       final auth = McpAuthManager(
-        autoGenerateToken: false,
         maxAssetBytes: 4,
         allowedImportDirs: [allowedDir.path],
       );
@@ -421,7 +364,6 @@ void main() {
       expect(escapedFile.path, isNot(outsideFile.path));
 
       final auth = McpAuthManager(
-        autoGenerateToken: false,
         allowedImportDirs: [allowedDir.path],
       );
       addTearDown(auth.dispose);

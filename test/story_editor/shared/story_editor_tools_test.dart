@@ -506,5 +506,69 @@ void main() {
       expect(search.payload['items'], hasLength(1));
       expect(search.payload.containsKey('truncated'), isTrue);
     });
+
+    test('enableTurnDedupe=false 时同 key 素材预览与同参考据查询都不被去重跳过', () async {
+      final png = _realPngBytes(r: 40);
+      final asset = EditorAsset.create(
+        'bg_0.png',
+        _realPngBytes(width: 24, height: 16, r: 60),
+        width: 24,
+        height: 16,
+      );
+      final ws = await EditorWorkspaceService.open(
+        project: sampleProject().copyWith(assets: {asset.key: asset}),
+        sessionStore: MemoryAgentSessionStore(),
+        materialIndex: EditorMaterialIndex(data: const EditorMaterialIndexData()),
+        catalog: MediaCatalog(
+          variables: const {},
+          characters: const {},
+          backgroundPpu: const {'bg_remote': 1},
+        ),
+      );
+      final provider = _FakeLoreProvider();
+      final executor = StoryEditorToolExecutor(
+        workspace: ws,
+        previewService: StoryPreviewService(
+          renderer: FakePreviewFrameRenderer(bytes: png),
+        ),
+        sessionProvider: () => null,
+        loreProvider: provider,
+        enableTurnDedupe: false,
+      );
+
+      for (var i = 0; i < 2; i++) {
+        final preview = await executor.execute(
+          'asset_preview',
+          {'assetKey': asset.key},
+          allowImages: true,
+        );
+        expect(preview.isError, isFalse);
+        expect(preview.previewGridMode, 'single');
+        expect(preview.images, hasLength(1));
+        expect(preview.payload['alreadyPreviewedInTurn'], isNot(isTrue));
+        expect(preview.payload['visualThumbnailsQueued'], 1);
+      }
+
+      for (var i = 0; i < 2; i++) {
+        final searched = await executor.execute('lore_search', {
+          'query': '阿米娅',
+        });
+        expect(searched.isError, isFalse);
+        expect(searched.payload['duplicate'], isNot(isTrue));
+        expect(searched.payload['stories'], isA<List>());
+      }
+      expect(provider.searchCalls, 2);
+
+      for (var i = 0; i < 2; i++) {
+        final read = await executor.execute('lore_read', {
+          'target': 'story',
+          'storyPath': 'obt/main/level_main_01',
+        });
+        expect(read.isError, isFalse);
+        expect(read.payload['duplicate'], isNot(isTrue));
+        expect(read.payload['storyPath'], 'obt/main/level_main_01');
+      }
+      expect(provider.storyCalls, 2);
+    });
   });
 }

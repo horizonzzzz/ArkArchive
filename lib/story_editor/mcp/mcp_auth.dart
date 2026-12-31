@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import 'mcp_host_adapter.dart';
@@ -10,33 +9,32 @@ import 'mcp_host_adapter.dart';
 /// 本地素材导入默认最大文件大小：32 MiB。
 const int kMcpDefaultMaxAssetBytes = 32 * 1024 * 1024;
 
-/// 为作品授予 MCP 会话的访问权限；默认允许直接写入。
+/// 为作品授予 MCP 会话的访问权限；授权即默认可写。
+/// 为作品授予 MCP 会话的访问权限；授权即默认可写。
 class McpProjectGrant {
   McpProjectGrant({
     required this.projectId,
     this.projectTitle = '',
-    this.canWrite = true,
     DateTime? grantedAt,
     this.writeRevoked = false,
   }) : grantedAt = grantedAt ?? DateTime.now();
 
   final String projectId;
   String projectTitle;
-
-  /// 用户是否授予写入权限；默认开启。
-  bool canWrite;
-
   final DateTime grantedAt;
 
   /// 用户“停止并接管”后置为 true，阻止旧会话继续写入。
   bool writeRevoked;
 
-  bool get writable => canWrite && !writeRevoked;
+  /// 授权作品默认允许写入；只有“停止并接管”通过 [writeRevoked] 关闭写许可。
+  bool get canWrite => writable;
+
+  bool get writable => !writeRevoked;
 
   Map<String, Object?> toJson() => {
     'projectId': projectId,
     'projectTitle': projectTitle,
-    'canWrite': canWrite,
+    'canWrite': writable,
     'grantedAt': grantedAt.toIso8601String(),
     'writeRevoked': writeRevoked,
   };
@@ -54,15 +52,11 @@ class McpClientSession {
     this.workspaceSessionId,
     this.leaseToken,
     this.writeCount = 0,
-    bool allowImageReturn = false,
-    bool allowImageReturnOverridden = false,
+    this.protocolVersion = '',
     this.revoked = false,
     this.writeRevoked = false,
   }) : connectedAt = connectedAt ?? DateTime.now(),
-       lastActivityAt = lastActivityAt ?? connectedAt ?? DateTime.now() {
-    _allowImageReturn = allowImageReturn;
-    _allowImageReturnOverridden = allowImageReturnOverridden;
-  }
+       lastActivityAt = lastActivityAt ?? connectedAt ?? DateTime.now();
 
   final String mcpSessionId;
   final String clientName;
@@ -74,28 +68,11 @@ class McpClientSession {
   String? leaseToken;
   int writeCount;
 
-  bool _allowImageReturn = false;
-  bool _allowImageReturnOverridden = false;
+  /// 会话协商后的 MCP 协议版本；空串表示尚未记录，由服务端按默认版本处理。
+  String protocolVersion;
 
-  /// 当前会话是否允许在工具结果中返回图片；可单独覆盖全局配置。
-  bool get allowImageReturn => _allowImageReturn;
-  set allowImageReturn(bool value) {
-    _allowImageReturn = value;
-    _allowImageReturnOverridden = true;
-  }
-
-  bool get allowImageReturnOverridden => _allowImageReturnOverridden;
-
-  void _applyGlobalAllowImageReturn(bool value) {
-    if (!_allowImageReturnOverridden) {
-      _allowImageReturn = value;
-    }
-  }
-
-  void _followGlobalAllowImageReturn(bool value) {
-    _allowImageReturnOverridden = false;
-    _allowImageReturn = value;
-  }
+  /// 图片返回固定开启，不再提供全局或单会话关闭开关。
+  bool get allowImageReturn => true;
 
   bool revoked;
   bool writeRevoked;
@@ -112,8 +89,8 @@ class McpClientSession {
     'workspaceSessionId': workspaceSessionId,
     'leaseToken': leaseToken,
     'writeCount': writeCount,
+    'protocolVersion': protocolVersion,
     'allowImageReturn': allowImageReturn,
-    'allowImageReturnOverridden': allowImageReturnOverridden,
     'revoked': revoked,
     'writeRevoked': writeRevoked,
   };
@@ -127,28 +104,22 @@ class McpClientSession {
     'lastActivityAt': lastActivityAt.toIso8601String(),
     'boundProjectId': boundProjectId,
     'writeCount': writeCount,
+    'protocolVersion': protocolVersion,
     'allowImageReturn': allowImageReturn,
     'revoked': revoked,
     'writeRevoked': writeRevoked,
   };
 }
 
-/// MCP 的令牌、作品授权、会话与本地导入目录管理。
+/// MCP 的作品授权、会话与本地导入目录管理。
 class McpAuthManager extends ChangeNotifier {
   McpAuthManager({
-    String? token,
-    bool autoGenerateToken = true,
     this.maxAssetBytes = kMcpDefaultMaxAssetBytes,
     Iterable<String> allowedImportDirs = const [],
     Random? random,
     DateTime Function()? clock,
   }) : _random = random ?? Random.secure(),
        _clock = clock ?? DateTime.now {
-    if (token != null) {
-      setToken(token);
-    } else if (autoGenerateToken) {
-      _token = _generateToken();
-    }
     for (final dir in allowedImportDirs) {
       _insertAllowedImportDir(dir);
     }
@@ -160,36 +131,14 @@ class McpAuthManager extends ChangeNotifier {
   /// 单个导入素材文件允许的最大字节数。
   final int maxAssetBytes;
 
-  String? _token;
-  int _tokenGeneration = 0;
-  bool _defaultAllowImageReturn = true;
   final Map<String, McpProjectGrant> _grants = {};
   final Map<String, McpClientSession> _sessions = {};
   final List<String> _allowedImportDirs = [];
 
-  String? get token => _token;
+  /// 返图固定允许，不再提供全局关闭开关。
+  bool get defaultAllowImageReturn => true;
 
-  /// 令牌代次；每次令牌变更、轮换或清空递增，供服务端吊销旧会话与 SSE。
-  int get tokenGeneration => _tokenGeneration;
-
-  /// 兼容旧 MCP 命名：桌面端展示给用户的配对令牌。
-  String? get pairingToken => _token;
-
-  bool get hasToken => _token != null && _token!.isNotEmpty;
-
-  /// 全局的图片返回开关；未被单个会话覆盖时生效。
-  bool get defaultAllowImageReturn => _defaultAllowImageReturn;
-  set defaultAllowImageReturn(bool value) {
-    if (_defaultAllowImageReturn == value) return;
-    _defaultAllowImageReturn = value;
-    for (final session in _sessions.values) {
-      session._applyGlobalAllowImageReturn(value);
-    }
-    notifyListeners();
-  }
-
-  bool get allowImageReturn => _defaultAllowImageReturn;
-  set allowImageReturn(bool value) => defaultAllowImageReturn = value;
+  bool get allowImageReturn => true;
 
   List<McpProjectGrant> get grants => List.unmodifiable(_grants.values);
 
@@ -208,54 +157,9 @@ class McpAuthManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 设置固定令牌；空字符串视为拒绝设置并抛出参数错误。
-  void setToken(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) {
-      throw ArgumentError.value(value, 'token', 'MCP 令牌不能为空');
-    }
-    if (_token == trimmed) return;
-    _token = trimmed;
-    _tokenGeneration++;
-    notifyListeners();
-  }
 
-  /// 生成并保存新的高熵随机令牌。
-  String rotateToken() {
-    _token = _generateToken();
-    _tokenGeneration++;
-    notifyListeners();
-    return _token!;
-  }
-
-  String rotatePairingToken() => rotateToken();
-
-  void clearToken() {
-    if (_token == null) return;
-    _token = null;
-    _tokenGeneration++;
-    notifyListeners();
-  }
-
-  void invalidatePairingToken() => clearToken();
-
-  /// 使用常量时间比较校验明文令牌，避免长度或内容差异泄露时序信息。
-  bool verifyToken(String? candidate) {
-    final expected = _token;
-    if (expected == null || expected.isEmpty || candidate == null) {
-      return false;
-    }
-    return _constantTimeEquals(expected, candidate);
-  }
-
-  bool verifyPairingToken(String? candidate) => verifyToken(candidate);
-
-  /// 授权作品；默认授予写入权限。
-  void authorizeProject(
-    String projectId, {
-    String? title,
-    bool canWrite = true,
-  }) {
+  /// 授权作品；授权即默认可写，并重置用户此前的“停止并接管”状态。
+  void authorizeProject(String projectId, {String? title}) {
     final id = projectId.trim();
     if (id.isEmpty) {
       throw ArgumentError.value(projectId, 'projectId', '作品 ID 不能为空');
@@ -265,15 +169,11 @@ class McpAuthManager extends ChangeNotifier {
       if (title != null && title.trim().isNotEmpty) {
         existing.projectTitle = title.trim();
       }
-      existing.canWrite = canWrite;
-      if (canWrite) {
-        existing.writeRevoked = false;
-      }
+      existing.writeRevoked = false;
     } else {
       _grants[id] = McpProjectGrant(
         projectId: id,
         projectTitle: title?.trim() ?? '',
-        canWrite: canWrite,
         grantedAt: _clock(),
         writeRevoked: false,
       );
@@ -282,47 +182,27 @@ class McpAuthManager extends ChangeNotifier {
   }
 
   /// 从持久化配置同步作品授权元数据，绝不清除用户已触发的 `writeRevoked`。
-  void syncProjectGrant(
-    String projectId, {
-    String? title,
-    required bool canWrite,
-  }) {
+  void syncProjectGrant(String projectId, {String? title}) {
     final id = projectId.trim();
     if (id.isEmpty) return;
     final existing = _grants[id];
     if (existing != null) {
-      var changed = false;
       final trimmedTitle = title?.trim() ?? '';
       if (trimmedTitle.isNotEmpty && existing.projectTitle != trimmedTitle) {
         existing.projectTitle = trimmedTitle;
-        changed = true;
+        notifyListeners();
       }
-      if (existing.canWrite != canWrite) {
-        existing.canWrite = canWrite;
-        changed = true;
-      }
-      if (changed) notifyListeners();
       return;
     }
     _grants[id] = McpProjectGrant(
       projectId: id,
       projectTitle: title?.trim() ?? '',
-      canWrite: canWrite,
       grantedAt: _clock(),
       writeRevoked: false,
     );
     notifyListeners();
   }
 
-  void setProjectWritable(String projectId, bool canWrite) {
-    final grant = _grants[projectId.trim()];
-    if (grant == null) return;
-    grant.canWrite = canWrite;
-    if (canWrite) {
-      grant.writeRevoked = false;
-    }
-    notifyListeners();
-  }
 
   void revokeProject(String projectId) {
     final removed = _grants.remove(projectId.trim());
@@ -357,7 +237,7 @@ class McpAuthManager extends ChangeNotifier {
     String? mcpSessionId,
     String clientName = 'unknown',
     String clientVersion = '',
-    bool? allowImageReturn,
+    String protocolVersion = '',
   }) {
     var id = mcpSessionId?.trim() ?? '';
     if (id.isEmpty) {
@@ -375,8 +255,7 @@ class McpAuthManager extends ChangeNotifier {
       clientVersion: clientVersion.trim(),
       connectedAt: now,
       lastActivityAt: now,
-      allowImageReturn: allowImageReturn ?? _defaultAllowImageReturn,
-      allowImageReturnOverridden: allowImageReturn != null,
+      protocolVersion: protocolVersion.trim(),
     );
     _sessions[id] = session;
     notifyListeners();
@@ -430,22 +309,6 @@ class McpAuthManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 覆盖单会话的返图开关；传 null 恢复跟随全局配置。
-  bool setSessionAllowImageReturn(
-    String mcpSessionId,
-    bool? allowImageReturn,
-  ) {
-    final session = _sessions[mcpSessionId];
-    if (session == null) return false;
-    if (allowImageReturn == null) {
-      session._followGlobalAllowImageReturn(_defaultAllowImageReturn);
-    } else {
-      session.allowImageReturn = allowImageReturn;
-    }
-    session.lastActivityAt = _clock();
-    notifyListeners();
-    return true;
-  }
 
   /// 记录一次成功写入；已吊销会话不计数。
   bool recordSessionWrite(String mcpSessionId) {
@@ -513,10 +376,6 @@ class McpAuthManager extends ChangeNotifier {
     if (_allowedImportDirs.isEmpty) return;
     _allowedImportDirs.clear();
     notifyListeners();
-  }
-
-  void setDefaultAllowImageReturn(bool value) {
-    defaultAllowImageReturn = value;
   }
 
   /// 校验并返回授权目录白名单内的真实文件路径。
@@ -653,8 +512,6 @@ class McpAuthManager extends ChangeNotifier {
     }
   }
 
-  String _generateToken() => _generateRandomToken(32);
-
   String _generateRandomToken(int byteCount) {
     final bytes = List<int>.generate(byteCount, (_) => _random.nextInt(256));
     return base64UrlEncode(bytes).replaceAll('=', '');
@@ -700,15 +557,5 @@ class McpAuthManager extends ChangeNotifier {
     if (normalizedFile == normalizedDir) return true;
     return normalizedFile.length > normalizedPrefix.length &&
         normalizedFile.startsWith(normalizedPrefix);
-  }
-
-  static bool _constantTimeEquals(String expected, String candidate) {
-    final left = sha256.convert(utf8.encode(expected)).bytes;
-    final right = sha256.convert(utf8.encode(candidate)).bytes;
-    var diff = 0;
-    for (var i = 0; i < left.length; i++) {
-      diff |= left[i] ^ right[i];
-    }
-    return diff == 0;
   }
 }
