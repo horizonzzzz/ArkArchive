@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
@@ -869,6 +870,38 @@ void main() {
     await tester.tap(find.textContaining('点击重试').first);
     await tester.pumpAndSettle();
     expect(resources.thumbnailRequests.length, greaterThan(before));
+  });
+
+  test('音频试听异常分类：中断静默，区分远端缺失与本地失败', () {
+    expect(
+      classifyAudioPreviewError(
+        PlayerInterruptedException('interrupted'),
+        isRemote: true,
+      ),
+      isNull,
+    );
+    expect(
+      classifyAudioPreviewError(
+        PlayerException(404, 'HTTP 404 Not Found', null),
+        isRemote: true,
+      ),
+      '远端音频资源不存在或已失效（404）',
+    );
+    expect(
+      classifyAudioPreviewError(
+        PlayerException(500, 'timeout', null),
+        isRemote: true,
+      ),
+      '远端音频加载失败，可能资源已失效或网络异常',
+    );
+    expect(
+      classifyAudioPreviewError(StateError('boom'), isRemote: true),
+      '远端音频加载失败，可能资源已失效或网络异常',
+    );
+    expect(
+      classifyAudioPreviewError(StateError('decode error'), isRemote: false),
+      '本地音频暂时无法试听',
+    );
   });
 
   testWidgets('音频试听失败后把试听按钮换成重试入口', (tester) async {

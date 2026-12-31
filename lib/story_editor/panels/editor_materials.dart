@@ -92,6 +92,7 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
   Object? _error;
   String? _playing;
   bool _catalogOffline = false;
+  int _playRequest = 0;
   final _failedAudio = <String>{};
   bool get _isOffline => _cgOffline || _catalogOffline;
 
@@ -462,10 +463,11 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
 
   Future<void> _play(EditorMaterialItem item) async {
     final key = item.key;
+    final request = ++_playRequest;
     _failedAudio.remove(key);
     if (_playing == key) {
+      setState(() => _playing = null);
       await _player.stop();
-      if (mounted) setState(() => _playing = null);
       return;
     }
     final local = item.localAsset ?? widget.assets[key];
@@ -486,33 +488,48 @@ class _EditorMaterialPickerState extends State<EditorMaterialPicker> {
       uri = local != null
           ? await _audioFiles.resolve(local.uri, () async => local.bytes)
           : _catalog?.audio(key);
-    } catch (_) {
-      if (mounted) {
-        AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
-        setState(() => _failedAudio.add(key));
+    } catch (error) {
+      if (mounted && _playRequest == request) {
+        final message = classifyAudioPreviewError(
+          error,
+          isRemote: local == null,
+        );
+        if (message != null) {
+          AkToast.show(context, message, tone: AkToastTone.danger);
+          setState(() => _failedAudio.add(key));
+        }
       }
       return;
     }
-    if (!mounted) return;
+    if (!mounted || _playRequest != request) return;
     if (uri == null) {
+      AkToast.show(context, '未找到对应的音频资源地址', tone: AkToastTone.danger);
       setState(() => _failedAudio.add(key));
       return;
     }
     try {
       await _player.setAudioSource(AudioSource.uri(uri));
-      if (mounted) {
-        setState(() {
-          _playing = key;
-          _failedAudio.remove(key);
-        });
-      }
+      if (!mounted || _playRequest != request) return;
+      setState(() {
+        _playing = key;
+        _failedAudio.remove(key);
+      });
       await _player.play();
-      if (mounted && _playing == key) setState(() => _playing = null);
-    } catch (_) {
-      if (mounted) {
-        AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
-        setState(() => _failedAudio.add(key));
+      if (mounted && _playRequest == request && _playing == key) {
+        setState(() => _playing = null);
       }
+    } catch (error) {
+      if (!mounted || _playRequest != request) return;
+      final message = classifyAudioPreviewError(
+        error,
+        isRemote: local == null,
+      );
+      if (message == null) return;
+      AkToast.show(context, message, tone: AkToastTone.danger);
+      setState(() {
+        if (_playing == key) _playing = null;
+        _failedAudio.add(key);
+      });
     }
   }
 
@@ -966,10 +983,25 @@ class EditorMaterialAudioButton extends StatefulWidget {
       _EditorMaterialAudioButtonState();
 }
 
+/// 将音频试听异常映射为面向用户的提示；切歌或停止触发的中断返回 null。
+@visibleForTesting
+String? classifyAudioPreviewError(Object error, {required bool isRemote}) {
+  if (error is PlayerInterruptedException) return null;
+  if (!isRemote) return '本地音频暂时无法试听';
+  if (error is PlayerException) {
+    final text = error.message?.toLowerCase() ?? '';
+    if (text.contains('404') || text.contains('not found')) {
+      return '远端音频资源不存在或已失效（404）';
+    }
+  }
+  return '远端音频加载失败，可能资源已失效或网络异常';
+}
+
 class _EditorMaterialAudioButtonState extends State<EditorMaterialAudioButton> {
   final _player = AudioPlayer();
   final _audioFiles = EditorAudioFiles();
   bool _playing = false;
+  int _playRequest = 0;
 
   @override
   void dispose() {
@@ -979,9 +1011,10 @@ class _EditorMaterialAudioButtonState extends State<EditorMaterialAudioButton> {
   }
 
   Future<void> _toggle() async {
+    final request = ++_playRequest;
     if (_playing) {
+      setState(() => _playing = false);
       await _player.stop();
-      if (mounted) setState(() => _playing = false);
       return;
     }
     final local = widget.localAsset;
@@ -1000,28 +1033,38 @@ class _EditorMaterialAudioButtonState extends State<EditorMaterialAudioButton> {
       uri = local != null
           ? await _audioFiles.resolve(local.uri, () async => local.bytes)
           : (await widget.resources.pickerCatalog()).audio(widget.materialKey);
-    } catch (_) {
-      if (mounted) {
-        AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
+    } catch (error) {
+      if (mounted && _playRequest == request) {
+        final message = classifyAudioPreviewError(
+          error,
+          isRemote: local == null,
+        );
+        if (message != null) {
+          AkToast.show(context, message, tone: AkToastTone.danger);
+        }
       }
       return;
     }
-    if (!mounted) return;
+    if (!mounted || _playRequest != request) return;
     if (uri == null) {
-      AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
+      AkToast.show(context, '未找到对应的音频资源地址', tone: AkToastTone.danger);
       return;
     }
     try {
       await _player.setAudioSource(AudioSource.uri(uri));
-      if (!mounted) return;
+      if (!mounted || _playRequest != request) return;
       setState(() => _playing = true);
       await _player.play();
-    } catch (_) {
-      if (mounted) {
-        AkToast.show(context, '音频暂时无法试听', tone: AkToastTone.danger);
-      }
+    } catch (error) {
+      if (!mounted || _playRequest != request) return;
+      final message = classifyAudioPreviewError(
+        error,
+        isRemote: local == null,
+      );
+      if (message == null) return;
+      AkToast.show(context, message, tone: AkToastTone.danger);
     } finally {
-      if (mounted) setState(() => _playing = false);
+      if (mounted && _playRequest == request) setState(() => _playing = false);
     }
   }
 
