@@ -8,7 +8,7 @@ import 'agent_ui_test_helpers.dart';
 
 void main() {
   group('McpSettingsPanel', () {
-    testWidgets('未启用状态展示开关与端口校验，非法端口不回调', (tester) async {
+    testWidgets('未启用状态展示开关与折叠端口校验，非法端口不回调', (tester) async {
       setTestSurface(tester, size: const Size(1280, 2400));
       bool? enabled;
       int? port;
@@ -30,12 +30,22 @@ void main() {
 
       expect(find.text('未启用'), findsOneWidget);
       expect(find.text('连接配置与令牌'), findsNothing);
-      expect(find.text('http://127.0.0.1:38471/mcp'), findsOneWidget);
-      await tapKey(tester, 'mcp-copy-endpoint');
-      expect(copyEndpoint, 1);
+      expect(find.text('Bearer Token'), findsNothing);
+      // 未启用时不展示地址与客户端配置，也不含令牌相关操作。
+      expect(find.text('http://127.0.0.1:38471/mcp'), findsNothing);
+      expect(find.byKey(const Key('mcp-copy-endpoint')), findsNothing);
+      expect(find.byKey(const Key('mcp-token-rotate')), findsNothing);
+      expect(find.text('重置令牌'), findsNothing);
+      expect(find.text('复制客户端配置'), findsNothing);
 
       await tapKey(tester, 'mcp-enabled-switch');
       expect(enabled, isTrue);
+
+      // 高级设置默认折叠。
+      expect(find.byKey(const Key('mcp-port-input')), findsNothing);
+      expect(find.byKey(const Key('mcp-port-save')), findsNothing);
+      await tapKey(tester, 'mcp-advanced-toggle');
+      expect(find.byKey(const Key('mcp-port-input')), findsOneWidget);
 
       // 非法端口：1023 与 65536 都拒绝。
       for (final bad in ['1023', '65536', 'abc', '-1']) {
@@ -53,8 +63,9 @@ void main() {
       await enterKey(tester, 'mcp-port-input', '45000');
       await tapKey(tester, 'mcp-port-save');
       expect(port, 45000);
+      expect(copyEndpoint, 0);
 
-      // 外部配置变化后端口输入框同步。
+      // 外部配置变化后端口输入框与折叠按钮文案同步。
       await tester.pumpWidget(
         wrapAgentWidget(
           McpSettingsPanel(
@@ -67,14 +78,13 @@ void main() {
         ),
       );
       expect(inputText(tester, 'mcp-port-input'), '52000');
+      expect(find.text('高级设置（端口 52000）'), findsOneWidget);
     });
 
-    testWidgets('运行中展示地址、异常信息、令牌脱敏与客户端配置复制', (tester) async {
+    testWidgets('运行中展示地址、异常信息与客户端配置复制', (tester) async {
       setTestSurface(tester, size: const Size(1280, 2600));
       var copyConfigCalls = 0;
-      var copyToken = 0;
-      var rotate = 0;
-      const token = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk01234';
+      var copyEndpointCalls = 0;
       const endpoint = 'http://127.0.0.1:38471/mcp';
       const clientJson =
           '{"mcpServers":{"ark-archive":{"url":"http://127.0.0.1:38471/mcp"}}}';
@@ -84,32 +94,23 @@ void main() {
             config: const AiMcpConfig(enabled: true),
             runtimeState: McpServerRuntimeState.running,
             endpointUrl: endpoint,
-            bearerToken: token,
             clientConfigJson: clientJson,
             projects: const [],
             activeSessions: const [],
             onCopyConfig: () => copyConfigCalls = (copyConfigCalls) + 1,
-            onCopyToken: () => copyToken++,
-            onRotateToken: () => rotate++,
+            onCopyEndpoint: () => copyEndpointCalls++,
           ),
         ),
       );
 
       expect(find.text('运行中'), findsOneWidget);
       expect(find.text(endpoint), findsOneWidget);
-      expect(find.text('连接配置与令牌'), findsOneWidget);
       expect(find.text(clientJson), findsOneWidget);
-      expect(find.text(token), findsNothing);
+      expect(find.text('Bearer Token'), findsNothing);
+      expect(find.textContaining('Authorization'), findsNothing);
 
-      await tapKey(tester, 'mcp-token-toggle');
-      expect(find.text(token), findsOneWidget);
-      await tapKey(tester, 'mcp-token-toggle');
-      expect(find.text(token), findsNothing);
-
-      await tapKey(tester, 'mcp-token-copy');
-      expect(copyToken, 1);
-      await tapKey(tester, 'mcp-token-rotate');
-      expect(rotate, 1);
+      await tapKey(tester, 'mcp-copy-endpoint');
+      expect(copyEndpointCalls, 1);
       await tapKey(tester, 'mcp-copy-client-config');
       expect(copyConfigCalls, 1);
 
@@ -121,7 +122,6 @@ void main() {
             runtimeState: McpServerRuntimeState.error,
             endpointUrl: endpoint,
             runtimeError: '端口 38471 已被占用',
-            bearerToken: token,
             projects: const [],
             activeSessions: const [],
           ),
@@ -131,19 +131,16 @@ void main() {
       expect(find.text('端口 38471 已被占用'), findsOneWidget);
     });
 
-    testWidgets('作品授权默认可写、可切只读与取消授权，空态提示', (tester) async {
+    testWidgets('作品授权单行开关、无只读可写切换且空态提示', (tester) async {
       setTestSurface(tester, size: const Size(1280, 2600));
-      final calls = <String>[];
+      final authorizes = <String>[];
       final revokes = <String>[];
       await tester.pumpWidget(
         wrapAgentWidget(
           McpSettingsPanel(
-            config: const AiMcpConfig(
-              authorizedProjects: <String, AiMcpProjectGrantConfig>{
-                'p1': AiMcpProjectGrantConfig(projectId: 'p1'),
-                'p2': AiMcpProjectGrantConfig(projectId: 'p2', canWrite: false),
-              },
-            ),
+            config: const AiMcpConfig(enabled: true)
+                .withProjectGrant('p1')
+                .withProjectGrant('p2'),
             runtimeState: McpServerRuntimeState.stopped,
             projects: const [
               McpProjectEntryView(
@@ -151,20 +148,17 @@ void main() {
                 title: '泰拉编年史',
                 isOpenInEditor: true,
                 isAuthorized: true,
-                canWrite: true,
                 hasActiveWriterSession: true,
               ),
               McpProjectEntryView(
                 projectId: 'p2',
                 title: '罗德岛日志',
                 isAuthorized: true,
-                canWrite: false,
               ),
               McpProjectEntryView(projectId: 'p3', title: '未授权作品'),
             ],
             activeSessions: const [],
-            onAuthorizeProject: (projectId, {required canWrite}) =>
-                calls.add('$projectId:$canWrite'),
+            onAuthorizeProject: authorizes.add,
             onRevokeProject: revokes.add,
           ),
         ),
@@ -175,31 +169,26 @@ void main() {
       expect(find.text('外部编辑中'), findsOneWidget);
       expect(find.text('罗德岛日志'), findsOneWidget);
 
-      // 未授权作品打开时默认以可写授权。
+      // 不再提供「可写 / 只读」二级权限按钮行。
+      expect(find.text('权限'), findsNothing);
+      expect(find.text('可写'), findsNothing);
+      expect(find.text('只读'), findsNothing);
+      expect(find.byKey(const Key('mcp-project-writable-p1')), findsNothing);
+      expect(find.byKey(const Key('mcp-project-readonly-p1')), findsNothing);
+
       await tapKey(tester, 'mcp-project-auth-p3', settle: false);
       await tester.pump();
-      expect(calls, ['p3:true']);
+      expect(authorizes, ['p3']);
 
-      // 已授权作品可切换只读 / 可写。
-      await tapKey(tester, 'mcp-project-readonly-p1', settle: false);
-      await tester.pump();
-      expect(calls.last, 'p1:false');
-      await tapKey(tester, 'mcp-project-writable-p2', settle: false);
-      await tester.pump();
-      expect(calls.last, 'p2:true');
-
-      // 关闭开关即撤销授权。
       await tapKey(tester, 'mcp-project-auth-p1', settle: false);
       await tester.pump();
       expect(revokes, ['p1']);
     });
 
-    testWidgets('无作品时展示空态；目录白名单可添加与移除；协作开关回调', (tester) async {
+    testWidgets('无作品时展示空态；目录白名单可添加与移除；无行为开关', (tester) async {
       setTestSurface(tester, size: const Size(1280, 2600));
       final removed = <String>[];
       var added = 0;
-      bool? followFocus;
-      bool? allowImage;
       await tester.pumpWidget(
         wrapAgentWidget(
           McpSettingsPanel(
@@ -211,8 +200,6 @@ void main() {
             activeSessions: const [],
             onAddImportDir: () => added++,
             onRemoveImportDir: removed.add,
-            onFollowFocusChanged: (value) => followFocus = value,
-            onAllowImageReturnChanged: (value) => allowImage = value,
           ),
         ),
       );
@@ -221,15 +208,19 @@ void main() {
       expect(find.text('/tmp/assets'), findsOneWidget);
       expect(find.text('/data/music'), findsOneWidget);
 
+      // 已移除协作行为开关。
+      expect(find.text('允许返回试播画面与素材拼图'), findsNothing);
+      expect(find.text('编辑器跟随高亮定位'), findsNothing);
+      expect(find.byKey(const Key('mcp-follow-focus-switch')), findsNothing);
+      expect(
+        find.byKey(const Key('mcp-allow-image-return-switch')),
+        findsNothing,
+      );
+
       await tapKey(tester, 'mcp-remove-import-dir-1');
       expect(removed, ['/data/music']);
       await tapKey(tester, 'mcp-add-import-dir');
       expect(added, 1);
-
-      await tapKey(tester, 'mcp-follow-focus-switch');
-      expect(followFocus, isFalse);
-      await tapKey(tester, 'mcp-allow-image-return-switch');
-      expect(allowImage, isFalse);
     });
 
     testWidgets('活跃外部会话逐条展示并支持停止接管与断开', (tester) async {
@@ -292,12 +283,11 @@ void main() {
   });
 
   group('编辑器 MCP 组件', () {
-    testWidgets('McpEditorToolbarChip 按状态展示文案并可点击', (tester) async {
+    testWidgets('McpEditorToolbarChip 为无文字紧凑图标按钮并按状态切换 tooltip', (tester) async {
       setTestSurface(tester, size: const Size(900, 400));
       var taps = 0;
       Future<void> pumpChip({
         required bool isAuthorized,
-        required bool canWrite,
         bool hasActiveSession = false,
         bool serviceEnabled = true,
       }) {
@@ -307,7 +297,6 @@ void main() {
               alignment: Alignment.topLeft,
               child: McpEditorToolbarChip(
                 isAuthorized: isAuthorized,
-                canWrite: canWrite,
                 hasActiveSession: hasActiveSession,
                 serviceEnabled: serviceEnabled,
                 onPressed: () => taps++,
@@ -318,44 +307,41 @@ void main() {
         );
       }
 
-      await pumpChip(isAuthorized: false, canWrite: false);
-      expect(find.text('MCP 未授权'), findsOneWidget);
-
-      await pumpChip(
-        isAuthorized: false,
-        canWrite: false,
-        serviceEnabled: false,
+      AkIconButton chip() => tester.widget<AkIconButton>(
+        find.byKey(const Key('mcp-editor-toolbar-chip')),
       );
-      expect(find.text('MCP 未启用'), findsOneWidget);
 
-      await pumpChip(isAuthorized: true, canWrite: true);
-      expect(find.text('MCP 可写'), findsOneWidget);
+      await pumpChip(isAuthorized: false);
+      expect(find.byType(AkIconButton), findsOneWidget);
+      expect(find.byType(Text), findsNothing);
+      expect(chip().icon, Icons.hub_outlined);
+      expect(chip().tooltip, 'MCP 未授权当前作品（点击授权）');
+      expect(chip().selected, isFalse);
+      expect(find.byType(AkPulseDot), findsNothing);
 
-      await pumpChip(isAuthorized: true, canWrite: false);
-      expect(find.text('MCP 只读'), findsOneWidget);
+      await pumpChip(isAuthorized: false, serviceEnabled: false);
+      expect(chip().tooltip, 'MCP 未启用（点击查看）');
+
+      await pumpChip(isAuthorized: true);
+      expect(chip().tooltip, 'MCP 已授权当前作品（点击管理）');
+      expect(chip().selected, isTrue);
 
       await pumpChip(
         isAuthorized: true,
-        canWrite: true,
         hasActiveSession: true,
         serviceEnabled: false,
       );
-      expect(find.text('MCP 外部编辑中'), findsOneWidget);
+      expect(chip().tooltip, 'MCP 外部编辑中（点击管理）');
+      expect(chip().selected, isTrue);
+      expect(find.byType(AkPulseDot), findsOneWidget);
+      expect(find.byType(Text), findsNothing);
 
       await tapKey(tester, 'mcp-editor-toolbar-chip', settle: false);
       await tester.pump();
-      await tapKey(tester, 'mcp-editor-toolbar-chip', settle: false);
-      await tester.pump();
-      await tapKey(tester, 'mcp-editor-toolbar-chip', settle: false);
-      await tester.pump();
-      await tapKey(tester, 'mcp-editor-toolbar-chip', settle: false);
-      await tester.pump();
-      await tapKey(tester, 'mcp-editor-toolbar-chip', settle: false);
-      await tester.pump();
-      expect(taps, 5);
+      expect(taps, 1);
     });
 
-    testWidgets('作品授权弹窗提示未启用、默认可写授权、只读切换与接管', (tester) async {
+    testWidgets('作品授权弹窗提示未启用、单开关授权与撤权且无权限切换', (tester) async {
       setTestSurface(tester, size: const Size(1000, 1200));
       final authCalls = <String>[];
       final revokes = <String>[];
@@ -391,8 +377,7 @@ void main() {
                       boundProjectTitle: '其他作品',
                     ),
                   ],
-                  onAuthorizeProject: (id, {required canWrite}) =>
-                      authCalls.add('$id:$canWrite'),
+                  onAuthorizeProject: authCalls.add,
                   onRevokeProject: revokes.add,
                   onStopAndTakeOverSession: takeovers.add,
                   onOpenMcpSettings: () => openedSettings++,
@@ -418,13 +403,16 @@ void main() {
       await tapKey(tester, 'mcp-auth-dialog-takeover-s1');
       expect(takeovers, ['s1']);
 
-      // 开启授权默认直接可写。
+      // 开启授权直接授权当前作品，不再有可写/只读切换。
+      expect(find.byKey(const Key('mcp-auth-dialog-writable')), findsNothing);
+      expect(find.byKey(const Key('mcp-auth-dialog-readonly')), findsNothing);
+      expect(find.text('可写（默认）'), findsNothing);
+      expect(find.text('只读'), findsNothing);
+
       await tapKey(tester, 'mcp-auth-dialog-toggle');
-      expect(authCalls, ['p1:true']);
-      await tapKey(tester, 'mcp-auth-dialog-readonly');
-      expect(authCalls, ['p1:true', 'p1:false']);
-      await tapKey(tester, 'mcp-auth-dialog-writable');
-      expect(authCalls, ['p1:true', 'p1:false', 'p1:true']);
+      expect(authCalls, ['p1']);
+      expect(find.byKey(const Key('mcp-auth-dialog-writable')), findsNothing);
+      expect(find.byKey(const Key('mcp-auth-dialog-readonly')), findsNothing);
 
       // 关闭授权回退为撤销。
       await tapKey(tester, 'mcp-auth-dialog-toggle');
@@ -436,9 +424,10 @@ void main() {
       expect(find.byType(AkDialog), findsNothing);
     });
 
-    testWidgets('作品授权弹窗已授权时直接展示权限切换与完整设置入口', (tester) async {
+    testWidgets('作品授权弹窗已授权时直接展示开关与完整设置入口', (tester) async {
       setTestSurface(tester, size: const Size(1000, 1200));
       final authCalls = <String>[];
+      final revokes = <String>[];
       var openedSettings = 0;
       await tester.pumpWidget(
         wrapAgentWidget(
@@ -455,8 +444,8 @@ void main() {
                   config: const AiMcpConfig(enabled: true)
                       .withProjectGrant('p1'),
                   runtimeState: McpServerRuntimeState.running,
-                  onAuthorizeProject: (id, {required canWrite}) =>
-                      authCalls.add('$id:$canWrite'),
+                  onAuthorizeProject: authCalls.add,
+                  onRevokeProject: revokes.add,
                   onOpenMcpSettings: () => openedSettings++,
                 ),
               ),
@@ -470,11 +459,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('运行中'), findsOneWidget);
       expect(find.textContaining('桌面 MCP 服务尚未启用'), findsNothing);
-      expect(find.byKey(const Key('mcp-auth-dialog-writable')), findsOneWidget);
-      expect(find.byKey(const Key('mcp-auth-dialog-readonly')), findsOneWidget);
+      expect(find.byKey(const Key('mcp-auth-dialog-writable')), findsNothing);
+      expect(find.byKey(const Key('mcp-auth-dialog-readonly')), findsNothing);
 
-      await tapKey(tester, 'mcp-auth-dialog-readonly');
-      expect(authCalls, ['p1:false']);
+      await tapKey(tester, 'mcp-auth-dialog-toggle');
+      expect(revokes, ['p1']);
+      expect(authCalls, isEmpty);
 
       await tapKey(tester, 'mcp-auth-dialog-open-settings');
       expect(openedSettings, 1);

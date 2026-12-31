@@ -4,8 +4,6 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
-import 'package:arknights_story_player/story_editor/agent/protocols/chat_protocol.dart'
-    show sanitizeAiText;
 import 'package:arknights_story_player/story_editor/agent/provider_presets.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 
@@ -1144,50 +1142,20 @@ void main() {
       expect(defaults.enabled, isFalse);
       expect(defaults.port, AiMcpConfig.defaultPort);
       expect(defaults.port, 38471);
-      expect(defaults.followFocus, isTrue);
-      expect(defaults.allowImageReturn, isTrue);
-      expect(defaults.authorizedProjects, isEmpty);
+      expect(defaults.authorizedProjectIds, isEmpty);
       expect(defaults.allowedImportDirs, isEmpty);
       expect(defaults.isProjectAuthorized('p1'), isFalse);
-      expect(defaults.isProjectWritable('p1'), isFalse);
 
-      // 产品要求：授权默认直接可写。
       final granted = defaults.withProjectGrant(' p1 ');
       expect(granted.isProjectAuthorized('p1'), isTrue);
-      expect(granted.isProjectWritable('p1'), isTrue);
-      expect(granted.authorizedProjects['p1']?.projectId, 'p1');
-      expect(granted.authorizedProjects['p1']?.canWrite, isTrue);
+      expect(granted.authorizedProjectIds, {'p1'});
       expect(defaults.isProjectAuthorized('p1'), isFalse);
-
-      final readonly = granted.withProjectGrant('p1', canWrite: false);
-      expect(readonly.isProjectAuthorized('p1'), isTrue);
-      expect(readonly.isProjectWritable('p1'), isFalse);
-      expect(readonly.authorizedProjects['p1']?.canWrite, isFalse);
-      expect(granted.isProjectWritable('p1'), isTrue);
 
       expect(defaults.withProjectGrant('  '), defaults);
       expect(defaults.withoutProjectGrant('missing'), defaults);
-      final revoked = readonly.withoutProjectGrant(' p1 ');
+      final revoked = granted.withoutProjectGrant(' p1 ');
       expect(revoked.isProjectAuthorized('p1'), isFalse);
       expect(revoked, defaults);
-
-      const grant = AiMcpProjectGrantConfig(projectId: 'p1');
-      expect(grant.canWrite, isTrue);
-      expect(grant.copyWith(canWrite: false).projectId, 'p1');
-      expect(grant.copyWith(canWrite: false).canWrite, isFalse);
-      expect(grant.copyWith(projectId: 'p2').projectId, 'p2');
-      expect(grant.toJson(), {'projectId': 'p1', 'canWrite': true});
-      expect(AiMcpProjectGrantConfig.fromJson(grant.toJson()), grant);
-      expect(
-        AiMcpProjectGrantConfig.fromJson(<String, Object?>{
-          'canWrite': false,
-        }, fallbackProjectId: 'p9'),
-        const AiMcpProjectGrantConfig(projectId: 'p9', canWrite: false),
-      );
-      expect(
-        AiMcpProjectGrantConfig.fromJson('bad'),
-        const AiMcpProjectGrantConfig(projectId: ''),
-      );
 
       final withDirs = defaults.copyWith(
         allowedImportDirs: const [' /tmp/a ', '', '/tmp/a', '/tmp/b'],
@@ -1198,7 +1166,7 @@ void main() {
         throwsUnsupportedError,
       );
       expect(
-        () => withDirs.authorizedProjects['x'] = grant,
+        () => withDirs.authorizedProjectIds.add('x'),
         throwsUnsupportedError,
       );
 
@@ -1211,7 +1179,7 @@ void main() {
       expect(a, isNot(granted));
     });
 
-    test('端口合法性、非法反序列化回退与完整 JSON 往返', () {
+    test('端口合法性、非法反序列化回退与新旧 JSON 迁移', () {
       expect(AiMcpConfig.isValidPort(0), isTrue);
       expect(AiMcpConfig.isValidPort(1024), isTrue);
       expect(AiMcpConfig.isValidPort(38471), isTrue);
@@ -1231,28 +1199,26 @@ void main() {
       final config = const AiMcpConfig().copyWith(
         enabled: true,
         port: 45555,
-        followFocus: false,
-        allowImageReturn: false,
-        authorizedProjects: <String, AiMcpProjectGrantConfig>{
-          'p1': const AiMcpProjectGrantConfig(projectId: 'p1'),
-          'p2': const AiMcpProjectGrantConfig(projectId: 'p2', canWrite: false),
-        },
+        authorizedProjectIds: const {'p2', 'p1'},
         allowedImportDirs: const ['/tmp/a', '/tmp/b'],
       );
       final json = config.toJson();
       expect(json['enabled'], isTrue);
       expect(json['port'], 45555);
-      expect(json['followFocus'], isFalse);
-      expect(json['allowImageReturn'], isFalse);
+      expect(json['authorizedProjectIds'], <String>['p1', 'p2']);
       expect(json['allowedImportDirs'], const ['/tmp/a', '/tmp/b']);
       expect(json.containsKey('token'), isFalse);
+      expect(json.containsKey('followFocus'), isFalse);
+      expect(json.containsKey('allowImageReturn'), isFalse);
+      expect(json.containsKey('authorizedProjects'), isFalse);
       expect(AiMcpConfig.fromJson(json), config);
 
-      // 宽松兼容：授权值可以是 bool 或缺少 projectId 的 Map；损坏条目 fail-closed 丢弃或降级只读。
-      final loose = AiMcpConfig.fromJson(<String, Object?>{
-        'enabled': 'yes',
-        'followFocus': 1,
-        'allowImageReturn': null,
+      // 旧格式 authorizedProjects（Map）平滑迁移；损坏或未知类型条目跳过，不 fail-open。
+      final migrated = AiMcpConfig.fromJson(<String, Object?>{
+        'enabled': true,
+        'port': 'bad',
+        'followFocus': false,
+        'allowImageReturn': false,
         'authorizedProjects': <String, Object?>{
           '': true,
           ' p1 ': true,
@@ -1260,21 +1226,25 @@ void main() {
           'p3': <String, Object?>{'projectId': 'ignored'},
           'p4': 'bad',
           'p5': <String, Object?>{'canWrite': 'corrupted'},
+          'p6': 42,
         },
         'allowedImportDirs': <Object?>[' /a ', '/a', '', 42, null],
       });
-      expect(loose.enabled, isFalse);
-      expect(loose.followFocus, isTrue);
-      expect(loose.allowImageReturn, isTrue);
-      expect(loose.port, AiMcpConfig.defaultPort);
-      expect(loose.authorizedProjects.keys, ['p1', 'p2', 'p3', 'p5']);
-      expect(loose.isProjectWritable('p1'), isTrue);
-      expect(loose.isProjectWritable('p2'), isFalse);
-      expect(loose.isProjectWritable('p3'), isTrue);
-      expect(loose.isProjectAuthorized('p4'), isFalse);
-      expect(loose.isProjectAuthorized('p5'), isTrue);
-      expect(loose.isProjectWritable('p5'), isFalse);
-      expect(loose.allowedImportDirs, ['/a']);
+      expect(migrated.enabled, isTrue);
+      expect(migrated.port, AiMcpConfig.defaultPort);
+      expect(migrated.authorizedProjectIds, {'p1', 'p2', 'p3'});
+      expect(migrated.isProjectAuthorized('p4'), isFalse);
+      expect(migrated.isProjectAuthorized('p5'), isFalse);
+      expect(migrated.isProjectAuthorized('p6'), isFalse);
+      expect(migrated.allowedImportDirs, ['/a']);
+
+      // 新格式存在时优先使用，忽略旧字段。
+      final preferNew = AiMcpConfig.fromJson(<String, Object?>{
+        'authorizedProjectIds': <Object?>[' p9 ', '', 42],
+        'authorizedProjects': <String, Object?>{'old': true},
+      });
+      expect(preferNew.authorizedProjectIds, {'p9'});
+      expect(preferNew.isProjectAuthorized('old'), isFalse);
     });
 
     test('AiSettings 兼容旧版缺少 mcp 字段且序列化不含令牌', () {
@@ -1294,164 +1264,104 @@ void main() {
       expect(json['mcp'], isA<Map<String, Object?>>());
       expect(AiSettings.fromJson(json), withMcp);
       final legacyEnabled = AiSettings.fromJson(<String, Object?>{
-        'mcp': <String, Object?>{'enabled': true},
+        'mcp': <String, Object?>{
+          'enabled': true,
+          'followFocus': false,
+          'allowImageReturn': false,
+          'authorizedProjects': <String, Object?>{
+            'p1': <String, Object?>{'canWrite': true},
+          },
+        },
       });
       expect(legacyEnabled.mcp.enabled, isTrue);
       expect(legacyEnabled.mcp.port, 38471);
-      expect(legacyEnabled.mcp.followFocus, isTrue);
-      expect(legacyEnabled.mcp.allowImageReturn, isTrue);
-      expect(legacyEnabled.mcp.authorizedProjects, isEmpty);
+      expect(legacyEnabled.mcp.authorizedProjectIds, {'p1'});
       expect(legacyEnabled.mcp.allowedImportDirs, isEmpty);
     });
   });
 
-  group('MCP 令牌安全存储', () {
-    test('独立存储键、生成 32 字节 Base64URL 令牌、重置与清除', () async {
-      expect(
-        AiSettingsRepository.mcpTokenSecretKey,
-        isNot(AiSettingsRepository.imageApiKeyKey),
-      );
-      expect(
-        AiSettingsRepository.mcpTokenSecretKey,
-        isNot(AiSettingsRepository.chatProviderApiKeyKey('default')),
-      );
-
+  group('MCP 配置持久化与备份', () {
+    test('保存 MCP 配置持久化且不落盘令牌', () async {
       final assetStore = _newAssetStore();
-      final secretStore = MemoryAiSecretStore();
-      final repo = _newRepository(assetStore, secretStore: secretStore);
-
-      expect(await repo.readMcpToken(), isNull);
-      final token = await repo.ensureMcpToken();
-      expect(token, isNotEmpty);
-      expect(token, matches(RegExp(r'^[A-Za-z0-9_-]+$')));
-      expect(token.length, 43);
-      expect(base64Url.decode(base64Url.normalize(token)).length, 32);
-      expect(secretStore.values[AiSettingsRepository.mcpTokenSecretKey], token);
-      expect(secretStore.values.length, 1);
-      expect(await repo.readMcpToken(), token);
-      expect(await repo.ensureMcpToken(), token);
-
-      final rotated = await repo.rotateMcpToken();
-      expect(rotated, isNot(token));
-      expect(rotated.length, 43);
-      expect(
-        secretStore.values[AiSettingsRepository.mcpTokenSecretKey],
-        rotated,
+      final repo = _newRepository(
+        assetStore,
+        secretStore: MemoryAiSecretStore(),
       );
-      expect(await repo.readMcpToken(), rotated);
-
-      await repo.clearMcpToken();
-      expect(await repo.readMcpToken(), isNull);
-      expect(secretStore.values, isEmpty);
-      final recreated = await repo.ensureMcpToken();
-      expect(recreated, isNot(rotated));
-      expect(await repo.readMcpToken(), recreated);
-    });
-
-    test('保存 MCP 配置持久化且不落盘令牌，并发操作串行化', () async {
-      final assetStore = _newAssetStore();
-      final secretStore = MemoryAiSecretStore();
-      final repo = _newRepository(assetStore, secretStore: secretStore);
-      final configA = const AiMcpConfig().copyWith(
+      const config = AiMcpConfig(
         enabled: true,
         port: 41000,
-        allowedImportDirs: const ['/tmp/a'],
+        authorizedProjectIds: {'p1'},
+        allowedImportDirs: ['/tmp/a'],
       );
-      final configB = configA.copyWith(
-        followFocus: false,
-        authorizedProjects: <String, AiMcpProjectGrantConfig>{
-          'p1': const AiMcpProjectGrantConfig(projectId: 'p1'),
-        },
-      );
-      final saved = await repo.saveMcpConfig(configA);
-      expect(saved.mcp, configA);
+      final saved = await repo.saveMcpConfig(config);
+      expect(saved.mcp, config);
       expect(saved.configVersion, 1);
       final loaded = await repo.loadSettings();
-      expect(loaded.mcp, configA);
+      expect(loaded.mcp, config);
 
-      final token = await repo.ensureMcpToken();
       final raw = await assetStore.readLocalRecord(aiSettingsRecordUri);
       expect(raw, isNotNull);
       final persisted = utf8.decode(raw!);
-      expect(persisted, isNot(contains(token)));
       expect(persisted, isNot(contains('token')));
       expect(
         (jsonDecode(persisted) as Map<String, Object?>)['mcp'],
         isA<Map<String, Object?>>(),
       );
-
-      final results = await Future.wait<Object?>([
-        repo.saveMcpConfig(configB),
-        repo.rotateMcpToken(),
-        repo.saveMcpConfig(configA),
-        repo.ensureMcpToken(),
-        repo.saveMcpConfig(configB),
-      ]);
-      final finalLoaded = await repo.loadSettings();
-      expect(finalLoaded.mcp, configB);
-      expect(finalLoaded.configVersion, 4);
-      expect(results[1], isA<String>());
-      expect(results[3], results[1]);
-      expect(await repo.readMcpToken(), results[1]);
-
-      final rotations = await Future.wait([
-        repo.rotateMcpToken(),
-        repo.rotateMcpToken(),
-      ]);
-      expect(rotations[0], isNot(rotations[1]));
-      expect(await repo.readMcpToken(), rotations[1]);
     });
 
-    test('安全存储不可用时降级纯内存且不影响对话与生图密钥脱敏', () async {
+    test('updateMcpConfig 并发原子更新不丢失且 configVersion 递增', () async {
       final assetStore = _newAssetStore();
-      final failing = MemoryAiSecretStore(failOperations: true);
-      final repo = _newRepository(assetStore, secretStore: failing);
-      final token = await repo.ensureMcpToken();
-      expect(token, isNotEmpty);
-      expect(repo.usingFallbackMemoryOnly, isTrue);
-      expect(failing.values, isEmpty);
-      expect(await repo.readMcpToken(), token);
-      expect(await repo.ensureMcpToken(), token);
-      final rotated = await repo.rotateMcpToken();
-      expect(rotated, isNot(token));
-      expect(await repo.readMcpToken(), rotated);
-      await repo.clearMcpToken();
-      expect(await repo.readMcpToken(), isNull);
-
-      final another = _newRepository(assetStore, secretStore: failing);
-      expect(await another.readMcpToken(), isNull);
-
-      final sanitized = sanitizeAiText(
-        'POST /mcp Authorization: Bearer $rotated token=$rotated',
-        rotated,
+      final repo = _newRepository(
+        assetStore,
+        secretStore: MemoryAiSecretStore(),
       );
-      expect(sanitized, isNot(contains(rotated)));
-      expect(sanitized, contains('[REDACTED]'));
+      await repo.saveMcpConfig(
+        const AiMcpConfig(
+          enabled: true,
+          authorizedProjectIds: {'p2'},
+          allowedImportDirs: ['/tmp/base'],
+        ),
+      );
+
+      final results = await Future.wait<AiSettings>([
+        repo.updateMcpConfig((c) => c.withProjectGrant('p1')),
+        repo.updateMcpConfig((c) => c.withoutProjectGrant('p2')),
+        repo.updateMcpConfig(
+          (c) => c.copyWith(
+            allowedImportDirs: <String>[...c.allowedImportDirs, '/tmp/a'],
+          ),
+        ),
+        repo.updateMcpConfig((c) => c.copyWith(port: 41234)),
+        repo.updateMcpConfig((c) => c.withProjectGrant('p3')),
+      ]);
+
+      final finalSettings = await repo.loadSettings();
+      expect(finalSettings.mcp.enabled, isTrue);
+      expect(finalSettings.mcp.authorizedProjectIds, {'p1', 'p3'});
+      expect(finalSettings.mcp.allowedImportDirs, ['/tmp/base', '/tmp/a']);
+      expect(finalSettings.mcp.port, 41234);
+      expect(finalSettings.configVersion, 6);
+      expect(results.map((s) => s.configVersion).toList(), [2, 3, 4, 5, 6]);
     });
 
-    test('exportSnapshot 不导出 MCP 令牌且 importSnapshot 保留本机 MCP 配置', () async {
+    test('exportSnapshot 不导出 MCP 配置且 importSnapshot 保留本机 MCP 配置', () async {
       final assetStore = _newAssetStore();
-      final secretStore = MemoryAiSecretStore();
-      final repo = _newRepository(assetStore, secretStore: secretStore);
-      final localMcp = const AiMcpConfig(
+      final repo = _newRepository(
+        assetStore,
+        secretStore: MemoryAiSecretStore(),
+      );
+      const localMcp = AiMcpConfig(
         enabled: true,
         port: 41234,
-        followFocus: false,
-        allowImageReturn: false,
-        authorizedProjects: {
-          'local_p1': AiMcpProjectGrantConfig(
-            projectId: 'local_p1',
-            canWrite: true,
-          ),
-        },
+        authorizedProjectIds: {'local_p1'},
         allowedImportDirs: ['/local/assets'],
       );
       await repo.saveMcpConfig(localMcp);
-      final localToken = await repo.ensureMcpToken();
 
       final exported = await repo.exportSnapshot();
-      expect(exported.providerApiKeys.values, isNot(contains(localToken)));
-      expect(exported.imageApiKey, isNot(localToken));
+      expect(exported.settings.mcp, localMcp);
+      expect(exported.providerApiKeys.values, isNot(contains('local_p1')));
+      expect(exported.imageApiKey, isNot(contains('local_p1')));
 
       final remoteSettings = AiSettings(
         chat: const AiChatConfig(
@@ -1469,14 +1379,7 @@ void main() {
         mcp: const AiMcpConfig(
           enabled: false,
           port: 50000,
-          followFocus: true,
-          allowImageReturn: true,
-          authorizedProjects: {
-            'remote_p1': AiMcpProjectGrantConfig(
-              projectId: 'remote_p1',
-              canWrite: false,
-            ),
-          },
+          authorizedProjectIds: {'remote_p1'},
           allowedImportDirs: ['/remote/assets'],
         ),
         configVersion: 10,
@@ -1491,7 +1394,6 @@ void main() {
       final afterOverwrite = await repo.loadSettings();
       expect(afterOverwrite.mcp, localMcp);
       expect(afterOverwrite.chat.activeProviderId, 'remote_p');
-      expect(await repo.readMcpToken(), localToken);
 
       await repo.importSnapshot(
         settings: remoteSettings.copyWith(configVersion: 20),
@@ -1501,7 +1403,6 @@ void main() {
       );
       final afterMerge = await repo.loadSettings();
       expect(afterMerge.mcp, localMcp);
-      expect(await repo.readMcpToken(), localToken);
     });
   });
 }

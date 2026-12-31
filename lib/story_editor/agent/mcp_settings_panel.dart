@@ -14,7 +14,6 @@ class McpProjectEntryView {
     required this.title,
     this.isOpenInEditor = false,
     this.isAuthorized = false,
-    this.canWrite = true,
     this.hasActiveWriterSession = false,
   });
 
@@ -22,7 +21,6 @@ class McpProjectEntryView {
   final String title;
   final bool isOpenInEditor;
   final bool isAuthorized;
-  final bool canWrite;
   final bool hasActiveWriterSession;
 }
 
@@ -45,15 +43,9 @@ class McpActiveSessionView {
   final int writeCount;
 }
 
-/// 授权作品回调；新建授权默认直接可写。
-typedef McpAuthorizeProjectCallback = void Function(
-  String projectId, {
-  required bool canWrite,
-});
-
 /// 设置页中的桌面 MCP 管理面板。
 ///
-/// 只负责展示与转发操作，不直接读写配置或密钥，便于 Wave 2 接线与测试。
+/// 只负责展示与转发操作，不直接读写配置，便于 Wave 2 接线与测试。
 class McpSettingsPanel extends StatefulWidget {
   const McpSettingsPanel({
     super.key,
@@ -61,18 +53,13 @@ class McpSettingsPanel extends StatefulWidget {
     this.runtimeState = McpServerRuntimeState.stopped,
     this.endpointUrl,
     this.runtimeError,
-    this.bearerToken,
     this.clientConfigJson,
     this.projects = const [],
     this.activeSessions = const [],
     this.onEnabledChanged,
     this.onPortChanged,
-    this.onFollowFocusChanged,
-    this.onAllowImageReturnChanged,
     this.onCopyConfig,
     this.onCopyEndpoint,
-    this.onCopyToken,
-    this.onRotateToken,
     this.onAuthorizeProject,
     this.onRevokeProject,
     this.onAddImportDir,
@@ -85,19 +72,14 @@ class McpSettingsPanel extends StatefulWidget {
   final McpServerRuntimeState runtimeState;
   final String? endpointUrl;
   final String? runtimeError;
-  final String? bearerToken;
   final String? clientConfigJson;
   final List<McpProjectEntryView> projects;
   final List<McpActiveSessionView> activeSessions;
   final ValueChanged<bool>? onEnabledChanged;
   final ValueChanged<int>? onPortChanged;
-  final ValueChanged<bool>? onFollowFocusChanged;
-  final ValueChanged<bool>? onAllowImageReturnChanged;
   final VoidCallback? onCopyConfig;
   final VoidCallback? onCopyEndpoint;
-  final VoidCallback? onCopyToken;
-  final VoidCallback? onRotateToken;
-  final McpAuthorizeProjectCallback? onAuthorizeProject;
+  final ValueChanged<String>? onAuthorizeProject;
   final ValueChanged<String>? onRevokeProject;
   final VoidCallback? onAddImportDir;
   final ValueChanged<String>? onRemoveImportDir;
@@ -110,7 +92,7 @@ class McpSettingsPanel extends StatefulWidget {
 
 class _McpSettingsPanelState extends State<McpSettingsPanel> {
   late final TextEditingController _portCtrl;
-  bool _tokenVisible = false;
+  bool _advancedExpanded = false;
   String? _portError;
 
   @override
@@ -126,9 +108,6 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
       final next = '${widget.config.port}';
       if (_portCtrl.text != next) _portCtrl.text = next;
       _portError = null;
-    }
-    if (oldWidget.bearerToken != widget.bearerToken) {
-      _tokenVisible = false;
     }
   }
 
@@ -155,17 +134,13 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        _buildStatusSection(c),
-        if (widget.config.enabled) ...[
-          const SizedBox(height: AkSpacing.s4),
-          _buildConnectionSection(c),
-        ],
+        _buildServiceSection(c),
         const SizedBox(height: AkSpacing.s4),
         _buildProjectsSection(c),
         const SizedBox(height: AkSpacing.s4),
         _buildImportDirsSection(c),
         const SizedBox(height: AkSpacing.s4),
-        _buildBehaviorAndSessionsSection(c),
+        _buildSessionsSection(c),
       ],
     );
   }
@@ -190,7 +165,7 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
     ],
   );
 
-  Widget _buildStatusSection(AkSemantic c) {
+  Widget _buildServiceSection(AkSemantic c) {
     final (label, tone) = switch (widget.runtimeState) {
       McpServerRuntimeState.stopped => ('未启用', AkTagTone.subtle),
       McpServerRuntimeState.starting => ('启动中', AkTagTone.warningSoft),
@@ -198,6 +173,7 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
       McpServerRuntimeState.error => ('异常', AkTagTone.dangerSoft),
     };
     final endpoint = widget.endpointUrl?.trim() ?? '';
+    final configJson = widget.clientConfigJson?.trim() ?? '';
     return AkPanel(
       padding: const EdgeInsets.all(AkSpacing.s4),
       child: Column(
@@ -244,102 +220,18 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
               tone: AkNoticeTone.danger,
             ),
           ],
-          const SizedBox(height: AkSpacing.s3),
-          Text(
-            '本机地址',
-            style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
-          ),
-          const SizedBox(height: AkSpacing.s1),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  endpoint.isEmpty ? '尚未启动' : endpoint,
-                  style: AkTypography.tacticalCode.copyWith(
-                    color: c.fg,
-                    fontSize: AkTypography.xs,
-                    fontWeight: FontWeight.w400,
-                  ),
-                ),
-              ),
-              const SizedBox(width: AkSpacing.s2),
-              AkButton(
-                key: const Key('mcp-copy-endpoint'),
-                label: '复制地址',
-                variant: AkButtonVariant.ghost,
-                size: AkControlSize.sm,
-                onPressed: endpoint.isEmpty ? null : widget.onCopyEndpoint,
-              ),
-            ],
-          ),
-          const SizedBox(height: AkSpacing.s3),
-          Text(
-            '监听端口',
-            style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
-          ),
-          const SizedBox(height: AkSpacing.s1),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: AkInput(
-                  key: const Key('mcp-port-input'),
-                  controller: _portCtrl,
-                  hintText: '38471',
-                  errorText: _portError,
-                  keyboardType: TextInputType.number,
-                  onSubmitted: (_) => _applyPort(),
-                ),
-              ),
-              const SizedBox(width: AkSpacing.s2),
-              AkButton(
-                key: const Key('mcp-port-save'),
-                label: '保存端口',
-                variant: AkButtonVariant.outline,
-                onPressed: _applyPort,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildConnectionSection(AkSemantic c) {
-    final token = widget.bearerToken?.trim() ?? '';
-    final hasToken = token.isNotEmpty;
-    final masked = hasToken
-        ? (_tokenVisible ? token : '•' * token.length.clamp(8, 24))
-        : '尚未生成令牌';
-    final configJson = widget.clientConfigJson?.trim() ?? '';
-    return AkPanel(
-      padding: const EdgeInsets.all(AkSpacing.s4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _panelHeader(c, '连接配置与令牌', '外部客户端需携带 Bearer Token 才能调用本机 MCP 服务。'),
-          Text(
-            'Bearer Token',
-            style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
-          ),
-          const SizedBox(height: AkSpacing.s1),
-          Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AkSpacing.s2,
-              vertical: AkSpacing.s2,
+          if (widget.config.enabled) ...[
+            const SizedBox(height: AkSpacing.s3),
+            Text(
+              '本机地址',
+              style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
             ),
-            decoration: BoxDecoration(
-              color: c.bgSurface2,
-              border: Border.all(color: c.borderSubtle),
-            ),
-            child: Row(
+            const SizedBox(height: AkSpacing.s1),
+            Row(
               children: [
                 Expanded(
                   child: Text(
-                    masked,
-                    key: const Key('mcp-token-display'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    endpoint.isEmpty ? '尚未启动' : endpoint,
                     style: AkTypography.tacticalCode.copyWith(
                       color: c.fg,
                       fontSize: AkTypography.xs,
@@ -349,68 +241,97 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
                 ),
                 const SizedBox(width: AkSpacing.s2),
                 AkButton(
-                  key: const Key('mcp-token-toggle'),
-                  label: _tokenVisible ? '隐藏' : '显示',
+                  key: const Key('mcp-copy-endpoint'),
+                  label: '复制地址',
                   variant: AkButtonVariant.ghost,
                   size: AkControlSize.sm,
-                  onPressed: hasToken
-                      ? () => setState(() => _tokenVisible = !_tokenVisible)
-                      : null,
-                ),
-                const SizedBox(width: AkSpacing.s1),
-                AkButton(
-                  key: const Key('mcp-token-copy'),
-                  label: '复制',
-                  variant: AkButtonVariant.ghost,
-                  size: AkControlSize.sm,
-                  onPressed: hasToken ? widget.onCopyToken : null,
-                ),
-                const SizedBox(width: AkSpacing.s1),
-                AkButton(
-                  key: const Key('mcp-token-rotate'),
-                  label: '重置令牌',
-                  variant: AkButtonVariant.outline,
-                  size: AkControlSize.sm,
-                  onPressed: widget.onRotateToken,
+                  onPressed: endpoint.isEmpty ? null : widget.onCopyEndpoint,
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: AkSpacing.s3),
-          Text(
-            '客户端配置（Streamable HTTP）',
-            style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
-          ),
-          const SizedBox(height: AkSpacing.s1),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(AkSpacing.s2),
-            decoration: BoxDecoration(
-              color: c.bgInset,
-              border: Border.all(color: c.borderSubtle),
+            const SizedBox(height: AkSpacing.s3),
+            Text(
+              '客户端配置（Streamable HTTP）',
+              style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
             ),
-            child: SelectableText(
-              configJson.isEmpty ? '// 开启服务后生成客户端配置' : configJson,
-              style: AkTypography.tacticalCode.copyWith(
-                color: c.fgSecondary,
-                fontSize: AkTypography.xs,
-                fontWeight: FontWeight.w400,
-                height: 1.5,
+            const SizedBox(height: AkSpacing.s1),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(AkSpacing.s2),
+              decoration: BoxDecoration(
+                color: c.bgInset,
+                border: Border.all(color: c.borderSubtle),
+              ),
+              child: SelectableText(
+                configJson.isEmpty ? '// 开启服务后生成客户端配置' : configJson,
+                style: AkTypography.tacticalCode.copyWith(
+                  color: c.fgSecondary,
+                  fontSize: AkTypography.xs,
+                  fontWeight: FontWeight.w400,
+                  height: 1.5,
+                ),
               ),
             ),
-          ),
+            const SizedBox(height: AkSpacing.s2),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: AkButton(
+                key: const Key('mcp-copy-client-config'),
+                label: '复制客户端配置',
+                icon: Icons.copy_all_outlined,
+                variant: AkButtonVariant.outline,
+                size: AkControlSize.sm,
+                onPressed: widget.onCopyConfig,
+              ),
+            ),
+          ],
+          const SizedBox(height: AkSpacing.s3),
+          const AkDivider(),
           const SizedBox(height: AkSpacing.s2),
           Align(
             alignment: Alignment.centerLeft,
             child: AkButton(
-              key: const Key('mcp-copy-client-config'),
-              label: '复制客户端配置',
-              icon: Icons.copy_all_outlined,
-              variant: AkButtonVariant.outline,
+              key: const Key('mcp-advanced-toggle'),
+              label: '高级设置（端口 ${widget.config.port}）',
+              trailingIcon: _advancedExpanded
+                  ? Icons.expand_less
+                  : Icons.expand_more,
+              variant: AkButtonVariant.ghost,
               size: AkControlSize.sm,
-              onPressed: widget.onCopyConfig,
+              onPressed: () =>
+                  setState(() => _advancedExpanded = !_advancedExpanded),
             ),
           ),
+          if (_advancedExpanded) ...[
+            const SizedBox(height: AkSpacing.s2),
+            Text(
+              '监听端口',
+              style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
+            ),
+            const SizedBox(height: AkSpacing.s1),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: AkInput(
+                    key: const Key('mcp-port-input'),
+                    controller: _portCtrl,
+                    hintText: '38471',
+                    errorText: _portError,
+                    keyboardType: TextInputType.number,
+                    onSubmitted: (_) => _applyPort(),
+                  ),
+                ),
+                const SizedBox(width: AkSpacing.s2),
+                AkButton(
+                  key: const Key('mcp-port-save'),
+                  label: '保存端口',
+                  variant: AkButtonVariant.outline,
+                  onPressed: _applyPort,
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -423,7 +344,7 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _panelHeader(c, '作品授权管理', '仅被授权的作品允许外部客户端读取；可写权限允许客户端提交剧情修改。'),
+          _panelHeader(c, '作品授权管理', '开启开关即授权外部客户端读取并编辑该作品。'),
           if (projects.isEmpty)
             const AkEmpty(
               icon: Icons.folder_open_outlined,
@@ -443,94 +364,44 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
   Widget _buildProjectRow(AkSemantic c, McpProjectEntryView project) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AkSpacing.s2),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Row(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: AkSpacing.s2,
-                  runSpacing: AkSpacing.s1,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      project.title,
-                      style: TextStyle(
-                        color: c.fg,
-                        fontSize: AkTypography.md,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    if (project.isOpenInEditor)
-                      const AkTag('当前打开', tone: AkTagTone.accentSoft),
-                    if (project.hasActiveWriterSession) ...[
-                      AkPulseDot(color: c.warning, active: true),
-                      const AkTag('外部编辑中', tone: AkTagTone.warningSoft),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: AkSpacing.s2),
-              AkSwitch(
-                key: Key('mcp-project-auth-${project.projectId}'),
-                value: project.isAuthorized,
-                semanticLabel: '授权 ${project.title}',
-                onChanged: (value) {
-                  if (value) {
-                    widget.onAuthorizeProject?.call(
-                      project.projectId,
-                      canWrite: true,
-                    );
-                  } else {
-                    widget.onRevokeProject?.call(project.projectId);
-                  }
-                },
-              ),
-            ],
-          ),
-          if (project.isAuthorized) ...[
-            const SizedBox(height: AkSpacing.s1),
-            Row(
+          Expanded(
+            child: Wrap(
+              spacing: AkSpacing.s2,
+              runSpacing: AkSpacing.s1,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  '权限',
+                  project.title,
                   style: TextStyle(
-                    color: c.fgSecondary,
-                    fontSize: AkTypography.sm,
+                    color: c.fg,
+                    fontSize: AkTypography.md,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(width: AkSpacing.s2),
-                AkButton(
-                  key: Key('mcp-project-writable-${project.projectId}'),
-                  label: '可写',
-                  variant: project.canWrite
-                      ? AkButtonVariant.primary
-                      : AkButtonVariant.outline,
-                  size: AkControlSize.sm,
-                  selected: project.canWrite,
-                  onPressed: () => widget.onAuthorizeProject?.call(
-                    project.projectId,
-                    canWrite: true,
-                  ),
-                ),
-                const SizedBox(width: AkSpacing.s1),
-                AkButton(
-                  key: Key('mcp-project-readonly-${project.projectId}'),
-                  label: '只读',
-                  variant: !project.canWrite
-                      ? AkButtonVariant.primary
-                      : AkButtonVariant.outline,
-                  size: AkControlSize.sm,
-                  selected: !project.canWrite,
-                  onPressed: () => widget.onAuthorizeProject?.call(
-                    project.projectId,
-                    canWrite: false,
-                  ),
-                ),
+                if (project.isOpenInEditor)
+                  const AkTag('当前打开', tone: AkTagTone.accentSoft),
+                if (project.hasActiveWriterSession) ...[
+                  AkPulseDot(color: c.warning, active: true),
+                  const AkTag('外部编辑中', tone: AkTagTone.warningSoft),
+                ],
               ],
             ),
-          ],
+          ),
+          const SizedBox(width: AkSpacing.s2),
+          AkSwitch(
+            key: Key('mcp-project-auth-${project.projectId}'),
+            value: project.isAuthorized,
+            semanticLabel: '授权 ${project.title}',
+            onChanged: (value) {
+              if (value) {
+                widget.onAuthorizeProject?.call(project.projectId);
+              } else {
+                widget.onRevokeProject?.call(project.projectId);
+              }
+            },
+          ),
         ],
       ),
     );
@@ -596,45 +467,14 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
     );
   }
 
-  Widget _buildBehaviorAndSessionsSection(AkSemantic c) {
+  Widget _buildSessionsSection(AkSemantic c) {
     final sessions = widget.activeSessions;
     return AkPanel(
       padding: const EdgeInsets.all(AkSpacing.s4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _panelHeader(c, '协作行为与活跃会话', '控制外部客户端可读取的内容，以及当前占用作品的客户端会话。'),
-          AkListItem(
-            title: const Text('允许返回试播画面与素材拼图'),
-            subtitle: const Text('关闭后仅返回文本与资源路径，不附带图片内容。'),
-            trailing: AkSwitch(
-              key: const Key('mcp-allow-image-return-switch'),
-              value: widget.config.allowImageReturn,
-              semanticLabel: '允许返回试播画面与素材拼图',
-              onChanged: widget.onAllowImageReturnChanged,
-            ),
-          ),
-          const SizedBox(height: AkSpacing.s1),
-          AkListItem(
-            title: const Text('编辑器跟随高亮定位'),
-            subtitle: const Text('外部客户端定位节点时，编辑器自动滚动并高亮对应步骤。'),
-            trailing: AkSwitch(
-              key: const Key('mcp-follow-focus-switch'),
-              value: widget.config.followFocus,
-              semanticLabel: '编辑器跟随高亮定位',
-              onChanged: widget.onFollowFocusChanged,
-            ),
-          ),
-          const SizedBox(height: AkSpacing.s3),
-          Text(
-            '活跃外部会话',
-            style: TextStyle(
-              color: c.fgSecondary,
-              fontSize: AkTypography.sm,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: AkSpacing.s1),
+          _panelHeader(c, '活跃外部会话', '当前占用作品的外部客户端会话，可停止并接管或断开连接。'),
           if (sessions.isEmpty)
             Text(
               '当前没有外部客户端会话。',

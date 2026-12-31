@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, listEquals, mapEquals;
+    show TargetPlatform, defaultTargetPlatform, listEquals, setEquals;
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
@@ -1713,67 +1713,12 @@ class AiImageConfig {
   );
 }
 
-/// 单个作品的桌面 MCP 授权配置。
-class AiMcpProjectGrantConfig {
-  const AiMcpProjectGrantConfig({
-    required this.projectId,
-    this.canWrite = true,
-  });
-
-  final String projectId;
-  final bool canWrite;
-
-  AiMcpProjectGrantConfig copyWith({String? projectId, bool? canWrite}) =>
-      AiMcpProjectGrantConfig(
-        projectId: projectId ?? this.projectId,
-        canWrite: canWrite ?? this.canWrite,
-      );
-
-  Map<String, Object?> toJson() => {
-    'projectId': projectId,
-    'canWrite': canWrite,
-  };
-
-  factory AiMcpProjectGrantConfig.fromJson(
-    Object? raw, {
-    String? fallbackProjectId,
-  }) {
-    if (raw is! Map) {
-      return AiMcpProjectGrantConfig(
-        projectId: (fallbackProjectId ?? '').trim(),
-      );
-    }
-    final rawId = raw['projectId'];
-    final id = rawId is String && rawId.trim().isNotEmpty
-        ? rawId.trim()
-        : (fallbackProjectId ?? '').trim();
-    final hasCanWrite = raw.containsKey('canWrite');
-    final rawCanWrite = raw['canWrite'];
-    // 字段明确缺失时按默认可写处理；若字段存在但类型损坏则 fail-closed 降级为只读。
-    final canWrite = !hasCanWrite
-        ? true
-        : (rawCanWrite is bool ? rawCanWrite : false);
-    return AiMcpProjectGrantConfig(projectId: id, canWrite: canWrite);
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      other is AiMcpProjectGrantConfig &&
-      other.projectId == projectId &&
-      other.canWrite == canWrite;
-
-  @override
-  int get hashCode => Object.hash(projectId, canWrite);
-}
-
-/// 桌面 MCP 服务配置（不含任何令牌，令牌单独存放在安全存储）。
+/// 桌面 MCP 服务配置（不含任何令牌）。
 class AiMcpConfig {
   const AiMcpConfig({
     this.enabled = false,
     this.port = defaultPort,
-    this.followFocus = true,
-    this.allowImageReturn = true,
-    this.authorizedProjects = const {},
+    this.authorizedProjectIds = const {},
     this.allowedImportDirs = const [],
   });
 
@@ -1785,10 +1730,17 @@ class AiMcpConfig {
 
   final bool enabled;
   final int port;
-  final bool followFocus;
-  final bool allowImageReturn;
-  final Map<String, AiMcpProjectGrantConfig> authorizedProjects;
+  final Set<String> authorizedProjectIds;
   final List<String> allowedImportDirs;
+
+  static Set<String> _normalizeProjectIds(Iterable<String> raw) {
+    final result = <String>{};
+    for (final id in raw) {
+      final trimmed = id.trim();
+      if (trimmed.isNotEmpty) result.add(trimmed);
+    }
+    return Set<String>.unmodifiable(result);
+  }
 
   static List<String> _normalizeImportDirs(Iterable<String> raw) {
     final result = <String>[];
@@ -1801,49 +1753,34 @@ class AiMcpConfig {
   }
 
   bool isProjectAuthorized(String projectId) =>
-      authorizedProjects.containsKey(projectId.trim());
+      authorizedProjectIds.contains(projectId.trim());
 
-  bool isProjectWritable(String projectId) =>
-      authorizedProjects[projectId.trim()]?.canWrite ?? false;
-
-  AiMcpConfig withProjectGrant(String projectId, {bool canWrite = true}) {
+  AiMcpConfig withProjectGrant(String projectId) {
     final id = projectId.trim();
     if (id.isEmpty) return this;
-    final next = Map<String, AiMcpProjectGrantConfig>.of(authorizedProjects);
-    next[id] = AiMcpProjectGrantConfig(projectId: id, canWrite: canWrite);
     return copyWith(
-      authorizedProjects: Map<String, AiMcpProjectGrantConfig>.unmodifiable(
-        next,
-      ),
+      authorizedProjectIds: <String>{...authorizedProjectIds, id},
     );
   }
 
   AiMcpConfig withoutProjectGrant(String projectId) {
     final id = projectId.trim();
-    if (!authorizedProjects.containsKey(id)) return this;
-    final next = Map<String, AiMcpProjectGrantConfig>.of(authorizedProjects)
-      ..remove(id);
+    if (!authorizedProjectIds.contains(id)) return this;
     return copyWith(
-      authorizedProjects: Map<String, AiMcpProjectGrantConfig>.unmodifiable(
-        next,
-      ),
+      authorizedProjectIds: <String>{...authorizedProjectIds}..remove(id),
     );
   }
 
   AiMcpConfig copyWith({
     bool? enabled,
     int? port,
-    bool? followFocus,
-    bool? allowImageReturn,
-    Map<String, AiMcpProjectGrantConfig>? authorizedProjects,
+    Set<String>? authorizedProjectIds,
     List<String>? allowedImportDirs,
   }) => AiMcpConfig(
     enabled: enabled ?? this.enabled,
     port: port ?? this.port,
-    followFocus: followFocus ?? this.followFocus,
-    allowImageReturn: allowImageReturn ?? this.allowImageReturn,
-    authorizedProjects: Map<String, AiMcpProjectGrantConfig>.unmodifiable(
-      authorizedProjects ?? this.authorizedProjects,
+    authorizedProjectIds: _normalizeProjectIds(
+      authorizedProjectIds ?? this.authorizedProjectIds,
     ),
     allowedImportDirs: _normalizeImportDirs(
       allowedImportDirs ?? this.allowedImportDirs,
@@ -1853,12 +1790,7 @@ class AiMcpConfig {
   Map<String, Object?> toJson() => {
     'enabled': enabled,
     'port': port,
-    'followFocus': followFocus,
-    'allowImageReturn': allowImageReturn,
-    'authorizedProjects': {
-      for (final entry in authorizedProjects.entries)
-        entry.key: entry.value.toJson(),
-    },
+    'authorizedProjectIds': authorizedProjectIds.toList()..sort(),
     'allowedImportDirs': allowedImportDirs,
   };
 
@@ -1866,28 +1798,30 @@ class AiMcpConfig {
     if (raw is! Map) return const AiMcpConfig();
     final rawPort = raw['port'];
     final port = rawPort is int && isValidPort(rawPort) ? rawPort : defaultPort;
-    final grants = <String, AiMcpProjectGrantConfig>{};
-    final rawProjects = raw['authorizedProjects'];
-    if (rawProjects is Map) {
-      for (final entry in rawProjects.entries) {
-        final id = entry.key is String ? (entry.key as String).trim() : '';
-        if (id.isEmpty) continue;
-        final value = entry.value;
-        final bool canWrite;
-        if (value is AiMcpProjectGrantConfig) {
-          canWrite = value.canWrite;
-        } else if (value is Map) {
-          canWrite = AiMcpProjectGrantConfig.fromJson(
-            value,
-            fallbackProjectId: id,
-          ).canWrite;
-        } else if (value is bool) {
-          canWrite = value;
-        } else {
-          // 损坏或未知类型的授权条目直接跳过，绝不 fail-open 授予写权限。
-          continue;
+    final ids = <String>{};
+    final rawIds = raw['authorizedProjectIds'];
+    if (rawIds is List) {
+      for (final item in rawIds) {
+        if (item is String && item.trim().isNotEmpty) {
+          ids.add(item.trim());
         }
-        grants[id] = AiMcpProjectGrantConfig(projectId: id, canWrite: canWrite);
+      }
+    } else {
+      final rawProjects = raw['authorizedProjects'];
+      if (rawProjects is Map) {
+        // 旧格式 authorizedProjects 平滑迁移：仅接受合法条目，损坏条目直接跳过，不 fail-open。
+        for (final entry in rawProjects.entries) {
+          final id = entry.key is String ? (entry.key as String).trim() : '';
+          if (id.isEmpty) continue;
+          final value = entry.value;
+          if (value is bool) {
+            ids.add(id);
+          } else if (value is Map) {
+            final hasCanWrite = value.containsKey('canWrite');
+            final rawCanWrite = value['canWrite'];
+            if (!hasCanWrite || rawCanWrite is bool) ids.add(id);
+          }
+        }
       }
     }
     final rawDirs = raw['allowedImportDirs'];
@@ -1897,15 +1831,7 @@ class AiMcpConfig {
     return AiMcpConfig(
       enabled: raw['enabled'] is bool ? raw['enabled'] as bool : false,
       port: port,
-      followFocus: raw['followFocus'] is bool
-          ? raw['followFocus'] as bool
-          : true,
-      allowImageReturn: raw['allowImageReturn'] is bool
-          ? raw['allowImageReturn'] as bool
-          : true,
-      authorizedProjects: Map<String, AiMcpProjectGrantConfig>.unmodifiable(
-        grants,
-      ),
+      authorizedProjectIds: Set<String>.unmodifiable(ids),
       allowedImportDirs: dirs,
     );
   }
@@ -1915,20 +1841,14 @@ class AiMcpConfig {
       other is AiMcpConfig &&
       other.enabled == enabled &&
       other.port == port &&
-      other.followFocus == followFocus &&
-      other.allowImageReturn == allowImageReturn &&
-      mapEquals(other.authorizedProjects, authorizedProjects) &&
+      setEquals(other.authorizedProjectIds, authorizedProjectIds) &&
       listEquals(other.allowedImportDirs, allowedImportDirs);
 
   @override
   int get hashCode => Object.hash(
     enabled,
     port,
-    followFocus,
-    allowImageReturn,
-    Object.hashAllUnordered(
-      authorizedProjects.entries.map((e) => Object.hash(e.key, e.value)),
-    ),
+    Object.hashAllUnordered(authorizedProjectIds),
     Object.hashAll(allowedImportDirs),
   );
 }
@@ -2067,7 +1987,6 @@ class AiSettingsRepository {
     : _secretStore = secretStore ?? PlatformAiSecretStore();
 
   static const imageApiKeyKey = 'story_editor_ai_image_api_key_v1';
-  static const String mcpTokenSecretKey = 'story_editor_mcp_token_v1';
   static const String _chatProviderKeyPrefix =
       'story_editor_ai_chat_provider_key_v2_';
 
@@ -2085,7 +2004,6 @@ class AiSettingsRepository {
   /// 最近一次密钥操作是否因系统安全存储不可用而降级为仅内存暂存。
   bool usingFallbackMemoryOnly = false;
   String _memoryImageApiKey = '';
-  String _memoryMcpToken = '';
   final Map<String, String> _memoryProviderKeys = <String, String>{};
   AiSettings _settings = const AiSettings();
   Future<void> _serialTail = Future<void>.value();
@@ -2622,69 +2540,23 @@ class AiSettingsRepository {
     }
   });
 
-  /// 保存 MCP 配置并递增配置版本；令牌不随设置落盘。
-  Future<AiSettings> saveMcpConfig(AiMcpConfig mcp) => _runSerialized(() async {
+  /// 在串行锁内原子读取、变更并持久化 MCP 配置，避免并发覆盖丢失更新。
+  Future<AiSettings> updateMcpConfig(
+    AiMcpConfig Function(AiMcpConfig current) updater,
+  ) => _runSerialized(() async {
     final current = await _readPersistedSettings();
+    final nextMcp = updater(current.mcp).copyWith();
     final updated = current.copyWith(
-      mcp: mcp.copyWith(),
+      mcp: nextMcp,
       configVersion: current.configVersion + 1,
     );
     await _writeSettings(updated);
     return updated;
   });
 
-  /// 读取已保存的 MCP Bearer Token；未生成或已清除时返回 null。
-  Future<String?> readMcpToken() => _runSerialized(_readMcpTokenUnlocked);
-
-  /// 返回现有令牌，不存在时生成 32 字节随机令牌并写入安全存储。
-  Future<String> ensureMcpToken() => _runSerialized(() async {
-    final existing = await _readMcpTokenUnlocked();
-    if (existing != null) return existing;
-    return _writeMcpTokenUnlocked(_generateMcpToken());
-  });
-
-  /// 强制生成新令牌并覆盖安全存储中的旧值。
-  Future<String> rotateMcpToken() =>
-      _runSerialized(() => _writeMcpTokenUnlocked(_generateMcpToken()));
-
-  Future<void> clearMcpToken() => _runSerialized(() async {
-    _memoryMcpToken = '';
-    try {
-      await _secretStore.delete(mcpTokenSecretKey);
-      usingFallbackMemoryOnly = false;
-    } catch (_) {
-      usingFallbackMemoryOnly = true;
-    }
-  });
-
-  Future<String?> _readMcpTokenUnlocked() async {
-    try {
-      final value = await _secretStore.read(mcpTokenSecretKey);
-      _memoryMcpToken = value ?? '';
-      usingFallbackMemoryOnly = false;
-      return (value == null || value.isEmpty) ? null : value;
-    } catch (_) {
-      usingFallbackMemoryOnly = true;
-      return _memoryMcpToken.isEmpty ? null : _memoryMcpToken;
-    }
-  }
-
-  String _generateMcpToken() {
-    final random = Random.secure();
-    final bytes = List<int>.generate(32, (_) => random.nextInt(256));
-    return base64UrlEncode(bytes).replaceAll('=', '');
-  }
-
-  Future<String> _writeMcpTokenUnlocked(String token) async {
-    _memoryMcpToken = token;
-    try {
-      await _secretStore.write(mcpTokenSecretKey, token);
-      usingFallbackMemoryOnly = false;
-    } catch (_) {
-      usingFallbackMemoryOnly = true;
-    }
-    return token;
-  }
+  /// 保存 MCP 配置并递增配置版本。
+  Future<AiSettings> saveMcpConfig(AiMcpConfig mcp) =>
+      updateMcpConfig((_) => mcp);
 
   Future<AiSettings> _readPersistedSettings() async {
     try {

@@ -5,58 +5,52 @@ import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/mcp_settings_panel.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 编辑器顶栏的紧凑 MCP 状态胶囊，点击打开当前作品快捷授权弹窗。
+/// 编辑器顶栏的紧凑 MCP 状态图标按钮，点击打开当前作品快捷授权弹窗。
 class McpEditorToolbarChip extends StatelessWidget {
   const McpEditorToolbarChip({
     super.key,
     required this.isAuthorized,
-    required this.canWrite,
     this.hasActiveSession = false,
     this.serviceEnabled = true,
     this.onPressed,
   });
 
   final bool isAuthorized;
-  final bool canWrite;
   final bool hasActiveSession;
   final bool serviceEnabled;
   final VoidCallback? onPressed;
 
-  String get _label {
-    if (hasActiveSession) return 'MCP 外部编辑中';
-    if (!serviceEnabled) return 'MCP 未启用';
-    if (!isAuthorized) return 'MCP 未授权';
-    return canWrite ? 'MCP 可写' : 'MCP 只读';
+  String get _tooltip {
+    if (hasActiveSession) return 'MCP 外部编辑中（点击管理）';
+    if (!serviceEnabled) return 'MCP 未启用（点击查看）';
+    if (!isAuthorized) return 'MCP 未授权当前作品（点击授权）';
+    return 'MCP 已授权当前作品（点击管理）';
   }
 
   @override
   Widget build(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
-    if (hasActiveSession) {
-      return AkButton(
-        key: const Key('mcp-editor-toolbar-chip'),
-        onPressed: onPressed,
-        variant: AkButtonVariant.outline,
-        size: AkControlSize.sm,
-        tooltip: '查看 MCP 作品授权',
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AkPulseDot(color: c.warning, size: 7, active: true),
-            const SizedBox(width: AkSpacing.s1),
-            Text(_label, style: TextStyle(color: c.fg, fontSize: 12)),
-          ],
-        ),
-      );
-    }
-    return AkButton(
+    final button = AkIconButton(
       key: const Key('mcp-editor-toolbar-chip'),
-      label: _label,
       icon: Icons.hub_outlined,
-      onPressed: onPressed,
-      variant: AkButtonVariant.outline,
+      tooltip: _tooltip,
       size: AkControlSize.sm,
-      tooltip: '查看 MCP 作品授权',
+      selected: isAuthorized || hasActiveSession,
+      onPressed: onPressed,
+    );
+    if (!hasActiveSession) return button;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        button,
+        Positioned(
+          top: 2,
+          right: 2,
+          child: IgnorePointer(
+            child: AkPulseDot(color: c.warning, size: 6, active: true),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -71,7 +65,7 @@ Future<void> showMcpProjectAuthDialog({
   required AiMcpConfig config,
   required McpServerRuntimeState runtimeState,
   List<McpActiveSessionView> activeSessions = const [],
-  McpAuthorizeProjectCallback? onAuthorizeProject,
+  ValueChanged<String>? onAuthorizeProject,
   ValueChanged<String>? onRevokeProject,
   ValueChanged<String>? onStopAndTakeOverSession,
   VoidCallback? onOpenMcpSettings,
@@ -110,7 +104,7 @@ class _McpProjectAuthDialog extends StatefulWidget {
   final AiMcpConfig config;
   final McpServerRuntimeState runtimeState;
   final List<McpActiveSessionView> activeSessions;
-  final McpAuthorizeProjectCallback? onAuthorizeProject;
+  final ValueChanged<String>? onAuthorizeProject;
   final ValueChanged<String>? onRevokeProject;
   final ValueChanged<String>? onStopAndTakeOverSession;
   final VoidCallback? onOpenMcpSettings;
@@ -126,13 +120,11 @@ class _McpProjectAuthDialogState extends State<_McpProjectAuthDialog> {
 
   bool get _authorized => _config.isProjectAuthorized(_projectId);
 
-  bool get _writable => _config.isProjectWritable(_projectId);
-
-  void _setGrant(bool canWrite) {
+  void _grant() {
     setState(() {
-      _config = _config.withProjectGrant(_projectId, canWrite: canWrite);
+      _config = _config.withProjectGrant(_projectId);
     });
-    widget.onAuthorizeProject?.call(_projectId, canWrite: canWrite);
+    widget.onAuthorizeProject?.call(_projectId);
   }
 
   void _revoke() {
@@ -194,53 +186,20 @@ class _McpProjectAuthDialogState extends State<_McpProjectAuthDialog> {
           const SizedBox(height: AkSpacing.s3),
           AkListItem(
             title: Text('授权当前作品「${widget.projectTitle}」'),
-            subtitle: const Text('开启后默认授予可写权限，可随时切换为只读。'),
+            subtitle: const Text('开启后外部 MCP 客户端可读取并编辑此作品。'),
             trailing: AkSwitch(
               key: const Key('mcp-auth-dialog-toggle'),
               value: _authorized,
               semanticLabel: '授权当前作品',
               onChanged: (value) {
                 if (value) {
-                  _setGrant(true);
+                  _grant();
                 } else {
                   _revoke();
                 }
               },
             ),
           ),
-          if (_authorized) ...[
-            const SizedBox(height: AkSpacing.s2),
-            Row(
-              children: [
-                Text(
-                  '权限',
-                  style: TextStyle(color: c.fgSecondary, fontSize: 12),
-                ),
-                const SizedBox(width: AkSpacing.s2),
-                AkButton(
-                  key: const Key('mcp-auth-dialog-writable'),
-                  label: '可写（默认）',
-                  variant: _writable
-                      ? AkButtonVariant.primary
-                      : AkButtonVariant.outline,
-                  size: AkControlSize.sm,
-                  selected: _writable,
-                  onPressed: () => _setGrant(true),
-                ),
-                const SizedBox(width: AkSpacing.s1),
-                AkButton(
-                  key: const Key('mcp-auth-dialog-readonly'),
-                  label: '只读',
-                  variant: !_writable
-                      ? AkButtonVariant.primary
-                      : AkButtonVariant.outline,
-                  size: AkControlSize.sm,
-                  selected: !_writable,
-                  onPressed: () => _setGrant(false),
-                ),
-              ],
-            ),
-          ],
           if (sessions.isNotEmpty) ...[
             const SizedBox(height: AkSpacing.s3),
             Text(
