@@ -280,6 +280,59 @@ void main() {
       );
       expect(find.text('当前没有外部客户端会话。'), findsOneWidget);
     });
+
+    testWidgets('说明文案收进 AkHelpTip，默认不直显且点击图标展开、点外部收起', (tester) async {
+      setTestSurface(tester, size: const Size(1280, 2400));
+      await tester.pumpWidget(
+        wrapAgentWidget(
+          McpSettingsPanel(
+            config: const AiMcpConfig(enabled: true),
+            runtimeState: McpServerRuntimeState.running,
+            endpointUrl: 'http://127.0.0.1:38471/mcp',
+            clientConfigJson: '{"mcpServers":{}}',
+            projects: const [],
+            activeSessions: const [],
+          ),
+        ),
+      );
+
+      final hiddenTexts = [
+        '允许外部 AI 客户端通过本机 Streamable HTTP 访问当前作品。',
+        '仅在应用运行期间监听本机回环地址。',
+        '适用于支持 Streamable HTTP 的外部 AI 客户端。',
+        '开启开关即授权外部客户端读取并编辑该作品。',
+        '外部客户端只能从下列目录导入图片或音频素材。',
+        '当前占用作品的外部客户端会话，可停止并接管或断开连接。',
+      ];
+      for (final text in hiddenTexts) {
+        expect(find.text(text), findsNothing);
+      }
+
+      // 逐个验证各区块与开关旁的感叹号图标均可展开对应说明。
+      final pairs = [
+        ('mcp-service-help', hiddenTexts[0]),
+        ('mcp-enabled-help', hiddenTexts[1]),
+        ('mcp-client-config-help', hiddenTexts[2]),
+        ('mcp-projects-help', hiddenTexts[3]),
+        ('mcp-import-dirs-help', hiddenTexts[4]),
+        ('mcp-sessions-help', hiddenTexts[5]),
+      ];
+      for (final (key, message) in pairs) {
+        await tapKey(tester, key);
+        expect(find.text(message), findsOneWidget);
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+        expect(find.text(message), findsNothing);
+      }
+
+      await tapKey(tester, 'mcp-advanced-toggle');
+      expect(find.text('端口需为 1024-65535，或填 0 自动选择。'), findsNothing);
+      await tapKey(tester, 'mcp-port-help');
+      expect(find.text('端口需为 1024-65535，或填 0 自动选择。'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.text('端口需为 1024-65535，或填 0 自动选择。'), findsNothing);
+    });
   });
 
   group('编辑器 MCP 组件', () {

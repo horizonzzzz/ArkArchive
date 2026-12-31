@@ -145,24 +145,49 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
     );
   }
 
-  Widget _panelHeader(AkSemantic c, String title, String subtitle) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _labelWithHelp(
+    AkSemantic c,
+    String title, {
+    String? help,
+    Key? helpKey,
+    double fontSize = AkTypography.md,
+    FontWeight fontWeight = FontWeight.w500,
+    Color? color,
+  }) => Row(
+    mainAxisSize: MainAxisSize.min,
     children: [
-      Text(
-        title,
-        style: TextStyle(
-          color: c.fg,
-          fontSize: AkTypography.body,
-          fontWeight: FontWeight.w600,
+      Flexible(
+        child: Text(
+          title,
+          style: TextStyle(
+            color: color ?? c.fg,
+            fontSize: fontSize,
+            fontWeight: fontWeight,
+          ),
         ),
       ),
-      const SizedBox(height: AkSpacing.s1),
-      Text(
-        subtitle,
-        style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
-      ),
-      const SizedBox(height: AkSpacing.s3),
+      if (help != null && help.isNotEmpty) ...[
+        const SizedBox(width: 4),
+        AkHelpTip(key: helpKey, title: title, message: help),
+      ],
     ],
+  );
+
+  Widget _panelHeader(
+    AkSemantic c,
+    String title,
+    String help, {
+    Key? helpKey,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: AkSpacing.s3),
+    child: _labelWithHelp(
+      c,
+      title,
+      help: help,
+      helpKey: helpKey,
+      fontSize: AkTypography.body,
+      fontWeight: FontWeight.w600,
+    ),
   );
 
   Widget _buildServiceSection(AkSemantic c) {
@@ -183,15 +208,28 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
             c,
             '桌面 MCP 服务',
             '允许外部 AI 客户端通过本机 Streamable HTTP 访问当前作品。',
+            helpKey: const Key('mcp-service-help'),
           ),
-          AkListItem(
-            title: const Text('启用桌面 MCP 服务'),
-            subtitle: const Text('仅在应用运行期间监听本机回环地址。'),
-            trailing: AkSwitch(
-              key: const Key('mcp-enabled-switch'),
-              value: widget.config.enabled,
-              onChanged: widget.onEnabledChanged,
-              semanticLabel: '启用桌面 MCP 服务',
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: AkSpacing.s1),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _labelWithHelp(
+                    c,
+                    '启用桌面 MCP 服务',
+                    help: '仅在应用运行期间监听本机回环地址。',
+                    helpKey: const Key('mcp-enabled-help'),
+                  ),
+                ),
+                const SizedBox(width: AkSpacing.s2),
+                AkSwitch(
+                  key: const Key('mcp-enabled-switch'),
+                  value: widget.config.enabled,
+                  onChanged: widget.onEnabledChanged,
+                  semanticLabel: '启用桌面 MCP 服务',
+                ),
+              ],
             ),
           ),
           const SizedBox(height: AkSpacing.s2),
@@ -250,9 +288,14 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
               ],
             ),
             const SizedBox(height: AkSpacing.s3),
-            Text(
-              '客户端配置（Streamable HTTP）',
-              style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
+            _labelWithHelp(
+              c,
+              '客户端配置',
+              help: '适用于支持 Streamable HTTP 的外部 AI 客户端。',
+              helpKey: const Key('mcp-client-config-help'),
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w400,
+              color: c.fgSecondary,
             ),
             const SizedBox(height: AkSpacing.s1),
             Container(
@@ -304,9 +347,14 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
           ),
           if (_advancedExpanded) ...[
             const SizedBox(height: AkSpacing.s2),
-            Text(
+            _labelWithHelp(
+              c,
               '监听端口',
-              style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
+              help: '端口需为 1024-65535，或填 0 自动选择。',
+              helpKey: const Key('mcp-port-help'),
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w400,
+              color: c.fgSecondary,
             ),
             const SizedBox(height: AkSpacing.s1),
             Row(
@@ -344,7 +392,12 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _panelHeader(c, '作品授权管理', '开启开关即授权外部客户端读取并编辑该作品。'),
+          _panelHeader(
+            c,
+            '作品授权管理',
+            '开启开关即授权外部客户端读取并编辑该作品。',
+            helpKey: const Key('mcp-projects-help'),
+          ),
           if (projects.isEmpty)
             const AkEmpty(
               icon: Icons.folder_open_outlined,
@@ -414,7 +467,12 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _panelHeader(c, '本地素材导入目录白名单', '外部客户端只能从下列目录导入图片或音频素材。'),
+          _panelHeader(
+            c,
+            '本地素材导入目录白名单',
+            '外部客户端只能从下列目录导入图片或音频素材。',
+            helpKey: const Key('mcp-import-dirs-help'),
+          ),
           if (dirs.isEmpty)
             Text(
               '尚未授权任何本地素材目录。',
@@ -474,7 +532,12 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _panelHeader(c, '活跃外部会话', '当前占用作品的外部客户端会话，可停止并接管或断开连接。'),
+          _panelHeader(
+            c,
+            '活跃外部会话',
+            '当前占用作品的外部客户端会话，可停止并接管或断开连接。',
+            helpKey: const Key('mcp-sessions-help'),
+          ),
           if (sessions.isEmpty)
             Text(
               '当前没有外部客户端会话。',

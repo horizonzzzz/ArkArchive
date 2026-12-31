@@ -155,7 +155,7 @@
 
   `AiSettings.toJson()` 与备份快照 `exportSnapshot()` 会包含 `mcp` 字段元数据，但 `importSnapshot()` 在覆盖与合并两种模式下均保留本机 `local.mcp`。
 - **工作区共享与生命周期**：`EditorMcpHostController` 优先复用编辑器桥接提供的共享 `EditorWorkspaceService`（避免双重递增 `revision`）；对非当前打开作品使用自管工作区（通过 `_openingWorkspaces` 去重与 `_pendingManualProjects` 窗口对账），后台落盘经 `_backgroundWrites` 按作品串行执行并复核代际、删除态与授权。软删除、彻底删除与 30 天过期清理均先调用 `prepareForProjectDeletion`（取消在途请求、吊销授权、等待后台落盘）；备份恢复前 `BackupSettingsPanel.onBeforeRestore` 调用 `prepareForExternalReload`（递增代际、取消全部在途请求、释放租约并等待后台落盘）。
-- **设置与协作入口**：`McpSettingsPanel` 提供服务开关与状态、复制地址/配置 JSON、默认折叠的端口设置、按作品授权管理、本地导入目录白名单与活跃会话控制（停止并接管 / 断开）；编辑器顶栏提供紧凑图标按钮 `McpEditorToolbarChip`、快捷授权弹窗及协作横幅 `McpActiveCollaborationBanner`。`writeRevoked`（停止并接管）仅驻留内存，重启后恢复为授权可写。
+- **设置与协作入口**：`McpSettingsPanel` 提供服务开关与状态、复制地址/配置 JSON、默认折叠的端口设置、按作品授权管理、本地导入目录白名单与活跃会话控制（停止并接管 / 断开），区块与控件说明收进 `AkHelpTip` 图标浮层；编辑器顶栏提供紧凑图标按钮 `McpEditorToolbarChip`、快捷授权弹窗及协作横幅 `McpActiveCollaborationBanner`。`writeRevoked`（停止并接管）仅驻留内存，重启后恢复为授权可写。
 
 ## 离屏试播与校验约定
 
@@ -173,7 +173,7 @@
   - 远程备份 GC（`lib/app/backup/backup_service.dart` `_cleanupStaleRemoteObjects`）在提交新清单后立即删除未被本机新清单引用的远端对象，无保留宽限期，存在多设备并发覆盖/上传竞态风险。
   - `BackupSettingsPanel.onBeforeRestore` 目前仅调用 `mcpHostController.prepareForExternalReload()`；内置助手的 `requestStopAll()` 仅在恢复完成后（`story_launcher.dart`）异步调用，且编辑器 `_writes` 队列未在恢复写盘前等待。
 - **桌面 MCP 安全与并发边界**：
-  - 免令牌模式下，`McpSettingsPanel` 仅提示监听回环地址，尚未明示「启用期间本机任何进程均可无凭据访问已授权作品」。
+  - 免令牌模式下，`McpSettingsPanel` 仅在「启用桌面 MCP 服务」说明图标中提示监听回环地址，尚未明示「启用期间本机任何进程均可无凭据访问已授权作品」。
   - `authorizeProject` 在 `latest.isProjectAuthorized` 时无条件移除 `_deletingProjects` 标记；`handleProjectDeleted` 更新持久化配置后未重新同步 `auth.revokeProject`；软删除 `_applySoftDelete` 在 `prepareForProjectDeletion` 之前捕获 `deleted` 快照（等待期间落盘的最后一笔补丁内容可能被覆盖，`deletedAt` 仍保留）。
   - `EditorMcpHostController` 的 `onPatchCommitted` 闭包未校验 `_managed[projectId]` 是否仍为原 entry；`_McpProjectAuthDialog` 未实现 `didUpdateWidget`，打开期间外部配置变化不会同步；两个 MCP 会话可互相静默抢占写租约（含 `dryRun`）；`requestId` 重放可能重复触发 `onPatchCommitted`。
   - `McpHttpServer` 尚无会话/SSE 数量上限与空闲回收、请求体读取超时与错误文案脱敏（仍回传内部异常原文）；`notifications/tools/list_changed` 向同会话全部 SSE 流广播；作品撤权不取消在途读请求；`mcp_http_server.dart` 仍留有不可达的 `HttpStatus.unauthorized` 分支，`mcp_auth.dart` 有重复注释行。
