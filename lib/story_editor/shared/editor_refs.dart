@@ -6,8 +6,8 @@ import 'package:arknights_story_player/story_editor/project/editor_project.dart'
 
 /// 工作副本内的稳定对象引用表。
 ///
-/// 作品的公开 JSON 没有场景/分镜/指令 ID（见 `docs/story-editor-agent-plan.md`
-/// 第 4.2 节），因此引用只在会话侧维护并随工作副本版本序列化。引用一旦分配就不再
+/// 作品的公开 JSON 没有场景/分镜/指令 ID（见 `docs/story-editor-agent.md`
+/// 「`story_patch` 操作集与稳定引用」），因此引用只在会话侧维护并随工作副本版本序列化。引用一旦分配就不再
 /// 复用：移动沿用原引用、复制分配新引用、删除进入失效集合，重新导入无法对齐时整表
 /// 重置并让旧引用全部失效。这样任何跨版本的数组下标写入都能被识别为过期引用。
 class EditorRefTable {

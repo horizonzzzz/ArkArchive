@@ -25,7 +25,7 @@
 - [人物档案](docs/character-archive.md)：人物数据、构建验收、人工维护和台词定位回放。
 - [剧情编辑器](docs/story-editor.md)：作品结构、素材与预览、剧情助手、视频导出及验收流程。
 - [素材语义索引](docs/editor-material-semantics.md)：音频、图片等素材语义表的数据来源与离线构建流程。
-- [剧情编辑器 AI 创作方案与审查清单](docs/story-editor-agent-plan.md)：AI 助手架构、工具与试播契约，以及历史代码审查和待办记录。
+- [剧情编辑器 AI 助手与桌面 MCP](docs/story-editor-agent.md)：内置助手与桌面 MCP 的模块边界、工具与安全契约、离屏试播标准及当前已知限制。
 - [测试编写规范](docs/testing.md)：测试文件组织、反冗余约束、公共 helper 复用清单与回归红线。
 
 ## 代码与资源
