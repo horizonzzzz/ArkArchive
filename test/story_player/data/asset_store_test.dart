@@ -157,21 +157,6 @@ void main() {
     }
   });
 
-  test('节点诊断绕过缓存并检查响应状态', () async {
-    var calls = 0;
-    final store = AssetStore(
-      cache: MemoryCache(),
-      client: MockClient((request) async {
-        calls++;
-        return http.Response('', request.url.path == '/ok' ? 200 : 503);
-      }),
-    );
-    addTearDown(store.close);
-    expect(await store.probe(Uri.parse('https://example.test/ok')), isTrue);
-    expect(await store.probe(Uri.parse('https://example.test/fail')), isFalse);
-    expect(calls, 2);
-  });
-
   test('预加载合并重复请求，换实例断网仍可读取缓存；失败项可以重试', () async {
     final cache = MemoryCache();
     var calls = 0;

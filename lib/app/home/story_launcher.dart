@@ -2490,7 +2490,6 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                     settings:
                                         _repository.store.playbackSettings,
                                     onSettingsChanged: _changePlaybackSettings,
-                                    probe: _repository.store.probe,
                                     concurrency: _repository.store.concurrency,
                                     onConcurrencyChanged: _changeConcurrency,
                                     concurrencyBusy: _movingDirectory,

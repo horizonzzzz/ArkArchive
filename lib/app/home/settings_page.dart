@@ -1,8 +1,6 @@
 import 'dart:async';
 
-import 'package:arknights_story_player/story_player/data/media_catalog.dart';
 import 'package:arknights_story_player/story_player/data/playback_settings.dart';
-import 'package:arknights_story_player/story_player/data/story_repository.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings_panel.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
@@ -63,7 +61,6 @@ class SettingsPage extends StatefulWidget {
     this.active = true,
     this.settings = const PlaybackSettings(),
     this.onSettingsChanged,
-    this.probe,
     this.mobileDataPrompt = true,
     this.onMobileDataPromptChanged,
     this.onOpenCache,
@@ -88,7 +85,6 @@ class SettingsPage extends StatefulWidget {
   final bool active;
   final PlaybackSettings settings;
   final ValueChanged<PlaybackSettings>? onSettingsChanged;
-  final Future<bool> Function(Uri)? probe;
   final int concurrency;
   final ValueChanged<int> onConcurrencyChanged;
   final bool isMobile;
@@ -157,8 +153,6 @@ class _SettingsPageState extends State<SettingsPage> {
     text: widget.settings.doctorName,
   );
   final FocusNode _doctorNameFocus = FocusNode();
-  bool _checking = false;
-  String _indexStatus = '未检测', _assetStatus = '未检测';
   _UpdatePhase _updatePhase = _UpdatePhase.idle;
   AppUpdate? _update;
   String? _updateError;
@@ -221,16 +215,14 @@ class _SettingsPageState extends State<SettingsPage> {
   bool get _hasBackup =>
       widget.backupService != null && widget.backupConfigRepository != null;
 
-  /// 网络设置分类在 categories 中的下标。
-  int get _networkCategory => _hasBackup ? 4 : 3;
+  /// 关于页分类在 categories 中的下标。
+  int get _aboutCategory => _hasBackup ? 4 : 3;
 
-  /// 下钻设置分类；进入网络设置时自动检测一次，无需手动触发。
   void _openCategory(int index) {
     setState(() {
       _category = index;
       _editorSubpage = null;
     });
-    if (index == _networkCategory) _diagnose();
   }
 
   void _openEditorSubpage(_EditorSubpage subpage) {
@@ -267,33 +259,6 @@ class _SettingsPageState extends State<SettingsPage> {
   void _changeSettings(PlaybackSettings value) {
     setState(() => _settings = value);
     widget.onSettingsChanged?.call(value);
-  }
-
-  Future<void> _diagnose() async {
-    final probe = widget.probe;
-    if (probe == null || _checking) return;
-    setState(() {
-      _checking = true;
-      _indexStatus = _assetStatus = '检测中';
-    });
-    Future<String> check(Uri uri) async {
-      try {
-        return await probe(uri) ? '连接成功' : '连接失败';
-      } catch (_) {
-        return '连接失败';
-      }
-    }
-
-    final results = await Future.wait([
-      check(StoryRepository.indexUri),
-      check(MediaCatalog.tableUris[1]),
-    ]);
-    if (!mounted) return;
-    setState(() {
-      _indexStatus = results[0];
-      _assetStatus = results[1];
-      _checking = false;
-    });
   }
 
   @override
@@ -351,7 +316,6 @@ class _SettingsPageState extends State<SettingsPage> {
           (Icons.storage_outlined, '缓存设置', '缓存占用、下载并发与本地文件'),
           if (_hasBackup)
             (Icons.cloud_sync_outlined, '数据备份', 'WebDAV / S3 远程备份进度、收藏与创作'),
-          (Icons.public, '网络设置', '检查剧情与素材连接'),
           (Icons.info_outline, '关于', '版本、更新与开源信息'),
         ];
         final c = AkControlTheme.colorsOf(context);
@@ -388,8 +352,7 @@ class _SettingsPageState extends State<SettingsPage> {
               unawaited(_loadAiSettings());
             },
           ),
-          final idx when idx == _networkCategory => _network(),
-          final idx when idx == _networkCategory + 1 => _about(),
+          final idx when idx == _aboutCategory => _about(),
           _ => AkPanel(
             padding: EdgeInsets.zero,
             child: Column(
@@ -2027,22 +1990,6 @@ class _SettingsPageState extends State<SettingsPage> {
     ]);
   }
 
-  Widget _network() => _section([
-    _statusRow('剧情索引', 'torappu.prts.wiki', _indexStatus),
-    const SizedBox(height: 14),
-    _statusRow('素材分发节点', 'torappu.prts.wiki/assets', _assetStatus),
-    const SizedBox(height: 14),
-    Align(
-      alignment: Alignment.centerLeft,
-      child: AkButton(
-        variant: AkButtonVariant.outline,
-        onPressed: _checking || widget.probe == null ? null : _diagnose,
-        icon: Icons.network_check,
-        label: '重新检测',
-      ),
-    ),
-  ]);
-
   // ------------------------------------------------------------
   // 关于：应用信息、检查与下载更新、链接与声明。
   // ------------------------------------------------------------
@@ -2778,41 +2725,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _statusRow(String title, String description, String status) {
-    final c = AkControlTheme.colorsOf(context);
-    final tone = switch (status) {
-      '连接成功' => AkTagTone.successSoft,
-      '连接失败' => AkTagTone.dangerSoft,
-      '检测中' => AkTagTone.accentSoft,
-      _ => AkTagTone.subtle,
-    };
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: TextStyle(fontSize: AkTypography.md, color: c.fg),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                description,
-                style: TextStyle(
-                  fontSize: AkTypography.overline,
-                  color: c.fgSubtle,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        AkTag(status, tone: tone),
-      ],
     );
   }
 

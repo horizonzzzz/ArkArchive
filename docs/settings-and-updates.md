@@ -6,7 +6,7 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `lib/app/home/settings_page.dart` | 播放偏好、创作设置、缓存设置、数据备份、网络检测、关于与更新操作 |
+| `lib/app/home/settings_page.dart` | 播放偏好、创作设置、缓存设置、数据备份、关于与更新操作 |
 | `lib/app/backup/` | WebDAV / S3 远程备份配置、安全密钥存储、清单增量同步与备份界面 |
 | `lib/story_player/data/playback_settings.dart` | 偏好默认值、JSON 解析及范围校验 |
 | `lib/story_player/data/asset_store.dart` | 设置和观看进度持久化、串行写入，并定义清空缓存保留记录集合（含 `aiSettingsRecordUri`） |
@@ -43,7 +43,7 @@
 
 发行产物名以 `.github/workflows/build.yml` 为准：Windows 为 `arknights_story_player-v<版本>-windows-x64.zip` / `-setup.exe`，Linux 为 `-linux-x64` 或 `-linux-arm64` 的 `.deb`、`.AppImage`、`.tar.gz`，macOS 为 `arknights_story_player-v<版本>-macos-universal.dmg`。
 
-设置入口按“基础设置”“创作设置”“缓存设置”“数据备份”“网络设置”“关于”排列。基础设置集中主题、博士称呼、音频和演出速度；创作设置集中编辑器偏好与本地草稿存储信息（桌面端提供打开草稿目录）；数据备份提供 WebDAV 与 S3 兼容存储的手动备份和恢复。备份范围简化为「配置」「创作」「剧情相关」三项且至少保留一项：「配置」包含应用偏好、创作助手多供应商与生图配置（含 API Key），默认不勾选，避免未显式开启前把密钥上传到远端，仅在可信的私密 HTTPS WebDAV/S3 服务中启用；「创作」包含本地草稿结构、编辑定位与随稿素材，不含作品级对话历史（`agent_sessions/` 与 `agent_temp/` 不参与扫描和备份）；「剧情相关」包含观看断点、已读完剧情、个人收藏与台词摘录。旧版分别保存阅读进度、个人收藏、创作与应用偏好的 4 开关 JSON 会自动迁移为 3 项。AI 配置连同各对话供应商与生图 API Key 打包为内容寻址 JSON 对象（`objects/<prefix>/<sha256>`），在清单新增可选 `aiSettings` 字段（`backupSchemaVersion` 保持 1 以兼容旧远端清单），日志、进度、错误消息与最近记录均不输出密钥明文；WebDAV 与 S3 自身的连接凭据不进入备份快照。结构化对象与素材均采用 SHA-256 内容寻址去重、最后提交 `manifest.json` 原子切换，收藏清单字段向后兼容 v1 协议，备份前基于清单元数据启发式比对远端数量差异并提示损坏草稿，二次备份会跳过未变更的 AI 配置对象；恢复采用先全量下载校验（含 AI 配置对象摘要）再统一落盘的两阶段流程，AI 配置在智能合并模式下按供应商 id 合并并保留本地独有供应商与本地已有密钥，覆盖模式则清理远端不存在的旧供应商密钥。备份连接密钥通过 `flutter_secure_storage` 托管，macOS 关闭 `usesDataProtectionKeychain` 以兼容无签名构建，Android 关闭 `allowBackup`，安全存储不可用时仅在当次运行期内存暂存而不落盘明文并提示；网络设置仍在进入时自动检测。
+设置入口按“基础设置”“创作设置”“缓存设置”“数据备份”“关于”排列。基础设置集中主题、博士称呼、音频和演出速度；创作设置集中编辑器偏好与本地草稿存储信息（桌面端提供打开草稿目录）；数据备份提供 WebDAV 与 S3 兼容存储的手动备份和恢复。备份范围简化为「配置」「创作」「剧情相关」三项且至少保留一项：「配置」包含应用偏好、创作助手多供应商与生图配置（含 API Key），默认不勾选，避免未显式开启前把密钥上传到远端，仅在可信的私密 HTTPS WebDAV/S3 服务中启用；「创作」包含本地草稿结构、编辑定位与随稿素材，不含作品级对话历史（`agent_sessions/` 与 `agent_temp/` 不参与扫描和备份）；「剧情相关」包含观看断点、已读完剧情、个人收藏与台词摘录。旧版分别保存阅读进度、个人收藏、创作与应用偏好的 4 开关 JSON 会自动迁移为 3 项。AI 配置连同各对话供应商与生图 API Key 打包为内容寻址 JSON 对象（`objects/<prefix>/<sha256>`），在清单新增可选 `aiSettings` 字段（`backupSchemaVersion` 保持 1 以兼容旧远端清单），日志、进度、错误消息与最近记录均不输出密钥明文；WebDAV 与 S3 自身的连接凭据不进入备份快照。结构化对象与素材均采用 SHA-256 内容寻址去重、最后提交 `manifest.json` 原子切换，收藏清单字段向后兼容 v1 协议，备份前基于清单元数据启发式比对远端数量差异并提示损坏草稿，二次备份会跳过未变更的 AI 配置对象；恢复采用先全量下载校验（含 AI 配置对象摘要）再统一落盘的两阶段流程，AI 配置在智能合并模式下按供应商 id 合并并保留本地独有供应商与本地已有密钥，覆盖模式则清理远端不存在的旧供应商密钥。备份连接密钥通过 `flutter_secure_storage` 托管，macOS 关闭 `usesDataProtectionKeychain` 以兼容无签名构建，Android 关闭 `allowBackup`，安全存储不可用时仅在当次运行期内存暂存而不落盘明文并提示。
 
 本地记录借用 `FileCache` 的 URI 键存储，并非真正发往这些地址的接口：
 

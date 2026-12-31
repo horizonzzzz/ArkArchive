@@ -473,21 +473,6 @@ class AssetStore {
     await write;
   }
 
-  Future<bool> probe(Uri uri) async {
-    final abort = Completer<void>();
-    try {
-      final response = await _client
-          .send(http.AbortableRequest('GET', uri, abortTrigger: abort.future))
-          .timeout(const Duration(seconds: 10));
-      await response.stream.listen((_) {}).cancel();
-      return response.statusCode >= 200 && response.statusCode < 300;
-    } catch (_) {
-      return false;
-    } finally {
-      if (!abort.isCompleted) abort.complete();
-    }
-  }
-
   Future<Uint8List?> readCache(Uri uri) async {
     if (_movingCache) throw StateError('缓存目录迁移中');
     return _cache.read(uri);

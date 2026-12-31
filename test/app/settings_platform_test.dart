@@ -149,8 +149,7 @@ void main() {
       expect(tester.takeException(), isNull);
     }, variant: TargetPlatformVariant({platform}));
   }
-  testWidgets('设置分类下钻、调整并诊断节点', (tester) async {
-    final requests = <Uri>[];
+  testWidgets('设置分类下钻并调整基础设置，不展示网络设置', (tester) async {
     var master = 0.0;
     await tester.pumpWidget(
       MaterialApp(
@@ -166,19 +165,16 @@ void main() {
             directoryBusy: false,
             onClearCache: () {},
             onSettingsChanged: (value) => master = value.master,
-            probe: (uri) async {
-              requests.add(uri);
-              return requests.length == 1;
-            },
           ),
         ),
       ),
     );
-    final categories = ['基础设置', '创作设置', '缓存设置', '网络设置', '关于'];
+    final categories = ['基础设置', '创作设置', '缓存设置', '关于'];
     final positions = categories
         .map((label) => tester.getTopLeft(find.text(label)).dy)
         .toList();
     expect(positions, orderedEquals([...positions]..sort()));
+    expect(find.text('网络设置'), findsNothing);
     expect(find.text('主音量'), findsNothing);
     await tester.tap(find.text('基础设置'));
     await tester.pumpAndSettle();
@@ -194,18 +190,9 @@ void main() {
     expect(master, .3);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('网络设置'));
+    await tester.tap(find.text('关于'));
     await tester.pumpAndSettle();
-    // 进入分类自动执行一次诊断，无需手动点击。
-    expect(requests, hasLength(2));
-    expect(find.text('连接成功'), findsOneWidget);
-    expect(find.text('连接失败'), findsOneWidget);
-    // 手动按钮保留，用于再次检测。
-    await tester.tap(find.text('重新检测'));
-    await tester.pumpAndSettle();
-    expect(requests, hasLength(4));
-    expect(find.text('连接失败'), findsNWidgets(2));
-    expect(find.text('强制离线模式'), findsNothing);
+    expect(find.text('方舟档案室'), findsOneWidget);
   });
 
   for (final mobile in [true, false]) {
