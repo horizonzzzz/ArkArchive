@@ -88,7 +88,8 @@ class _FakeHostAdapter implements McpHostAdapter {
   Future<List<McpProjectSummary>> listProjects() async => projects;
 
   @override
-  bool isBuiltinAgentRunning(String projectId) => builtinRunning.contains(projectId);
+  bool isBuiltinAgentRunning(String projectId) =>
+      builtinRunning.contains(projectId);
 
   @override
   Future<McpToolCallResult> executeSharedTool({
@@ -184,7 +185,10 @@ class _FakeHostAdapter implements McpHostAdapter {
       'revision': 12,
       'workspaceSessionId': 'workspace-$projectId',
       'leaseToken': 'lease-${session.mcpSessionId}-$projectId',
-      'summary': <String, Object?>{'id': projectId, 'title': 'Project $projectId'},
+      'summary': <String, Object?>{
+        'id': projectId,
+        'title': 'Project $projectId',
+      },
     };
   }
 
@@ -194,6 +198,26 @@ class _FakeHostAdapter implements McpHostAdapter {
     required McpClientSession session,
   }) async {
     calls.add('release:$projectId');
+  }
+
+  @override
+  Future<Map<String, Object?>> beginEditSession({
+    required String projectId,
+    required McpClientSession session,
+    required McpEditSession edit,
+  }) async {
+    calls.add('begin:$projectId');
+    return <String, Object?>{'revision': 12};
+  }
+
+  @override
+  Future<Map<String, Object?>> endEditSession({
+    required String projectId,
+    required McpClientSession session,
+    required McpEditSession edit,
+  }) async {
+    calls.add('end:$projectId');
+    return <String, Object?>{'revision': 12};
   }
 
   @override
@@ -443,16 +467,15 @@ Future<int> _rawStatus(int port, String rawRequest) async {
   );
   final buffer = StringBuffer();
   final firstLine = Completer<String>();
-  final subscription = socket
-      .cast<List<int>>()
-      .transform(utf8.decoder)
-      .listen((chunk) {
-        buffer.write(chunk);
-        final text = buffer.toString();
-        if (!firstLine.isCompleted && text.contains('\r\n')) {
-          firstLine.complete(text.split('\r\n').first);
-        }
-      });
+  final subscription = socket.cast<List<int>>().transform(utf8.decoder).listen((
+    chunk,
+  ) {
+    buffer.write(chunk);
+    final text = buffer.toString();
+    if (!firstLine.isCompleted && text.contains('\r\n')) {
+      firstLine.complete(text.split('\r\n').first);
+    }
+  });
   socket.write(rawRequest);
   await socket.flush();
   try {
@@ -647,15 +670,20 @@ void main() {
 
   group('Streamable HTTP 协议', () {
     test('initialize 协商受支持的协议版本并回退默认版本', () async {
-      final init = await _initializeSession(client, clientName: 'claude-desktop');
-      final result = (init.response.json['result'] as Map).cast<String, Object?>();
+      final init = await _initializeSession(
+        client,
+        clientName: 'claude-desktop',
+      );
+      final result = (init.response.json['result'] as Map)
+          .cast<String, Object?>();
       expect(result['protocolVersion'], kMcpProtocolVersion);
       expect(result['serverInfo'], {
         'name': 'arkarchive-mcp',
         'version': '2.0.0',
       });
       expect(result['instructions'], '方舟档案室测试创作规范');
-      final capabilities = (result['capabilities'] as Map).cast<String, Object?>();
+      final capabilities = (result['capabilities'] as Map)
+          .cast<String, Object?>();
       expect((capabilities['tools'] as Map)['listChanged'], isTrue);
       expect((capabilities['prompts'] as Map)['listChanged'], isFalse);
 
@@ -670,8 +698,8 @@ void main() {
           client,
           protocolVersion: version,
         );
-        final negotiatedResult =
-            (negotiated.response.json['result'] as Map).cast<String, Object?>();
+        final negotiatedResult = (negotiated.response.json['result'] as Map)
+            .cast<String, Object?>();
         expect(
           negotiatedResult['protocolVersion'],
           version,
@@ -687,13 +715,13 @@ void main() {
         client,
         protocolVersion: '2099-01-01',
       );
-      final unsupportedResult =
-          (unsupported.response.json['result'] as Map).cast<String, Object?>();
+      final unsupportedResult = (unsupported.response.json['result'] as Map)
+          .cast<String, Object?>();
       expect(unsupportedResult['protocolVersion'], kMcpProtocolVersion);
 
       final omitted = await _initializeSession(client, protocolVersion: null);
-      final omittedResult =
-          (omitted.response.json['result'] as Map).cast<String, Object?>();
+      final omittedResult = (omitted.response.json['result'] as Map)
+          .cast<String, Object?>();
       expect(omittedResult['protocolVersion'], kMcpProtocolVersion);
     });
 
@@ -731,19 +759,18 @@ void main() {
       expect(prompts, hasLength(1));
       expect((prompts.first as Map)['name'], 'arkarchive_story_editing');
 
-      final prompt = await init.session.request(
-        'prompts/get',
-        {'name': 'arkarchive_story_editing', 'arguments': <String, Object?>{}},
-      );
+      final prompt = await init.session.request('prompts/get', {
+        'name': 'arkarchive_story_editing',
+        'arguments': <String, Object?>{},
+      });
       final messages = prompt['messages'] as List;
       final content = (messages.first as Map)['content'] as Map;
       expect(content['type'], 'text');
       expect(content['text'], '方舟档案室测试创作规范');
 
-      final response = await init.session.raw(
-        'prompts/get',
-        {'name': 'unknown_prompt'},
-      );
+      final response = await init.session.raw('prompts/get', {
+        'name': 'unknown_prompt',
+      });
       expect(response.json['error'], isNotNull);
     });
 
@@ -777,20 +804,16 @@ void main() {
       await init.session.callTool('story_open', {'projectId': 'p1'});
       adapter.slowStarted = Completer<void>();
 
-      final cancelPending = init.session.raw(
-        'tools/call',
-        {
-          'name': 'slow_probe',
-          'arguments': <String, Object?>{},
-        },
-        77,
-      );
+      final cancelPending = init.session.raw('tools/call', {
+        'name': 'slow_probe',
+        'arguments': <String, Object?>{},
+      }, 77);
       await adapter.slowStarted!.future.timeout(const Duration(seconds: 5));
 
-      final cancelResponse = await init.session.notify('notifications/cancelled', {
-        'requestId': 77,
-        'reason': '用户取消',
-      });
+      final cancelResponse = await init.session.notify(
+        'notifications/cancelled',
+        {'requestId': 77, 'reason': '用户取消'},
+      );
       expect(cancelResponse.status, 202);
 
       final original = await cancelPending.timeout(const Duration(seconds: 5));
@@ -855,8 +878,9 @@ void main() {
       final p2Token = adapter.lastTokensBySession[onP2.session.sessionId]!;
       expect(p2Token.isCancelled, isFalse);
 
-      final unboundResponse =
-          await pendingUnbound.timeout(const Duration(seconds: 5));
+      final unboundResponse = await pendingUnbound.timeout(
+        const Duration(seconds: 5),
+      );
       expect(unboundResponse.status, 200);
       expect(unboundResponse.error?['code'], -32800);
       expect(unboundResponse.error?['message'], '作品已关闭');
@@ -872,11 +896,15 @@ void main() {
       final init = await _initializeSession(client);
       final sse = await _openSse(client, init.session.sessionId);
       addTearDown(sse.close);
-      await _waitUntil(() => sse.lines.any((line) => line.startsWith(': connected')));
+      await _waitUntil(
+        () => sse.lines.any((line) => line.startsWith(': connected')),
+      );
 
       auth.authorizeProject('p1', title: '作品一');
       await _waitUntil(
-        () => sse.lines.any((line) => line.contains('notifications/tools/list_changed')),
+        () => sse.lines.any(
+          (line) => line.contains('notifications/tools/list_changed'),
+        ),
       );
 
       auth.revokeSession(init.session.sessionId);
@@ -893,8 +921,20 @@ void main() {
           .map((tool) => (tool as Map)['name'] as String)
           .toList();
 
-      expect(names, containsAll(['story_status', 'story_open', 'story_focus', 'story_undo']));
-      expect(names, containsAll(['story_read', 'story_patch', 'lore_search', 'lore_read']));
+      expect(
+        names,
+        containsAll([
+          'story_status',
+          'story_open',
+          'story_edit_session',
+          'story_focus',
+          'story_undo',
+        ]),
+      );
+      expect(
+        names,
+        containsAll(['story_read', 'story_patch', 'lore_search', 'lore_read']),
+      );
       expect(names, isNot(contains('image_propose')));
       expect(names, isNot(contains('attachment_usage_propose')));
       expect(names, isNot(contains('readonly_probe')));
@@ -907,43 +947,56 @@ void main() {
       expect(adapter.lastListHasLore, isFalse);
     });
 
-    test('停止接管与重新授权会同步工具列表并拒绝或恢复写入', () async {
+    test('停止并接管只打断当前编辑回合，重新 begin 后恢复写入', () async {
       auth.authorizeProject('p1', title: '作品一');
       final init = await _initializeSession(client);
+      await init.session.callTool('story_open', {'projectId': 'p1'});
+      final begun = _toolPayload(
+        await init.session.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': 'p1',
+        }),
+      );
+      expect(begun['active'], isTrue);
+      expect(begun['editId'], isA<String>());
 
       final writableList = await init.session.request('tools/list');
       final writableNames = (writableList['tools'] as List)
           .map((tool) => (tool as Map)['name'] as String)
           .toList();
       expect(writableNames, contains('story_undo'));
-      expect(writableNames, isNot(contains('readonly_probe')));
+      expect(writableNames, contains('story_edit_session'));
       expect(adapter.lastListCanWrite, isTrue);
 
       auth.stopAndTakeOverProject('p1');
-      final takeoverList = await init.session.request('tools/list');
-      final takeoverNames = (takeoverList['tools'] as List)
-          .map((tool) => (tool as Map)['name'] as String)
-          .toList();
-      expect(takeoverNames, isNot(contains('story_undo')));
-      expect(takeoverNames, contains('readonly_probe'));
-      expect(adapter.lastListCanWrite, isFalse);
-
+      expect(auth.activeEditForProject('p1'), isNull);
       final takeoverDenied = await init.session.callTool('story_patch', {
         'projectId': 'p1',
         'patch': 'value',
       });
       final takeoverError = _toolErrorPayload(takeoverDenied);
-      expect(takeoverError['code'], 'NOT_AUTHORIZED');
+      expect(takeoverError['code'], 'EDIT_INTERRUPTED');
+      expect(takeoverError['retryable'], isFalse);
       expect(takeoverError['message'], contains('停止并接管'));
-      expect(adapter.calls.where((call) => call == 'shared:story_patch'), isEmpty);
+      expect(
+        adapter.calls.where((call) => call == 'shared:story_patch'),
+        isEmpty,
+      );
 
-      auth.authorizeProject('p1', title: '作品一');
-      final restoredList = await init.session.request('tools/list');
-      final restoredNames = (restoredList['tools'] as List)
-          .map((tool) => (tool as Map)['name'] as String)
-          .toList();
-      expect(restoredNames, contains('story_undo'));
-      expect(adapter.lastListCanWrite, isTrue);
+      final ended = await init.session.callTool('story_edit_session', {
+        'action': 'end',
+        'projectId': 'p1',
+      });
+      expect(_toolErrorPayload(ended)['code'], 'EDIT_INTERRUPTED');
+
+      final restarted = _toolPayload(
+        await init.session.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': 'p1',
+        }),
+      );
+      expect(restarted['active'], isTrue);
+      expect(restarted['editId'], isNot(begun['editId']));
 
       final patched = await init.session.callTool('story_patch', {
         'projectId': 'p1',
@@ -952,7 +1005,7 @@ void main() {
       expect(_toolPayload(patched)['applied'], isTrue);
     });
 
-    test('story_open 与 story_status 管理绑定、租约和写计数', () async {
+    test('story_open 只读绑定，写入必须显式 begin/end 编辑回合', () async {
       auth.authorizeProject('p1', title: '作品一');
       final init = await _initializeSession(client);
 
@@ -962,8 +1015,10 @@ void main() {
       expect(opened['projectId'], 'p1');
       expect(opened['boundProjectId'], 'p1');
       expect(opened['canWrite'], isTrue);
+      expect(opened['isEditing'], isFalse);
+      expect(opened['readOnly'], isTrue);
       expect(opened['revision'], 12);
-      expect(adapter.lastOpenCanWrite, isTrue);
+      expect(adapter.lastOpenCanWrite, isFalse);
       final session = auth.session(init.session.sessionId)!;
       expect(session.boundProjectId, 'p1');
       expect(session.workspaceSessionId, 'workspace-p1');
@@ -972,19 +1027,78 @@ void main() {
       final status = _toolPayload(await init.session.callTool('story_status'));
       expect(status['boundProjectId'], 'p1');
       expect(status['canWrite'], isTrue);
+      expect(status['isEditing'], isFalse);
+      expect(status['activeEdit'], isNull);
       expect(status['activeEditorProjectId'], isNull);
+      expect(status.containsKey('writeRevoked'), isFalse);
       final projects = status['projects'] as List;
       expect(projects, hasLength(1));
-      expect((projects.first as Map)['id'], 'p1');
-      expect((projects.first as Map)['title'], '作品一');
+      final project = projects.first as Map;
+      expect(project['id'], 'p1');
+      expect(project['title'], '作品一');
+      expect(project['canWrite'], isTrue);
+      expect(project['isEditing'], isFalse);
+      expect(project['activeEdit'], isNull);
+
+      final undoDenied = await init.session.callTool('story_undo', {
+        'expectedBaseRevision': 12,
+      });
+      expect(_toolErrorPayload(undoDenied)['code'], 'EDIT_SESSION_REQUIRED');
+
+      final begun = _toolPayload(
+        await init.session.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': 'p1',
+        }),
+      );
+      expect(begun['ok'], isTrue);
+      expect(begun['action'], 'begin');
+      expect(begun['active'], isTrue);
+      expect(begun['alreadyActive'], isFalse);
+      expect(begun['projectId'], 'p1');
+      expect(begun['idleTimeoutSeconds'], 300);
+      expect(begun['editId'], isA<String>());
+
+      final editingStatus = _toolPayload(
+        await init.session.callTool('story_status'),
+      );
+      expect(editingStatus['isEditing'], isTrue);
+      expect(editingStatus['activeEdit'], isA<Map>());
+      final editingProjects = editingStatus['projects'] as List;
+      expect((editingProjects.first as Map)['isEditing'], isTrue);
+      expect((editingProjects.first as Map)['activeEdit'], isA<Map>());
 
       final undo = await init.session.callTool('story_undo', {
         'expectedBaseRevision': 12,
       });
       expect(_toolPayload(undo)['undone'], isTrue);
       expect(adapter.lastUndoBaseRevision, 12);
-      final afterUndo = _toolPayload(await init.session.callTool('story_status'));
+      final afterUndo = _toolPayload(
+        await init.session.callTool('story_status'),
+      );
       expect(afterUndo['writeCount'], 1);
+
+      final ended = _toolPayload(
+        await init.session.callTool('story_edit_session', {
+          'action': 'end',
+          'projectId': 'p1',
+        }),
+      );
+      expect(ended['ok'], isTrue);
+      expect(ended['action'], 'end');
+      expect(ended['active'], isFalse);
+      expect(ended['ended'], isTrue);
+      expect(ended['editId'], begun['editId']);
+      expect(ended['writeCount'], 1);
+
+      final endedAgain = _toolPayload(
+        await init.session.callTool('story_edit_session', {
+          'action': 'end',
+          'projectId': 'p1',
+        }),
+      );
+      expect(endedAgain['ended'], isFalse);
+      expect(endedAgain['active'], isFalse);
     });
 
     test('隐式绑定当前编辑器已授权作品并复用绑定', () async {
@@ -1047,7 +1161,10 @@ void main() {
       );
       expect(searched['globalLore'], isTrue);
       expect(adapter.calls, contains('global:lore_search'));
-      expect(adapter.calls.where((call) => call.startsWith('shared:')), isEmpty);
+      expect(
+        adapter.calls.where((call) => call.startsWith('shared:')),
+        isEmpty,
+      );
 
       final read = _toolPayload(
         await init.session.callTool('lore_read', {'id': 'entry-1'}),
@@ -1058,10 +1175,63 @@ void main() {
       final noGrant = await init.session.callTool('story_read');
       expect(_toolErrorPayload(noGrant)['code'], 'NOT_AUTHORIZED');
     });
+    test(
+      '未 begin 编辑回合时拒绝 story_patch(含 dryRun)、asset_import 与 story_undo',
+      () async {
+        auth.authorizeProject('p1', title: '作品一');
+        final init = await _initializeSession(client);
+        await init.session.callTool('story_open', {'projectId': 'p1'});
+
+        final socket = await Directory.systemTemp.createTemp(
+          'arkarchive_mcp_required_',
+        );
+        addTearDown(() async {
+          if (socket.existsSync()) await socket.delete(recursive: true);
+        });
+        final file = File('${socket.path}${Platform.pathSeparator}a.png')
+          ..writeAsBytesSync([1, 2, 3]);
+        auth.addAllowedImportDir(socket.path);
+
+        for (final call in <MapEntry<String, Map<String, Object?>>>[
+          MapEntry('story_patch', {
+            'projectId': 'p1',
+            'dryRun': true,
+            'span': {'sceneId': 's1'},
+          }),
+          MapEntry('story_patch', {
+            'projectId': 'p1',
+            'span': {'sceneId': 's1'},
+          }),
+          MapEntry('asset_import', {'projectId': 'p1', 'filePath': file.path}),
+          MapEntry('story_undo', {'projectId': 'p1'}),
+        ]) {
+          final result = await init.session.callTool(call.key, call.value);
+          final error = _toolErrorPayload(result);
+          expect(error['code'], 'EDIT_SESSION_REQUIRED', reason: call.key);
+          expect(
+            error['message'],
+            contains('story_edit_session(action="begin")'),
+          );
+        }
+        expect(
+          adapter.calls.where((call) => call == 'shared:story_patch'),
+          isEmpty,
+        );
+        expect(adapter.calls.where((call) => call == 'import:p1'), isEmpty);
+        expect(adapter.calls.where((call) => call == 'undo:p1'), isEmpty);
+      },
+    );
 
     test('story_patch 默认写入并转发参数，内置助手运行时返回 WRITER_BUSY', () async {
       auth.authorizeProject('p1', title: '作品一');
       final init = await _initializeSession(client);
+      final begun = _toolPayload(
+        await init.session.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': 'p1',
+        }),
+      );
+      expect(begun['active'], isTrue);
 
       final patched = _toolPayload(
         await init.session.callTool('story_patch', {
@@ -1090,7 +1260,10 @@ void main() {
       final busyError = _toolErrorPayload(busy);
       expect(busyError['code'], 'WRITER_BUSY');
       expect(busyError['retryable'], isTrue);
-      expect(adapter.calls.where((call) => call == 'shared:story_patch'), hasLength(1));
+      expect(
+        adapter.calls.where((call) => call == 'shared:story_patch'),
+        hasLength(1),
+      );
       expect(auth.session(init.session.sessionId)!.writeCount, 1);
     });
 
@@ -1114,19 +1287,31 @@ void main() {
     });
 
     test('asset_import 仅允许白名单目录内的真实普通文件', () async {
-      final root = await Directory.systemTemp.createTemp('arkarchive_mcp_http_');
+      final root = await Directory.systemTemp.createTemp(
+        'arkarchive_mcp_http_',
+      );
       addTearDown(() async {
         if (root.existsSync()) await root.delete(recursive: true);
       });
-      final allowedDir = Directory('${root.path}${Platform.pathSeparator}assets')
-        ..createSync(recursive: true);
-      final allowedFile = File('${allowedDir.path}${Platform.pathSeparator}bg.png')
-        ..writeAsBytesSync([1, 2, 3]);
-      final outsideFile = File('${root.path}${Platform.pathSeparator}outside.png')
-        ..writeAsBytesSync([4, 5, 6]);
+      final allowedDir = Directory(
+        '${root.path}${Platform.pathSeparator}assets',
+      )..createSync(recursive: true);
+      final allowedFile = File(
+        '${allowedDir.path}${Platform.pathSeparator}bg.png',
+      )..writeAsBytesSync([1, 2, 3]);
+      final outsideFile = File(
+        '${root.path}${Platform.pathSeparator}outside.png',
+      )..writeAsBytesSync([4, 5, 6]);
       auth.addAllowedImportDir(allowedDir.path);
       auth.authorizeProject('p1');
       final init = await _initializeSession(client);
+      final begun = _toolPayload(
+        await init.session.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': 'p1',
+        }),
+      );
+      expect(begun['active'], isTrue);
 
       final imported = _toolPayload(
         await init.session.callTool('asset_import', {
@@ -1151,7 +1336,8 @@ void main() {
 
       final traversal = await init.session.callTool('asset_import', {
         'projectId': 'p1',
-        'filePath': '${allowedDir.path}${Platform.pathSeparator}..${Platform.pathSeparator}outside.png',
+        'filePath':
+            '${allowedDir.path}${Platform.pathSeparator}..${Platform.pathSeparator}outside.png',
       });
       expect(_toolErrorPayload(traversal)['code'], 'INVALID_ARGUMENT');
       expect(adapter.calls.where((call) => call == 'import:p1'), hasLength(1));
@@ -1189,26 +1375,47 @@ void main() {
       expect(withImages['isError'], isNull);
     });
 
-    test('停止并接管会话后写操作被拒绝但读取仍可用', () async {
+    test('停止并接管会话后只打断编辑回合，读取仍可用且可重新 begin', () async {
       auth.authorizeProject('p1');
       final init = await _initializeSession(client);
       await init.session.callTool('story_open', {'projectId': 'p1'});
+      final begun = _toolPayload(
+        await init.session.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': 'p1',
+        }),
+      );
+      expect(begun['active'], isTrue);
 
       auth.stopAndTakeOverSession(init.session.sessionId);
       final tools = await init.session.request('tools/list');
       final names = (tools['tools'] as List)
           .map((tool) => (tool as Map)['name'] as String)
           .toList();
-      expect(names, isNot(contains('story_undo')));
-      expect(adapter.lastListCanWrite, isFalse);
+      expect(names, contains('story_undo'));
+      expect(adapter.lastListCanWrite, isTrue);
 
       final write = await init.session.callTool('story_patch', {
         'projectId': 'p1',
       });
-      expect(_toolErrorPayload(write)['code'], 'NOT_AUTHORIZED');
+      expect(_toolErrorPayload(write)['code'], 'EDIT_INTERRUPTED');
 
       final read = _toolPayload(await init.session.callTool('story_read'));
       expect(read['projectId'], 'p1');
+
+      final restarted = _toolPayload(
+        await init.session.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': 'p1',
+        }),
+      );
+      expect(restarted['active'], isTrue);
+      expect(
+        _toolPayload(
+          await init.session.callTool('story_patch', {'projectId': 'p1'}),
+        )['applied'],
+        isTrue,
+      );
     });
   });
 
@@ -1241,7 +1448,10 @@ void main() {
       final boundPort = otherServer.boundPort;
       expect(otherServer.endpointUrl, 'http://127.0.0.1:$boundPort/mcp');
 
-      await otherServer.start(port: blocker.port, fallbackToEphemeralPort: true);
+      await otherServer.start(
+        port: blocker.port,
+        fallbackToEphemeralPort: true,
+      );
       expect(otherServer.boundPort, boundPort);
 
       await otherServer.stop();
@@ -1258,10 +1468,7 @@ void main() {
       final decoded = (jsonDecode(json) as Map).cast<String, Object?>();
       final servers = (decoded['mcpServers'] as Map).cast<String, Object?>();
       final arkarchive = (servers['arkarchive'] as Map).cast<String, Object?>();
-      expect(arkarchive, {
-        'type': 'http',
-        'url': 'http://127.0.0.1:38471/mcp',
-      });
+      expect(arkarchive, {'type': 'http', 'url': 'http://127.0.0.1:38471/mcp'});
       expect(json.contains('headers'), isFalse);
       expect(json.contains('Authorization'), isFalse);
     });

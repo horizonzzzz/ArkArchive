@@ -21,3 +21,20 @@ const mcpStoryEditingInstructions = r'''
 写入会自动校验并试播。单纯核对结构和资源时可用 story_validate。先读返回的静态问题、分镜摘要、实际路线和试播帧。只在版本、路线或证据确有缺口时补试播。用 story_preview(route={"c15":"2"}) 核对有实际差异的分支，值来自选项 value，按本轮范围验证。用 evidence_read 按报告 ID、分镜引用、指令或时间核对细节；需要查看指定关键帧画面时可配合 frameId 传 includeImage=true（仅当调用方允许返图）。
 先修确证的结构、资源、推进或明确要求问题。演出提示是观察结果，结合构图和用户意图选择保留或修复，无需为了清空提示改戏。区分已检查、发现的问题和未覆盖项。FRAMES_PENDING_REVIEW 表示画面待复核。无纹理时会跳过截图渲染。无视觉能力、超出试播预算或未运行的路线应如实说明。不要补无关素材、重复跑同一证据或将快扫、音轨事件和截图分别当成实际成片、听感和全片视觉验收。
 ''';
+
+/// 面向外部 MCP 会话的编辑回合契约，补充在 [mcpStoryEditingInstructions] 之后。
+///
+/// 内置助手仍复用 [mcpStoryEditingInstructions]，不包含外部编辑回合的等待与打断规则。
+const mcpEditingTurnInstructions = r'''
+【外部 MCP 编辑回合】
+1. story_open 只读打开并绑定作品，不会占用写锁，也不会开启编辑回合。story_read、story_status、story_focus、lore_search、lore_read、asset_search 等只读工具可直接使用。
+2. 调用任何写入类工具前，必须先调用 story_edit_session(action="begin") 开启编辑回合。写入类工具包括 story_patch（含 dryRun: true）、asset_import 与 story_undo。未开启编辑回合直接写入会返回 EDIT_SESSION_REQUIRED。
+3. 编辑回合内保持在同一作品上完成写入与核对。完成本轮编辑后调用 story_edit_session(action="end") 释放编辑锁。不要长期空占编辑回合；空闲超过 idleTimeoutSeconds 后回合会自动结束，再次写入会返回 EDIT_SESSION_TIMEOUT。
+4. 如果写入或 end 返回 EDIT_INTERRUPTED（retryable: false），表示用户已点击「停止并接管」，本轮编辑已被中止。必须立即停止所有后续写入和重试，并明确告知用户编辑已停止；未经用户明确同意，不要重新调用 story_edit_session(action="begin")。
+5. 如果返回 WRITER_BUSY，表示内置剧情助手或其他 MCP 会话正在占用该作品的写入权限。请等待占用结束或提示用户处理，不要绕过换用其他工具写入。
+6. 每次需要继续写入时，如果收到 EDIT_SESSION_REQUIRED 或 EDIT_SESSION_TIMEOUT，先向用户说明状态，再调用 story_edit_session(action="begin") 开启新的编辑回合后重试。
+''';
+
+/// 桌面 MCP 服务端下发给外部客户端的完整创作指令。
+const mcpServerEditingInstructions =
+    '$mcpStoryEditingInstructions\n\n$mcpEditingTurnInstructions';

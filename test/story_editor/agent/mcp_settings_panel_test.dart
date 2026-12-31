@@ -240,13 +240,16 @@ void main() {
                 boundProjectTitle: '泰拉编年史',
                 canWrite: true,
                 writeCount: 3,
+                isEditing: true,
+                editReason: '更新第二幕对白',
               ),
               McpActiveSessionView(
                 sessionId: 's2',
                 clientName: 'Cursor',
                 boundProjectId: 'p2',
                 boundProjectTitle: '罗德岛日志',
-                canWrite: false,
+                canWrite: true,
+                isEditing: false,
               ),
             ],
             onStopAndTakeOverSession: (id) => actions.add('takeover:$id'),
@@ -257,10 +260,17 @@ void main() {
 
       expect(find.text('Claude Code'), findsOneWidget);
       expect(find.text('Cursor'), findsOneWidget);
+      expect(find.text('编辑中'), findsOneWidget);
+      expect(find.text('已连接'), findsOneWidget);
       expect(find.text('绑定作品：泰拉编年史'), findsOneWidget);
+      expect(find.text('编辑说明：更新第二幕对白'), findsOneWidget);
       expect(find.text('已写 3 次'), findsOneWidget);
       expect(find.text('绑定作品：罗德岛日志'), findsOneWidget);
       expect(find.text('已写 0 次'), findsOneWidget);
+      expect(
+        find.byKey(const Key('mcp-session-takeover-s2')),
+        findsNothing,
+      );
 
       await tapKey(tester, 'mcp-session-takeover-s1');
       expect(actions, ['takeover:s1']);
@@ -300,9 +310,9 @@ void main() {
         '允许外部 AI 客户端通过本机 Streamable HTTP 访问当前作品。',
         '仅在应用运行期间监听本机回环地址。',
         '适用于支持 Streamable HTTP 的外部 AI 客户端。',
-        '开启开关即授权外部客户端读取并编辑该作品。',
+        '开启后外部 MCP 客户端可读取此作品，并在开启编辑回合后修改内容。',
         '外部客户端只能从下列目录导入图片或音频素材。',
-        '当前占用作品的外部客户端会话，可停止并接管或断开连接。',
+        '当前已连接的外部客户端会话；仅在开启编辑回合后显示为编辑中。停止并接管仅打断当次编辑，不取消作品授权；如需彻底切断请点断开。',
       ];
       for (final text in hiddenTexts) {
         expect(find.text(text), findsNothing);
@@ -422,10 +432,19 @@ void main() {
                       boundProjectTitle: '泰拉编年史',
                       canWrite: true,
                       writeCount: 2,
+                      isEditing: true,
                     ),
                     McpActiveSessionView(
                       sessionId: 's2',
                       clientName: 'Cursor',
+                      boundProjectId: 'p1',
+                      boundProjectTitle: '泰拉编年史',
+                      canWrite: true,
+                      isEditing: false,
+                    ),
+                    McpActiveSessionView(
+                      sessionId: 's3',
+                      clientName: 'Zed',
                       boundProjectId: 'p2',
                       boundProjectTitle: '其他作品',
                     ),
@@ -452,10 +471,16 @@ void main() {
       // 只展示绑定本作品的会话。
       expect(find.text('绑定本作品的外部会话'), findsOneWidget);
       expect(find.text('Claude Code'), findsOneWidget);
-      expect(find.text('Cursor'), findsNothing);
+      expect(find.text('Cursor'), findsOneWidget);
+      expect(find.text('Zed'), findsNothing);
+      expect(find.text('编辑中'), findsOneWidget);
+      expect(find.text('已连接'), findsOneWidget);
+      expect(
+        find.byKey(const Key('mcp-auth-dialog-takeover-s2')),
+        findsNothing,
+      );
       await tapKey(tester, 'mcp-auth-dialog-takeover-s1');
       expect(takeovers, ['s1']);
-
       // 开启授权直接授权当前作品，不再有可写/只读切换。
       expect(find.byKey(const Key('mcp-auth-dialog-writable')), findsNothing);
       expect(find.byKey(const Key('mcp-auth-dialog-readonly')), findsNothing);
@@ -534,6 +559,7 @@ void main() {
             child: McpActiveCollaborationBanner(
               clientName: 'Claude Code',
               writeCount: 4,
+              editReason: '更新第二幕对白',
               onStopAndTakeOver: () => takeovers++,
             ),
           ),
@@ -541,7 +567,10 @@ void main() {
         ),
       );
 
-      expect(find.text('Claude Code 外部编辑中，已提交 4 步'), findsOneWidget);
+      expect(
+        find.text('Claude Code 外部编辑中，已提交 4 步 · 更新第二幕对白'),
+        findsOneWidget,
+      );
       await tapKey(tester, 'mcp-collaboration-takeover', settle: false);
       await tester.pump();
       expect(takeovers, 1);
@@ -553,13 +582,12 @@ void main() {
             child: McpActiveCollaborationBanner(
               clientName: 'Cursor',
               writeCount: 0,
-              canWrite: false,
             ),
           ),
           scrollable: false,
         ),
       );
-      expect(find.text('Cursor 外部只读协作中，已提交 0 步'), findsOneWidget);
+      expect(find.text('Cursor 外部编辑中，已提交 0 步'), findsOneWidget);
     });
   });
 }

@@ -124,6 +124,9 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     server = McpHttpServer(auth: this.auth, adapter: this);
     this.auth.addListener(_onDependencyChanged);
     server.addListener(_onDependencyChanged);
+    _editIdleTimer = Timer.periodic(_editIdlePruneInterval, (_) {
+      _pruneIdleEdits();
+    });
   }
 
   static const Duration _previewPrepareTimeout = Duration(seconds: 12);
@@ -160,9 +163,42 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   final Map<String, _ManagedWorkspaceEntry> _managed =
       <String, _ManagedWorkspaceEntry>{};
   final Map<String, String> _projectTitles = <String, String>{};
+  Timer? _editIdleTimer;
+  static const Duration _editIdlePruneInterval = Duration(seconds: 30);
 
   void _onDependencyChanged() {
+    if (_disposed) return;
+    _releaseStaleMcpWriters();
+    notifyListeners();
+  }
+
+  void _pruneIdleEdits() {
+    if (_disposed) return;
+    final expired = auth.pruneExpiredEditSessions();
+    if (expired.isEmpty) return;
+    _releaseStaleMcpWriters();
     if (!_disposed) notifyListeners();
+  }
+
+  void _releaseStaleMcpWriters() {
+    final projectIds = <String>{
+      ..._managed.keys,
+      for (final session in auth.activeSessions) ?session.boundProjectId,
+      ?activeEditorProjectId,
+    };
+    for (final projectId in projectIds) {
+      if (auth.hasActiveEditingSessionForProject(projectId)) continue;
+      final workspace = _resolveExistingWorkspace(projectId);
+      final writer = workspace?.currentWriter;
+      if (workspace != null &&
+          writer != null &&
+          writer.ownerKind == EditorSessionOwnerKind.mcp) {
+        workspace.takeover(
+          ownerKind: EditorSessionOwnerKind.manual,
+          permission: const SessionPermission.readWrite(),
+        );
+      }
+    }
   }
 
   /// 注册当前活跃的剧情编辑器实例。
@@ -204,7 +240,8 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
 
   String? get clientConfigJson {
     final url =
-        server.endpointUrl ?? 'http://127.0.0.1:${config.port}$kMcpEndpointPath';
+        server.endpointUrl ??
+        'http://127.0.0.1:${config.port}$kMcpEndpointPath';
     return buildMcpClientConfigJson(endpointUrl: url);
   }
 
@@ -256,8 +293,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   /// 当前全部活跃外部客户端会话视图。
   List<McpActiveSessionView> get activeSessionViews {
     return [
-      for (final session in auth.activeSessions)
-        _toActiveSessionView(session),
+      for (final session in auth.activeSessions) _toActiveSessionView(session),
     ];
   }
 
@@ -271,30 +307,35 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     ];
   }
 
-  /// 指定作品当前是否存在持有写许可的活跃外部 MCP 会话。
+  /// 指定作品当前是否存在活跃（未超时）的外部编辑回合。
   bool hasActiveWritableSessionForProject(String projectId) {
+    return hasActiveEditingSessionForProject(projectId);
+  }
+
+  /// 指定作品当前是否存在活跃（未超时）的外部编辑回合。
+  bool hasActiveEditingSessionForProject(String projectId) {
     final id = projectId.trim();
     if (id.isEmpty) return false;
-    return auth.activeSessions.any(
-      (session) =>
-          session.boundProjectId == id && auth.canSessionWrite(session, id),
-    );
+    return auth.hasActiveEditingSessionForProject(id);
   }
 
   McpActiveSessionView _toActiveSessionView(McpClientSession session) {
     final projectId = session.boundProjectId ?? '';
-    final title = projectId.isEmpty
-        ? '未绑定作品'
-        : _resolveProjectTitle(projectId);
-    final canWrite =
-        projectId.isNotEmpty && auth.canSessionWrite(session, projectId);
+    final title = projectId.isEmpty ? '未绑定作品' : _resolveProjectTitle(projectId);
+    final activeEdit = projectId.isEmpty
+        ? null
+        : auth.activeEditForSession(session.mcpSessionId, projectId);
+    final isEditing =
+        activeEdit != null && !auth.isEditSessionExpired(activeEdit);
     return McpActiveSessionView(
       sessionId: session.mcpSessionId,
       clientName: session.clientName,
       boundProjectId: projectId,
       boundProjectTitle: title,
-      canWrite: canWrite,
+      canWrite: isEditing,
       writeCount: session.writeCount,
+      isEditing: isEditing,
+      editReason: isEditing ? activeEdit.editReason : '',
     );
   }
 
@@ -479,24 +520,35 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     notifyListeners();
   }
 
-  /// 立即停止并接管指定作品上的全部外部 MCP 写许可。
+  /// 立即打断指定作品当前活跃编辑回合、取消在途请求并释放工作区写租约给 manual。
   void stopAndTakeOverProject(String projectId) {
     final id = projectId.trim();
     if (id.isEmpty) return;
+    server.cancelInflightForProject(id, reason: 'stop and take over');
     auth.stopAndTakeOverProject(id);
     _relinquishMcpWriterIfAny(id);
     if (!_disposed) notifyListeners();
   }
 
-  /// 立即停止并接管单个外部 MCP 会话的写许可，保留只读。
+  /// 立即打断单个外部 MCP 会话持有的活跃编辑回合、取消在途请求并释放写租约给 manual。
   void stopAndTakeOverSession(String sessionId) {
     final session = auth.session(sessionId);
     final boundId = session?.boundProjectId;
     final wsSessionId = session?.workspaceSessionId;
+    final edit = auth.activeEditOfSession(sessionId);
+    final projectIds = <String>{
+      ?boundId,
+      ?edit?.projectId,
+    };
+    server.cancelInflightForSession(sessionId, reason: 'stop and take over');
     auth.stopAndTakeOverSession(sessionId);
-    if (boundId != null && wsSessionId != null) {
-      final workspace = _resolveExistingWorkspace(boundId);
-      if (workspace != null && workspace.currentWriter?.id == wsSessionId) {
+    for (final projectId in projectIds) {
+      final workspace = _resolveExistingWorkspace(projectId);
+      if (workspace == null) continue;
+      final writer = workspace.currentWriter;
+      if (writer != null &&
+          writer.ownerKind == EditorSessionOwnerKind.mcp &&
+          (wsSessionId == null || writer.id == wsSessionId)) {
         workspace.takeover(
           ownerKind: EditorSessionOwnerKind.manual,
           permission: const SessionPermission.readWrite(),
@@ -594,6 +646,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   void _invalidateForExternalReload() {
     _generation++;
     server.cancelAllInflight(reason: 'projects reloaded');
+    auth.clearAllEditState();
     final activeId = activeEditorProjectId;
     final ids = <String>{
       ..._managed.keys,
@@ -685,7 +738,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   // ---------------------------------------------------------------------------
 
   @override
-  String get serverInstructions => mcpStoryEditingInstructions;
+  String get serverInstructions => mcpServerEditingInstructions;
 
   @override
   String? get activeEditorProjectId => _binding?.activeProjectId();
@@ -741,6 +794,11 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     required bool canWrite,
     required bool hasLore,
   }) {
+    const editSessionNote =
+        '\n\n【MCP 编辑回合要求】调用前必须先调用 story_edit_session(action="begin") '
+        '开启编辑回合并获取编辑锁；完成后调用 story_edit_session(action="end") 结束。'
+        '若返回 EDIT_INTERRUPTED，表示用户已停止并接管本轮编辑，必须立即停止后续编辑并告知用户，'
+        '未经用户明确同意不要再次调用 story_edit_session(action="begin")。';
     return StoryEditorToolRegistry.buildSharedToolSpecs(
           canWrite: canWrite,
           hasLore: hasLore,
@@ -751,7 +809,10 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
         .map(
           (spec) => McpToolDefinition(
             name: spec.name,
-            description: spec.description,
+            description:
+                (spec.name == 'story_patch' || spec.name == 'asset_import')
+                ? '${spec.description}$editSessionNote'
+                : spec.description,
             inputSchema: spec.inputSchema,
           ),
         )
@@ -766,20 +827,10 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   }) async {
     final entry = await _ensureWorkspaceEntry(projectId);
     final latestSession = auth.session(session.mcpSessionId) ?? session;
-    final effectiveCanWrite =
-        canWrite && auth.canSessionWrite(latestSession, projectId);
-    if (effectiveCanWrite && isBuiltinAgentRunning(projectId)) {
-      throw const McpToolError(
-        code: 'WRITER_BUSY',
-        message: '内置剧情助手正在运行，外部 MCP 写入暂不可用',
-        hint: '请等待内置剧情助手完成或由用户停止后重试',
-        retryable: true,
-      );
-    }
     final wsSession = _ensureWorkspaceSession(
       workspace: entry.workspace,
       session: latestSession,
-      canWrite: effectiveCanWrite,
+      canWrite: false,
     );
     final project = entry.workspace.project;
     _projectTitles[projectId] = project.title;
@@ -792,11 +843,180 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
         0,
         (sum, scene) => sum + scene.beats.length,
       ),
-      'canWrite': wsSession.canWrite,
+      'canWrite': false,
+      'isEditing': auth.isSessionEditingProject(
+        latestSession.mcpSessionId,
+        projectId,
+      ),
       'isOpenInEditor': activeEditorProjectId == projectId,
       'workspaceSessionId': wsSession.id,
       if (wsSession.leaseToken != null) 'leaseToken': wsSession.leaseToken,
     };
+  }
+
+  McpToolError _editRequiredError() => const McpToolError(
+    code: 'EDIT_SESSION_REQUIRED',
+    message: kMcpEditRequiredMessage,
+    hint: '请先调用 story_edit_session(action="begin") 开启编辑回合',
+  );
+
+  McpToolError _editTimeoutError() => const McpToolError(
+    code: 'EDIT_SESSION_TIMEOUT',
+    message: kMcpEditTimeoutMessage,
+    hint: '请重新调用 story_edit_session(action="begin") 开启新回合后再写入',
+    retryable: true,
+  );
+
+  McpToolError _editInterruptedError() => const McpToolError(
+    code: 'EDIT_INTERRUPTED',
+    message: kMcpEditInterruptedMessage,
+    hint: kMcpEditInterruptedHint,
+  );
+
+  String _requireActiveEditForWrite(
+    McpClientSession session,
+    String projectId,
+  ) {
+    final current = auth.session(session.mcpSessionId) ?? session;
+    final termination = auth.editTerminationFor(
+      current.mcpSessionId,
+      projectId,
+    );
+    if (termination?.kind == McpEditTerminationKind.interrupted) {
+      throw _editInterruptedError();
+    }
+    if (termination?.kind == McpEditTerminationKind.idleTimeout) {
+      throw _editTimeoutError();
+    }
+    final edit = auth.activeEditForSession(current.mcpSessionId, projectId);
+    if (edit == null) {
+      throw _editRequiredError();
+    }
+    if (auth.isEditSessionExpired(edit)) {
+      auth.pruneExpiredEditSessions();
+      throw _editTimeoutError();
+    }
+    auth.touchActiveEditForSession(current.mcpSessionId, projectId);
+    return edit.editId;
+  }
+
+  bool _editStillMatches(
+    McpClientSession session,
+    String projectId,
+    String editId,
+  ) {
+    final current = auth.session(session.mcpSessionId);
+    return current != null &&
+        auth.activeEditForSession(current.mcpSessionId, projectId)?.editId ==
+            editId;
+  }
+
+  Never _throwEditInactive(McpClientSession session, String projectId) {
+    final current = auth.session(session.mcpSessionId) ?? session;
+    final before = auth.editTerminationFor(current.mcpSessionId, projectId);
+    if (before?.kind == McpEditTerminationKind.interrupted) {
+      throw _editInterruptedError();
+    }
+    if (before?.kind == McpEditTerminationKind.idleTimeout) {
+      throw _editTimeoutError();
+    }
+    auth.pruneExpiredEditSessions();
+    final after = auth.editTerminationFor(current.mcpSessionId, projectId);
+    if (after?.kind == McpEditTerminationKind.interrupted) {
+      throw _editInterruptedError();
+    }
+    if (after?.kind == McpEditTerminationKind.idleTimeout) {
+      throw _editTimeoutError();
+    }
+    throw _editRequiredError();
+  }
+
+  @override
+  Future<Map<String, Object?>> beginEditSession({
+    required String projectId,
+    required McpClientSession session,
+    required McpEditSession edit,
+  }) async {
+    final latestSession = auth.session(session.mcpSessionId) ?? session;
+    if (isBuiltinAgentRunning(projectId)) {
+      throw const McpToolError(
+        code: 'WRITER_BUSY',
+        message: '内置剧情助手正在运行，外部 MCP 写入暂不可用',
+        hint: '请等待内置剧情助手完成或由用户停止后重试',
+        retryable: true,
+      );
+    }
+    if (_disposed ||
+        auth
+                .activeEditForSession(latestSession.mcpSessionId, projectId)
+                ?.editId !=
+            edit.editId) {
+      _throwEditInactive(latestSession, projectId);
+    }
+    final entry = await _ensureWorkspaceEntry(projectId);
+    if (_disposed ||
+        auth
+                .activeEditForSession(latestSession.mcpSessionId, projectId)
+                ?.editId !=
+            edit.editId) {
+      _throwEditInactive(latestSession, projectId);
+    }
+    final wsSession = _ensureWorkspaceSession(
+      workspace: entry.workspace,
+      session: latestSession,
+      canWrite: true,
+    );
+    if (!wsSession.canWrite ||
+        wsSession.leaseToken == null ||
+        entry.workspace.currentWriter?.id != wsSession.id) {
+      throw const McpToolError(
+        code: 'NOT_AUTHORIZED',
+        message: '当前会话无法获取作品写租约',
+      );
+    }
+    final project = entry.workspace.project;
+    _projectTitles[projectId] = project.title;
+    return {
+      'revision': entry.workspace.revision,
+      'projectId': projectId,
+      'title': project.title,
+      'sceneCount': project.scenes.length,
+      'beatCount': project.scenes.fold<int>(
+        0,
+        (sum, scene) => sum + scene.beats.length,
+      ),
+      'canWrite': true,
+      'isEditing': true,
+      'workspaceSessionId': wsSession.id,
+      if (wsSession.leaseToken != null) 'leaseToken': wsSession.leaseToken,
+    };
+  }
+
+  @override
+  Future<Map<String, Object?>> endEditSession({
+    required String projectId,
+    required McpClientSession session,
+    required McpEditSession edit,
+  }) async {
+    final latestSession = auth.session(session.mcpSessionId) ?? session;
+    final workspace = _resolveExistingWorkspace(projectId);
+    final wsSessionId = latestSession.workspaceSessionId;
+    if (workspace != null && wsSessionId != null) {
+      if (workspace.currentWriter?.id == wsSessionId) {
+        workspace.takeover(
+          ownerKind: EditorSessionOwnerKind.manual,
+          permission: const SessionPermission.readWrite(),
+        );
+      }
+      try {
+        workspace.revokeSession(wsSessionId);
+      } catch (_) {
+        // 工作区会话可能已被接管或释放。
+      }
+    }
+    latestSession.workspaceSessionId = null;
+    latestSession.leaseToken = null;
+    return {'revision': workspace?.revision ?? 0, 'projectId': projectId};
   }
 
   @override
@@ -828,11 +1048,10 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   }) async {
     cancelToken.ensureNotCancelled();
     final startGen = _generation;
-    final entry = await _ensureWorkspaceEntry(projectId);
-    cancelToken.ensureNotCancelled();
     final latestSession = auth.session(session.mcpSessionId) ?? session;
     final isWriteTool = toolName == 'story_patch' || toolName == 'asset_import';
     final canWrite = auth.canSessionWrite(latestSession, projectId);
+    String? startedEditId;
     if (isWriteTool) {
       if (!canWrite) {
         throw const McpToolError(
@@ -847,6 +1066,13 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
           retryable: true,
         );
       }
+      startedEditId = _requireActiveEditForWrite(latestSession, projectId);
+    }
+    final entry = await _ensureWorkspaceEntry(projectId);
+    cancelToken.ensureNotCancelled();
+    if (isWriteTool &&
+        !_editStillMatches(latestSession, projectId, startedEditId!)) {
+      _throwEditInactive(latestSession, projectId);
     }
     final wsSession = _ensureWorkspaceSession(
       workspace: entry.workspace,
@@ -864,7 +1090,12 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
           startGen == _generation &&
           !_deletingProjects.contains(projectId) &&
           !cancelToken.isCancelled &&
-          !(auth.session(session.mcpSessionId)?.revoked ?? true),
+          !(auth.session(session.mcpSessionId)?.revoked ?? true) &&
+          (startedEditId == null ||
+              auth
+                      .activeEditForSession(session.mcpSessionId, projectId)
+                      ?.editId ==
+                  startedEditId),
       isWriteLeaseValid: () {
         final current = auth.session(session.mcpSessionId);
         return !_disposed &&
@@ -873,6 +1104,11 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
             !cancelToken.isCancelled &&
             current != null &&
             auth.canSessionWrite(current, projectId) &&
+            (startedEditId == null ||
+                auth
+                        .activeEditForSession(current.mcpSessionId, projectId)
+                        ?.editId ==
+                    startedEditId) &&
             !isBuiltinAgentRunning(projectId) &&
             wsSession.canWrite &&
             wsSession.leaseToken != null &&
@@ -894,6 +1130,10 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       },
     );
     cancelToken.ensureNotCancelled();
+    if (isWriteTool &&
+        !_editStillMatches(latestSession, projectId, startedEditId!)) {
+      _throwEditInactive(latestSession, projectId);
+    }
     final images = <McpImageContent>[
       if (allowImages)
         for (final item in execResult.images)
@@ -966,7 +1206,11 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
         retryable: true,
       );
     }
+    final startedEditId = _requireActiveEditForWrite(latestSession, projectId);
     final entry = await _ensureWorkspaceEntry(projectId);
+    if (!_editStillMatches(latestSession, projectId, startedEditId)) {
+      _throwEditInactive(latestSession, projectId);
+    }
     final wsSession = _ensureWorkspaceSession(
       workspace: entry.workspace,
       session: latestSession,
@@ -983,10 +1227,20 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     }
     final currentSession = auth.session(session.mcpSessionId) ?? session;
     if (!auth.canSessionWrite(currentSession, projectId) ||
+        auth
+                .activeEditForSession(currentSession.mcpSessionId, projectId)
+                ?.editId !=
+            startedEditId ||
         !wsSession.canWrite ||
         wsSession.leaseToken == null ||
         wsSession.leaseToken != currentSession.leaseToken ||
         entry.workspace.currentWriter?.id != wsSession.id) {
+      if (auth
+              .activeEditForSession(currentSession.mcpSessionId, projectId)
+              ?.editId !=
+          startedEditId) {
+        _throwEditInactive(currentSession, projectId);
+      }
       throw const McpToolError(
         code: 'NOT_AUTHORIZED',
         message: '当前会话无写入许可或已被接管',
@@ -1016,6 +1270,20 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
           retryable: true,
         );
       }
+      if (!_editStillMatches(latestSession, projectId, startedEditId)) {
+        _throwEditInactive(latestSession, projectId);
+      }
+      final importSession = auth.session(session.mcpSessionId) ?? session;
+      if (!importSession.canWrite ||
+          !wsSession.canWrite ||
+          wsSession.leaseToken == null ||
+          wsSession.leaseToken != importSession.leaseToken ||
+          entry.workspace.currentWriter?.id != wsSession.id) {
+        throw const McpToolError(
+          code: 'NOT_AUTHORIZED',
+          message: '当前会话无写入许可或已被接管',
+        );
+      }
       final result = await entry.workspace.assetImport(
         sessionId: wsSession.id,
         leaseToken: wsSession.leaseToken!,
@@ -1043,7 +1311,6 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     int? expectedBaseRevision,
   }) async {
     final startGen = _generation;
-    await _binding?.onBeforePatchApply(projectId);
     final latestSession = auth.session(session.mcpSessionId) ?? session;
     if (!auth.canSessionWrite(latestSession, projectId)) {
       throw const McpToolError(
@@ -1058,7 +1325,15 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
         retryable: true,
       );
     }
+    final startedEditId = _requireActiveEditForWrite(latestSession, projectId);
+    await _binding?.onBeforePatchApply(projectId);
+    if (!_editStillMatches(latestSession, projectId, startedEditId)) {
+      _throwEditInactive(latestSession, projectId);
+    }
     final entry = await _ensureWorkspaceEntry(projectId);
+    if (!_editStillMatches(latestSession, projectId, startedEditId)) {
+      _throwEditInactive(latestSession, projectId);
+    }
     if (_disposed ||
         startGen != _generation ||
         _deletingProjects.contains(projectId)) {
@@ -1081,7 +1356,17 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
         !wsSession.canWrite ||
         wsSession.leaseToken == null ||
         wsSession.leaseToken != latestSession.leaseToken ||
-        entry.workspace.currentWriter?.id != wsSession.id) {
+        entry.workspace.currentWriter?.id != wsSession.id ||
+        auth
+                .activeEditForSession(latestSession.mcpSessionId, projectId)
+                ?.editId !=
+            startedEditId) {
+      if (auth
+              .activeEditForSession(latestSession.mcpSessionId, projectId)
+              ?.editId !=
+          startedEditId) {
+        _throwEditInactive(latestSession, projectId);
+      }
       throw const McpToolError(
         code: 'NOT_AUTHORIZED',
         message: '当前会话已不再持有有效写租约，无法撤销批次',
@@ -1273,10 +1558,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
         return draft;
       }
     }
-    throw McpToolError(
-      code: 'NOT_FOUND',
-      message: '找不到作品 $projectId',
-    );
+    throw McpToolError(code: 'NOT_FOUND', message: '找不到作品 $projectId');
   }
 
   Future<_ManagedWorkspaceEntry> _createManagedEntry({
@@ -1424,7 +1706,8 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       if (builder.length > maxBytes) {
         throw McpToolError(
           code: 'INVALID_ARGUMENT',
-          message: '文件体积超出上限（最大 ${(maxBytes / (1024 * 1024)).toStringAsFixed(0)} MiB）',
+          message:
+              '文件体积超出上限（最大 ${(maxBytes / (1024 * 1024)).toStringAsFixed(0)} MiB）',
         );
       }
     }
@@ -1717,11 +2000,9 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       selected.add(available.first);
     } else {
       for (var i = 0; i < maxFrames; i++) {
-        final idx =
-            ((i * (available.length - 1)) / (maxFrames - 1)).round().clamp(
-              0,
-              available.length - 1,
-            );
+        final idx = ((i * (available.length - 1)) / (maxFrames - 1))
+            .round()
+            .clamp(0, available.length - 1);
         selected.add(available[idx]);
       }
     }
@@ -1813,6 +2094,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _editIdleTimer?.cancel();
     _binding = null;
     _deletingProjects.clear();
     _backgroundWrites.clear();

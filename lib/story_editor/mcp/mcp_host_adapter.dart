@@ -201,7 +201,7 @@ abstract class McpHostAdapter {
     required McpCancelToken cancelToken,
   });
 
-  /// 建立或复用作品工作区会话并获取/更新写租约。
+  /// 以只读方式打开并绑定作品工作区会话，不抢占写租约，也不开启编辑回合。
   ///
   /// 返回内容建议包含 `revision`、作品概览与权限状态；服务端会自动附加
   /// `projectId`、`boundProjectId` 与 `canWrite`。
@@ -216,6 +216,19 @@ abstract class McpHostAdapter {
     required McpClientSession session,
   });
 
+  /// 为已登记的编辑回合获取或更新工作区写租约。
+  Future<Map<String, Object?>> beginEditSession({
+    required String projectId,
+    required McpClientSession session,
+    required McpEditSession edit,
+  });
+
+  /// 结束编辑回合并释放工作区写租约，归还给 `manual`。
+  Future<Map<String, Object?>> endEditSession({
+    required String projectId,
+    required McpClientSession session,
+    required McpEditSession edit,
+  });
   Future<McpToolCallResult> importAuthorizedFile({
     required String projectId,
     required McpClientSession session,

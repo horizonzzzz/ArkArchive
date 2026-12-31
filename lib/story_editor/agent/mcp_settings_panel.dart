@@ -33,6 +33,8 @@ class McpActiveSessionView {
     required this.boundProjectTitle,
     this.canWrite = true,
     this.writeCount = 0,
+    this.isEditing = false,
+    this.editReason = '',
   });
 
   final String sessionId;
@@ -41,6 +43,12 @@ class McpActiveSessionView {
   final String boundProjectTitle;
   final bool canWrite;
   final int writeCount;
+
+  /// 是否正处于活跃编辑回合中；空闲连接时为 `false`。
+  final bool isEditing;
+
+  /// 外部客户端本回合的编辑意图摘要，可为空。
+  final String editReason;
 }
 
 /// 设置页中的桌面 MCP 管理面板。
@@ -395,7 +403,7 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
           _panelHeader(
             c,
             '作品授权管理',
-            '开启开关即授权外部客户端读取并编辑该作品。',
+            '开启后外部 MCP 客户端可读取此作品，并在开启编辑回合后修改内容。',
             helpKey: const Key('mcp-projects-help'),
           ),
           if (projects.isEmpty)
@@ -535,7 +543,7 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
           _panelHeader(
             c,
             '活跃外部会话',
-            '当前占用作品的外部客户端会话，可停止并接管或断开连接。',
+            '当前已连接的外部客户端会话；仅在开启编辑回合后显示为编辑中。停止并接管仅打断当次编辑，不取消作品授权；如需彻底切断请点断开。',
             helpKey: const Key('mcp-sessions-help'),
           ),
           if (sessions.isEmpty)
@@ -573,8 +581,8 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
                 ),
               ),
               AkTag(
-                session.canWrite ? '可写' : '只读',
-                tone: session.canWrite
+                session.isEditing ? '编辑中' : '已连接',
+                tone: session.isEditing
                     ? AkTagTone.warningSoft
                     : AkTagTone.subtle,
               ),
@@ -590,18 +598,33 @@ class _McpSettingsPanelState extends State<McpSettingsPanel> {
             '绑定作品：${session.boundProjectTitle}',
             style: TextStyle(color: c.fgSecondary, fontSize: AkTypography.sm),
           ),
+          if (session.isEditing && session.editReason.trim().isNotEmpty) ...[
+            const SizedBox(height: AkSpacing.s1),
+            Text(
+              '编辑说明：${session.editReason.trim()}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: c.fgSecondary,
+                fontSize: AkTypography.sm,
+              ),
+            ),
+          ],
           const SizedBox(height: AkSpacing.s2),
           Row(
             children: [
-              AkButton(
-                key: Key('mcp-session-takeover-${session.sessionId}'),
-                label: '停止并接管',
-                variant: AkButtonVariant.outline,
-                size: AkControlSize.sm,
-                onPressed: () =>
-                    widget.onStopAndTakeOverSession?.call(session.sessionId),
-              ),
-              const SizedBox(width: AkSpacing.s2),
+              if (session.isEditing) ...[
+                AkButton(
+                  key: Key('mcp-session-takeover-${session.sessionId}'),
+                  label: '停止并接管',
+                  variant: AkButtonVariant.outline,
+                  size: AkControlSize.sm,
+                  onPressed: () => widget.onStopAndTakeOverSession?.call(
+                    session.sessionId,
+                  ),
+                ),
+                const SizedBox(width: AkSpacing.s2),
+              ],
               AkButton(
                 key: Key('mcp-session-revoke-${session.sessionId}'),
                 label: '断开',

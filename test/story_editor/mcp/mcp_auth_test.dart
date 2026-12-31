@@ -45,19 +45,16 @@ void main() {
       expect(() => auth.authorizeProject('  '), throwsArgumentError);
     });
 
-    test('syncProjectGrant 同步标题且保留已触发的 writeRevoked', () {
+    test('syncProjectGrant 同步标题且不破坏作品授权', () {
       final auth = McpAuthManager();
       addTearDown(auth.dispose);
 
       auth.authorizeProject('p1', title: '原标题');
-      expect(auth.stopAndTakeOverProject('p1'), isTrue);
-      expect(auth.grantFor('p1')!.writeRevoked, isTrue);
-
       auth.syncProjectGrant('p1', title: '持久化标题');
       final grant = auth.grantFor('p1')!;
       expect(grant.projectTitle, '持久化标题');
-      expect(grant.writeRevoked, isTrue);
-      expect(auth.canWriteProject('p1'), isFalse);
+      expect(grant.canWrite, isTrue);
+      expect(auth.canWriteProject('p1'), isTrue);
 
       auth.syncProjectGrant('p2', title: '新同步作品');
       expect(auth.isAuthorized('p2'), isTrue);
@@ -65,28 +62,80 @@ void main() {
       expect(auth.grantFor('p2')!.projectTitle, '新同步作品');
     });
 
-    test('停止并接管作品后旧会话立即失去写许可但保留只读访问', () {
+    test('停止并接管作品只打断活跃编辑回合，不永久撤销写入授权', () {
       final auth = McpAuthManager();
       addTearDown(auth.dispose);
 
       auth.authorizeProject('p1');
-      final session = auth.registerSession(clientName: 'cli', clientVersion: '1');
+      final session = auth.registerSession(
+        clientName: 'cli',
+        clientVersion: '1',
+      );
       auth.bindSessionProject(session.mcpSessionId, 'p1');
+      final edit = auth.beginEditSession(
+        mcpSessionId: session.mcpSessionId,
+        projectId: 'p1',
+      );
       expect(auth.canSessionWrite(session, 'p1'), isTrue);
+      expect(auth.activeEditForProject('p1')?.editId, edit.editId);
 
       var notifications = 0;
       auth.addListener(() => notifications += 1);
 
       expect(auth.stopAndTakeOverProject('p1'), isTrue);
-      expect(auth.grantFor('p1')!.writeRevoked, isTrue);
-      expect(auth.canWriteProject('p1'), isFalse);
+      expect(auth.grantFor('p1')!.canWrite, isTrue);
+      expect(auth.canWriteProject('p1'), isTrue);
       expect(auth.isAuthorized('p1'), isTrue);
-      expect(auth.canSessionWrite(session, 'p1'), isFalse);
+      expect(auth.canSessionWrite(session, 'p1'), isTrue);
+      expect(auth.activeEditForProject('p1'), isNull);
+      expect(
+        auth.editTerminationFor(session.mcpSessionId, 'p1')?.kind,
+        McpEditTerminationKind.interrupted,
+      );
       expect(notifications, 1);
 
-      auth.authorizeProject('p1', title: '重新授权');
-      expect(auth.canWriteProject('p1'), isTrue);
-      expect(auth.canSessionWrite(session, 'p1'), isTrue);
+      final next = auth.beginEditSession(
+        mcpSessionId: session.mcpSessionId,
+        projectId: 'p1',
+      );
+      expect(next.editId, isNot(edit.editId));
+      expect(auth.editTerminationFor(session.mcpSessionId, 'p1'), isNull);
+      expect(auth.activeEditForProject('p1')!.editId, next.editId);
+
+      auth.revokeProject('p1');
+      expect(auth.isAuthorized('p1'), isFalse);
+      expect(auth.activeEditForProject('p1'), isNull);
+    });
+
+    test('编辑回合在空闲超时后自动结束并记录超时状态', () {
+      var now = DateTime.utc(2026, 1, 1, 12);
+      final auth = McpAuthManager(
+        editIdleTimeout: const Duration(minutes: 5),
+        clock: () => now,
+      );
+      addTearDown(auth.dispose);
+
+      auth.authorizeProject('p1');
+      final session = auth.registerSession();
+      final edit = auth.beginEditSession(
+        mcpSessionId: session.mcpSessionId,
+        projectId: 'p1',
+      );
+      expect(edit.lastActivityAt, now);
+
+      now = now.add(const Duration(minutes: 3));
+      auth.touchActiveEditForProject('p1');
+      expect(auth.activeEditForProject('p1')!.lastActivityAt, now);
+
+      now = now.add(const Duration(minutes: 5));
+      expect(auth.activeEditForProject('p1'), isNotNull);
+      expect(auth.pruneExpiredEditSessions(), hasLength(1));
+      expect(auth.activeEditForProject('p1'), isNull);
+      expect(
+        auth.editTerminationFor(session.mcpSessionId, 'p1')?.kind,
+        McpEditTerminationKind.idleTimeout,
+      );
+      expect(auth.pruneExpiredEditSessions(), isEmpty);
     });
   });
 
@@ -98,8 +147,14 @@ void main() {
       expect(auth.defaultAllowImageReturn, isTrue);
       expect(auth.allowImageReturn, isTrue);
 
-      final first = auth.registerSession(clientName: 'claude', clientVersion: '0.1');
-      final second = auth.registerSession(clientName: 'codex', clientVersion: '2.0');
+      final first = auth.registerSession(
+        clientName: 'claude',
+        clientVersion: '0.1',
+      );
+      final second = auth.registerSession(
+        clientName: 'codex',
+        clientVersion: '2.0',
+      );
       expect(first.mcpSessionId, startsWith('mcp_'));
       expect(second.mcpSessionId, isNot(first.mcpSessionId));
       expect(first.clientName, 'claude');
@@ -168,12 +223,20 @@ void main() {
       auth.authorizeProject('p1');
       final writable = auth.registerSession();
       final revoked = auth.registerSession();
+      expect(auth.canSessionWrite(writable, 'p1'), isTrue);
+      auth.beginEditSession(
+        mcpSessionId: writable.mcpSessionId,
+        projectId: 'p1',
+      );
 
       expect(auth.stopAndTakeOverSession(writable.mcpSessionId), isTrue);
-      expect(writable.writeRevoked, isTrue);
       expect(writable.revoked, isFalse);
-      expect(writable.canWrite, isFalse);
-      expect(auth.canSessionWrite(writable, 'p1'), isFalse);
+      expect(auth.canSessionWrite(writable, 'p1'), isTrue);
+      expect(auth.activeEditOfSession(writable.mcpSessionId), isNull);
+      expect(
+        auth.editTerminationFor(writable.mcpSessionId, 'p1')?.kind,
+        McpEditTerminationKind.interrupted,
+      );
       expect(auth.recordSessionWrite(writable.mcpSessionId), isTrue);
 
       expect(auth.revokeSession(revoked.mcpSessionId), isTrue);
@@ -193,8 +256,9 @@ void main() {
       root = await Directory.systemTemp.createTemp('arkarchive_mcp_auth_');
       allowedDir = Directory('${root.path}${Platform.pathSeparator}assets')
         ..createSync(recursive: true);
-      siblingDir = Directory('${root.path}${Platform.pathSeparator}assets-shadow')
-        ..createSync(recursive: true);
+      siblingDir = Directory(
+        '${root.path}${Platform.pathSeparator}assets-shadow',
+      )..createSync(recursive: true);
     });
 
     tearDown(() async {
@@ -206,9 +270,7 @@ void main() {
     test('允许白名单目录内普通文件并返回规范化真实路径', () {
       final file = File('${allowedDir.path}${Platform.pathSeparator}image.png')
         ..writeAsBytesSync([1, 2, 3, 4]);
-      final auth = McpAuthManager(
-        allowedImportDirs: [allowedDir.path],
-      );
+      final auth = McpAuthManager(allowedImportDirs: [allowedDir.path]);
       addTearDown(auth.dispose);
 
       final verified = auth.validateImportFilePath(file.path);
@@ -224,9 +286,7 @@ void main() {
     });
 
     test('拒绝空路径、相对路径、父目录、URL 与空字节', () {
-      final auth = McpAuthManager(
-        allowedImportDirs: [allowedDir.path],
-      );
+      final auth = McpAuthManager(allowedImportDirs: [allowedDir.path]);
       addTearDown(auth.dispose);
 
       final file = File('${allowedDir.path}${Platform.pathSeparator}image.png')
@@ -263,9 +323,7 @@ void main() {
         _throwsMcpError('NOT_AUTHORIZED'),
       );
 
-      final auth = McpAuthManager(
-        allowedImportDirs: [allowedDir.path],
-      );
+      final auth = McpAuthManager(allowedImportDirs: [allowedDir.path]);
       addTearDown(auth.dispose);
       expect(
         () => auth.validateImportFilePath(
@@ -280,13 +338,13 @@ void main() {
     });
 
     test('严格目录前缀匹配防止同名兄弟目录与目录外文件绕过', () {
-      final siblingFile = File('${siblingDir.path}${Platform.pathSeparator}secret.png')
-        ..writeAsBytesSync([1, 2, 3]);
-      final outsideFile = File('${root.path}${Platform.pathSeparator}outside.png')
-        ..writeAsBytesSync([1, 2, 3]);
-      final auth = McpAuthManager(
-        allowedImportDirs: [allowedDir.path],
-      );
+      final siblingFile = File(
+        '${siblingDir.path}${Platform.pathSeparator}secret.png',
+      )..writeAsBytesSync([1, 2, 3]);
+      final outsideFile = File(
+        '${root.path}${Platform.pathSeparator}outside.png',
+      )..writeAsBytesSync([1, 2, 3]);
+      final auth = McpAuthManager(allowedImportDirs: [allowedDir.path]);
       addTearDown(auth.dispose);
 
       expect(
@@ -311,15 +369,19 @@ void main() {
     test('拒绝超过大小上限的文件并接受恰好等于上限的文件', () {
       final exact = File('${allowedDir.path}${Platform.pathSeparator}exact.bin')
         ..writeAsBytesSync([1, 2, 3, 4]);
-      final oversized = File('${allowedDir.path}${Platform.pathSeparator}big.bin')
-        ..writeAsBytesSync([1, 2, 3, 4, 5]);
+      final oversized = File(
+        '${allowedDir.path}${Platform.pathSeparator}big.bin',
+      )..writeAsBytesSync([1, 2, 3, 4, 5]);
       final auth = McpAuthManager(
         maxAssetBytes: 4,
         allowedImportDirs: [allowedDir.path],
       );
       addTearDown(auth.dispose);
 
-      expect(auth.validateImportFilePath(exact.path).path, exact.resolveSymbolicLinksSync());
+      expect(
+        auth.validateImportFilePath(exact.path).path,
+        exact.resolveSymbolicLinksSync(),
+      );
       expect(
         () => auth.validateImportFilePath(oversized.path),
         _throwsMcpError('INVALID_ARGUMENT', messageContains: '过大'),
@@ -327,18 +389,22 @@ void main() {
     });
 
     test('拒绝通过符号链接或目录联接逃逸到白名单目录之外的文件', () {
-      final outsideDir = Directory('${root.path}${Platform.pathSeparator}outside')
-        ..createSync(recursive: true);
-      final outsideFile = File('${outsideDir.path}${Platform.pathSeparator}secret.png')
-        ..writeAsBytesSync([9, 9, 9]);
+      final outsideDir = Directory(
+        '${root.path}${Platform.pathSeparator}outside',
+      )..createSync(recursive: true);
+      final outsideFile = File(
+        '${outsideDir.path}${Platform.pathSeparator}secret.png',
+      )..writeAsBytesSync([9, 9, 9]);
       final linkPath = '${allowedDir.path}${Platform.pathSeparator}escape-link';
       var linked = false;
       if (Platform.isWindows) {
-        final result = Process.runSync(
-          'cmd',
-          ['/c', 'mklink', '/J', linkPath, outsideDir.path],
-          runInShell: false,
-        );
+        final result = Process.runSync('cmd', [
+          '/c',
+          'mklink',
+          '/J',
+          linkPath,
+          outsideDir.path,
+        ], runInShell: false);
         linked = result.exitCode == 0;
       } else {
         Link(linkPath).createSync(outsideDir.path);
@@ -363,9 +429,7 @@ void main() {
       expect(escapedFile.existsSync(), isTrue);
       expect(escapedFile.path, isNot(outsideFile.path));
 
-      final auth = McpAuthManager(
-        allowedImportDirs: [allowedDir.path],
-      );
+      final auth = McpAuthManager(allowedImportDirs: [allowedDir.path]);
       addTearDown(auth.dispose);
       expect(
         () => auth.validateImportFilePath(escapedFile.path),

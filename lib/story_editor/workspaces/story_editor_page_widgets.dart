@@ -2201,16 +2201,17 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     if (!widget.store.isDesktop || controller == null || current == null) {
       return null;
     }
-    final writable = controller
+    final editing = controller
         .activeSessionsForProject(current.id)
-        .where((session) => session.canWrite)
+        .where((session) => session.isEditing)
         .toList(growable: false);
-    if (writable.isEmpty) return null;
-    final active = writable.first;
+    if (editing.isEmpty) return null;
+    final active = editing.first;
     return McpActiveCollaborationBanner(
       clientName: active.clientName,
       writeCount: active.writeCount,
       canWrite: active.canWrite,
+      editReason: active.editReason,
       onStopAndTakeOver: () => controller.stopAndTakeOverProject(current.id),
     );
   }

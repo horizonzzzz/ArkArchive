@@ -176,13 +176,17 @@ Future<
     _McpTestClient client,
     EditorProject project,
     EditorWorkspaceService? workspace,
-    List<({EditorProject project, String summary, List<String> beats, bool isUndo})>
+    List<
+      ({EditorProject project, String summary, List<String> beats, bool isUndo})
+    >
     appliedPatches,
   })
 >
 _setupMcpHarness({
   bool withLore = true,
   bool isBuiltinActive = false,
+  bool Function(String projectId)? builtinActive,
+  McpAuthManager? auth,
   bool authorizeProject = true,
   String? Function()? activeProjectId,
   FutureOr<void> Function(String projectId)? onBeforePatchApply,
@@ -205,9 +209,7 @@ _setupMcpHarness({
     AiMcpConfig(
       enabled: false,
       port: 0,
-      authorizedProjectIds: authorizeProject
-          ? {project.id}
-          : const <String>{},
+      authorizedProjectIds: authorizeProject ? {project.id} : const <String>{},
     ),
   );
   final appliedPatches =
@@ -239,6 +241,7 @@ _setupMcpHarness({
     loreProvider: withLore ? _FakeLoreProvider() : null,
     previewServiceOverride: previewService,
     officialThumbnailLoader: thumbnailLoader,
+    auth: auth,
   );
   host.attachEditor(
     McpLiveEditorBinding(
@@ -248,25 +251,26 @@ _setupMcpHarness({
           : (_) => sharedWorkspace,
       liveProjectForProject:
           liveProjectForProject ?? (id) => storage.projects[id],
-      isBuiltinAgentActive: (_) => isBuiltinActive,
+      isBuiltinAgentActive: builtinActive ?? (_) => isBuiltinActive,
       activeContextForProject: (_) => const EditorActiveContext(),
       onBeforePatchApply: (id) => onBeforePatchApply?.call(id),
       onMaterializeTransient: (_) {},
-      onPatchApplied: (
-        projectId,
-        next, {
-        required summary,
-        required affectedBeatRefs,
-        required isUndo,
-      }) {
-        storage.projects[projectId] = next;
-        appliedPatches.add((
-          project: next,
-          summary: summary,
-          beats: affectedBeatRefs,
-          isUndo: isUndo,
-        ));
-      },
+      onPatchApplied:
+          (
+            projectId,
+            next, {
+            required summary,
+            required affectedBeatRefs,
+            required isUndo,
+          }) {
+            storage.projects[projectId] = next;
+            appliedPatches.add((
+              project: next,
+              summary: summary,
+              beats: affectedBeatRefs,
+              isUndo: isUndo,
+            ));
+          },
       onFocusTarget: (projectId, {sceneRef, beatRef, commandRef}) async => {
         'ok': true,
         'focused': true,
@@ -295,6 +299,7 @@ _setupMcpHarness({
     appliedPatches: appliedPatches,
   );
 }
+
 class _GatedSessionStore extends MemoryAgentSessionStore {
   final Completer<void> gate = Completer<void>();
   final Completer<void> readEntered = Completer<void>();
@@ -314,7 +319,6 @@ class _GatedSessionStore extends MemoryAgentSessionStore {
     return super.read(projectId);
   }
 }
-
 
 void main() {
   group('MCP 端到端集成测试', () {
@@ -337,6 +341,7 @@ void main() {
         containsAll([
           'story_status',
           'story_open',
+          'story_edit_session',
           'story_focus',
           'story_undo',
           'story_read',
@@ -362,16 +367,34 @@ void main() {
       );
       for (final spec in expectedSpecs) {
         final exposed = toolsByName[spec.name];
-        expect(exposed, isNotNull, reason: '缺少工具 ${spec.name}');
-        expect(exposed!['description'], spec.description);
-        expect(exposed['inputSchema'], spec.inputSchema);
+        final tool = exposed!;
+        expect(tool['inputSchema'], spec.inputSchema);
+        if (spec.name == 'story_patch' || spec.name == 'asset_import') {
+          expect(tool['description'], startsWith(spec.description));
+          expect(
+            tool['description'],
+            contains('story_edit_session(action="begin")'),
+          );
+          expect(tool['description'], contains('EDIT_INTERRUPTED'));
+        } else {
+          expect(tool['description'], spec.description);
+        }
       }
     });
 
     test('省略 story_open 自动绑定当前打开作品并实时回调写入', () async {
       final env = await _setupMcpHarness();
       final init = await env.client.initialize();
-      expect(init['instructions'], mcpStoryEditingInstructions);
+      expect(init['instructions'], mcpServerEditingInstructions);
+      expect(
+        init['instructions'],
+        contains('story_edit_session(action="begin")'),
+      );
+      expect(
+        init['instructions'],
+        contains('story_edit_session(action="end")'),
+      );
+      expect(init['instructions'], contains('EDIT_INTERRUPTED'));
 
       final readCall = await env.client.callTool('story_read', {
         'view': 'outline',
@@ -380,6 +403,10 @@ void main() {
       final readPayload = env.client.decodeTextPayload(readCall);
       final baseRevision = readPayload['revision']! as int;
 
+      final begun = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(begun['active'], isTrue);
       final patchCall = await env.client.callTool('story_patch', {
         'baseRevision': baseRevision,
         'operations': [
@@ -396,58 +423,105 @@ void main() {
       expect(env.storage.projects[env.project.id]?.title, 'MCP 已更新标题');
     });
 
-    test('写前脏输入推进版本后，旧 baseRevision 的 story_patch 返回 REVISION_CONFLICT', () async {
-      late EditorMcpHostController hostRef;
-      late EditorProject current;
-      var injectedDirty = false;
-      final env = await _setupMcpHarness(
-        onBeforePatchApply: (_) {
-          if (injectedDirty) return;
-          injectedDirty = true;
-          final edited = current.copyWith(title: '检查器未失焦手改');
-          current = edited;
-          hostRef.syncManualProject(edited);
-        },
-      );
-      hostRef = env.host;
-      current = env.project;
+    test(
+      '写前脏输入推进版本后，旧 baseRevision 的 story_patch 返回 REVISION_CONFLICT',
+      () async {
+        late EditorMcpHostController hostRef;
+        late EditorProject current;
+        var injectedDirty = false;
+        final env = await _setupMcpHarness(
+          onBeforePatchApply: (_) {
+            if (injectedDirty) return;
+            injectedDirty = true;
+            final edited = current.copyWith(title: '检查器未失焦手改');
+            current = edited;
+            hostRef.syncManualProject(edited);
+          },
+        );
+        hostRef = env.host;
+        current = env.project;
+        await env.client.initialize();
+        await env.client.callTool('story_edit_session', {'action': 'begin'});
+
+        final readPayload = env.client.decodeTextPayload(
+          await env.client.callTool('story_read', {'view': 'outline'}),
+        );
+        final staleRevision = readPayload['revision']! as int;
+
+        final patchCall = await env.client.callTool('story_patch', {
+          'baseRevision': staleRevision,
+          'operations': [
+            {'op': 'set_metadata', 'title': '外部旧版本覆盖'},
+          ],
+        });
+        expect(patchCall['isError'], isTrue);
+        final errorPayload = env.client.decodeTextPayload(patchCall);
+        expect(errorPayload['code'], 'REVISION_CONFLICT');
+        expect(env.appliedPatches, isEmpty);
+      },
+    );
+
+    test('内置助手运行中拒绝 begin 并返回 WRITER_BUSY，接管后恢复', () async {
+      var builtin = true;
+      final env = await _setupMcpHarness(builtinActive: (_) => builtin);
       await env.client.initialize();
 
-      final readPayload = env.client.decodeTextPayload(
-        await env.client.callTool('story_read', {'view': 'outline'}),
-      );
-      final staleRevision = readPayload['revision']! as int;
-
-      final patchCall = await env.client.callTool('story_patch', {
-        'baseRevision': staleRevision,
-        'operations': [
-          {'op': 'set_metadata', 'title': '外部旧版本覆盖'},
-        ],
+      final beginCall = await env.client.callTool('story_edit_session', {
+        'action': 'begin',
       });
-      expect(patchCall['isError'], isTrue);
-      final errorPayload = env.client.decodeTextPayload(patchCall);
-      expect(errorPayload['code'], 'REVISION_CONFLICT');
+      expect(beginCall['isError'], isTrue);
+      final beginError = env.client.decodeTextPayload(beginCall);
+      expect(beginError['code'], 'WRITER_BUSY');
+      expect(beginError['retryable'], isTrue);
       expect(env.appliedPatches, isEmpty);
-    });
 
-    test('内置助手运行中拒绝 MCP story_patch 并返回 WRITER_BUSY', () async {
-      final env = await _setupMcpHarness(isBuiltinActive: true);
-      await env.client.initialize();
+      builtin = false;
+      final started = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(started['active'], isTrue);
 
-      final patchCall = await env.client.callTool('story_patch', {
+      builtin = true;
+      env.host.stopAndTakeOverProject(env.project.id);
+      final interrupted = await env.client.callTool('story_patch', {
         'baseRevision': 0,
         'operations': [
           {'op': 'set_metadata', 'title': '不应写入'},
         ],
       });
-      expect(patchCall['isError'], isTrue);
-      expect(env.client.decodeTextPayload(patchCall)['code'], 'WRITER_BUSY');
+      expect(interrupted['isError'], isTrue);
+      expect(
+        env.client.decodeTextPayload(interrupted)['code'],
+        'EDIT_INTERRUPTED',
+      );
+      expect(env.host.auth.isAuthorized(env.project.id), isTrue);
       expect(env.appliedPatches, isEmpty);
-    });
 
-    test('停止并接管后旧 MCP 会话再次写入被拒', () async {
-      final env = await _setupMcpHarness();
+      builtin = false;
+      final restarted = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(restarted['active'], isTrue);
+      expect(restarted['editId'], isNot(started['editId']));
+      final patchCall = await env.client.callTool('story_patch', {
+        'baseRevision': 0,
+        'operations': [
+          {'op': 'set_metadata', 'title': '内置助手结束后写入'},
+        ],
+      });
+      expect(patchCall['isError'], isNot(true));
+      expect(env.appliedPatches, hasLength(1));
+    });
+    test('停止并接管只打断编辑回合、释放租约，重新 begin 后恢复写入', () async {
+      final env = await _setupMcpHarness(useSharedWorkspace: true);
+      final workspace = env.workspace!;
       await env.client.initialize();
+
+      final begun = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(begun['active'], isTrue);
+      expect(workspace.currentWriter?.ownerKind, EditorSessionOwnerKind.mcp);
 
       final firstPatch = await env.client.callTool('story_patch', {
         'baseRevision': 0,
@@ -456,9 +530,12 @@ void main() {
         ],
       });
       expect(firstPatch['isError'], isNot(true));
+      expect(env.appliedPatches, hasLength(1));
 
       final sessionId = env.client.sessionId!;
       env.host.stopAndTakeOverSession(sessionId);
+      expect(workspace.currentWriter?.ownerKind, EditorSessionOwnerKind.manual);
+      expect(env.host.auth.activeEditForProject(env.project.id), isNull);
 
       final blocked = await env.client.callTool('story_patch', {
         'baseRevision': 1,
@@ -467,13 +544,38 @@ void main() {
         ],
       });
       expect(blocked['isError'], isTrue);
-      expect(env.client.decodeTextPayload(blocked)['code'], 'NOT_AUTHORIZED');
-      expect(env.appliedPatches, hasLength(1));
-    });
+      final blockedError = env.client.decodeTextPayload(blocked);
+      expect(blockedError['code'], 'EDIT_INTERRUPTED');
+      expect(blockedError['retryable'], isFalse);
+      final endBlocked = await env.client.callTool('story_edit_session', {
+        'action': 'end',
+      });
+      expect(endBlocked['isError'], isTrue);
+      expect(
+        env.client.decodeTextPayload(endBlocked)['code'],
+        'EDIT_INTERRUPTED',
+      );
 
+      final restarted = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(restarted['active'], isTrue);
+      expect(restarted['editId'], isNot(begun['editId']));
+      expect(workspace.currentWriter?.ownerKind, EditorSessionOwnerKind.mcp);
+
+      final allowed = await env.client.callTool('story_patch', {
+        'baseRevision': 1,
+        'operations': [
+          {'op': 'set_metadata', 'title': '重新开始后写入'},
+        ],
+      });
+      expect(allowed['isError'], isNot(true));
+      expect(env.appliedPatches, hasLength(2));
+    });
     test('story_undo 仅能撤回本会话最新批次，中间有手动修改时返回 REVISION_CONFLICT', () async {
       final env = await _setupMcpHarness();
       await env.client.initialize();
+      await env.client.callTool('story_edit_session', {'action': 'begin'});
 
       final patch1 = env.client.decodeTextPayload(
         await env.client.callTool('story_patch', {
@@ -537,6 +639,7 @@ void main() {
 
       await env.host.addImportDir(tempDir.path);
       await env.client.initialize();
+      await env.client.callTool('story_edit_session', {'action': 'begin'});
 
       final denied = await env.client.callTool('asset_import', {
         'filePath': outsideFile.path,
@@ -559,7 +662,10 @@ void main() {
         ],
       });
       expect(attachCall['isError'], isNot(true));
-      expect(env.appliedPatches.last.project.assets.containsKey(assetKey), isTrue);
+      expect(
+        env.appliedPatches.last.project.assets.containsKey(assetKey),
+        isTrue,
+      );
     });
 
     test('连续及跨客户端重复调用 asset_preview 与 lore_search 均不会去重（#29）', () async {
@@ -643,15 +749,11 @@ void main() {
       );
       await aiRepo.loadSettings();
       await aiRepo.saveChatProvider(testProvider(), newApiKey: 'test-key');
-      await aiRepo.saveChatConfig(
-        aiRepo.current.chat.copyWith(enabled: true),
-      );
+      await aiRepo.saveChatConfig(aiRepo.current.chat.copyWith(enabled: true));
       var tookOverFromMcp = false;
       final fakeModel = FakeChatModelAdapter([
-        (_) async => const ChatTurnResult(
-          text: '已完成检查。',
-          modelId: 'demo-model',
-        ),
+        (_) async =>
+            const ChatTurnResult(text: '已完成检查。', modelId: 'demo-model'),
       ]);
       final bridge = EditorAgentBridge(
         storage: storage,
@@ -694,9 +796,13 @@ void main() {
       expect(mcpSession.writeRevoked, isTrue);
     });
 
-    test('停止并接管后修改其他 MCP 配置不会重置 writeRevoked', () async {
+    test('停止并接管后修改其他 MCP 配置不会绕过或恢复被打断的编辑回合', () async {
       final env = await _setupMcpHarness();
       await env.client.initialize();
+      final begun = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(begun['active'], isTrue);
 
       final readPayload = env.client.decodeTextPayload(
         await env.client.callTool('story_read', {'view': 'outline'}),
@@ -713,12 +819,32 @@ void main() {
         ],
       });
       expect(rejected['isError'], isTrue);
-      expect(env.client.decodeTextPayload(rejected)['code'], 'NOT_AUTHORIZED');
+      expect(
+        env.client.decodeTextPayload(rejected)['code'],
+        'EDIT_INTERRUPTED',
+      );
+      expect(env.host.auth.isAuthorized(env.project.id), isTrue);
+      expect(env.appliedPatches, isEmpty);
+
+      final restarted = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(restarted['active'], isTrue);
+      expect(restarted['editId'], isNot(begun['editId']));
+      final allowed = await env.client.callTool('story_patch', {
+        'baseRevision': rev0,
+        'operations': [
+          {'op': 'set_metadata', 'title': '重新同意后写入'},
+        ],
+      });
+      expect(allowed['isError'], isNot(true));
+      expect(env.appliedPatches, hasLength(1));
     });
 
     test('修改导入目录后执行 story_read 不会破坏可写会话，随后 story_undo 仍成功', () async {
       final env = await _setupMcpHarness();
       await env.client.initialize();
+      await env.client.callTool('story_edit_session', {'action': 'begin'});
 
       final readPayload = env.client.decodeTextPayload(
         await env.client.callTool('story_read', {'view': 'outline'}),
@@ -745,23 +871,32 @@ void main() {
       expect(env.appliedPatches.last.project.title, 'MCP 集成测试作品');
     });
 
-    test('story_status 与 story_open 响应不泄露内部 leaseToken 或 workspaceSessionId', () async {
-      final env = await _setupMcpHarness();
-      await env.client.initialize();
+    test(
+      'story_status 与 story_open 响应不泄露内部 leaseToken 或 workspaceSessionId',
+      () async {
+        final env = await _setupMcpHarness();
+        await env.client.initialize();
 
-      final openPayload = env.client.decodeTextPayload(
-        await env.client.callTool('story_open', {'projectId': env.project.id}),
-      );
-      expect(openPayload.containsKey('leaseToken'), isFalse);
-      expect(openPayload.containsKey('workspaceSessionId'), isFalse);
+        final openPayload = env.client.decodeTextPayload(
+          await env.client.callTool('story_open', {
+            'projectId': env.project.id,
+          }),
+        );
+        expect(openPayload.containsKey('leaseToken'), isFalse);
+        expect(openPayload.containsKey('workspaceSessionId'), isFalse);
 
-      final statusPayload = env.client.decodeTextPayload(
-        await env.client.callTool('story_status', {}),
-      );
-      final sessionJson = statusPayload['session'] as Map<String, dynamic>;
-      expect(sessionJson.containsKey('leaseToken'), isFalse);
-      expect(sessionJson.containsKey('workspaceSessionId'), isFalse);
-    });
+        final statusPayload = env.client.decodeTextPayload(
+          await env.client.callTool('story_status', {}),
+        );
+        expect(statusPayload.containsKey('writeRevoked'), isFalse);
+        final sessionJson = statusPayload['session'] as Map<String, dynamic>;
+        expect(sessionJson.containsKey('leaseToken'), isFalse);
+        expect(sessionJson.containsKey('workspaceSessionId'), isFalse);
+        expect(sessionJson.containsKey('writeRevoked'), isFalse);
+        expect(statusPayload['isEditing'], isFalse);
+        expect(statusPayload['activeEdit'], isNull);
+      },
+    );
 
     test('并发修改 MCP 配置保持原子性不丢失更新（#25）', () async {
       final env = await _setupMcpHarness(authorizeProject: false);
@@ -793,6 +928,7 @@ void main() {
       );
       await env.client.initialize();
       await env.client.callTool('story_open', {'projectId': env.project.id});
+      await env.client.callTool('story_edit_session', {'action': 'begin'});
 
       final pendingPatch = env.client.callToolRaw('story_patch', {
         'baseRevision': 0,
@@ -839,6 +975,7 @@ void main() {
       );
       await env.client.initialize();
       await env.client.callTool('story_open', {'projectId': env.project.id});
+      await env.client.callTool('story_edit_session', {'action': 'begin'});
       final patchCall = env.client.callToolRaw('story_patch', {
         'baseRevision': 0,
         'operations': [
@@ -869,9 +1006,7 @@ void main() {
 
     test('owned 工作区异步打开期间的手改会被对账并保护版本（#27）', () async {
       final sessionStore = _GatedSessionStore();
-      final env = await _setupMcpHarness(
-        agentSessionStore: sessionStore,
-      );
+      final env = await _setupMcpHarness(agentSessionStore: sessionStore);
       await env.client.initialize();
 
       final readFuture = env.client.callTool('story_read', {'view': 'outline'});
@@ -890,6 +1025,8 @@ void main() {
       final items = (readPayload['items']! as List<Object?>)
           .cast<Map<String, Object?>>();
       expect(items.first['title'], '窗口期手改场景');
+
+      await env.client.callTool('story_edit_session', {'action': 'begin'});
 
       final stalePatch = await env.client.callTool('story_patch', {
         'baseRevision': 0,
@@ -915,6 +1052,7 @@ void main() {
       );
       await env.client.initialize();
       await env.client.callTool('story_open', {'projectId': env.project.id});
+      await env.client.callTool('story_edit_session', {'action': 'begin'});
       final session = env.host.auth.activeSessions.single;
       expect(session.leaseToken, isNotNull);
 
@@ -928,6 +1066,7 @@ void main() {
 
       await env.host.prepareForExternalReload();
       expect(session.workspaceSessionId, isNull);
+      expect(env.host.auth.activeEditForProject(env.project.id), isNull);
       expect(session.leaseToken, isNull);
       releasePatch.complete();
       final raw = await pendingPatch.timeout(const Duration(seconds: 5));
@@ -956,6 +1095,11 @@ void main() {
       );
       expect(open['revision'], 0);
 
+      final begun = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(begun['active'], isTrue);
+
       final patch = await env.client.callTool('story_patch', {
         'baseRevision': 0,
         'operations': [
@@ -979,11 +1123,332 @@ void main() {
         ],
       });
       expect(stale['isError'], isTrue);
-      expect(
-        env.client.decodeTextPayload(stale)['code'],
-        'REVISION_CONFLICT',
-      );
+      expect(env.client.decodeTextPayload(stale)['code'], 'REVISION_CONFLICT');
       expect(workspace.project.title, '编辑器手动修改');
+    });
+    test('显式编辑回合完整闭环覆盖写入、导入、撤销与结束后拒绝', () async {
+      final env = await _setupMcpHarness();
+      final tempDir = await Directory.systemTemp.createTemp('mcp_edit_cycle_');
+      addTearDown(() async {
+        if (tempDir.existsSync()) await tempDir.delete(recursive: true);
+      });
+      final file = File('${tempDir.path}${Platform.pathSeparator}bg.png')
+        ..writeAsBytesSync(kTinyPngBytes);
+      await env.host.addImportDir(tempDir.path);
+      await env.client.initialize();
+
+      final read = env.client.decodeTextPayload(
+        await env.client.callTool('story_read', {'view': 'outline'}),
+      );
+      expect(read['revision'], 0);
+      final withoutEdit = await env.client.callTool('story_patch', {
+        'baseRevision': 0,
+        'operations': [
+          {'op': 'set_metadata', 'title': '未开启'},
+        ],
+      });
+      expect(withoutEdit['isError'], isTrue);
+      expect(
+        env.client.decodeTextPayload(withoutEdit)['code'],
+        'EDIT_SESSION_REQUIRED',
+      );
+
+      final begun = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(begun['active'], isTrue);
+      expect(
+        env.host.hasActiveWritableSessionForProject(env.project.id),
+        isTrue,
+      );
+      expect(
+        env.host.activeSessionsForProject(env.project.id).single.canWrite,
+        isTrue,
+      );
+
+      final patched = env.client.decodeTextPayload(
+        await env.client.callTool('story_patch', {
+          'baseRevision': 0,
+          'operations': [
+            {'op': 'set_metadata', 'title': '闭环修改'},
+          ],
+        }),
+      );
+      expect(patched['applied'], isTrue);
+      final rev1 = patched['revision']! as int;
+
+      final undone = env.client.decodeTextPayload(
+        await env.client.callTool('story_undo', {'expectedBaseRevision': rev1}),
+      );
+      expect(undone['applied'], isTrue);
+      expect(env.appliedPatches.last.isUndo, isTrue);
+
+      final imported = env.client.decodeTextPayload(
+        await env.client.callTool('asset_import', {'filePath': file.path}),
+      );
+      expect(imported['ok'], isTrue);
+      expect(imported['assetKey'], startsWith('local_'));
+
+      final ended = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'end'}),
+      );
+      expect(ended['ended'], isTrue);
+      expect(ended['writeCount'], 3);
+      expect(
+        env.host.hasActiveWritableSessionForProject(env.project.id),
+        isFalse,
+      );
+
+      for (final call in <MapEntry<String, Map<String, Object?>>>[
+        MapEntry('story_patch', {
+          'baseRevision': 0,
+          'operations': [
+            {'op': 'set_metadata', 'title': '结束后不应写入'},
+          ],
+        }),
+        MapEntry('asset_import', {'filePath': file.path}),
+        MapEntry('story_undo', {'expectedBaseRevision': 0}),
+      ]) {
+        final result = await env.client.callTool(call.key, call.value);
+        expect(result['isError'], isTrue, reason: call.key);
+        expect(
+          env.client.decodeTextPayload(result)['code'],
+          'EDIT_SESSION_REQUIRED',
+          reason: call.key,
+        );
+      }
+      expect(env.appliedPatches, hasLength(2));
+    });
+
+    test('多 MCP 会话并发互斥，end 或超时后让出编辑回合', () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final auth = McpAuthManager(clock: () => now);
+      final env = await _setupMcpHarness(auth: auth, useSharedWorkspace: true);
+      final workspace = env.workspace!;
+      await env.client.initialize();
+      final second = _McpTestClient(endpointUrl: env.host.endpointUrl!);
+      addTearDown(second.close);
+      await second.initialize();
+
+      final beganA = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': env.project.id,
+        }),
+      );
+      expect(beganA['active'], isTrue);
+      expect(workspace.currentWriter?.ownerKind, EditorSessionOwnerKind.mcp);
+
+      final busy = await second.callTool('story_edit_session', {
+        'action': 'begin',
+        'projectId': env.project.id,
+      });
+      expect(busy['isError'], isTrue);
+      final busyError = second.decodeTextPayload(busy);
+      expect(busyError['code'], 'WRITER_BUSY');
+      expect(busyError['retryable'], isTrue);
+
+      final endedA = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'end'}),
+      );
+      expect(endedA['ended'], isTrue);
+      expect(workspace.currentWriter?.ownerKind, EditorSessionOwnerKind.manual);
+
+      final beganB = second.decodeTextPayload(
+        await second.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': env.project.id,
+        }),
+      );
+      expect(beganB['active'], isTrue);
+      expect(beganB['editId'], isNot(beganA['editId']));
+      expect(workspace.currentWriter?.ownerKind, EditorSessionOwnerKind.mcp);
+
+      now = now.add(const Duration(minutes: 5));
+      final timedOut = await second.callTool('story_patch', {
+        'projectId': env.project.id,
+      });
+      expect(timedOut['isError'], isTrue);
+      final timeoutError = second.decodeTextPayload(timedOut);
+      expect(timeoutError['code'], 'EDIT_SESSION_TIMEOUT');
+      expect(timeoutError['message'], contains('空闲超时'));
+      expect(workspace.currentWriter?.ownerKind, EditorSessionOwnerKind.manual);
+      expect(
+        env.host.hasActiveWritableSessionForProject(env.project.id),
+        isFalse,
+      );
+
+      final beganAAgain = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': env.project.id,
+        }),
+      );
+      expect(beganAAgain['active'], isTrue);
+      final busyAgain = await second.callTool('story_edit_session', {
+        'action': 'begin',
+        'projectId': env.project.id,
+      });
+      expect(second.decodeTextPayload(busyAgain)['code'], 'WRITER_BUSY');
+    });
+
+    test('空闲超时后活跃态消失，重新 begin 返回超时恢复原因', () async {
+      var now = DateTime(2026, 1, 1, 12);
+      final auth = McpAuthManager(clock: () => now);
+      final env = await _setupMcpHarness(auth: auth, useSharedWorkspace: true);
+      final workspace = env.workspace!;
+      await env.client.initialize();
+      final firstBegin = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(firstBegin['active'], isTrue);
+      expect(firstBegin['idleTimeoutSeconds'], 300);
+      expect(
+        env.host.hasActiveWritableSessionForProject(env.project.id),
+        isTrue,
+      );
+      expect(env.host.activeSessionViews.single.canWrite, isTrue);
+      expect(
+        env.host
+            .buildProjectEntries([env.project])
+            .single
+            .hasActiveWriterSession,
+        isTrue,
+      );
+
+      now = now.add(const Duration(minutes: 5));
+      expect(
+        env.host.hasActiveWritableSessionForProject(env.project.id),
+        isFalse,
+      );
+      expect(env.host.activeSessionViews.single.canWrite, isFalse);
+      expect(
+        env.host
+            .buildProjectEntries([env.project])
+            .single
+            .hasActiveWriterSession,
+        isFalse,
+      );
+
+      final expiredWrite = await env.client.callTool('story_patch', {
+        'projectId': env.project.id,
+      });
+      expect(expiredWrite['isError'], isTrue);
+      final expiredError = env.client.decodeTextPayload(expiredWrite);
+      expect(expiredError['code'], 'EDIT_SESSION_TIMEOUT');
+      expect(expiredError['message'], contains('空闲超时'));
+      expect(workspace.currentWriter?.ownerKind, EditorSessionOwnerKind.manual);
+
+      final restarted = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(restarted['active'], isTrue);
+      expect(restarted['editId'], isNot(firstBegin['editId']));
+      expect(restarted['reason'], 'restarted_after_timeout');
+      expect(
+        env.host.hasActiveWritableSessionForProject(env.project.id),
+        isTrue,
+      );
+      expect(workspace.currentWriter?.ownerKind, EditorSessionOwnerKind.mcp);
+    });
+
+    test('撤销授权、吊销会话、切换作品与外部重载均清理编辑回合', () async {
+      final env = await _setupMcpHarness();
+      await env.client.initialize();
+      final p2 = env.project.copyWith(id: 'b' * 32, title: '第二作品');
+      env.storage.projects[p2.id] = p2;
+      await env.host.authorizeProject(p2.id, title: p2.title);
+
+      final firstBegin = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': env.project.id,
+        }),
+      );
+      expect(firstBegin['active'], isTrue);
+
+      await env.client.callTool('story_open', {'projectId': p2.id});
+      expect(env.host.auth.activeEditForProject(env.project.id), isNull);
+      expect(
+        env.host.auth.session(env.client.sessionId!)!.boundProjectId,
+        p2.id,
+      );
+
+      final secondBegin = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {'action': 'begin'}),
+      );
+      expect(secondBegin['active'], isTrue);
+      expect(env.host.auth.activeEditForProject(p2.id), isNotNull);
+      await env.host.revokeProject(p2.id);
+      expect(env.host.auth.activeEditForProject(p2.id), isNull);
+      expect(env.host.hasActiveWritableSessionForProject(p2.id), isFalse);
+      expect(env.host.auth.isAuthorized(p2.id), isFalse);
+
+      await env.client.callTool('story_edit_session', {
+        'action': 'begin',
+        'projectId': env.project.id,
+      });
+      expect(env.host.auth.activeEditForProject(env.project.id), isNotNull);
+      final sessionId = env.client.sessionId!;
+      env.host.revokeSession(sessionId);
+      expect(env.host.auth.session(sessionId)!.revoked, isTrue);
+      expect(env.host.auth.activeEditForProject(env.project.id), isNull);
+
+      final other = _McpTestClient(endpointUrl: env.host.endpointUrl!);
+      addTearDown(other.close);
+      await other.initialize();
+      final otherBegin = other.decodeTextPayload(
+        await other.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': env.project.id,
+        }),
+      );
+      expect(otherBegin['active'], isTrue);
+      await env.host.prepareForExternalReload();
+      expect(env.host.auth.activeEditForProject(env.project.id), isNull);
+      final otherSession = env.host.auth.session(other.sessionId!)!;
+      expect(otherSession.workspaceSessionId, isNull);
+      expect(otherSession.leaseToken, isNull);
+    });
+
+    test('begin 传入 reason 会同步到会话视图，且其他会话只读不刷新当前编辑者超时', () async {
+      var now = DateTime(2026, 6, 1, 10, 0, 0);
+      final env = await _setupMcpHarness(auth: McpAuthManager(clock: () => now));
+      await env.client.initialize();
+
+      final begin = env.client.decodeTextPayload(
+        await env.client.callTool('story_edit_session', {
+          'action': 'begin',
+          'projectId': env.project.id,
+          'reason': '润色第一幕对白',
+        }),
+      );
+      expect(begin['active'], isTrue);
+      expect(begin['editReason'], '润色第一幕对白');
+      final activeView = env.host.activeSessionsForProject(env.project.id).single;
+      expect(activeView.isEditing, isTrue);
+      expect(activeView.editReason, '润色第一幕对白');
+
+      // 另一客户端在 4 分钟时只读查询，不应延长原编辑者的空闲超时。
+      final observer = _McpTestClient(endpointUrl: env.host.endpointUrl!);
+      addTearDown(observer.close);
+      await observer.initialize();
+      now = now.add(const Duration(minutes: 4));
+      await observer.callTool('story_open', {'projectId': env.project.id});
+      await observer.callTool('story_status', {});
+
+      // 再过 1 分钟（距原编辑者上次活动满 5 分钟），原编辑回合应已超时。
+      now = now.add(const Duration(minutes: 1));
+      expect(
+        env.host.hasActiveEditingSessionForProject(env.project.id),
+        isFalse,
+      );
+      final views = env.host.activeSessionsForProject(env.project.id);
+      final editorView = views.firstWhere(
+        (view) => view.sessionId == env.client.sessionId,
+      );
+      expect(editorView.isEditing, isFalse);
+      expect(editorView.editReason, isEmpty);
     });
   });
 }

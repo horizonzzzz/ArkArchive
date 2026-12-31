@@ -7,7 +7,7 @@
 | 入口 | 目标平台 | 用户配置项 | 职责边界 |
 | --- | --- | --- | --- |
 | 内置剧情助手 | Windows、macOS、Linux、Android | 对话模型供应商与 API Key；需要生图时独立配置生图服务地址与 API Key | 管理对话循环、实时直改当前作品、后台多作品会话池、离屏试播与统一撤销栈；生图与附件用途升级须经应用内二次确认 |
-| 桌面外部 Agent（MCP） | Windows、macOS、Linux | 桌面端启用本机 Streamable HTTP 服务（`127.0.0.1:<port>/mcp`，无 Bearer Token），按作品开启授权（授权即默认可写）并可选配置导入目录白名单 | 与内置助手共用 `lib/story_editor/tools/` 单一工具注册表与执行器，共享编辑器工作区与统一撤销栈；不暴露 `image_propose`、`attachment_usage_propose` 或应用内 API Key |
+| 桌面外部 Agent（MCP） | Windows、macOS、Linux | 桌面端启用本机 Streamable HTTP 服务（`127.0.0.1:<port>/mcp`，无 Bearer Token），按作品开启授权（授权后允许读取，写入需由外部客户端调用 `story_edit_session(action="begin")` 开启编辑回合，5 分钟空闲自动释放）并可选配置导入目录白名单 | 与内置助手共用 `lib/story_editor/tools/` 单一工具注册表与执行器，共享编辑器工作区与统一撤销栈；不暴露 `image_propose`、`attachment_usage_propose` 或应用内 API Key |
 
 ## 代码入口与模块边界
 
@@ -22,7 +22,7 @@
 | --- | --- |
 | [`lib/story_editor/shared/`](../lib/story_editor/shared/) | `EditorWorkspaceService`、`EditorPatch` 批量事务、`EditorRefTable` 稳定引用表、`SessionPermission` 权限与写租约、`CommandCatalog` 指令目录、`AgentSessionStore` 会话文件仓储 |
 | [`lib/story_editor/tools/`](../lib/story_editor/tools/) | `StoryEditorToolRegistry` 单一工具注册表、`StoryEditorToolExecutor` 统一执行器（权限、版本、幂等与可选回合去重）、共享提示词 `mcpStoryEditingInstructions` |
-| [`lib/story_editor/mcp/`](../lib/story_editor/mcp/) | `McpHttpServer`（回环 Streamable HTTP、协议版本协商、Host/Origin 校验、SSE 与在途取消）、`McpAuthManager`（会话、作品授权与导入白名单）、`McpHostAdapter` 契约、`EditorMcpHostController` 宿主控制器 |
+| [`lib/story_editor/mcp/`](../lib/story_editor/mcp/) | `McpHttpServer`（回环 Streamable HTTP、协议版本协商、Host/Origin 校验、SSE 与在途取消）、`McpAuthManager`（会话、作品授权、显式编辑回合状态锁与导入白名单）、`McpHostAdapter` 契约、`EditorMcpHostController` 宿主控制器 |
 | [`lib/story_editor/preview_runner/`](../lib/story_editor/preview_runner/) | `StoryPreviewService` 离屏试播与检查报告、`AudioFeatureExtractor` 音频声学特征提取（内置 WAV 解码，其余格式需注入 `ExternalPcmDecoder`） |
 | [`lib/story_editor/agent/`](../lib/story_editor/agent/) | `BuiltinAgentController` 循环与压缩控制、`EditorAgentBridge` 页面桥接、`EditorAgentSessionManager` 多作品后台会话池、`AiSettingsRepository`、`ImageGenService`、`SpriteMatting`、`AgentMarkdown` 及全部 `Ak*` 界面组件 |
 | [`lib/story_editor/agent/protocols/`](../lib/story_editor/agent/protocols/) | `ChatProtocolRegistry`、四协议驱动（`openaiCompletions`、`openaiResponses`、`anthropicMessages`、`googleGenerativeAi`）、`MessageTransformer` 与 `GuardedAiHttpClient` |
@@ -106,14 +106,15 @@
 | 共享 | `evidence_read` | `reportId`、`fromMs`、`toMs`、`frameId`、`commandRef`、`beatRef`、`includeImage` | 按引用或时间窗调取试播证据；`includeImage` 仅在 `includeEvidenceImage: true` 时暴露 |
 | 共享（条件） | `lore_search` | `scope`、`query`、`chapter`、`groupType`、`speaker`、`personId`、`lineTypes`、`sort`、`limit`、`maxHitsPerStory` | 仅注入 `EditorLoreProvider` 时暴露；`query`/`chapter`/`groupType`/`speaker`/`personId` 至少填一项；只读检索随包剧情与人物档案 |
 | 共享（条件） | `lore_read` | `target`（`story`/`character`）、`storyPath`/`personId`、`view`（`text`/`raw`）、锚点与分页参数 | 仅注入 `EditorLoreProvider` 时暴露；`view=raw` 走内存 LRU（默认 `8`）与瞬态下载（`15s` 超时），失败自动回退 `view=text`，附带窗口前舞台状态与旧版/未支持指令提示 |
-| 共享（写权限） | `asset_import` | 内置：`attachmentRef`；MCP：`filePath`（必填）、`name`（可选） | 校验魔数、图片尺寸与配额后暂存并返回 `assetRef` |
-| 共享（写权限） | `story_patch` | `operations`（必填）、`baseRevision`（必填）、`requestId`、`dryRun` | 预演或提交批量事务，支持 `requestId` 幂等校验（内容不同抛 `REQUEST_ID_CONFLICT`） |
+| 共享（写权限） | `asset_import` | 内置：`attachmentRef`；MCP：`filePath`（必填）、`name`（可选） | 校验魔数、图片尺寸与配额后暂存并返回 `assetRef`；MCP 端须处于活跃编辑回合，否则返回 `EDIT_SESSION_REQUIRED`（打断返 `EDIT_INTERRUPTED`，超时返 `EDIT_SESSION_TIMEOUT`） |
+| 共享（写权限） | `story_patch` | `operations`（必填）、`baseRevision`（必填）、`requestId`、`dryRun` | 预演或提交批量事务，支持 `requestId` 幂等校验（内容不同抛 `REQUEST_ID_CONFLICT`）；MCP 端（含 `dryRun`）须处于活跃编辑回合，未开启返 `EDIT_SESSION_REQUIRED`，被「停止并接管」打断返 `EDIT_INTERRUPTED`，空闲超时返 `EDIT_SESSION_TIMEOUT` |
 | 内置专用 | `attachment_usage_propose` | `attachmentRef`（必填）、`targetBeatRef`、`assetCategory`、`reason` | 仅 `canWrite` 时暴露；固定请求将附件用途升级为作品素材并暂停等待用户确认 |
 | 内置专用 | `image_propose` | `targetBeatRef`、`prompt`、`usage`（必填）；`size`、`count`（`1–4`）、`quality`、`references` | 仅 `canWrite` 且生图已启用并填妥地址/模型时暴露；仅创建本地待确认提议，绝不自动请求生图 |
-| MCP 专用 | `story_status` | 无 | 返回服务状态、协商协议版本、绑定作品与授权摘要（使用 `toPublicJson` 剥离租约凭证） |
-| MCP 专用 | `story_open` | `projectId`（可选） | 绑定已授权作品到当前会话；省略时自动选择当前编辑器作品或唯一授权作品；返回前剥离 `leaseToken`/`workspaceSessionId` |
+| MCP 专用 | `story_status` | 无 | 返回服务状态、协商协议版本、绑定作品、授权摘要与当前编辑回合状态（使用 `toPublicJson` 剥离租约凭证） |
+| MCP 专用 | `story_edit_session` | `action`（`begin`/`end`）、`projectId`（可选）、`reason`（可选编辑说明） | 开启或结束绑定作品的编辑回合；`begin` 成功后应用内显示「外部编辑中」并允许随时「停止并接管」；`end` 或空闲 5 分钟自动释放回合（超时后再写返 `EDIT_SESSION_TIMEOUT`）；用户打断的旧回合后续写入与 `end` 返回 `EDIT_INTERRUPTED`，需经用户同意后重新 `begin` 开启新回合 |
+| MCP 专用 | `story_open` | `projectId`（可选） | 绑定已授权作品到当前会话，不自动开启编辑回合；省略时自动选择当前编辑器作品或唯一授权作品；返回前剥离 `leaseToken`/`workspaceSessionId` |
 | MCP 专用 | `story_focus` | `projectId`、`sceneRef`、`beatRef`、`commandRef` | 在编辑器中定位到指定幕、分镜或指令 |
-| MCP 专用 | `story_undo` | `projectId`、`expectedBaseRevision` | 仅 `canWrite` 时暴露；撤销当前 MCP 会话在绑定作品上的最近一次批次（中间有其他编辑则拒绝） |
+| MCP 专用 | `story_undo` | `projectId`、`expectedBaseRevision` | 仅处于活跃编辑回合时可用，未开启时返回 `EDIT_SESSION_REQUIRED`；撤销当前 MCP 会话在绑定作品上的最近一次批次（中间有其他编辑则拒绝） |
 
 `kMcpForbiddenTools = {'image_propose', 'attachment_usage_propose'}` 在 MCP 工具列表与调用分发层双重拦截。
 
@@ -134,7 +135,7 @@
 - **循环控制**：`BuiltinAgentController` 不设固定外层总轮次上限。关键常量：`maxRevisionsPerIssue = 3`、`maxUnchangedVerdicts = 2`（仅阻断项非空且判定签名重复时早停）、`maxRetriesOnTransientError = 2`（`300ms * retries` 退避；鉴权失败、非法 URL 与模型不兼容不重试）、`progressReportIntervalTurns = 12`（连续静默工具轮次达阈值时临时向请求尾部注入 `[进度同步提示]`，不落盘）。
 - **上下文压缩与试播帧瘦身**：默认触发阈值为 `256000 × 0.85 = 217600` tokens（优先按服务端 `promptTokens` 加增量估算）。压缩（`keepRecent: 10`）仅在请求构造期以 `_contextSummary` + `_compressedMessageCount` 替代早期消息，切分点不会拆散 `tool` 响应组；落盘 `messages` 始终保留原文。试播帧在后台 Isolate 编码为质量 `80` 的 JPEG（失败回退 PNG），单轮内最多保留最近 `2` 条带图 `previewFeedback`，新一轮用户消息启动时剥离历史试播帧图片。
 - **多生图排队**：同一轮多个 `image_propose` 进入 `_queuedImageProposals` 队列逐张确认；拥有全作品写许可时，采用生成图后自动 `attach_asset` 落入作品素材库。
-- **提示词复用**：`builtin_story_editing_prompt.dart` 复用 `lib/story_editor/tools/story_editor_prompts.dart` 中的 `mcpStoryEditingInstructions`，并叠加内置端专属规则（如 `attachment_usage_propose` 与长任务阶段同步）。
+- **提示词复用**：`builtin_story_editing_prompt.dart` 复用 `lib/story_editor/tools/story_editor_prompts.dart` 中的 `mcpStoryEditingInstructions`，并叠加内置端专属规则（如 `attachment_usage_propose` 与长任务阶段同步）；桌面 MCP 服务端则使用 `mcpServerEditingInstructions`（在 `mcpStoryEditingInstructions` 后追加 `mcpEditingTurnInstructions` 编辑回合契约）。
 
 ## 桌面端 MCP 服务
 
@@ -155,7 +156,7 @@
 
   `AiSettings.toJson()` 与备份快照 `exportSnapshot()` 会包含 `mcp` 字段元数据，但 `importSnapshot()` 在覆盖与合并两种模式下均保留本机 `local.mcp`。
 - **工作区共享与生命周期**：`EditorMcpHostController` 优先复用编辑器桥接提供的共享 `EditorWorkspaceService`（避免双重递增 `revision`）；对非当前打开作品使用自管工作区（通过 `_openingWorkspaces` 去重与 `_pendingManualProjects` 窗口对账），后台落盘经 `_backgroundWrites` 按作品串行执行并复核代际、删除态与授权。软删除、彻底删除与 30 天过期清理均先调用 `prepareForProjectDeletion`（取消在途请求、吊销授权、等待后台落盘）；备份恢复前 `BackupSettingsPanel.onBeforeRestore` 调用 `prepareForExternalReload`（递增代际、取消全部在途请求、释放租约并等待后台落盘）。
-- **设置与协作入口**：`McpSettingsPanel` 提供服务开关与状态、复制地址/配置 JSON、默认折叠的端口设置、按作品授权管理、本地导入目录白名单与活跃会话控制（停止并接管 / 断开），区块与控件说明收进 `AkHelpTip` 图标浮层；编辑器顶栏提供紧凑图标按钮 `McpEditorToolbarChip`、快捷授权弹窗及协作横幅 `McpActiveCollaborationBanner`。`writeRevoked`（停止并接管）仅驻留内存，重启后恢复为授权可写。
+- **设置与协作入口**：`McpSettingsPanel` 提供服务开关与状态、复制地址/配置 JSON、默认折叠的端口设置、按作品授权管理、本地导入目录白名单与活跃会话控制（编辑中会话可「停止并接管」，任意已连接会话可「断开」），区块与控件说明收进 `AkHelpTip` 图标浮层；编辑器顶栏提供紧凑图标按钮 `McpEditorToolbarChip`、快捷授权弹窗及协作横幅 `McpActiveCollaborationBanner`。外部客户端必须先调用 `story_edit_session(action="begin")` 开启编辑回合，应用内才显示「外部编辑中」并允许「停止并接管」；点击「停止并接管」只打断当次编辑回合（作废旧回合，原会话后续写入返回 `EDIT_INTERRUPTED` 并提示用户），不会把作品授权永久锁成只读，用户允许后外部 MCP 可再次 `begin` 开启新回合；编辑回合在 `story_edit_session(action="end")` 或空闲 5 分钟后自动释放。彻底断开某客户端使用「断开」，彻底禁止访问某作品使用「作品授权开关」。
 
 ## 离屏试播与校验约定
 

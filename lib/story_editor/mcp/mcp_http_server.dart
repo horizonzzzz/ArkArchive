@@ -37,10 +37,7 @@ const Set<String> kMcpForbiddenTools = {
 String buildMcpClientConfigJson({required String endpointUrl}) {
   final config = <String, Object?>{
     'mcpServers': <String, Object?>{
-      'arkarchive': <String, Object?>{
-        'type': 'http',
-        'url': endpointUrl,
-      },
+      'arkarchive': <String, Object?>{'type': 'http', 'url': endpointUrl},
     },
   };
   return const JsonEncoder.withIndent('  ').convert(config);
@@ -67,7 +64,9 @@ class McpHttpServer extends ChangeNotifier {
   static const List<McpToolDefinition> _hostToolDefinitions = [
     McpToolDefinition(
       name: 'story_status',
-      description: '查看 MCP 服务状态、当前会话绑定作品、已授权作品与读写权限。',
+      description:
+          '查看 MCP 服务状态、当前会话绑定作品、已授权作品、当前编辑回合（isEditing / activeEdit）与读写权限。'
+          '写入前必须先调用 story_edit_session(action="begin") 开启编辑回合。',
       inputSchema: {
         'type': 'object',
         'properties': <String, Object?>{},
@@ -77,7 +76,8 @@ class McpHttpServer extends ChangeNotifier {
     McpToolDefinition(
       name: 'story_open',
       description:
-          '打开并绑定一个已授权作品到当前 MCP 会话；省略 projectId 时自动选择当前编辑器作品或唯一已授权作品。',
+          '以只读方式打开并绑定一个已授权作品到当前 MCP 会话；省略 projectId 时自动选择当前编辑器作品或唯一已授权作品。'
+          '打开不会抢占写锁，也不会开启编辑回合；需要写入时请另调用 story_edit_session(action="begin")。',
       inputSchema: {
         'type': 'object',
         'properties': {
@@ -87,12 +87,43 @@ class McpHttpServer extends ChangeNotifier {
       },
     ),
     McpToolDefinition(
-      name: 'story_focus',
-      description: '在剧情编辑器中定位到指定场景、剧情节点或指令，便于人工查看。',
+      name: 'story_edit_session',
+      description:
+          '开启或结束显式编辑回合。调用 story_patch（含 dryRun）、asset_import 或 story_undo 前必须先执行 action="begin" 获取编辑锁；'
+          '编辑完成后执行 action="end" 释放编辑锁。同一作品同一时间只允许一个外部 MCP 会话编辑。'
+          '若返回 EDIT_INTERRUPTED（retryable: false），表示用户已停止并接管本轮编辑，必须立即停止后续编辑并告知用户，'
+          '未经用户明确同意不要再次 begin。空闲超时后回合会自动结束，再次写入会返回 EDIT_SESSION_TIMEOUT。',
       inputSchema: {
         'type': 'object',
         'properties': {
-          'projectId': {'type': 'string', 'description': '作品 ID；省略时使用当前绑定作品或自动选择'},
+          'action': {
+            'type': 'string',
+            'enum': ['begin', 'end'],
+            'description': 'begin：开启编辑回合并获取写租约；end：结束当前编辑回合并释放编辑锁',
+          },
+          'projectId': {
+            'type': 'string',
+            'description': '目标作品 ID；省略时使用当前绑定作品或自动选择',
+          },
+          'reason': {
+            'type': 'string',
+            'description': '可选，简短说明本轮编辑目的（仅 action=begin 时生效），会显示在编辑器协作横幅中',
+          },
+        },
+        'required': ['action'],
+        'additionalProperties': false,
+      },
+    ),
+    McpToolDefinition(
+      name: 'story_focus',
+      description: '只读定位到剧情编辑器中的指定场景、剧情节点或指令，便于人工查看；不会开启编辑回合。',
+      inputSchema: {
+        'type': 'object',
+        'properties': {
+          'projectId': {
+            'type': 'string',
+            'description': '作品 ID；省略时使用当前绑定作品或自动选择',
+          },
           'sceneRef': {'type': 'string', 'description': '场景引用'},
           'beatRef': {'type': 'string', 'description': '剧情节点引用'},
           'commandRef': {'type': 'string', 'description': '指令引用'},
@@ -102,11 +133,17 @@ class McpHttpServer extends ChangeNotifier {
     ),
     McpToolDefinition(
       name: 'story_undo',
-      description: '撤销当前 MCP 会话在绑定作品上最近一次提交的批次修改（中间若已有其他编辑则拒绝）。',
+      description:
+          '撤销当前 MCP 会话在绑定作品上最近一次提交的批次修改（中间若已有其他编辑则拒绝）。'
+          '调用前必须已通过 story_edit_session(action="begin") 开启活跃编辑回合；'
+          '若本轮编辑已被用户停止并接管将返回 EDIT_INTERRUPTED。',
       inputSchema: {
         'type': 'object',
         'properties': {
-          'projectId': {'type': 'string', 'description': '作品 ID；省略时使用当前绑定作品或自动选择'},
+          'projectId': {
+            'type': 'string',
+            'description': '作品 ID；省略时使用当前绑定作品或自动选择',
+          },
           'expectedBaseRevision': {
             'type': 'integer',
             'minimum': 0,
@@ -136,8 +173,9 @@ class McpHttpServer extends ChangeNotifier {
 
   bool get isRunning => _server != null;
   int? get boundPort => _boundPort;
-  String? get endpointUrl =>
-      _boundPort == null ? null : 'http://127.0.0.1:$_boundPort$kMcpEndpointPath';
+  String? get endpointUrl => _boundPort == null
+      ? null
+      : 'http://127.0.0.1:$_boundPort$kMcpEndpointPath';
   String? get lastError => _lastError;
 
   /// 启动服务；重复调用在已运行状态下幂等返回。
@@ -175,9 +213,7 @@ class McpHttpServer extends ChangeNotifier {
               shared: false,
             );
           } on SocketException catch (fallbackError) {
-            _setLastError(
-              '无法绑定本机端口 $port 或随机端口：${fallbackError.message}',
-            );
+            _setLastError('无法绑定本机端口 $port 或随机端口：${fallbackError.message}');
             rethrow;
           }
         } else {
@@ -430,8 +466,7 @@ class McpHttpServer extends ChangeNotifier {
   }
 
   Future<McpClientSession?> _requireSession(HttpRequest request) async {
-    final sessionId =
-        request.headers.value('mcp-session-id')?.trim() ?? '';
+    final sessionId = request.headers.value('mcp-session-id')?.trim() ?? '';
     if (sessionId.isEmpty) {
       await _sendHttpError(
         request,
@@ -442,11 +477,7 @@ class McpHttpServer extends ChangeNotifier {
     }
     final session = _auth.session(sessionId);
     if (session == null || session.revoked) {
-      await _sendHttpError(
-        request,
-        HttpStatus.notFound,
-        'MCP 会话不存在或已终止',
-      );
+      await _sendHttpError(request, HttpStatus.notFound, 'MCP 会话不存在或已终止');
       return null;
     }
     return session;
@@ -455,8 +486,8 @@ class McpHttpServer extends ChangeNotifier {
   Future<void> _handleGet(HttpRequest request) async {
     final session = await _requireSession(request);
     if (session == null) return;
-    final accept =
-        (request.headers.value(HttpHeaders.acceptHeader) ?? '').toLowerCase();
+    final accept = (request.headers.value(HttpHeaders.acceptHeader) ?? '')
+        .toLowerCase();
     if (!accept.contains('text/event-stream')) {
       await _sendHttpError(
         request,
@@ -628,8 +659,7 @@ class McpHttpServer extends ChangeNotifier {
       return;
     }
 
-    final sessionId =
-        request.headers.value('mcp-session-id')?.trim() ?? '';
+    final sessionId = request.headers.value('mcp-session-id')?.trim() ?? '';
     if (sessionId.isEmpty) {
       await _sendHttpError(
         request,
@@ -640,11 +670,7 @@ class McpHttpServer extends ChangeNotifier {
     }
     final session = _auth.session(sessionId);
     if (session == null || session.revoked) {
-      await _sendHttpError(
-        request,
-        HttpStatus.notFound,
-        'MCP 会话不存在或已终止',
-      );
+      await _sendHttpError(request, HttpStatus.notFound, 'MCP 会话不存在或已终止');
       return;
     }
 
@@ -663,12 +689,7 @@ class McpHttpServer extends ChangeNotifier {
     _inflight[inflightKey] = token;
     _auth.touchSession(sessionId);
     try {
-      final result = await _dispatchRequest(
-        method,
-        params,
-        session,
-        token,
-      );
+      final result = await _dispatchRequest(method, params, session, token);
       if (token.isCancelled) {
         await _sendJsonRpcError(
           request,
@@ -826,11 +847,7 @@ class McpHttpServer extends ChangeNotifier {
         try {
           return <String, Object?>{'tools': _buildToolList(session)};
         } on McpToolError catch (error) {
-          throw _McpRpcException(
-            -32603,
-            error.message,
-            data: error.toJson(),
-          );
+          throw _McpRpcException(-32603, error.message, data: error.toJson());
         }
       case 'tools/call':
         return _handleToolsCall(session, params, token);
@@ -954,10 +971,7 @@ class McpHttpServer extends ChangeNotifier {
           cancelToken.cancelReason ?? 'Request cancelled',
         );
       }
-      return _encodeToolCallResult(
-        _toolErrorResult(error),
-        allowImages: false,
-      );
+      return _encodeToolCallResult(_toolErrorResult(error), allowImages: false);
     } on Object catch (error) {
       if (cancelToken.isCancelled) {
         throw _McpRpcException(
@@ -989,6 +1003,8 @@ class McpHttpServer extends ChangeNotifier {
         return _handleStoryStatus(session, cancelToken);
       case 'story_open':
         return _handleStoryOpen(session, arguments, cancelToken);
+      case 'story_edit_session':
+        return _handleStoryEditSession(session, arguments, cancelToken);
       case 'story_focus':
         return _handleStoryFocus(session, arguments, cancelToken);
       case 'story_undo':
@@ -1017,6 +1033,11 @@ class McpHttpServer extends ChangeNotifier {
     McpCancelToken cancelToken,
   ) async {
     final current = _auth.session(session.mcpSessionId) ?? session;
+    _auth.pruneExpiredEditSessions();
+    final boundBefore = current.boundProjectId;
+    if (boundBefore != null && boundBefore.isNotEmpty) {
+      _touchActiveEditForSession(current, boundBefore);
+    }
     final summaries = await _adapter.listProjects();
     cancelToken.ensureNotCancelled();
     final byId = <String, McpProjectSummary>{
@@ -1025,6 +1046,7 @@ class McpHttpServer extends ChangeNotifier {
     final projects = <Map<String, Object?>>[];
     for (final grant in _auth.grants) {
       final summary = byId[grant.projectId];
+      final isEditing = _isSessionEditingProject(current, grant.projectId);
       projects.add({
         'id': grant.projectId,
         'projectId': grant.projectId,
@@ -1032,7 +1054,8 @@ class McpHttpServer extends ChangeNotifier {
             ? grant.projectTitle
             : (summary?.title ?? ''),
         'canWrite': _auth.canSessionWrite(current, grant.projectId),
-        'writeRevoked': grant.writeRevoked,
+        'isEditing': isEditing,
+        'activeEdit': _activeEditSummaryForProject(grant.projectId),
         'granted': true,
         'isCurrentlyOpenInEditor':
             summary?.isCurrentlyOpenInEditor ??
@@ -1043,12 +1066,16 @@ class McpHttpServer extends ChangeNotifier {
       });
     }
     final boundId = current.boundProjectId;
+    final isEditingBound =
+        boundId != null && _isSessionEditingProject(current, boundId);
+    final activeEdit = isEditingBound
+        ? _auth
+              .activeEditForSession(current.mcpSessionId, boundId)
+              ?.toSummaryJson()
+        : null;
     final payload = <String, Object?>{
       'running': isRunning,
-      'server': {
-        'name': kMcpServerName,
-        'version': kMcpServerVersion,
-      },
+      'server': {'name': kMcpServerName, 'version': kMcpServerVersion},
       'protocolVersion': current.protocolVersion.isEmpty
           ? kMcpProtocolVersion
           : current.protocolVersion,
@@ -1057,13 +1084,12 @@ class McpHttpServer extends ChangeNotifier {
       'boundProjectId': boundId,
       'canWrite': boundId != null && _auth.canSessionWrite(current, boundId),
       'anyWritableProject': _sessionEffectiveCanWrite(current),
-      'writeRevoked': current.writeRevoked,
+      'isEditing': isEditingBound,
+      'activeEdit': activeEdit,
+      'editIdleTimeoutSeconds': _auth.editIdleTimeout.inSeconds,
       'allowImageReturn': current.allowImageReturn,
       'writeCount': current.writeCount,
-      'client': {
-        'name': current.clientName,
-        'version': current.clientVersion,
-      },
+      'client': {'name': current.clientName, 'version': current.clientVersion},
       'session': current.toPublicJson(),
       'projects': projects,
     };
@@ -1087,12 +1113,258 @@ class McpHttpServer extends ChangeNotifier {
     final sanitized = Map<String, Object?>.of(opened)
       ..remove('leaseToken')
       ..remove('workspaceSessionId');
+    _touchActiveEditForSession(current, projectId);
+    final isEditing = _isSessionEditingProject(current, projectId);
+    final activeEdit = isEditing
+        ? _auth
+              .activeEditForSession(current.mcpSessionId, projectId)
+              ?.toSummaryJson()
+        : null;
     return McpToolCallResult(
       payload: <String, Object?>{
         ...sanitized,
         'projectId': projectId,
         'boundProjectId': projectId,
         'canWrite': _auth.canSessionWrite(current, projectId),
+        'isEditing': isEditing,
+        'activeEdit': activeEdit,
+        'readOnly': !isEditing,
+      },
+    );
+  }
+
+  Future<McpToolCallResult> _handleStoryEditSession(
+    McpClientSession session,
+    Map<String, Object?> arguments,
+    McpCancelToken cancelToken,
+  ) async {
+    final rawAction = arguments['action'];
+    if (rawAction is! String || rawAction.trim().isEmpty) {
+      throw const McpToolError(
+        code: 'INVALID_ARGUMENT',
+        message: 'story_edit_session 需要非空字符串参数 action（begin 或 end）',
+        hint: '请传入 action="begin" 或 action="end"',
+      );
+    }
+    final action = rawAction.trim().toLowerCase();
+    if (action != 'begin' && action != 'end') {
+      throw McpToolError(
+        code: 'INVALID_ARGUMENT',
+        message: '不支持的编辑回合操作：$rawAction',
+        hint: 'action 只支持 begin 或 end',
+      );
+    }
+    final projectId = await _resolveProjectForTool(
+      session,
+      arguments,
+      cancelToken,
+    );
+    cancelToken.ensureNotCancelled();
+    final current = _auth.session(session.mcpSessionId) ?? session;
+    if (!current.canWrite || !_auth.isAuthorized(projectId)) {
+      throw McpToolError(
+        code: 'NOT_AUTHORIZED',
+        message: '作品 $projectId 未获得 MCP 访问授权或会话已失效',
+        hint: '请在方舟档案室的 MCP 面板中授权该作品后再试',
+      );
+    }
+    _auth.pruneExpiredEditSessions();
+    if (action == 'begin') {
+      final editReason = _optionalStringArgument(arguments, 'reason') ?? '';
+      return _beginEditSession(
+        current,
+        projectId,
+        cancelToken,
+        editReason: editReason,
+      );
+    }
+    return _endEditSession(current, projectId, cancelToken);
+  }
+
+  Future<McpToolCallResult> _beginEditSession(
+    McpClientSession session,
+    String projectId,
+    McpCancelToken cancelToken, {
+    String editReason = '',
+  }) async {
+    final current = _auth.session(session.mcpSessionId) ?? session;
+    _ensureBuiltinAgentNotRunning(projectId);
+    cancelToken.ensureNotCancelled();
+    final priorTermination = _auth.editTerminationFor(
+      current.mcpSessionId,
+      projectId,
+    );
+    final existing = _auth.activeEditForSession(
+      current.mcpSessionId,
+      projectId,
+    );
+    final alreadyActive =
+        existing != null && !_auth.isEditSessionExpired(existing);
+    final previousOther = _auth.activeEditOfSession(current.mcpSessionId);
+    if (previousOther != null && previousOther.projectId != projectId) {
+      try {
+        await _adapter.endEditSession(
+          projectId: previousOther.projectId,
+          session: current,
+          edit: previousOther,
+        );
+      } on Object {
+        // 旧作品的编辑回合清理失败不应阻断开启新回合。
+      }
+      _auth.endEditSession(current.mcpSessionId, previousOther.projectId);
+    }
+    final otherProject = _auth.activeEditForProject(projectId);
+    if (otherProject != null &&
+        otherProject.sessionId != current.mcpSessionId) {
+      if (_auth.isEditSessionExpired(otherProject)) {
+        _auth.pruneExpiredEditSessions();
+      } else {
+        throw const McpToolError(
+          code: 'WRITER_BUSY',
+          message: '该作品正在由其他外部 MCP 会话编辑',
+          hint: '请等待对方调用 story_edit_session(action="end") 或空闲超时后再试',
+          retryable: true,
+        );
+      }
+    }
+    McpEditSession edit;
+    try {
+      edit = _auth.beginEditSession(
+        mcpSessionId: current.mcpSessionId,
+        projectId: projectId,
+        editReason: editReason,
+      );
+    } on StateError catch (error) {
+      throw McpToolError(
+        code: 'WRITER_BUSY',
+        message: error.message.toString(),
+        hint: '请等待占用结束后再调用 story_edit_session(action="begin")',
+        retryable: true,
+      );
+    }
+    Map<String, Object?> opened;
+    try {
+      opened = await _adapter.beginEditSession(
+        projectId: projectId,
+        session: current,
+        edit: edit,
+      );
+    } on Object {
+      if (!alreadyActive) {
+        _auth.endEditSession(current.mcpSessionId, projectId);
+      }
+      rethrow;
+    }
+    if (cancelToken.isCancelled ||
+        _auth.activeEditForSession(current.mcpSessionId, projectId)?.editId !=
+            edit.editId) {
+      try {
+        await _adapter.endEditSession(
+          projectId: projectId,
+          session: current,
+          edit: edit,
+        );
+      } on Object {
+        // 回合已作废，释放租约失败不改变中断结果。
+      }
+      _auth.endEditSession(current.mcpSessionId, projectId);
+      if (_auth.editTerminationFor(current.mcpSessionId, projectId)?.kind ==
+          McpEditTerminationKind.interrupted) {
+        throw _editInterruptedError();
+      }
+      cancelToken.ensureNotCancelled();
+    }
+    final workspaceSessionId = opened['workspaceSessionId'];
+    final leaseToken = opened['leaseToken'];
+    if (workspaceSessionId is String || leaseToken is String) {
+      _auth.bindSessionProject(
+        current.mcpSessionId,
+        projectId,
+        workspaceSessionId: workspaceSessionId is String
+            ? workspaceSessionId
+            : null,
+        leaseToken: leaseToken is String ? leaseToken : null,
+      );
+    }
+    _touchActiveEditForSession(current, projectId);
+    final reason = alreadyActive
+        ? 'already_active'
+        : switch (priorTermination?.kind) {
+            McpEditTerminationKind.interrupted =>
+              'restarted_after_interruption',
+            McpEditTerminationKind.idleTimeout => 'restarted_after_timeout',
+            null => null,
+          };
+    return McpToolCallResult(
+      payload: <String, Object?>{
+        'ok': true,
+        'action': 'begin',
+        'active': true,
+        'editId': edit.editId,
+        'projectId': projectId,
+        'revision': opened['revision'] ?? 0,
+        'alreadyActive': alreadyActive,
+        'idleTimeoutSeconds': edit.idleTimeoutSeconds,
+        'startedAt': edit.startedAt.toIso8601String(),
+        'lastActivityAt': edit.lastActivityAt.toIso8601String(),
+        'canWrite': true,
+        'isEditing': true,
+        'activeEdit': edit.toSummaryJson(),
+        if (edit.editReason.isNotEmpty) 'editReason': edit.editReason,
+        'reason': ?reason,
+      },
+    );
+  }
+
+  Future<McpToolCallResult> _endEditSession(
+    McpClientSession session,
+    String projectId,
+    McpCancelToken cancelToken,
+  ) async {
+    final current = _auth.session(session.mcpSessionId) ?? session;
+    final termination = _auth.editTerminationFor(
+      current.mcpSessionId,
+      projectId,
+    );
+    if (termination?.kind == McpEditTerminationKind.interrupted) {
+      throw _editInterruptedError();
+    }
+    final edit = _auth.activeEditForSession(current.mcpSessionId, projectId);
+    if (edit == null || _auth.isEditSessionExpired(edit)) {
+      if (edit != null) _auth.pruneExpiredEditSessions();
+      return McpToolCallResult(
+        payload: <String, Object?>{
+          'ok': true,
+          'action': 'end',
+          'active': false,
+          'ended': false,
+          'projectId': projectId,
+          if (termination?.kind == McpEditTerminationKind.idleTimeout)
+            'reason': 'idle_timeout',
+        },
+      );
+    }
+    Map<String, Object?> ended;
+    try {
+      ended = await _adapter.endEditSession(
+        projectId: projectId,
+        session: current,
+        edit: edit,
+      );
+    } finally {
+      _auth.endEditSession(current.mcpSessionId, projectId);
+    }
+    cancelToken.ensureNotCancelled();
+    return McpToolCallResult(
+      payload: <String, Object?>{
+        'ok': true,
+        'action': 'end',
+        'active': false,
+        'ended': true,
+        'editId': edit.editId,
+        'projectId': projectId,
+        'writeCount': current.writeCount,
+        if (ended['revision'] != null) 'revision': ended['revision'],
       },
     );
   }
@@ -1147,6 +1419,22 @@ class McpHttpServer extends ChangeNotifier {
     if (previousProjectId != null &&
         previousProjectId.isNotEmpty &&
         previousProjectId != projectId) {
+      final previousEdit = _auth.activeEditForSession(
+        current.mcpSessionId,
+        previousProjectId,
+      );
+      if (previousEdit != null) {
+        try {
+          await _adapter.endEditSession(
+            projectId: previousProjectId,
+            session: current,
+            edit: previousEdit,
+          );
+        } on Object {
+          // 结束旧作品编辑回合失败不阻断切换到新作品。
+        }
+        _auth.endEditSession(current.mcpSessionId, previousProjectId);
+      }
       try {
         await _adapter.releaseProjectSession(
           projectId: previousProjectId,
@@ -1162,7 +1450,7 @@ class McpHttpServer extends ChangeNotifier {
     final opened = await _adapter.openProjectSession(
       projectId: projectId,
       session: current,
-      canWrite: _auth.canSessionWrite(current, projectId),
+      canWrite: false,
     );
     cancelToken?.ensureNotCancelled();
     final workspaceSessionId = opened['workspaceSessionId'];
@@ -1170,8 +1458,9 @@ class McpHttpServer extends ChangeNotifier {
     _auth.bindSessionProject(
       current.mcpSessionId,
       projectId,
-      workspaceSessionId:
-          workspaceSessionId is String ? workspaceSessionId : null,
+      workspaceSessionId: workspaceSessionId is String
+          ? workspaceSessionId
+          : null,
       leaseToken: leaseToken is String ? leaseToken : null,
     );
     return opened;
@@ -1368,11 +1657,13 @@ class McpHttpServer extends ChangeNotifier {
         await _openAndBindProject(current, explicit, cancelToken: cancelToken);
         cancelToken.ensureNotCancelled();
       }
+      _touchActiveEditForSession(current, explicit);
       return explicit;
     }
     final bound = current.boundProjectId;
     if (bound != null && bound.isNotEmpty) {
       if (_auth.isAuthorized(bound)) {
+        _touchActiveEditForSession(current, bound);
         return bound;
       }
       _auth.clearSessionBinding(current.mcpSessionId);
@@ -1381,6 +1672,7 @@ class McpHttpServer extends ChangeNotifier {
     if (active != null && active.isNotEmpty && _auth.isAuthorized(active)) {
       await _openAndBindProject(current, active, cancelToken: cancelToken);
       cancelToken.ensureNotCancelled();
+      _touchActiveEditForSession(current, active);
       return active;
     }
     final grants = _auth.grants;
@@ -1392,6 +1684,7 @@ class McpHttpServer extends ChangeNotifier {
         cancelToken: cancelToken,
       );
       cancelToken.ensureNotCancelled();
+      _touchActiveEditForSession(current, onlyProjectId);
       return onlyProjectId;
     }
     if (grants.isEmpty) {
@@ -1408,26 +1701,70 @@ class McpHttpServer extends ChangeNotifier {
     );
   }
 
+  McpToolError _editRequiredError() => const McpToolError(
+    code: 'EDIT_SESSION_REQUIRED',
+    message: kMcpEditRequiredMessage,
+    hint: '请先调用 story_edit_session(action="begin") 开启编辑回合，完成后再调用 story_edit_session(action="end") 结束',
+  );
+
+  McpToolError _editTimeoutError() => const McpToolError(
+    code: 'EDIT_SESSION_TIMEOUT',
+    message: kMcpEditTimeoutMessage,
+    hint: '请重新调用 story_edit_session(action="begin") 开启新回合后再写入',
+    retryable: true,
+  );
+
+  McpToolError _editInterruptedError() => const McpToolError(
+    code: 'EDIT_INTERRUPTED',
+    message: kMcpEditInterruptedMessage,
+    hint: kMcpEditInterruptedHint,
+    retryable: false,
+  );
+
   void _ensureCanWrite(McpClientSession session, String projectId) {
     final current = _auth.session(session.mcpSessionId) ?? session;
-    if (!_auth.isAuthorized(projectId)) {
+    if (!current.canWrite || !_auth.isAuthorized(projectId)) {
       throw McpToolError(
         code: 'NOT_AUTHORIZED',
-        message: '作品 $projectId 未获得 MCP 访问授权',
-        hint: '请在方舟档案室的 MCP 面板中授权该作品',
+        message: '作品 $projectId 未获得 MCP 访问授权或会话已失效',
+        hint: '请在方舟档案室的 MCP 面板中授权该作品后再试',
       );
     }
-    if (!_auth.canSessionWrite(current, projectId)) {
-      final grant = _auth.grantFor(projectId);
-      final takeover = current.writeRevoked || (grant?.writeRevoked ?? false);
-      throw McpToolError(
-        code: 'NOT_AUTHORIZED',
-        message: takeover
-            ? '写权限已被用户停止并接管'
-            : '当前会话对作品 $projectId 无写入许可',
-        hint: '如需继续写入，请重新授权作品或重新建立 MCP 会话',
-      );
+    _auth.pruneExpiredEditSessions();
+    final termination = _auth.editTerminationFor(
+      current.mcpSessionId,
+      projectId,
+    );
+    if (termination?.kind == McpEditTerminationKind.interrupted) {
+      throw _editInterruptedError();
     }
+    if (termination?.kind == McpEditTerminationKind.idleTimeout) {
+      throw _editTimeoutError();
+    }
+    final edit = _auth.activeEditForSession(current.mcpSessionId, projectId);
+    if (edit == null) {
+      throw _editRequiredError();
+    }
+    if (_auth.isEditSessionExpired(edit)) {
+      _auth.pruneExpiredEditSessions();
+      throw _editTimeoutError();
+    }
+    _auth.touchActiveEditForSession(current.mcpSessionId, projectId);
+  }
+
+  void _touchActiveEditForSession(McpClientSession session, String projectId) {
+    _auth.touchActiveEditForSession(session.mcpSessionId, projectId);
+  }
+
+  Map<String, Object?>? _activeEditSummaryForProject(String projectId) {
+    final edit = _auth.activeEditForProject(projectId);
+    if (edit == null || _auth.isEditSessionExpired(edit)) return null;
+    return edit.toSummaryJson();
+  }
+
+  bool _isSessionEditingProject(McpClientSession session, String projectId) {
+    final current = _auth.session(session.mcpSessionId) ?? session;
+    return _auth.isSessionEditingProject(current.mcpSessionId, projectId);
   }
 
   void _ensureBuiltinAgentNotRunning(String projectId) {
@@ -1458,7 +1795,9 @@ class McpHttpServer extends ChangeNotifier {
     final text = result.text;
     content.add({
       'type': 'text',
-      'text': text != null && text.isNotEmpty ? text : jsonEncode(result.payload),
+      'text': text != null && text.isNotEmpty
+          ? text
+          : jsonEncode(result.payload),
     });
     if (allowImages) {
       for (final image in result.images) {
@@ -1475,10 +1814,7 @@ class McpHttpServer extends ChangeNotifier {
     };
   }
 
-  bool _isDryRun(
-    Map<String, Object?> arguments,
-    McpToolCallResult result,
-  ) {
+  bool _isDryRun(Map<String, Object?> arguments, McpToolCallResult result) {
     if (arguments['dryRun'] == true) return true;
     if (result.payload['dryRun'] == true) return true;
     if (result.payload['applied'] == false) return true;
@@ -1506,33 +1842,21 @@ class McpHttpServer extends ChangeNotifier {
     return trimmed;
   }
 
-  String? _optionalStringArgument(
-    Map<String, Object?> arguments,
-    String key,
-  ) {
+  String? _optionalStringArgument(Map<String, Object?> arguments, String key) {
     final raw = arguments[key];
     if (raw == null) return null;
     if (raw is! String) {
-      throw McpToolError(
-        code: 'INVALID_ARGUMENT',
-        message: '参数 $key 必须是字符串',
-      );
+      throw McpToolError(code: 'INVALID_ARGUMENT', message: '参数 $key 必须是字符串');
     }
     final trimmed = raw.trim();
     return trimmed.isEmpty ? null : trimmed;
   }
 
-  int? _optionalIntArgument(
-    Map<String, Object?> arguments,
-    String key,
-  ) {
+  int? _optionalIntArgument(Map<String, Object?> arguments, String key) {
     final raw = arguments[key];
     if (raw == null) return null;
     if (raw is! int || raw < 0) {
-      throw McpToolError(
-        code: 'INVALID_ARGUMENT',
-        message: '参数 $key 必须是非负整数',
-      );
+      throw McpToolError(code: 'INVALID_ARGUMENT', message: '参数 $key 必须是非负整数');
     }
     return raw;
   }
@@ -1586,14 +1910,22 @@ class McpHttpServer extends ChangeNotifier {
     _auth.revokeSession(id);
   }
 
-  void _cancelInflightForSession(String sessionId) {
+  /// 取消指定会话在途的所有 MCP 请求；供宿主停止并接管或会话清理时调用。
+  void cancelInflightForSession(
+    String sessionId, {
+    String reason = 'session terminated',
+  }) {
     final prefix = '$sessionId\u0000';
     final keys = _inflight.keys
         .where((key) => key.startsWith(prefix))
         .toList(growable: false);
     for (final key in keys) {
-      _inflight.remove(key)?.cancel('session terminated');
+      _inflight.remove(key)?.cancel(reason);
     }
+  }
+
+  void _cancelInflightForSession(String sessionId) {
+    cancelInflightForSession(sessionId);
   }
 
   Future<void> _closeSseForSession(String sessionId) async {
@@ -1626,9 +1958,7 @@ class McpHttpServer extends ChangeNotifier {
     }
   }
 
-  Future<void> _handleExternallyRevokedSession(
-    McpClientSession session,
-  ) async {
+  Future<void> _handleExternallyRevokedSession(McpClientSession session) async {
     final id = session.mcpSessionId;
     _cancelInflightForSession(id);
     await _closeSseForSession(id);
@@ -1646,13 +1976,9 @@ class McpHttpServer extends ChangeNotifier {
 
   String _toolPermissionSignature() {
     final grants = _auth.grants
-        .map((grant) => '${grant.projectId}:${grant.writable}:${grant.writeRevoked}')
+        .map((grant) => '${grant.projectId}:${grant.writable}')
         .join(',');
-    final writeRevokedSessions = _auth.sessions
-        .where((session) => session.writeRevoked)
-        .map((session) => session.mcpSessionId)
-        .join(',');
-    return '$grants|$writeRevokedSessions|${_safeHasLore()}';
+    return '$grants|${_safeHasLore()}';
   }
 
   bool _safeHasLore() {
@@ -1703,16 +2029,11 @@ class McpHttpServer extends ChangeNotifier {
     Object? result, {
     Map<String, String>? headers,
   }) {
-    return _sendJson(
-      request,
-      HttpStatus.ok,
-      <String, Object?>{
-        'jsonrpc': '2.0',
-        'id': id,
-        'result': result,
-      },
-      headers: headers,
-    );
+    return _sendJson(request, HttpStatus.ok, <String, Object?>{
+      'jsonrpc': '2.0',
+      'id': id,
+      'result': result,
+    }, headers: headers);
   }
 
   Future<void> _sendJsonRpcError(
@@ -1723,19 +2044,15 @@ class McpHttpServer extends ChangeNotifier {
     String message, {
     Object? data,
   }) {
-    return _sendJson(
-      request,
-      httpStatus,
-      <String, Object?>{
-        'jsonrpc': '2.0',
-        'id': id,
-        'error': <String, Object?>{
-          'code': code,
-          'message': message,
-          'data': ?data,
-        },
+    return _sendJson(request, httpStatus, <String, Object?>{
+      'jsonrpc': '2.0',
+      'id': id,
+      'error': <String, Object?>{
+        'code': code,
+        'message': message,
+        'data': ?data,
       },
-    );
+    });
   }
 
   Future<void> _sendHttpError(
@@ -1786,11 +2103,7 @@ class McpHttpServer extends ChangeNotifier {
 }
 
 class _McpRpcException implements Exception {
-  const _McpRpcException(
-    this.code,
-    this.message, {
-    this.data,
-  });
+  const _McpRpcException(this.code, this.message, {this.data});
 
   final int code;
   final String message;
@@ -1832,16 +2145,15 @@ class _SseConnection {
       unawaited(_sendKeepAlive());
     });
     unawaited(
-      response.done.then<void>(
-        (_) {},
-        onError: (Object _, StackTrace _) {},
-      ).whenComplete(() {
-        if (!_closed) {
-          unawaited(close(closeResponse: false));
-        } else {
-          _completeDone();
-        }
-      }),
+      response.done
+          .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+          .whenComplete(() {
+            if (!_closed) {
+              unawaited(close(closeResponse: false));
+            } else {
+              _completeDone();
+            }
+          }),
     );
   }
 

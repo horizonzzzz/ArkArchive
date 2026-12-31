@@ -186,7 +186,7 @@ class _McpProjectAuthDialogState extends State<_McpProjectAuthDialog> {
           const SizedBox(height: AkSpacing.s3),
           AkListItem(
             title: Text('授权当前作品「${widget.projectTitle}」'),
-            subtitle: const Text('开启后外部 MCP 客户端可读取并编辑此作品。'),
+            subtitle: const Text('开启后外部 MCP 客户端可读取此作品，并在开启编辑回合后修改内容。'),
             trailing: AkSwitch(
               key: const Key('mcp-auth-dialog-toggle'),
               value: _authorized,
@@ -232,8 +232,8 @@ class _McpProjectAuthDialogState extends State<_McpProjectAuthDialog> {
                           ),
                         ),
                         AkTag(
-                          sessions[i].canWrite ? '可写' : '只读',
-                          tone: sessions[i].canWrite
+                          sessions[i].isEditing ? '编辑中' : '已连接',
+                          tone: sessions[i].isEditing
                               ? AkTagTone.warningSoft
                               : AkTagTone.subtle,
                         ),
@@ -244,21 +244,23 @@ class _McpProjectAuthDialogState extends State<_McpProjectAuthDialog> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: AkSpacing.s2),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: AkButton(
-                        key: Key(
-                          'mcp-auth-dialog-takeover-${sessions[i].sessionId}',
-                        ),
-                        label: '停止并接管',
-                        variant: AkButtonVariant.outline,
-                        size: AkControlSize.sm,
-                        onPressed: () => widget.onStopAndTakeOverSession?.call(
-                          sessions[i].sessionId,
+                    if (sessions[i].isEditing) ...[
+                      const SizedBox(height: AkSpacing.s2),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: AkButton(
+                          key: Key(
+                            'mcp-auth-dialog-takeover-${sessions[i].sessionId}',
+                          ),
+                          label: '停止并接管',
+                          variant: AkButtonVariant.outline,
+                          size: AkControlSize.sm,
+                          onPressed: () => widget.onStopAndTakeOverSession?.call(
+                            sessions[i].sessionId,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
@@ -285,25 +287,29 @@ class _McpProjectAuthDialogState extends State<_McpProjectAuthDialog> {
 
 /// 编辑器顶栏下方的外部 MCP 协作横幅。
 ///
-/// 当外部会话持有当前作品写许可或正在编辑时展示。
+/// 当外部会话正在当前作品上执行编辑回合时展示。
 class McpActiveCollaborationBanner extends StatelessWidget {
   const McpActiveCollaborationBanner({
     super.key,
     required this.clientName,
     required this.writeCount,
     this.canWrite = true,
+    this.editReason = '',
     this.onStopAndTakeOver,
   });
 
   final String clientName;
   final int writeCount;
   final bool canWrite;
+  final String editReason;
   final VoidCallback? onStopAndTakeOver;
 
   @override
   Widget build(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
-    final action = canWrite ? '外部编辑中' : '外部只读协作中';
+    final reason = editReason.trim();
+    final label = '$clientName 外部编辑中，已提交 $writeCount 步';
+    final text = reason.isEmpty ? label : '$label · $reason';
     return Container(
       key: const Key('mcp-collaboration-banner'),
       padding: const EdgeInsets.symmetric(
@@ -323,7 +329,7 @@ class McpActiveCollaborationBanner extends StatelessWidget {
           const SizedBox(width: AkSpacing.s2),
           Expanded(
             child: Text(
-              '$clientName $action，已提交 $writeCount 步',
+              text,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
