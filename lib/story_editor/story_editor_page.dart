@@ -523,21 +523,21 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         final deletedAt = draft.deletedAt;
         if (deletedAt != null &&
             now.difference(deletedAt) >= const Duration(days: 30)) {
-          unawaited(widget.storage.delete(draft.id).catchError((Object _) {}));
+          final storage = widget.storage;
           final sessionStore = widget.agentSessionStore;
-          if (sessionStore != null) {
-            unawaited(
-              sessionStore.deleteForProject(draft.id).catchError((Object _) {}),
-            );
-          }
           final mcpController = widget.mcpHostController;
-          if (mcpController != null) {
-            unawaited(
-              mcpController
-                  .handleProjectDeleted(draft.id)
-                  .catchError((Object _) {}),
-            );
-          }
+          unawaited(() async {
+            try {
+              await mcpController?.prepareForProjectDeletion(draft.id);
+              await storage.delete(draft.id);
+              if (sessionStore != null) {
+                await sessionStore.deleteForProject(draft.id);
+              }
+              await mcpController?.handleProjectDeleted(draft.id);
+            } catch (_) {
+              mcpController?.cancelProjectDeletion(draft.id);
+            }
+          }());
         } else {
           kept.add(draft);
         }

@@ -47,7 +47,6 @@ String buildMcpClientConfigJson({required String endpointUrl}) {
 }
 
 /// 本机 Streamable HTTP MCP 服务端。
-/// 本机 Streamable HTTP MCP 服务端。
 ///
 /// 只绑定 `127.0.0.1`，并通过 Host/Origin 与会话校验保护本机编辑器，
 /// 避免 DNS Rebinding 与跨站请求；本机回环访问无需额外令牌。

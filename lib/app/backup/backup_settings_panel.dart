@@ -16,11 +16,14 @@ class BackupSettingsPanel extends StatefulWidget {
     required this.service,
     required this.configRepository,
     this.onRestored,
+    this.onBeforeRestore,
   });
 
   final BackupService service;
   final BackupConfigRepository configRepository;
 
+  /// 恢复写入本地前调用，用于中止在途 MCP 写入并作废旧租约。
+  final Future<void> Function()? onBeforeRestore;
   /// 恢复完成后通知外层刷新主题、偏好、阅读标记与创作草稿统计。
   final void Function(RestoreResult result)? onRestored;
 
@@ -488,6 +491,7 @@ class _BackupSettingsPanelState extends State<BackupSettingsPanel> {
     });
 
     try {
+      await widget.onBeforeRestore?.call();
       final result = await widget.service.restore(
         current,
         mode: mode,

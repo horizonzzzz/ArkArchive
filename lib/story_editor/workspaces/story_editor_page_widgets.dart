@@ -2171,7 +2171,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     final config = controller.config;
     return McpEditorToolbarChip(
       isAuthorized: config.isProjectAuthorized(current.id),
-      canWrite: config.isProjectWritable(current.id),
       hasActiveSession: controller.hasActiveWritableSessionForProject(
         current.id,
       ),
@@ -2184,12 +2183,8 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
           config: controller.config,
           runtimeState: controller.runtimeState,
           activeSessions: controller.activeSessionsForProject(current.id),
-          onAuthorizeProject: (projectId, {required canWrite}) => unawaited(
-            controller.authorizeProject(
-              projectId,
-              title: current.title,
-              canWrite: canWrite,
-            ),
+          onAuthorizeProject: (projectId) => unawaited(
+            controller.authorizeProject(projectId, title: current.title),
           ),
           onRevokeProject: (projectId) =>
               unawaited(controller.revokeProject(projectId)),
@@ -2260,7 +2255,6 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       bridge.syncManualProject(next);
     }
     if (widget.active &&
-        (widget.mcpHostController?.config.followFocus ?? true) &&
         !_isEditingTextField() &&
         affectedBeatRefs.isNotEmpty) {
       final location = _refsForProject(

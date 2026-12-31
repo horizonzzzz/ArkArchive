@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../helpers/editor_storage_fake.dart';
 import '../../helpers/memory_cache.dart';
+import '../shared/test_helpers.dart';
 
 AssetStore _newStore() {
   final store = AssetStore(cache: MemoryCache());
@@ -507,8 +508,10 @@ void main() {
     _setLargeSurface(tester);
     final store = _newStore();
     final repo = await _newRepository(store);
+    final project = sampleProject(title: 'MCP 设置交互作品');
+    final storage = EditorStorageFake()..projects[project.id] = project;
     final mcpController = EditorMcpHostController(
-      storage: EditorStorageFake(),
+      storage: storage,
       store: store,
       aiSettingsRepository: repo,
       agentSessionStore: MemoryAgentSessionStore(),
@@ -531,6 +534,17 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('editor-subpage-mcp')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('mcp-enabled-switch')), findsOneWidget);
+    expect(find.textContaining('令牌'), findsNothing);
+    expect(find.textContaining('Bearer'), findsNothing);
+    final authSwitch = find.byKey(Key('mcp-project-auth-${project.id}'));
+    expect(authSwitch, findsOneWidget);
+    await tester.tap(authSwitch);
+    await tester.pumpAndSettle();
+    expect(repo.current.mcp.authorizedProjectIds, {project.id});
+    await tester.tap(find.byKey(const Key('mcp-advanced-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('mcp-port-input')), findsOneWidget);
+    expect(find.byKey(const Key('mcp-port-save')), findsOneWidget);
 
     await tester.pumpWidget(
       _settingsApp(

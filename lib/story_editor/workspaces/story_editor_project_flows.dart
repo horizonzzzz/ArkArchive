@@ -201,6 +201,9 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
         deletedAt: DateTime.now(),
         lastPosition: _positions[current.id] ?? current.lastPosition,
       );
+      await widget.mcpHostController?.prepareForProjectDeletion(
+        current.id,
+      );
       deletedOk = await _persistProjectChange(deleted);
       if (deletedOk && mounted) {
         await widget.mcpHostController?.handleProjectDeleted(current.id);
@@ -222,6 +225,9 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
         _message('已移入最近删除，30 天内可恢复');
       }
     } finally {
+      if (!deletedOk) {
+        widget.mcpHostController?.cancelProjectDeletion(current.id);
+      }
       _mutatingProjectIds.remove(current.id);
       if (mounted) setState(() => _busy = false);
     }
@@ -313,6 +319,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
     await _agentSessionManager.stopAndDispose(draft.id);
     _publishAgentHostTasks();
     try {
+      await widget.mcpHostController?.prepareForProjectDeletion(draft.id);
       await widget.storage.delete(draft.id);
       final sessionStore = widget.agentSessionStore;
       if (sessionStore != null) {
@@ -327,6 +334,7 @@ extension _StoryEditorProjectFlows on _StoryEditorPageState {
       setState(() => _drafts.remove(draft.id));
       _message('已彻底删除');
     } catch (_) {
+      widget.mcpHostController?.cancelProjectDeletion(draft.id);
       _message('删除失败，请稍后重试');
     }
   }

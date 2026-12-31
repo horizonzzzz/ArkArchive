@@ -380,6 +380,9 @@ class _SettingsPageState extends State<SettingsPage> {
           3 when _hasBackup => BackupSettingsPanel(
             service: widget.backupService!,
             configRepository: widget.backupConfigRepository!,
+            onBeforeRestore: () async {
+              await widget.mcpHostController?.prepareForExternalReload();
+            },
             onRestored: (result) {
               widget.onBackupRestored?.call(result);
               unawaited(_loadAiSettings());
@@ -1755,7 +1758,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   String _mcpSummary(EditorMcpHostController controller) {
-    final authorizedCount = controller.config.authorizedProjects.length;
+    final authorizedCount = controller.config.authorizedProjectIds.length;
     return switch (controller.runtimeState) {
       McpServerRuntimeState.error => '启动异常',
       McpServerRuntimeState.starting => '正在启动',
@@ -1783,35 +1786,17 @@ class _SettingsPageState extends State<SettingsPage> {
             runtimeState: controller.runtimeState,
             endpointUrl: controller.endpointUrl,
             runtimeError: controller.runtimeError,
-            bearerToken: controller.bearerToken,
             clientConfigJson: controller.clientConfigJson,
             projects: controller.buildProjectEntriesFromSummaries(_mcpProjects),
             activeSessions: controller.activeSessionViews,
             onEnabledChanged: (enabled) =>
                 unawaited(controller.setEnabled(enabled)),
             onPortChanged: (port) => unawaited(controller.setPort(port)),
-            onFollowFocusChanged: (value) =>
-                unawaited(controller.setFollowFocus(value)),
-            onAllowImageReturnChanged: (value) =>
-                unawaited(controller.setAllowImageReturn(value)),
             onCopyConfig: () =>
                 copyText(controller.clientConfigJson, '客户端配置'),
             onCopyEndpoint: () => copyText(controller.endpointUrl, '本机地址'),
-            onCopyToken: () => copyText(controller.bearerToken, 'Bearer Token'),
-            onRotateToken: () => unawaited(
-              controller.rotateToken().then((_) {
-                if (context.mounted) {
-                  AkToast.show(
-                    context,
-                    '已重置 MCP 令牌',
-                    tone: AkToastTone.success,
-                  );
-                }
-              }),
-            ),
-            onAuthorizeProject: (projectId, {required canWrite}) => unawaited(
-              controller.authorizeProject(projectId, canWrite: canWrite),
-            ),
+            onAuthorizeProject: (projectId) =>
+                unawaited(controller.authorizeProject(projectId)),
             onRevokeProject: (projectId) =>
                 unawaited(controller.revokeProject(projectId)),
             onAddImportDir: () => unawaited(_handleAddMcpImportDir(controller)),

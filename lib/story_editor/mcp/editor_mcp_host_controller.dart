@@ -120,7 +120,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     this.officialThumbnailLoader,
     this.onBackgroundProjectSaved,
     McpAuthManager? auth,
-  }) : auth = auth ?? McpAuthManager(autoGenerateToken: false) {
+  }) : auth = auth ?? McpAuthManager() {
     server = McpHttpServer(auth: this.auth, adapter: this);
     this.auth.addListener(_onDependencyChanged);
     server.addListener(_onDependencyChanged);
@@ -151,7 +151,12 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   bool _disposed = false;
   String? _runtimeError;
   int _generation = 0;
-
+  final Set<String> _deletingProjects = <String>{};
+  final Map<String, Future<void>> _backgroundWrites = <String, Future<void>>{};
+  final Map<String, EditorProject> _pendingManualProjects =
+      <String, EditorProject>{};
+  final Map<String, Future<_ManagedWorkspaceEntry>> _openingWorkspaces =
+      <String, Future<_ManagedWorkspaceEntry>>{};
   final Map<String, _ManagedWorkspaceEntry> _managed =
       <String, _ManagedWorkspaceEntry>{};
   final Map<String, String> _projectTitles = <String, String>{};
@@ -197,14 +202,10 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
 
   String? get runtimeError => _runtimeError ?? server.lastError;
 
-  String? get bearerToken => auth.token;
-
   String? get clientConfigJson {
-    final token = auth.token;
-    if (token == null || token.isEmpty) return null;
     final url =
         server.endpointUrl ?? 'http://127.0.0.1:${config.port}$kMcpEndpointPath';
-    return buildMcpClientConfigJson(endpointUrl: url, token: token);
+    return buildMcpClientConfigJson(endpointUrl: url);
   }
 
   /// 按草稿列表构造设置页展示项。
@@ -222,7 +223,6 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
           title: draft.title.trim().isEmpty ? '未命名作品' : draft.title,
           isOpenInEditor: draft.id == activeId,
           isAuthorized: config.isProjectAuthorized(draft.id),
-          canWrite: config.isProjectWritable(draft.id),
           hasActiveWriterSession: hasActiveWritableSessionForProject(draft.id),
         ),
     ];
@@ -246,7 +246,6 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
           isOpenInEditor:
               summary.isCurrentlyOpenInEditor || summary.id == activeId,
           isAuthorized: config.isProjectAuthorized(summary.id),
-          canWrite: config.isProjectWritable(summary.id),
           hasActiveWriterSession: hasActiveWritableSessionForProject(
             summary.id,
           ),
@@ -319,21 +318,13 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   // 配置初始化与启停生命周期
   // ---------------------------------------------------------------------------
 
-  /// 从持久化 AI 设置同步 MCP 鉴权状态，并在已启用时自动拉起本机服务。
   Future<void> initializeFromSettings() async {
     if (_disposed) return;
-    _syncAuthFromConfig(config);
-    if (config.enabled) {
-      final token = await aiSettingsRepository.ensureMcpToken();
-      if (_disposed) return;
-      auth.setToken(token);
-      await _startServerSafely(config.port);
+    final current = config;
+    _syncAuthFromConfig(current);
+    if (current.enabled) {
+      await _startServerSafely(current.port);
     } else {
-      final existing = await aiSettingsRepository.readMcpToken();
-      if (_disposed) return;
-      if (existing != null && existing.isNotEmpty) {
-        auth.setToken(existing);
-      }
       _runtimeError = null;
       if (server.isRunning) {
         await server.stop();
@@ -343,7 +334,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   }
 
   void _syncAuthFromConfig(AiMcpConfig nextConfig) {
-    final desiredIds = nextConfig.authorizedProjects.keys.toSet();
+    final desiredIds = nextConfig.authorizedProjectIds.toSet();
     for (final existing in List<McpProjectGrant>.of(auth.grants)) {
       if (!desiredIds.contains(existing.projectId)) {
         auth.revokeProject(existing.projectId);
@@ -351,15 +342,23 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
         _disposeManagedWorkspace(existing.projectId);
       }
     }
-    for (final entry in nextConfig.authorizedProjects.entries) {
-      auth.syncProjectGrant(
-        entry.key,
-        title: _projectTitles[entry.key],
-        canWrite: entry.value.canWrite,
-      );
+    for (final id in desiredIds) {
+      auth.syncProjectGrant(id, title: _projectTitles[id]);
     }
     auth.allowedImportDirs = nextConfig.allowedImportDirs;
-    auth.defaultAllowImageReturn = nextConfig.allowImageReturn;
+  }
+
+  Future<AiMcpConfig?> _updateMcpConfigSafely(
+    AiMcpConfig Function(AiMcpConfig current) updater,
+  ) async {
+    try {
+      final updated = await aiSettingsRepository.updateMcpConfig(updater);
+      return updated.mcp;
+    } catch (error) {
+      _runtimeError = '保存 MCP 配置失败：$error';
+      if (!_disposed) notifyListeners();
+      return null;
+    }
   }
 
   Future<void> _startServerSafely(int port) async {
@@ -379,15 +378,13 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   }
 
   Future<void> setEnabled(bool enabled) async {
-    final next = config.copyWith(enabled: enabled);
-    await aiSettingsRepository.saveMcpConfig(next);
-    if (_disposed) return;
+    final updated = await _updateMcpConfigSafely(
+      (current) => current.copyWith(enabled: enabled),
+    );
+    if (updated == null || _disposed) return;
+    _syncAuthFromConfig(updated);
     if (enabled) {
-      final token = await aiSettingsRepository.ensureMcpToken();
-      if (_disposed) return;
-      auth.setToken(token);
-      _syncAuthFromConfig(next);
-      await _startServerSafely(next.port);
+      await _startServerSafely(updated.port);
     } else {
       _runtimeError = null;
       await server.stop();
@@ -399,50 +396,22 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     if (!AiMcpConfig.isValidPort(port)) {
       throw ArgumentError.value(port, 'port', '端口需为 1024-65535 或 0');
     }
-    final next = config.copyWith(port: port);
-    await aiSettingsRepository.saveMcpConfig(next);
-    if (_disposed) return;
-    if (next.enabled) {
+    final updated = await _updateMcpConfigSafely(
+      (current) => current.copyWith(port: port),
+    );
+    if (updated == null || _disposed) return;
+    _syncAuthFromConfig(updated);
+    if (updated.enabled) {
       if (server.isRunning) {
         await server.stop();
       }
-      final token = await aiSettingsRepository.ensureMcpToken();
-      if (_disposed) return;
-      auth.setToken(token);
       await _startServerSafely(port);
-    } else {
+    } else if (!_disposed) {
       notifyListeners();
     }
   }
 
-  Future<void> setFollowFocus(bool value) async {
-    final next = config.copyWith(followFocus: value);
-    await aiSettingsRepository.saveMcpConfig(next);
-    if (!_disposed) notifyListeners();
-  }
-
-  Future<void> setAllowImageReturn(bool value) async {
-    final next = config.copyWith(allowImageReturn: value);
-    await aiSettingsRepository.saveMcpConfig(next);
-    if (_disposed) return;
-    auth.defaultAllowImageReturn = value;
-    notifyListeners();
-  }
-
-  Future<String> rotateToken() async {
-    final token = await aiSettingsRepository.rotateMcpToken();
-    if (!_disposed) {
-      auth.setToken(token);
-      notifyListeners();
-    }
-    return token;
-  }
-
-  Future<void> authorizeProject(
-    String projectId, {
-    String? title,
-    bool canWrite = true,
-  }) async {
+  Future<void> authorizeProject(String projectId, {String? title}) async {
     final id = projectId.trim();
     if (id.isEmpty) return;
     if (title != null && title.trim().isNotEmpty) {
@@ -450,22 +419,24 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     } else {
       _refreshKnownTitle(id);
     }
-    final next = config.withProjectGrant(id, canWrite: canWrite);
-    await aiSettingsRepository.saveMcpConfig(next);
-    if (_disposed) return;
-    auth.authorizeProject(id, title: _projectTitles[id], canWrite: canWrite);
-    if (!canWrite) {
-      _relinquishMcpWriterIfAny(id);
-    }
+    final updated = await _updateMcpConfigSafely(
+      (current) => current.withProjectGrant(id),
+    );
+    if (updated == null || _disposed) return;
+    _deletingProjects.remove(id);
+    auth.allowedImportDirs = updated.allowedImportDirs;
+    auth.authorizeProject(id, title: _projectTitles[id]);
     notifyListeners();
   }
 
   Future<void> revokeProject(String projectId) async {
     final id = projectId.trim();
     if (id.isEmpty) return;
-    final next = config.withoutProjectGrant(id);
-    await aiSettingsRepository.saveMcpConfig(next);
-    if (_disposed) return;
+    final updated = await _updateMcpConfigSafely(
+      (current) => current.withoutProjectGrant(id),
+    );
+    if (updated == null || _disposed) return;
+    auth.allowedImportDirs = updated.allowedImportDirs;
     auth.revokeProject(id);
     _relinquishMcpWriterIfAny(id);
     _disposeManagedWorkspace(id);
@@ -475,24 +446,28 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   Future<void> addImportDir(String dir) async {
     final trimmed = dir.trim();
     if (trimmed.isEmpty) return;
-    final next = config.copyWith(
-      allowedImportDirs: [...config.allowedImportDirs, trimmed],
-    );
-    await aiSettingsRepository.saveMcpConfig(next);
-    if (_disposed) return;
-    auth.allowedImportDirs = next.allowedImportDirs;
+    final updated = await _updateMcpConfigSafely((current) {
+      if (current.allowedImportDirs.contains(trimmed)) return current;
+      return current.copyWith(
+        allowedImportDirs: [...current.allowedImportDirs, trimmed],
+      );
+    });
+    if (updated == null || _disposed) return;
+    auth.allowedImportDirs = updated.allowedImportDirs;
     notifyListeners();
   }
 
   Future<void> removeImportDir(String dir) async {
     final trimmed = dir.trim();
-    final nextDirs = config.allowedImportDirs
-        .where((item) => item != trimmed)
-        .toList(growable: false);
-    final next = config.copyWith(allowedImportDirs: nextDirs);
-    await aiSettingsRepository.saveMcpConfig(next);
-    if (_disposed) return;
-    auth.allowedImportDirs = next.allowedImportDirs;
+    final updated = await _updateMcpConfigSafely(
+      (current) => current.copyWith(
+        allowedImportDirs: current.allowedImportDirs
+            .where((item) => item != trimmed)
+            .toList(growable: false),
+      ),
+    );
+    if (updated == null || _disposed) return;
+    auth.allowedImportDirs = updated.allowedImportDirs;
     notifyListeners();
   }
 
@@ -546,29 +521,99 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   Future<void> handleProjectDeleted(String projectId) async {
     final id = projectId.trim();
     if (id.isEmpty) return;
-    if (config.isProjectAuthorized(id)) {
-      await aiSettingsRepository.saveMcpConfig(config.withoutProjectGrant(id));
+    await prepareForProjectDeletion(id);
+    final updated = await _updateMcpConfigSafely(
+      (current) => current.withoutProjectGrant(id),
+    );
+    if (updated != null && !_disposed) {
+      auth.allowedImportDirs = updated.allowedImportDirs;
     }
-    if (_disposed) return;
     _projectTitles.remove(id);
+    if (!_disposed) notifyListeners();
+    _deletingProjects.remove(id);
+  }
+
+  /// 在删除作品写盘前中止其全部 MCP 在途请求与后台落盘，防止删除被旧补丁覆盖。
+  Future<void> prepareForProjectDeletion(String projectId) async {
+    final id = projectId.trim();
+    if (id.isEmpty) return;
+    _deletingProjects.add(id);
     auth.revokeProject(id);
+    server.cancelInflightForProject(id, reason: 'project deleting');
     _relinquishMcpWriterIfAny(id);
     _disposeManagedWorkspace(id);
+    _pendingManualProjects.remove(id);
+    final pending = _backgroundWrites[id];
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {
+        // 后台落盘失败不应阻断删除流程。
+      }
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  /// 删除写盘失败时解除删除标记并恢复持久化授权。
+  void cancelProjectDeletion(String projectId) {
+    final id = projectId.trim();
+    if (id.isEmpty) return;
+    _deletingProjects.remove(id);
+    if (_disposed) return;
+    _syncAuthFromConfig(config);
     notifyListeners();
   }
 
   /// 远程备份恢复影响创作后，丢弃全部后台托管工作区并重置活跃会话租约。
   void handleExternalProjectsReloaded() {
+    _invalidateForExternalReload();
+    if (!_disposed) notifyListeners();
+  }
+
+  /// 备份恢复写盘前先中止在途 MCP 请求并等待已在进行的后台落盘结束。
+  Future<void> prepareForExternalReload() async {
+    _invalidateForExternalReload();
+    final pending = _backgroundWrites.values.toList(growable: false);
+    if (pending.isNotEmpty) {
+      await Future.wait([
+        for (final future in pending) future.catchError((Object _) {}),
+      ]);
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  void _invalidateForExternalReload() {
     _generation++;
-    final ids = List<String>.of(_managed.keys);
+    server.cancelAllInflight(reason: 'projects reloaded');
+    final activeId = activeEditorProjectId;
+    final ids = <String>{
+      ..._managed.keys,
+      ..._backgroundWrites.keys,
+      ?activeId,
+    };
+    for (final session in auth.activeSessions) {
+      final boundId = session.boundProjectId;
+      final wsSessionId = session.workspaceSessionId;
+      if (boundId != null && wsSessionId != null) {
+        final workspace = _resolveExistingWorkspace(boundId);
+        if (workspace != null) {
+          try {
+            workspace.revokeSession(wsSessionId);
+          } catch (_) {
+            // 会话可能已被释放或接管。
+          }
+        }
+      }
+    }
     for (final id in ids) {
+      _relinquishMcpWriterIfAny(id);
       _disposeManagedWorkspace(id);
     }
     for (final session in auth.activeSessions) {
       session.workspaceSessionId = null;
       session.leaseToken = null;
     }
-    if (!_disposed) notifyListeners();
+    _pendingManualProjects.clear();
   }
 
   /// 同步编辑器手动编辑/撤销/重做后的最新作品到控制器独立托管的工作区。
@@ -576,16 +621,22 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
   /// 若该作品的 workspace 已与内置助手 bridge 共享，则跳过以避免双重推进版本号。
   void syncManualProject(EditorProject next) {
     if (_disposed) return;
+    if (_deletingProjects.contains(next.id)) return;
     _projectTitles[next.id] = next.title;
     final entry = _managed[next.id];
-    if (entry == null) return;
-    final bridgeWorkspace = _binding?.workspaceForProject(next.id);
-    if (identical(entry.workspace, bridgeWorkspace)) return;
-    try {
-      entry.workspace.syncExternalProject(next, bumpRevision: true);
-    } catch (_) {
-      // 同步异常不应阻断用户本地手动编辑。
+    if (entry == null) {
+      _pendingManualProjects[next.id] = next;
+      return;
     }
+    final bridgeWorkspace = _binding?.workspaceForProject(next.id);
+    if (!identical(entry.workspace, bridgeWorkspace)) {
+      try {
+        entry.workspace.syncExternalProject(next, bumpRevision: true);
+      } catch (_) {
+        // 同步异常不应阻断用户本地手动编辑。
+      }
+    }
+    _pendingManualProjects.remove(next.id);
   }
 
   /// 查询指定作品当前活跃引用表，供编辑器高亮与定位复用。
@@ -766,6 +817,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     required McpCancelToken cancelToken,
   }) async {
     cancelToken.ensureNotCancelled();
+    final startGen = _generation;
     final entry = await _ensureWorkspaceEntry(projectId);
     cancelToken.ensureNotCancelled();
     final latestSession = auth.session(session.mcpSessionId) ?? session;
@@ -799,16 +851,23 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       allowEvidenceImages: allowImages,
       isActive: () =>
           !_disposed &&
+          startGen == _generation &&
+          !_deletingProjects.contains(projectId) &&
           !cancelToken.isCancelled &&
           !(auth.session(session.mcpSessionId)?.revoked ?? true),
       isWriteLeaseValid: () {
         final current = auth.session(session.mcpSessionId);
         return !_disposed &&
+            startGen == _generation &&
+            !_deletingProjects.contains(projectId) &&
             !cancelToken.isCancelled &&
             current != null &&
             auth.canSessionWrite(current, projectId) &&
             !isBuiltinAgentRunning(projectId) &&
-            wsSession.canWrite;
+            wsSession.canWrite &&
+            wsSession.leaseToken != null &&
+            wsSession.leaseToken == current.leaseToken &&
+            entry.workspace.currentWriter?.id == wsSession.id;
       },
       addCancelListener: cancelToken.addListener,
       removeCancelListener: cancelToken.removeListener,
@@ -882,6 +941,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     required File verifiedFile,
     String? displayName,
   }) async {
+    final startGen = _generation;
     final latestSession = auth.session(session.mcpSessionId) ?? session;
     if (!auth.canSessionWrite(latestSession, projectId)) {
       throw const McpToolError(
@@ -902,6 +962,26 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       session: latestSession,
       canWrite: true,
     );
+    if (_disposed ||
+        startGen != _generation ||
+        _deletingProjects.contains(projectId)) {
+      throw const McpToolError(
+        code: 'CANCELLED',
+        message: '工作区已重新加载，请重试',
+        retryable: true,
+      );
+    }
+    final currentSession = auth.session(session.mcpSessionId) ?? session;
+    if (!auth.canSessionWrite(currentSession, projectId) ||
+        !wsSession.canWrite ||
+        wsSession.leaseToken == null ||
+        wsSession.leaseToken != currentSession.leaseToken ||
+        entry.workspace.currentWriter?.id != wsSession.id) {
+      throw const McpToolError(
+        code: 'NOT_AUTHORIZED',
+        message: '当前会话无写入许可或已被接管',
+      );
+    }
     final Uint8List bytes;
     try {
       bytes = await _readBoundedFileBytes(verifiedFile, auth.maxAssetBytes);
@@ -917,6 +997,15 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
         ? displayName.trim()
         : _basename(verifiedFile.path);
     try {
+      if (_disposed ||
+          startGen != _generation ||
+          _deletingProjects.contains(projectId)) {
+        throw const McpToolError(
+          code: 'CANCELLED',
+          message: '工作区已重新加载，请重试',
+          retryable: true,
+        );
+      }
       final result = await entry.workspace.assetImport(
         sessionId: wsSession.id,
         leaseToken: wsSession.leaseToken!,
@@ -943,6 +1032,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     required McpClientSession session,
     int? expectedBaseRevision,
   }) async {
+    final startGen = _generation;
     await _binding?.onBeforePatchApply(projectId);
     final latestSession = auth.session(session.mcpSessionId) ?? session;
     if (!auth.canSessionWrite(latestSession, projectId)) {
@@ -959,6 +1049,15 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       );
     }
     final entry = await _ensureWorkspaceEntry(projectId);
+    if (_disposed ||
+        startGen != _generation ||
+        _deletingProjects.contains(projectId)) {
+      throw const McpToolError(
+        code: 'CANCELLED',
+        message: '工作区已重新加载，请重试',
+        retryable: true,
+      );
+    }
     final wsSessionId = latestSession.workspaceSessionId;
     if (wsSessionId == null || wsSessionId.isEmpty) {
       throw const McpToolError(
@@ -970,6 +1069,8 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     if (wsSession == null ||
         wsSession.revoked ||
         !wsSession.canWrite ||
+        wsSession.leaseToken == null ||
+        wsSession.leaseToken != latestSession.leaseToken ||
         entry.workspace.currentWriter?.id != wsSession.id) {
       throw const McpToolError(
         code: 'NOT_AUTHORIZED',
@@ -989,6 +1090,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
         summary: '撤回外部 MCP 上一批次',
         affectedBeatRefs: affectedBeatRefs,
         isUndo: true,
+        expectedGeneration: startGen,
       );
       entry.executor.clearPreviewCaches();
       return McpToolCallResult(
@@ -1046,12 +1148,23 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       if (existing != null) {
         existing.executor.clearPreviewCaches();
       }
+      final startGen = _generation;
       final entry = await _createManagedEntry(
         projectId: projectId,
         workspace: bridgeWorkspace,
         ownedWorkspace: false,
       );
+      if (_disposed || startGen != _generation) {
+        entry.executor.clearPreviewCaches();
+        throw const McpToolError(
+          code: 'CANCELLED',
+          message: '工作区已重新加载，请重试',
+          retryable: true,
+        );
+      }
       _managed[projectId] = entry;
+      _pendingManualProjects.remove(projectId);
+      _projectTitles[projectId] = entry.workspace.project.title;
       return entry;
     }
 
@@ -1062,7 +1175,20 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       existing.executor.clearPreviewCaches();
       _managed.remove(projectId);
     }
+    final opening = _openingWorkspaces[projectId];
+    if (opening != null) return opening;
+    final future = _openOwnedWorkspace(projectId);
+    _openingWorkspaces[projectId] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_openingWorkspaces[projectId], future)) {
+        _openingWorkspaces.remove(projectId);
+      }
+    }
+  }
 
+  Future<_ManagedWorkspaceEntry> _openOwnedWorkspace(String projectId) async {
     final project = await _loadProjectForWorkspace(projectId);
     final materialIndex = await _loadMaterialIndexSafely();
     final catalog = await _loadCatalogSafely();
@@ -1075,13 +1201,27 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       materialIndex: materialIndex,
       catalog: catalog,
     );
-    // 打开期间若触发备份恢复重载，避免写入旧快照到托管表。
-    if (_disposed || startGen != _generation) {
+    if (_disposed ||
+        startGen != _generation ||
+        _deletingProjects.contains(projectId)) {
       throw const McpToolError(
         code: 'CANCELLED',
         message: '工作区已重新加载，请重试',
         retryable: true,
       );
+    }
+    final live = _binding?.liveProjectForProject?.call(projectId);
+    final pending = _pendingManualProjects.remove(projectId);
+    EditorProject? latest = live ?? pending;
+    if (live != null && pending != null && pending.id == projectId) {
+      if (!pending.updatedAt.isBefore(live.updatedAt)) latest = pending;
+    }
+    if (latest != null &&
+        latest.id == projectId &&
+        latest.deletedAt == null &&
+        (!identical(latest, project) ||
+            latest.updatedAt != project.updatedAt)) {
+      workspace.syncExternalProject(latest, bumpRevision: true);
     }
     final entry = await _createManagedEntry(
       projectId: projectId,
@@ -1090,8 +1230,18 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       catalog: catalog,
       materialIndex: materialIndex,
     );
+    if (_disposed ||
+        startGen != _generation ||
+        _deletingProjects.contains(projectId)) {
+      entry.executor.clearPreviewCaches();
+      throw const McpToolError(
+        code: 'CANCELLED',
+        message: '工作区已重新加载，请重试',
+        retryable: true,
+      );
+    }
     _managed[projectId] = entry;
-    _projectTitles[projectId] = project.title;
+    _projectTitles[projectId] = workspace.project.title;
     return entry;
   }
 
@@ -1125,6 +1275,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
           resolvedCatalog,
           materialIndex: resolvedMaterialIndex,
         );
+    final entryGeneration = _generation;
     late final StoryEditorToolExecutor executor;
     executor = StoryEditorToolExecutor(
       workspace: workspace,
@@ -1134,6 +1285,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       assetThumbnailLoader: (key) =>
           _loadAssetThumbnail(key, loadedCatalog: resolvedCatalog),
       assetImportMode: StoryAssetImportMode.filePath,
+      enableTurnDedupe: false,
       onBeforePatchApply: () => _binding?.onBeforePatchApply(projectId),
       onBeforeFirstWrite: () => _binding?.onMaterializeTransient(projectId),
       onPatchCommitted: (outcome, operations) async {
@@ -1145,6 +1297,7 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
           summary: summary,
           affectedBeatRefs: affectedBeatRefs,
           isUndo: false,
+          expectedGeneration: entryGeneration,
         );
       },
     );
@@ -1265,15 +1418,43 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     required String summary,
     required List<String> affectedBeatRefs,
     required bool isUndo,
+    int? expectedGeneration,
   }) async {
+    final expectedGen = expectedGeneration ?? _generation;
     _projectTitles[projectId] = outcome.project.title;
     final binding = _binding;
     final isOpenInEditor = binding?.activeProjectId() == projectId;
+    bool isStale() =>
+        _disposed ||
+        expectedGen != _generation ||
+        _deletingProjects.contains(projectId) ||
+        !auth.isAuthorized(projectId);
+    if (isStale()) return;
     if (!isOpenInEditor) {
-      await storage.save(outcome.project);
-      onBackgroundProjectSaved?.call(outcome.project);
-      binding?.onBackgroundProjectSaved?.call(outcome.project);
+      final previous = _backgroundWrites[projectId] ?? Future<void>.value();
+      final done = Completer<void>();
+      final chained = done.future;
+      _backgroundWrites[projectId] = chained;
+      try {
+        try {
+          await previous;
+        } catch (_) {
+          // 前序后台落盘失败不应阻断后续补丁。
+        }
+        if (isStale()) return;
+        await storage.save(outcome.project);
+        if (!isStale()) {
+          onBackgroundProjectSaved?.call(outcome.project);
+          binding?.onBackgroundProjectSaved?.call(outcome.project);
+        }
+      } finally {
+        if (!done.isCompleted) done.complete();
+        if (identical(_backgroundWrites[projectId], chained)) {
+          _backgroundWrites.remove(projectId);
+        }
+      }
     }
+    if (isStale()) return;
     binding?.onPatchApplied(
       projectId,
       outcome.project,
@@ -1614,6 +1795,10 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
     if (_disposed) return;
     _disposed = true;
     _binding = null;
+    _deletingProjects.clear();
+    _backgroundWrites.clear();
+    _pendingManualProjects.clear();
+    _openingWorkspaces.clear();
     for (final entry in _managed.values) {
       entry.executor.clearPreviewCaches();
     }

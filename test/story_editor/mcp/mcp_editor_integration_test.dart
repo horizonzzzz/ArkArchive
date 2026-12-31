@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -93,20 +94,18 @@ class _FakeLoreProvider implements EditorLoreProvider {
 }
 
 class _McpTestClient {
-  _McpTestClient({required this.endpointUrl, required this.token});
+  _McpTestClient({required this.endpointUrl});
 
   final String endpointUrl;
-  final String token;
   final HttpClient _http = HttpClient();
   String? sessionId;
   int _nextId = 1;
 
-  Future<Map<String, Object?>> rpc(
+  Future<Map<String, Object?>> rpcRaw(
     String method, [
     Map<String, Object?> params = const {},
   ]) async {
     final request = await _http.postUrl(Uri.parse(endpointUrl));
-    request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
     request.headers.set(
       HttpHeaders.contentTypeHeader,
       'application/json; charset=utf-8',
@@ -131,8 +130,15 @@ class _McpTestClient {
     }
     final raw = await utf8.decoder.bind(response).join();
     expect(response.statusCode, HttpStatus.ok, reason: raw);
-    final decoded = jsonDecode(raw) as Map<String, Object?>;
-    expect(decoded['error'], isNull, reason: raw);
+    return jsonDecode(raw) as Map<String, Object?>;
+  }
+
+  Future<Map<String, Object?>> rpc(
+    String method, [
+    Map<String, Object?> params = const {},
+  ]) async {
+    final decoded = await rpcRaw(method, params);
+    expect(decoded['error'], isNull, reason: jsonEncode(decoded));
     return decoded['result']! as Map<String, Object?>;
   }
 
@@ -141,6 +147,11 @@ class _McpTestClient {
     'capabilities': const <String, Object?>{},
     'clientInfo': const {'name': 'integration-client', 'version': '1.0.0'},
   });
+
+  Future<Map<String, Object?>> callToolRaw(
+    String name, [
+    Map<String, Object?> arguments = const {},
+  ]) => rpcRaw('tools/call', {'name': name, 'arguments': arguments});
 
   Future<Map<String, Object?>> callTool(
     String name, [
@@ -164,6 +175,7 @@ Future<
     EditorMcpHostController host,
     _McpTestClient client,
     EditorProject project,
+    EditorWorkspaceService? workspace,
     List<({EditorProject project, String summary, List<String> beats, bool isUndo})>
     appliedPatches,
   })
@@ -172,13 +184,17 @@ _setupMcpHarness({
   bool withLore = true,
   bool isBuiltinActive = false,
   bool authorizeProject = true,
-  bool canWrite = true,
-  bool allowImageReturn = true,
-  void Function(String projectId)? onBeforePatchApply,
+  String? Function()? activeProjectId,
+  FutureOr<void> Function(String projectId)? onBeforePatchApply,
+  Future<void> Function(EditorProject project)? beforeSave,
+  AgentSessionStore? agentSessionStore,
+  EditorProject? Function(String projectId)? liveProjectForProject,
+  bool useSharedWorkspace = false,
   Future<Uint8List?> Function(String key)? thumbnailLoader,
 }) async {
   final project = sampleProject(title: 'MCP 集成测试作品');
-  final storage = EditorStorageFake()..projects[project.id] = project;
+  final storage = EditorStorageFake(beforeSave: beforeSave)
+    ..projects[project.id] = project;
   final store = AssetStore(cache: MemoryCache());
   final aiRepo = AiSettingsRepository(
     store: store,
@@ -189,16 +205,9 @@ _setupMcpHarness({
     AiMcpConfig(
       enabled: false,
       port: 0,
-      followFocus: true,
-      allowImageReturn: allowImageReturn,
-      authorizedProjects: authorizeProject
-          ? {
-              project.id: AiMcpProjectGrantConfig(
-                projectId: project.id,
-                canWrite: canWrite,
-              ),
-            }
-          : const {},
+      authorizedProjectIds: authorizeProject
+          ? {project.id}
+          : const <String>{},
     ),
   );
   final appliedPatches =
@@ -213,20 +222,32 @@ _setupMcpHarness({
   final previewService = StoryPreviewService(
     renderer: FakePreviewFrameRenderer(bytes: kTinyPngBytes),
   );
+  final sessionStore = agentSessionStore ?? MemoryAgentSessionStore();
+  EditorWorkspaceService? sharedWorkspace;
+  if (useSharedWorkspace) {
+    sharedWorkspace = await EditorWorkspaceService.open(
+      project: project,
+      sessionStore: sessionStore,
+      repository: EditorStorageWorkspaceRepository(storage),
+    );
+  }
   final host = EditorMcpHostController(
     storage: storage,
     store: store,
     aiSettingsRepository: aiRepo,
-    agentSessionStore: MemoryAgentSessionStore(),
+    agentSessionStore: sessionStore,
     loreProvider: withLore ? _FakeLoreProvider() : null,
     previewServiceOverride: previewService,
     officialThumbnailLoader: thumbnailLoader,
   );
   host.attachEditor(
     McpLiveEditorBinding(
-      activeProjectId: () => project.id,
-      workspaceForProject: (_) => null,
-      liveProjectForProject: (id) => storage.projects[id],
+      activeProjectId: activeProjectId ?? () => project.id,
+      workspaceForProject: sharedWorkspace == null
+          ? (_) => null
+          : (_) => sharedWorkspace,
+      liveProjectForProject:
+          liveProjectForProject ?? (id) => storage.projects[id],
       isBuiltinAgentActive: (_) => isBuiltinActive,
       activeContextForProject: (_) => const EditorActiveContext(),
       onBeforePatchApply: (id) => onBeforePatchApply?.call(id),
@@ -257,10 +278,7 @@ _setupMcpHarness({
     ),
   );
   await host.setEnabled(true);
-  final client = _McpTestClient(
-    endpointUrl: host.endpointUrl!,
-    token: host.bearerToken!,
-  );
+  final client = _McpTestClient(endpointUrl: host.endpointUrl!);
   addTearDown(() async {
     client.close();
     host.dispose();
@@ -273,9 +291,30 @@ _setupMcpHarness({
     host: host,
     client: client,
     project: project,
+    workspace: sharedWorkspace,
     appliedPatches: appliedPatches,
   );
 }
+class _GatedSessionStore extends MemoryAgentSessionStore {
+  final Completer<void> gate = Completer<void>();
+  final Completer<void> readEntered = Completer<void>();
+  bool _gated = false;
+
+  void release() {
+    if (!gate.isCompleted) gate.complete();
+  }
+
+  @override
+  Future<AgentProjectSessionData> read(String projectId) async {
+    if (!_gated) {
+      _gated = true;
+      if (!readEntered.isCompleted) readEntered.complete();
+      await gate.future;
+    }
+    return super.read(projectId);
+  }
+}
+
 
 void main() {
   group('MCP 端到端集成测试', () {
@@ -523,8 +562,8 @@ void main() {
       expect(env.appliedPatches.last.project.assets.containsKey(assetKey), isTrue);
     });
 
-    test('返图开关控制 asset_preview 与 story_preview 的 image content block', () async {
-      final env = await _setupMcpHarness(allowImageReturn: true);
+    test('连续及跨客户端重复调用 asset_preview 与 lore_search 均不会去重（#29）', () async {
+      final env = await _setupMcpHarness();
       await env.client.initialize();
       await env.client.callTool('story_open');
 
@@ -540,34 +579,37 @@ void main() {
       env.storage.projects[env.project.id] = withAsset;
       env.host.syncManualProject(withAsset);
 
-      final assetPreviewOn = await env.client.callTool('asset_preview', {
-        'assetKey': asset.key,
+      for (var i = 0; i < 2; i++) {
+        final preview = await env.client.callTool('asset_preview', {
+          'assetKey': asset.key,
+        });
+        expect(preview['isError'], isNot(true));
+        final content = (preview['content']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(content.any((block) => block['type'] == 'image'), isTrue);
+      }
+
+      for (var i = 0; i < 2; i++) {
+        final search = await env.client.callTool('lore_search', {
+          'query': '阿米娅',
+        });
+        expect(search['isError'], isNot(true));
+        final payload = env.client.decodeTextPayload(search);
+        expect(payload['characters'], isNotEmpty);
+      }
+
+      final otherClient = _McpTestClient(endpointUrl: env.host.endpointUrl!);
+      addTearDown(otherClient.close);
+      await otherClient.initialize();
+      final otherSearch = await otherClient.callTool('lore_search', {
+        'query': '阿米娅',
       });
-      final assetContentOn = (assetPreviewOn['content']! as List<Object?>)
-          .cast<Map<String, Object?>>();
-      expect(assetContentOn.any((block) => block['type'] == 'image'), isTrue);
-
-      final previewOn = await env.client.callTool('story_preview');
-      final previewContentOn = (previewOn['content']! as List<Object?>)
-          .cast<Map<String, Object?>>();
-      expect(previewContentOn.any((block) => block['type'] == 'image'), isTrue);
-
-      await env.host.setAllowImageReturn(false);
-
-      final assetPreviewOff = await env.client.callTool('asset_preview', {
-        'assetKey': asset.key,
-        'force': true,
-      });
-      final assetContentOff = (assetPreviewOff['content']! as List<Object?>)
-          .cast<Map<String, Object?>>();
-      expect(assetContentOff.any((block) => block['type'] == 'image'), isFalse);
-
-      final previewOff = await env.client.callTool('story_preview');
-      final previewContentOff = (previewOff['content']! as List<Object?>)
-          .cast<Map<String, Object?>>();
-      expect(previewContentOff.any((block) => block['type'] == 'image'), isFalse);
+      expect(otherSearch['isError'], isNot(true));
+      expect(
+        otherClient.decodeTextPayload(otherSearch)['characters'],
+        isNotEmpty,
+      );
     });
-
     test('未绑定作品时可直接调用 lore_search 与 lore_read', () async {
       final env = await _setupMcpHarness(
         withLore: true,
@@ -662,8 +704,7 @@ void main() {
       final rev0 = readPayload['revision'] as int;
 
       env.host.stopAndTakeOverProject(env.project.id);
-      await env.host.setAllowImageReturn(false);
-      await env.host.setFollowFocus(false);
+      await env.host.authorizeProject('other-project', title: '其他作品');
 
       final rejected = await env.client.callTool('story_patch', {
         'baseRevision': rev0,
@@ -675,7 +716,7 @@ void main() {
       expect(env.client.decodeTextPayload(rejected)['code'], 'NOT_AUTHORIZED');
     });
 
-    test('切换返图开关后执行 story_read 不会破坏可写会话，随后 story_undo 仍成功', () async {
+    test('修改导入目录后执行 story_read 不会破坏可写会话，随后 story_undo 仍成功', () async {
       final env = await _setupMcpHarness();
       await env.client.initialize();
 
@@ -692,7 +733,7 @@ void main() {
       });
       expect(patchRes['isError'], isNot(true));
 
-      await env.host.setAllowImageReturn(false);
+      await env.host.addImportDir(Directory.systemTemp.path);
       final readAgain = await env.client.callTool('story_read', {
         'view': 'outline',
       });
@@ -722,14 +763,227 @@ void main() {
       expect(sessionJson.containsKey('workspaceSessionId'), isFalse);
     });
 
-    test('轮换 Bearer Token 后旧会话被立即吊销', () async {
-      final env = await _setupMcpHarness();
-      await env.client.initialize();
-      expect(env.host.auth.activeSessions, hasLength(1));
+    test('并发修改 MCP 配置保持原子性不丢失更新（#25）', () async {
+      final env = await _setupMcpHarness(authorizeProject: false);
+      await Future.wait([
+        env.host.authorizeProject('p1', title: '作品一'),
+        env.host.authorizeProject('p2', title: '作品二'),
+        env.host.revokeProject('p1'),
+        env.host.addImportDir('/tmp/mcp-a'),
+        env.host.addImportDir('/tmp/mcp-b'),
+      ]);
+      final saved = env.aiRepo.current.mcp;
+      expect(saved.authorizedProjectIds, contains('p2'));
+      expect(saved.authorizedProjectIds, isNot(contains('p1')));
+      expect(
+        saved.allowedImportDirs,
+        containsAll(<String>['/tmp/mcp-a', '/tmp/mcp-b']),
+      );
+    });
 
-      await env.host.rotateToken();
+    test('删除前中止 MCP 在途写入并阻止作品复活（#26）', () async {
+      final patchEntered = Completer<void>();
+      final releasePatch = Completer<void>();
+      final env = await _setupMcpHarness(
+        activeProjectId: () => null,
+        onBeforePatchApply: (_) async {
+          if (!patchEntered.isCompleted) patchEntered.complete();
+          await releasePatch.future;
+        },
+      );
+      await env.client.initialize();
+      await env.client.callTool('story_open', {'projectId': env.project.id});
+
+      final pendingPatch = env.client.callToolRaw('story_patch', {
+        'baseRevision': 0,
+        'operations': [
+          {'op': 'set_metadata', 'title': '删除前在途写入'},
+        ],
+      });
+      await patchEntered.future.timeout(const Duration(seconds: 5));
+
+      await env.host.prepareForProjectDeletion(env.project.id);
+      releasePatch.complete();
+      final raw = await pendingPatch.timeout(const Duration(seconds: 5));
+      expect(raw['error'], isNotNull);
+      expect((raw['error']! as Map)['code'], -32800);
+
+      await env.storage.save(
+        env.storage.projects[env.project.id]!.copyWith(
+          deletedAt: DateTime.now(),
+        ),
+      );
+      await env.host.handleProjectDeleted(env.project.id);
+      final after = env.storage.projects[env.project.id];
+      expect(after?.deletedAt, isNotNull);
+      expect(after?.title, env.project.title);
+      expect(env.appliedPatches, isEmpty);
+      expect(
+        env.aiRepo.current.mcp.authorizedProjectIds,
+        isNot(contains(env.project.id)),
+      );
+      expect(env.host.auth.isAuthorized(env.project.id), isFalse);
+    });
+
+    test('后台补丁落盘与删除竞态时等待写停且不覆盖 deletedAt（#26）', () async {
+      final patchSaveStarted = Completer<void>();
+      final releasePatchSave = Completer<void>();
+      final env = await _setupMcpHarness(
+        activeProjectId: () => null,
+        beforeSave: (project) async {
+          if (project.title == '后台补丁' && !patchSaveStarted.isCompleted) {
+            patchSaveStarted.complete();
+            await releasePatchSave.future;
+          }
+        },
+      );
+      await env.client.initialize();
+      await env.client.callTool('story_open', {'projectId': env.project.id});
+      final patchCall = env.client.callToolRaw('story_patch', {
+        'baseRevision': 0,
+        'operations': [
+          {'op': 'set_metadata', 'title': '后台补丁'},
+        ],
+      });
+      await patchSaveStarted.future.timeout(const Duration(seconds: 5));
+
+      var prepareCompleted = false;
+      final prepareFuture = env.host
+          .prepareForProjectDeletion(env.project.id)
+          .then((_) => prepareCompleted = true);
       await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(env.host.auth.activeSessions, isEmpty);
+      expect(prepareCompleted, isFalse);
+
+      releasePatchSave.complete();
+      await prepareFuture;
+      await patchCall;
+      expect(prepareCompleted, isTrue);
+
+      final beforeDelete = env.storage.projects[env.project.id]!;
+      await env.storage.save(beforeDelete.copyWith(deletedAt: DateTime.now()));
+      final after = env.storage.projects[env.project.id];
+      expect(after?.deletedAt, isNotNull);
+      expect(after?.title, '后台补丁');
+      expect(env.appliedPatches, isEmpty);
+    });
+
+    test('owned 工作区异步打开期间的手改会被对账并保护版本（#27）', () async {
+      final sessionStore = _GatedSessionStore();
+      final env = await _setupMcpHarness(
+        agentSessionStore: sessionStore,
+      );
+      await env.client.initialize();
+
+      final readFuture = env.client.callTool('story_read', {'view': 'outline'});
+      await sessionStore.readEntered.future.timeout(const Duration(seconds: 5));
+      final updated = env.project.copyWith(
+        scenes: [
+          env.project.scenes.first.copyWith(title: '窗口期手改场景'),
+          ...env.project.scenes.skip(1),
+        ],
+      );
+      env.host.syncManualProject(updated);
+      sessionStore.release();
+
+      final readPayload = env.client.decodeTextPayload(await readFuture);
+      expect(readPayload['revision'], 1);
+      final items = (readPayload['items']! as List<Object?>)
+          .cast<Map<String, Object?>>();
+      expect(items.first['title'], '窗口期手改场景');
+
+      final stalePatch = await env.client.callTool('story_patch', {
+        'baseRevision': 0,
+        'operations': [
+          {'op': 'set_metadata', 'title': '旧基线不应写入'},
+        ],
+      });
+      expect(stalePatch['isError'], isTrue);
+      expect(
+        env.client.decodeTextPayload(stalePatch)['code'],
+        'REVISION_CONFLICT',
+      );
+    });
+
+    test('备份恢复中止在途写入、作废旧租约并校验代际（#28）', () async {
+      final patchEntered = Completer<void>();
+      final releasePatch = Completer<void>();
+      final env = await _setupMcpHarness(
+        onBeforePatchApply: (_) async {
+          if (!patchEntered.isCompleted) patchEntered.complete();
+          await releasePatch.future;
+        },
+      );
+      await env.client.initialize();
+      await env.client.callTool('story_open', {'projectId': env.project.id});
+      final session = env.host.auth.activeSessions.single;
+      expect(session.leaseToken, isNotNull);
+
+      final pendingPatch = env.client.callToolRaw('story_patch', {
+        'baseRevision': 0,
+        'operations': [
+          {'op': 'set_metadata', 'title': '恢复前旧数据'},
+        ],
+      });
+      await patchEntered.future.timeout(const Duration(seconds: 5));
+
+      await env.host.prepareForExternalReload();
+      expect(session.workspaceSessionId, isNull);
+      expect(session.leaseToken, isNull);
+      releasePatch.complete();
+      final raw = await pendingPatch.timeout(const Duration(seconds: 5));
+      expect(raw['error'], isNotNull);
+      expect((raw['error']! as Map)['code'], -32800);
+      expect((raw['error']! as Map)['message'], 'projects reloaded');
+      expect(env.appliedPatches, isEmpty);
+
+      await env.storage.save(env.project.copyWith(title: '备份恢复后的作品'));
+      env.host.handleExternalProjectsReloaded();
+
+      final readAfter = await env.client.callTool('story_read', {
+        'view': 'outline',
+      });
+      expect(readAfter['isError'], isNot(true));
+      expect(env.storage.projects[env.project.id]?.title, '备份恢复后的作品');
+      expect(env.appliedPatches, isEmpty);
+    });
+
+    test('MCP 与编辑器共享同一工作区及版本真源（共享工作区集成）', () async {
+      final env = await _setupMcpHarness(useSharedWorkspace: true);
+      final workspace = env.workspace!;
+      await env.client.initialize();
+      final open = env.client.decodeTextPayload(
+        await env.client.callTool('story_open', {'projectId': env.project.id}),
+      );
+      expect(open['revision'], 0);
+
+      final patch = await env.client.callTool('story_patch', {
+        'baseRevision': 0,
+        'operations': [
+          {'op': 'set_metadata', 'title': 'MCP 修改共享工作区'},
+        ],
+      });
+      expect(patch['isError'], isNot(true));
+      expect(workspace.revision, 1);
+      expect(workspace.project.title, 'MCP 修改共享工作区');
+      expect(env.storage.projects[env.project.id]?.title, 'MCP 修改共享工作区');
+
+      final manual = workspace.project.copyWith(title: '编辑器手动修改');
+      workspace.syncExternalProject(manual, bumpRevision: true);
+      env.host.syncManualProject(manual);
+      expect(workspace.revision, 2);
+
+      final stale = await env.client.callTool('story_patch', {
+        'baseRevision': 1,
+        'operations': [
+          {'op': 'set_metadata', 'title': '旧版本覆盖'},
+        ],
+      });
+      expect(stale['isError'], isTrue);
+      expect(
+        env.client.decodeTextPayload(stale)['code'],
+        'REVISION_CONFLICT',
+      );
+      expect(workspace.project.title, '编辑器手动修改');
     });
   });
 }
