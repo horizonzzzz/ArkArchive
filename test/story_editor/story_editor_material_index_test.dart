@@ -149,6 +149,71 @@ void main() {
       r'$se',
     );
   });
+
+  test('音乐按官方路径前缀分为剧情/关卡/系统·活动，仅展示原始键与出处', () {
+    const cases = {
+      'Sound_Beta_2/Music/AVG/m_avg_DecisiveBattle_loop': '剧情',
+      'Sound_Beta_2/Music/act9d0d0/m_avg_batmeeting_intro': '剧情',
+      'Sound_Beta_2/Music/beta3_181101/m_dia_bar_loop': '剧情',
+      'Sound_Beta_2/Music/AVG/d_avg_prommelody_throughdoor': '剧情',
+      'Sound_Beta_2/Music/act15main/m_bat1_act15main_loop': '关卡',
+      'Sound_Beta_2/Music/act16main/m_boss_act16main_intro': '关卡',
+      'Sound_Beta_2/Music/act29side/m_act29side_bat2_loop': '关卡',
+      'Sound_Beta_2/Music/act54side/m_sys_act54side_shop_loop': '系统·活动',
+      'Sound_Beta_2/Music/act29side/m_act29side_sys_loop': '系统·活动',
+      'Sound_Beta_2/Music/obt/empty': '其他',
+    };
+    for (final entry in cases.entries) {
+      expect(
+        musicCategoryForPath(entry.key),
+        entry.value,
+        reason: entry.key,
+      );
+    }
+
+    final musicIndex = EditorMaterialIndex(
+      data: const EditorMaterialIndexData(
+        audio: {
+          r'$bar_loop': MaterialMetadata(
+            label: '酒吧 · 循环',
+            category: '日常·舒缓',
+            stories: ['喧闹法则'],
+            scriptCount: 12,
+          ),
+        },
+      ),
+    );
+    final musicCatalog = MediaCatalog(
+      characters: const {},
+      backgroundPpu: const {},
+      variables: const {
+        'bar_loop': 'Sound_Beta_2/Music/beta3_181101/m_dia_bar_loop',
+        'm_bat_test_loop': 'Sound_Beta_2/Music/act1main/m_bat_test_loop',
+        'm_sys_shop_loop': 'Sound_Beta_2/Music/obt/m_sys_shop_loop',
+      },
+    );
+    final items = musicIndex.buildFlatItems(
+      FieldType.music,
+      musicCatalog,
+      {},
+    );
+    expect(musicIndex.categories(FieldType.music, items), [
+      '全部',
+      '剧情',
+      '关卡',
+      '系统·活动',
+    ]);
+    final bar = items.singleWhere((e) => e.key == r'$bar_loop');
+    expect(bar.label, r'$bar_loop');
+    expect(bar.category, '剧情');
+    expect(bar.subtitle, '出自：喧闹法则 等 12 篇');
+    expect(bar.matches('m_dia_bar_loop'), isTrue);
+    expect(bar.matches('喧闹法则'), isTrue);
+    final bat = items.singleWhere((e) => e.key == r'$m_bat_test_loop');
+    expect(bat.label, r'$m_bat_test_loop');
+    expect(bat.category, '关卡');
+    expect(bat.subtitle, isEmpty);
+  });
   test('按人物聚合，保留不同立绘，同图折叠后兼容旧键，差分别名不加入搜索', () {
     final catalog = _catalog(
       characters: {
@@ -291,6 +356,22 @@ void main() {
       expect(items.first.scriptCount, greaterThan(0), reason: type.name);
       expect(items.any((e) => e.matches('孤星')), isTrue, reason: type.name);
     }
+    final musicItems = real.buildFlatItems(FieldType.music, catalog, {});
+    expect(real.categories(FieldType.music, musicItems), [
+      '全部',
+      '剧情',
+      '关卡',
+      '系统·活动',
+      '其他',
+    ]);
+    expect(
+      musicItems.where((e) => e.label != e.key),
+      isEmpty,
+    );
+    expect(
+      musicItems.where((e) => e.category == '其他').map((e) => e.key),
+      [r'$empty'],
+    );
   });
 
   test('MaterialMetadata 与 EditorMaterialIndex 兼容解析 summary、tags 与 expressions', () {

@@ -947,10 +947,10 @@ void main() {
     final variables = <String, String>{};
     final audioMeta = <String, MaterialMetadata>{};
     for (var i = 0; i < categories.length; i++) {
-      final key = 'm_bgm_$i';
-      variables[key] = 'sound_beta_2/music/$key';
+      final key = 'sfx_cat_$i';
+      variables[key] = 'sound_beta_2/sfx/$key';
       audioMeta['\$$key'] = MaterialMetadata(
-        label: '测试曲目 $i',
+        label: '测试音效 $i',
         category: categories[i],
         scriptCount: 50 - i,
       );
@@ -973,7 +973,7 @@ void main() {
 
     await _openPicker(
       tester,
-      field: const EditorField('key', 'BGM', FieldType.music),
+      field: const EditorField('key', '音效', FieldType.sound),
       current: '',
       resources: resources,
     );

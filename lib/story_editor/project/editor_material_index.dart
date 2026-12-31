@@ -260,12 +260,14 @@ class EditorMaterialIndex {
         ? _lookupExpressionLabel(meta.expressions, suffix)
         : '';
     final isCg = type == FieldType.cg;
+    final isMusic = type == FieldType.music;
     final readable = character || type == FieldType.background || isCg;
     // CG 画面多含特定剧情角色与情节，AI 泛化命名在卡片标题上观感突兀；
     // 人工界面保留顶部 CG 分类筛选，仅卡片标题保持原键可读名，完整 AI 元数据仍供 Agent 与搜索使用。
+    // 音乐仅展示原始键名与来源分类，不使用按键名 token 机械翻译的中文标题。
     final name =
         person?.name ??
-        (!isCg && meta.label.isNotEmpty
+        (!isCg && !isMusic && meta.label.isNotEmpty
             ? meta.label
             : readable
             ? readableKey(
@@ -282,6 +284,8 @@ class EditorMaterialIndex {
           ? '干员'
           : person != null && (person.kind == 'npc' || person.kind == 'enemy')
           ? 'NPC·敌人'
+          : isMusic
+          ? musicCategoryForPath(key)
           : meta.category.isEmpty
           ? '其他'
           : meta.category,
@@ -412,17 +416,23 @@ class EditorMaterialIndex {
       FieldType.cg => data.thresholds['commonCgMinScripts'] ?? 3,
       _ => null,
     };
+    final isMusic = type == FieldType.music;
     final items =
         sources.entries.map((e) {
           final d = describe(type: type, key: e.key);
+          final category = isMusic
+              ? musicCategoryForPath(e.value.isNotEmpty ? e.value : e.key)
+              : d.category;
           return EditorMaterialItem(
             key: e.key,
-            label: d.label,
-            category: d.category,
-            subtitle: [
-              if (d.subtitle.isNotEmpty) d.subtitle,
-              if (e.value.isNotEmpty) e.value,
-            ].join(' · '),
+            label: isMusic ? e.key : d.label,
+            category: category,
+            subtitle: isMusic
+                ? d.subtitle
+                : [
+                    if (d.subtitle.isNotEmpty) d.subtitle,
+                    if (e.value.isNotEmpty) e.value,
+                  ].join(' · '),
             terms: [
               ...d.aliases,
               ...d.tags,
@@ -441,7 +451,9 @@ class EditorMaterialIndex {
                 minimum != null &&
                 d.scriptCount >= minimum &&
                 !(type == FieldType.background && d.category == '纯色·光效'),
-            named: d.category != '其他' || d.label != readableKey(e.key),
+            named: isMusic
+                ? category != '其他'
+                : d.category != '其他' || d.label != readableKey(e.key),
           );
         }).toList()..sort(
           (a, b) => _compare(
@@ -483,6 +495,9 @@ class EditorMaterialIndex {
         '战斗动作',
         '物件意象',
         '纯色·光效',
+        '剧情',
+        '关卡',
+        '系统·活动',
       ])
         if (present.remove(name)) name,
       ...present.where((k) => k != '其他' && k != '本地上传'),
@@ -494,6 +509,32 @@ class EditorMaterialIndex {
   static String readableKey(String key) => key
       .replaceAllMapped(RegExp(r'([a-z])([A-Z])'), (m) => '${m[1]} ${m[2]}')
       .replaceAll('_', ' ');
+}
+
+/// 依据官方音乐路径或键名前缀判断来源分类，不做情绪猜测。
+///
+/// 先匹配 `m_avg` / `m_dia` 前缀与 `avg` 目录，避免
+/// `m_avg_DecisiveBattle`、`m_avg_batmeeting` 因含 `bat` 被误归入关卡。
+String musicCategoryForPath(String path) {
+  final normalized = path.trim().toLowerCase().replaceAll('\\', '/');
+  if (normalized.isEmpty) return '其他';
+  final segments = normalized.split('/');
+  final name = segments.last;
+  if (name.startsWith('m_avg') || name.startsWith('m_dia')) {
+    return '剧情';
+  }
+  if (segments.length >= 2 && segments[segments.length - 2] == 'avg') {
+    return '剧情';
+  }
+  if (name.startsWith('m_bat') ||
+      name.startsWith('m_boss') ||
+      name.contains('_bat')) {
+    return '关卡';
+  }
+  if (name.startsWith('m_sys') || name.contains('_sys')) {
+    return '系统·活动';
+  }
+  return '其他';
 }
 
 int _compare(
