@@ -2217,14 +2217,19 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                 ? _emptyState()
                 : _worksState()
           : const Center(child: AkSpinner(size: 28));
-      if (embeddedBar == null) return content;
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(child: content),
-          embeddedBar,
-        ],
-      );
+      final body = embeddedBar == null
+          ? content
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: content),
+                embeddedBar,
+              ],
+            );
+      // 移动端毛玻璃底栏使用 extendBody: true，编辑器自身不是单一滚动列表，
+      // 需消费底部安全区避免对话输入框、抽屉和底部状态条被底栏遮挡；
+      // 软键盘弹出时 Scaffold 会收起底栏内边距，不会产生多余留白。
+      return SafeArea(top: false, left: false, right: false, child: body);
     }
     // 播放头快捷键的默认焦点。文本框聚焦时方向键/空格交还给文本编辑
     //（Action.isEnabled=false 时快捷键系统继续向上冒泡）；舞台聚焦时方向键让位微调。
@@ -2248,168 +2253,173 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     bool stageFocused() =>
         FocusManager.instance.primaryFocus?.debugLabel == '剧情舞台';
 
-    return Shortcuts(
-      shortcuts: <ShortcutActivator, Intent>{
-        const SingleActivator(LogicalKeyboardKey.space):
-            const _TogglePlayIntent(),
-        const SingleActivator(LogicalKeyboardKey.arrowLeft):
-            const _StepStopIntent(-1),
-        const SingleActivator(LogicalKeyboardKey.arrowRight):
-            const _StepStopIntent(1),
-        const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true):
-            const _StepCommandIntent(-1),
-        const SingleActivator(LogicalKeyboardKey.arrowRight, shift: true):
-            const _StepCommandIntent(1),
-        const SingleActivator(LogicalKeyboardKey.home): const _GotoIntent(true),
-        const SingleActivator(LogicalKeyboardKey.end): const _GotoIntent(false),
-        // P0-3：撤销/重做/剪贴板/副本/删除/全选/命令面板
-        const SingleActivator(LogicalKeyboardKey.keyZ, control: true):
-            const _UndoIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyZ, meta: true):
-            const _UndoIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyY, control: true):
-            const _RedoIntent(),
-        const SingleActivator(
-          LogicalKeyboardKey.keyZ,
-          control: true,
-          shift: true,
-        ): const _RedoIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true):
-            const _RedoIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyC, control: true):
-            const _CopyCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyC, meta: true):
-            const _CopyCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyX, control: true):
-            const _CutCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyX, meta: true):
-            const _CutCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyV, control: true):
-            const _PasteCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyV, meta: true):
-            const _PasteCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyD, control: true):
-            const _DuplicateCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyD, meta: true):
-            const _DuplicateCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyA, control: true):
-            const _SelectAllCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyA, meta: true):
-            const _SelectAllCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.delete):
-            const _DeleteCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.backspace):
-            const _DeleteCommandsIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-            const _CommandPaletteIntent(),
-        const SingleActivator(LogicalKeyboardKey.keyK, meta: true):
-            const _CommandPaletteIntent(),
-        const SingleActivator(LogicalKeyboardKey.enter, control: true):
-            const _ContinueDialogueIntent(),
-        const SingleActivator(LogicalKeyboardKey.enter, meta: true):
-            const _ContinueDialogueIntent(),
-        // P1-4：导航历史 Alt+← / Alt+→
-        const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
-            const _NavHistoryIntent(-1),
-        const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true):
-            const _NavHistoryIntent(1),
-      },
-      child: Actions(
-        actions: {
-          _ContinueDialogueIntent: CallbackAction<_ContinueDialogueIntent>(
-            onInvoke: (_) {
-              if (!_busy &&
-                  _workspace == _EditorWorkspace.stage &&
-                  focusInTextField()) {
-                _continueDialogue();
-              }
-              return null;
-            },
-          ),
-          _TogglePlayIntent: _GuardedAction<_TogglePlayIntent>(
-            blocked: () =>
-                focusInTextField() || _workspace != _EditorWorkspace.stage,
-            handler: (_) => _togglePlay(),
-          ),
-          _StepStopIntent: _GuardedAction<_StepStopIntent>(
-            blocked: () =>
-                focusInTextField() ||
-                stageFocused() ||
-                _workspace != _EditorWorkspace.stage,
-            handler: (intent) => _stepStop(intent.delta),
-          ),
-          _StepCommandIntent: _GuardedAction<_StepCommandIntent>(
-            blocked: () =>
-                focusInTextField() ||
-                stageFocused() ||
-                _workspace != _EditorWorkspace.stage,
-            handler: (intent) => _stepCommand(intent.delta),
-          ),
-          _GotoIntent: _GuardedAction<_GotoIntent>(
-            blocked: () =>
-                focusInTextField() || _workspace != _EditorWorkspace.stage,
-            handler: (intent) => intent.toStart
-                ? _selectCommand(0)
-                : _selectCommand(_beatLength - 1),
-          ),
-          _UndoIntent: _GuardedAction<_UndoIntent>(
-            blocked: focusInTextField,
-            handler: (_) {
-              if (!_busy && _undo.isNotEmpty) _history(redo: false);
-              return null;
-            },
-          ),
-          _RedoIntent: _GuardedAction<_RedoIntent>(
-            blocked: focusInTextField,
-            handler: (_) {
-              if (!_busy && _redo.isNotEmpty) _history(redo: true);
-              return null;
-            },
-          ),
-          _CopyCommandsIntent: _GuardedAction<_CopyCommandsIntent>(
-            blocked: () =>
-                focusInTextField() || _workspace != _EditorWorkspace.stage,
-            handler: (_) => _copySelectedCommands(),
-          ),
-          _CutCommandsIntent: _GuardedAction<_CutCommandsIntent>(
-            blocked: () =>
-                focusInTextField() || _workspace != _EditorWorkspace.stage,
-            handler: (_) => _copySelectedCommands(cut: true),
-          ),
-          _PasteCommandsIntent: _GuardedAction<_PasteCommandsIntent>(
-            blocked: () =>
-                focusInTextField() || _workspace != _EditorWorkspace.stage,
-            handler: (_) => _pasteClipboardCommands(),
-          ),
-          _DuplicateCommandsIntent: _GuardedAction<_DuplicateCommandsIntent>(
-            blocked: () =>
-                focusInTextField() || _workspace != _EditorWorkspace.stage,
-            handler: (_) => _duplicateSelectedCommands(),
-          ),
-          _DeleteCommandsIntent: _GuardedAction<_DeleteCommandsIntent>(
-            blocked: () =>
-                focusInTextField() || _workspace != _EditorWorkspace.stage,
-            handler: (_) => _deleteSelectedCommands(),
-          ),
-          _SelectAllCommandsIntent: _GuardedAction<_SelectAllCommandsIntent>(
-            blocked: () =>
-                focusInTextField() || _workspace != _EditorWorkspace.stage,
-            handler: (_) => _selectAllCommands(),
-          ),
-          _CommandPaletteIntent: _GuardedAction<_CommandPaletteIntent>(
-            blocked: () => _busy || focusInTextField(),
-            handler: (_) => _openCommandPalette(),
-          ),
-          _NavHistoryIntent: _GuardedAction<_NavHistoryIntent>(
-            blocked: focusInTextField,
-            handler: (intent) => _stepNavHistory(intent.delta),
-          ),
+    return SafeArea(
+      top: false,
+      left: false,
+      right: false,
+      child: Shortcuts(
+        shortcuts: <ShortcutActivator, Intent>{
+          const SingleActivator(LogicalKeyboardKey.space):
+              const _TogglePlayIntent(),
+          const SingleActivator(LogicalKeyboardKey.arrowLeft):
+              const _StepStopIntent(-1),
+          const SingleActivator(LogicalKeyboardKey.arrowRight):
+              const _StepStopIntent(1),
+          const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true):
+              const _StepCommandIntent(-1),
+          const SingleActivator(LogicalKeyboardKey.arrowRight, shift: true):
+              const _StepCommandIntent(1),
+          const SingleActivator(LogicalKeyboardKey.home): const _GotoIntent(true),
+          const SingleActivator(LogicalKeyboardKey.end): const _GotoIntent(false),
+          // P0-3：撤销/重做/剪贴板/副本/删除/全选/命令面板
+          const SingleActivator(LogicalKeyboardKey.keyZ, control: true):
+              const _UndoIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyZ, meta: true):
+              const _UndoIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyY, control: true):
+              const _RedoIntent(),
+          const SingleActivator(
+            LogicalKeyboardKey.keyZ,
+            control: true,
+            shift: true,
+          ): const _RedoIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true):
+              const _RedoIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyC, control: true):
+              const _CopyCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyC, meta: true):
+              const _CopyCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyX, control: true):
+              const _CutCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyX, meta: true):
+              const _CutCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyV, control: true):
+              const _PasteCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyV, meta: true):
+              const _PasteCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyD, control: true):
+              const _DuplicateCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyD, meta: true):
+              const _DuplicateCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyA, control: true):
+              const _SelectAllCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyA, meta: true):
+              const _SelectAllCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.delete):
+              const _DeleteCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.backspace):
+              const _DeleteCommandsIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+              const _CommandPaletteIntent(),
+          const SingleActivator(LogicalKeyboardKey.keyK, meta: true):
+              const _CommandPaletteIntent(),
+          const SingleActivator(LogicalKeyboardKey.enter, control: true):
+              const _ContinueDialogueIntent(),
+          const SingleActivator(LogicalKeyboardKey.enter, meta: true):
+              const _ContinueDialogueIntent(),
+          // P1-4：导航历史 Alt+← / Alt+→
+          const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
+              const _NavHistoryIntent(-1),
+          const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true):
+              const _NavHistoryIntent(1),
         },
-        child: Focus(
-          autofocus: true,
-          skipTraversal: true,
-          debugLabel: '编辑器快捷键',
-          child: _editorBody(),
+        child: Actions(
+          actions: {
+            _ContinueDialogueIntent: CallbackAction<_ContinueDialogueIntent>(
+              onInvoke: (_) {
+                if (!_busy &&
+                    _workspace == _EditorWorkspace.stage &&
+                    focusInTextField()) {
+                  _continueDialogue();
+                }
+                return null;
+              },
+            ),
+            _TogglePlayIntent: _GuardedAction<_TogglePlayIntent>(
+              blocked: () =>
+                  focusInTextField() || _workspace != _EditorWorkspace.stage,
+              handler: (_) => _togglePlay(),
+            ),
+            _StepStopIntent: _GuardedAction<_StepStopIntent>(
+              blocked: () =>
+                  focusInTextField() ||
+                  stageFocused() ||
+                  _workspace != _EditorWorkspace.stage,
+              handler: (intent) => _stepStop(intent.delta),
+            ),
+            _StepCommandIntent: _GuardedAction<_StepCommandIntent>(
+              blocked: () =>
+                  focusInTextField() ||
+                  stageFocused() ||
+                  _workspace != _EditorWorkspace.stage,
+              handler: (intent) => _stepCommand(intent.delta),
+            ),
+            _GotoIntent: _GuardedAction<_GotoIntent>(
+              blocked: () =>
+                  focusInTextField() || _workspace != _EditorWorkspace.stage,
+              handler: (intent) => intent.toStart
+                  ? _selectCommand(0)
+                  : _selectCommand(_beatLength - 1),
+            ),
+            _UndoIntent: _GuardedAction<_UndoIntent>(
+              blocked: focusInTextField,
+              handler: (_) {
+                if (!_busy && _undo.isNotEmpty) _history(redo: false);
+                return null;
+              },
+            ),
+            _RedoIntent: _GuardedAction<_RedoIntent>(
+              blocked: focusInTextField,
+              handler: (_) {
+                if (!_busy && _redo.isNotEmpty) _history(redo: true);
+                return null;
+              },
+            ),
+            _CopyCommandsIntent: _GuardedAction<_CopyCommandsIntent>(
+              blocked: () =>
+                  focusInTextField() || _workspace != _EditorWorkspace.stage,
+              handler: (_) => _copySelectedCommands(),
+            ),
+            _CutCommandsIntent: _GuardedAction<_CutCommandsIntent>(
+              blocked: () =>
+                  focusInTextField() || _workspace != _EditorWorkspace.stage,
+              handler: (_) => _copySelectedCommands(cut: true),
+            ),
+            _PasteCommandsIntent: _GuardedAction<_PasteCommandsIntent>(
+              blocked: () =>
+                  focusInTextField() || _workspace != _EditorWorkspace.stage,
+              handler: (_) => _pasteClipboardCommands(),
+            ),
+            _DuplicateCommandsIntent: _GuardedAction<_DuplicateCommandsIntent>(
+              blocked: () =>
+                  focusInTextField() || _workspace != _EditorWorkspace.stage,
+              handler: (_) => _duplicateSelectedCommands(),
+            ),
+            _DeleteCommandsIntent: _GuardedAction<_DeleteCommandsIntent>(
+              blocked: () =>
+                  focusInTextField() || _workspace != _EditorWorkspace.stage,
+              handler: (_) => _deleteSelectedCommands(),
+            ),
+            _SelectAllCommandsIntent: _GuardedAction<_SelectAllCommandsIntent>(
+              blocked: () =>
+                  focusInTextField() || _workspace != _EditorWorkspace.stage,
+              handler: (_) => _selectAllCommands(),
+            ),
+            _CommandPaletteIntent: _GuardedAction<_CommandPaletteIntent>(
+              blocked: () => _busy || focusInTextField(),
+              handler: (_) => _openCommandPalette(),
+            ),
+            _NavHistoryIntent: _GuardedAction<_NavHistoryIntent>(
+              blocked: focusInTextField,
+              handler: (intent) => _stepNavHistory(intent.delta),
+            ),
+          },
+          child: Focus(
+            autofocus: true,
+            skipTraversal: true,
+            debugLabel: '编辑器快捷键',
+            child: _editorBody(),
+          ),
         ),
       ),
     );

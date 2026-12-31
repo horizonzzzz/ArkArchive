@@ -2374,6 +2374,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
           _repository.store.isMobile &&
           !MediaQuery.highContrastOf(context);
       final deriveBar = _buildDeriveStatusBar(bottomSafeArea: glassNavigation);
+      final agentBar = _buildAgentBackgroundStatusBar(
+        bottomSafeArea: glassNavigation && deriveBar == null,
+      );
+      final hasBottomOverlayBar = deriveBar != null || agentBar != null;
       final navDestinations = [
         for (var i = 0; i < _navigation.length; i++)
           AkNavDestination(
@@ -2420,172 +2424,177 @@ class _StoryLauncherState extends State<StoryLauncher> {
                       child: Column(
                         children: [
                           Expanded(
-                            child: AkPageTransition(
-                              transitionKey: _page,
-                              child: IndexedStack(
-                                index: _page,
-                                children: [
-                                  _library(),
-                                  CharacterArchivePage(
-                                    store: _repository.store,
-                                    collections: _collections,
-                                    onOpenCollections: _openCollections,
-                                    active: _page == 1,
-                                    onReplay: _openCharacterReplay,
-                                    onSearchAllLines: _openPersonFulltextSearch,
-                                    onBrowse: () => setState(() => _page = 0),
-                                  ),
-                                  CachePage(
-                                    groups: _offlineGroups,
-                                    loading: _loadingCached,
-                                    active: _page == 2,
-                                    onBack: () => setState(
-                                      () => _page = _cacheReturnPage,
-                                    ),
-                                    cached: [
-                                      for (final item in _cachedDetails.values)
-                                        if (_cached.contains(item.entry.path))
-                                          item.entry,
-                                    ],
-                                    caching: _hasActiveJobs,
-                                    progressPaths: {
-                                      for (final path in _cached)
-                                        if (_repository.store
-                                                .getPlaybackProgress(path) !=
-                                            null)
-                                          path,
-                                    },
-                                    completedPaths:
-                                        _repository.store.completedStories,
-                                    done: _cachedDone,
-                                    total: _cachedTotal,
-                                    message: _cacheMessage,
-                                    onRetry: _retryCacheJob,
-                                    onOpen: _open,
-                                    onOpenWithMode: (entry, mode) =>
-                                        unawaited(_open(entry, mode: mode)),
-                                    onDerive: (entry) =>
-                                        unawaited(_deriveEntry(entry)),
-                                    onExport: (entry) =>
-                                        unawaited(_openExportDialog(entry)),
-                                    supportsExport:
-                                        _repository.store.supportsExport,
-                                    jobs: _cacheJobs,
-                                    onToggleJob: _toggleCacheJob,
-                                    onRemoveJob: _removeCacheJob,
-                                    onToggleDerive: _toggleCacheJobDerive,
-                                    onToggleAllJobs: _toggleAllCacheJobs,
-                                    onCancelAllJobs: _cancelAllCacheJobs,
-                                    onDeleteCached: _deleteCached,
-                                    deleting: _deletingCache,
-                                    exporting: _hasActiveExports,
-                                    onBrowse: () => setState(() {
-                                      _page = 0;
-                                      _activeGroup = null;
-                                    }),
-                                  ),
-                                  SettingsPage(
-                                    active: _page == 3,
-                                    onOpenCache: _openCache,
-                                    settings:
-                                        _repository.store.playbackSettings,
-                                    onSettingsChanged: _changePlaybackSettings,
-                                    concurrency: _repository.store.concurrency,
-                                    onConcurrencyChanged: _changeConcurrency,
-                                    concurrencyBusy: _movingDirectory,
-                                    isMobile: _repository.store.isMobile,
-                                    isDesktop: _repository.store.isDesktop,
-                                    caching: _hasActiveJobs,
-                                    cacheBytes: _cacheBytes,
-                                    cacheLocation: _cacheLocation,
-                                    mobileDataPrompt:
-                                        !_repository.store.mobileDataApproved,
-                                    onMobileDataPromptChanged:
-                                        _changeMobileDataPrompt,
-                                    onOpenDirectory: _openCacheDirectory,
-                                    onMoveDirectory: _moveCacheDirectory,
-                                    onClearCache: _clearCache,
-                                    appVersion: _appVersion,
-                                    update: _updateClient,
-                                    onOpenLink: _openExternalLink,
-                                    editorDraftBytes: _editorDraftBytes,
-                                    editorDraftLocation: _editorDraftLocation,
-                                    onOpenEditorDraftDirectory:
-                                        _openEditorDraftDirectory,
-                                    backupService: _backupService,
-                                    backupConfigRepository:
-                                        _backupConfigRepository,
-                                    onBackupRestored: _handleBackupRestored,
-                                    aiSettingsRepository: _aiSettingsRepository,
-                                    chatModelAdapter: _chatModelAdapter,
-                                    imageGenService: _imageGenService,
-                                    mcpHostController: _mcpHostController,
-                                    openMcpSettingsNonce: _openMcpSettingsNonce,
-                                    directoryBusy:
-                                        _movingDirectory ||
-                                        _hasActiveJobs ||
-                                        _deletingCache ||
-                                        _busy ||
-                                        _hasActiveExports,
-                                  ),
-                                  if (_editorOpened)
-                                    TickerMode(
-                                      enabled: _page == 4,
-                                      child: StoryEditorPage(
-                                        key: ValueKey(_editorReloadRevision),
-                                        storage: _editorStorage,
-                                        store: _repository.store,
-                                        settings:
-                                            _repository.store.playbackSettings,
-                                        incoming: _editorIncoming,
-                                        active: _page == 4,
-                                        onPlayProject: _playEditorProject,
-                                        onOpenSourceStory:
-                                            _openEditorSourceStory,
-                                        sourceStoryTitle: (path) =>
-                                            _entryByPath(path)?.title ?? '',
-                                        aiSettingsRepository:
-                                            _aiSettingsRepository,
-                                        chatModelAdapter: _chatModelAdapter,
-                                        imageGenService: _imageGenService,
-                                        loreProvider: _loreProvider,
-                                        agentSessionStore: _agentSessionStore,
-                                        agentHostHandle: _editorAgentHostHandle,
-                                        mcpHostController: _mcpHostController,
-                                        onOpenMcpSettings: _openMcpSettings,
+                            child: Builder(
+                              builder: (innerContext) =>
+                                  MediaQuery.removePadding(
+                                    context: innerContext,
+                                    removeBottom:
+                                        glassNavigation && hasBottomOverlayBar,
+                                    child: AkPageTransition(
+                                      transitionKey: _page,
+                                      child: IndexedStack(
+                                        index: _page,
+                                        children: [
+                                          _library(),
+                                          CharacterArchivePage(
+                                            store: _repository.store,
+                                            collections: _collections,
+                                            onOpenCollections: _openCollections,
+                                            active: _page == 1,
+                                            onReplay: _openCharacterReplay,
+                                            onSearchAllLines: _openPersonFulltextSearch,
+                                            onBrowse: () => setState(() => _page = 0),
+                                          ),
+                                          CachePage(
+                                            groups: _offlineGroups,
+                                            loading: _loadingCached,
+                                            active: _page == 2,
+                                            onBack: () => setState(
+                                              () => _page = _cacheReturnPage,
+                                            ),
+                                            cached: [
+                                              for (final item in _cachedDetails.values)
+                                                if (_cached.contains(item.entry.path))
+                                                  item.entry,
+                                            ],
+                                            caching: _hasActiveJobs,
+                                            progressPaths: {
+                                              for (final path in _cached)
+                                                if (_repository.store
+                                                        .getPlaybackProgress(path) !=
+                                                    null)
+                                                  path,
+                                            },
+                                            completedPaths:
+                                                _repository.store.completedStories,
+                                            done: _cachedDone,
+                                            total: _cachedTotal,
+                                            message: _cacheMessage,
+                                            onRetry: _retryCacheJob,
+                                            onOpen: _open,
+                                            onOpenWithMode: (entry, mode) =>
+                                                unawaited(_open(entry, mode: mode)),
+                                            onDerive: (entry) =>
+                                                unawaited(_deriveEntry(entry)),
+                                            onExport: (entry) =>
+                                                unawaited(_openExportDialog(entry)),
+                                            supportsExport:
+                                                _repository.store.supportsExport,
+                                            jobs: _cacheJobs,
+                                            onToggleJob: _toggleCacheJob,
+                                            onRemoveJob: _removeCacheJob,
+                                            onToggleDerive: _toggleCacheJobDerive,
+                                            onToggleAllJobs: _toggleAllCacheJobs,
+                                            onCancelAllJobs: _cancelAllCacheJobs,
+                                            onDeleteCached: _deleteCached,
+                                            deleting: _deletingCache,
+                                            exporting: _hasActiveExports,
+                                            onBrowse: () => setState(() {
+                                              _page = 0;
+                                              _activeGroup = null;
+                                            }),
+                                          ),
+                                          SettingsPage(
+                                            active: _page == 3,
+                                            onOpenCache: _openCache,
+                                            settings:
+                                                _repository.store.playbackSettings,
+                                            onSettingsChanged: _changePlaybackSettings,
+                                            concurrency: _repository.store.concurrency,
+                                            onConcurrencyChanged: _changeConcurrency,
+                                            concurrencyBusy: _movingDirectory,
+                                            isMobile: _repository.store.isMobile,
+                                            isDesktop: _repository.store.isDesktop,
+                                            caching: _hasActiveJobs,
+                                            cacheBytes: _cacheBytes,
+                                            cacheLocation: _cacheLocation,
+                                            mobileDataPrompt:
+                                                !_repository.store.mobileDataApproved,
+                                            onMobileDataPromptChanged:
+                                                _changeMobileDataPrompt,
+                                            onOpenDirectory: _openCacheDirectory,
+                                            onMoveDirectory: _moveCacheDirectory,
+                                            onClearCache: _clearCache,
+                                            appVersion: _appVersion,
+                                            update: _updateClient,
+                                            onOpenLink: _openExternalLink,
+                                            editorDraftBytes: _editorDraftBytes,
+                                            editorDraftLocation: _editorDraftLocation,
+                                            onOpenEditorDraftDirectory:
+                                                _openEditorDraftDirectory,
+                                            backupService: _backupService,
+                                            backupConfigRepository:
+                                                _backupConfigRepository,
+                                            onBackupRestored: _handleBackupRestored,
+                                            aiSettingsRepository: _aiSettingsRepository,
+                                            chatModelAdapter: _chatModelAdapter,
+                                            imageGenService: _imageGenService,
+                                            mcpHostController: _mcpHostController,
+                                            openMcpSettingsNonce: _openMcpSettingsNonce,
+                                            directoryBusy:
+                                                _movingDirectory ||
+                                                _hasActiveJobs ||
+                                                _deletingCache ||
+                                                _busy ||
+                                                _hasActiveExports,
+                                          ),
+                                          if (_editorOpened)
+                                            TickerMode(
+                                              enabled: _page == 4,
+                                              child: StoryEditorPage(
+                                                key: ValueKey(_editorReloadRevision),
+                                                storage: _editorStorage,
+                                                store: _repository.store,
+                                                settings:
+                                                    _repository.store.playbackSettings,
+                                                incoming: _editorIncoming,
+                                                active: _page == 4,
+                                                onPlayProject: _playEditorProject,
+                                                onOpenSourceStory:
+                                                    _openEditorSourceStory,
+                                                sourceStoryTitle: (path) =>
+                                                    _entryByPath(path)?.title ?? '',
+                                                aiSettingsRepository:
+                                                    _aiSettingsRepository,
+                                                chatModelAdapter: _chatModelAdapter,
+                                                imageGenService: _imageGenService,
+                                                loreProvider: _loreProvider,
+                                                agentSessionStore: _agentSessionStore,
+                                                agentHostHandle: _editorAgentHostHandle,
+                                                mcpHostController: _mcpHostController,
+                                                onOpenMcpSettings: _openMcpSettings,
+                                              ),
+                                            )
+                                          else
+                                            const SizedBox.shrink(),
+                                          CollectionsPage(
+                                            collections: _collections,
+                                            store: _repository.store,
+                                            groups: _groups ?? const <StoryGroup>[],
+                                            cachedPaths: _cached,
+                                            doctorName: _repository
+                                                .store
+                                                .playbackSettings
+                                                .effectiveDoctorName,
+                                            active: _page == 5,
+                                            onBack: () => setState(
+                                              () => _page = _collectionsReturnPage,
+                                            ),
+                                            onOpenChapter: (group) => setState(() {
+                                              _activeGroup = group;
+                                              _page = 0;
+                                            }),
+                                            onReplayQuote: _openLineReplay,
+                                            onCharacterReplay: _openCharacterReplay,
+                                            onSearchAllLines: _openPersonFulltextSearch,
+                                          ),
+                                        ],
                                       ),
-                                    )
-                                  else
-                                    const SizedBox.shrink(),
-                                  CollectionsPage(
-                                    collections: _collections,
-                                    store: _repository.store,
-                                    groups: _groups ?? const <StoryGroup>[],
-                                    cachedPaths: _cached,
-                                    doctorName: _repository
-                                        .store
-                                        .playbackSettings
-                                        .effectiveDoctorName,
-                                    active: _page == 5,
-                                    onBack: () => setState(
-                                      () => _page = _collectionsReturnPage,
                                     ),
-                                    onOpenChapter: (group) => setState(() {
-                                      _activeGroup = group;
-                                      _page = 0;
-                                    }),
-                                    onReplayQuote: _openLineReplay,
-                                    onCharacterReplay: _openCharacterReplay,
-                                    onSearchAllLines: _openPersonFulltextSearch,
                                   ),
-                                ],
-                              ),
                             ),
                           ),
-                          ?_buildAgentBackgroundStatusBar(
-                            bottomSafeArea:
-                                glassNavigation && deriveBar == null,
-                          ),
+                          ?agentBar,
                           ?deriveBar,
                         ],
                       ),

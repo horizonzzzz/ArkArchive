@@ -50,6 +50,11 @@ const _groups = [
   StoryGroup('一些选择', [StoryEntry('干员密录', 'memory/1')]),
 ];
 
+class _TestEditorStorage extends EditorStorageFake {
+  @override
+  Future<String?> directoryPath() async => null;
+}
+
 class _Store extends AssetStore {
   _Store() : super(cache: MemoryCache());
   @override
@@ -568,6 +573,95 @@ void main() {
       variant: TargetPlatformVariant({TargetPlatform.android}),
     );
   }
+
+  testWidgets(
+    '移动端毛玻璃底栏下剧情助手输入框不被遮挡，键盘与底部状态条不重复留白',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = const FakeViewPadding(bottom: 24);
+      tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+      addTearDown(tester.view.reset);
+
+      final repo = _Repository()..holdCacheEntry = true;
+      await _mount(
+        tester,
+        size: const Size(390, 844),
+        repository: repo,
+        editorStorage: _TestEditorStorage(),
+      );
+
+      // 1. 手机竖屏全屏助手：输入框必须完整位于毛玻璃底栏上方。
+      await tester.tap(find.text('创作').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('体验三镜示例'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('editor-agent-toggle')));
+      await tester.pump(const Duration(seconds: 9));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+
+      final nav = find.byType(AkBottomNav);
+      final composer = find.byKey(const Key('agent-chat-composer'));
+      var barRect = tester.getRect(nav);
+      var composerRect = tester.getRect(composer);
+      expect(barRect.height, 76);
+      expect(composerRect.bottom, lessThanOrEqualTo(barRect.top));
+      expect(composerRect.bottom, greaterThanOrEqualTo(barRect.top - 16));
+      await tester.tap(find.byKey(const Key('agent-chat-input')));
+      await tester.pump();
+
+      // 2. 软键盘弹出：Scaffold 已收起底栏高度，输入框贴合键盘且无多余 76px 留白。
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      tester.view.padding = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      composerRect = tester.getRect(composer);
+      expect(composerRect.bottom, lessThanOrEqualTo(844 - 300));
+      expect(composerRect.bottom, greaterThanOrEqualTo(844 - 300 - 16));
+
+      tester.view.viewInsets = FakeViewPadding.zero;
+      tester.view.padding = const FakeViewPadding(bottom: 24);
+      await tester.pumpAndSettle();
+
+      // 3. 中窄屏覆盖抽屉（700 <= W < 1040）：抽屉底部输入框同样不被底栏遮挡。
+      await tester.binding.setSurfaceSize(const Size(800, 600));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('editor-agent-overlay')), findsOneWidget);
+      barRect = tester.getRect(nav);
+      composerRect = tester.getRect(composer);
+      expect(composerRect.bottom, lessThanOrEqualTo(barRect.top));
+      expect(composerRect.bottom, greaterThanOrEqualTo(barRect.top - 16));
+
+      // 4. 底部派生状态条出现时：状态条自身保留安全区，编辑器不重复留白。
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('剧情馆').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('chapter-慈悲灯塔')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('${_main.title}的更多操作'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('派生到创作'));
+      await tester.pump();
+      await tester.tap(find.text('创作').last);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      final deriveBar = find.byKey(const Key('derive-status-bar'));
+      expect(deriveBar, findsOneWidget);
+      barRect = tester.getRect(nav);
+      final deriveRect = tester.getRect(deriveBar);
+      composerRect = tester.getRect(composer);
+      expect(deriveRect.bottom, closeTo(barRect.top, 0.01));
+      expect(composerRect.bottom, lessThanOrEqualTo(deriveRect.top));
+      expect(composerRect.bottom, greaterThanOrEqualTo(deriveRect.top - 16));
+
+      await tester.tap(find.byKey(const Key('derive-cancel-btn')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.android}),
+  );
 
   testWidgets(
     '高对比度模式使用不透明底栏',
