@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:arknights_story_player/app/update/app_update.dart';
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -751,6 +753,96 @@ void main() {
       addTearDown(client.close);
       final path = await client.download(githubAsset);
       expect(File(path).readAsStringSync(), 'installer');
+    });
+  });
+
+  group('selectPreferredUpdateAsset', () {
+    final mixedUpdate = AppUpdate(
+      version: 'v0.5.0',
+      notes: '',
+      pageUri: AppUpdateLinks.releases,
+      assets: [
+        AppUpdateAsset(
+          name: 'arknights_story_player-v0.5.0-windows-x64.zip',
+          uri: Uri.parse('https://example.com/win.zip'),
+        ),
+        AppUpdateAsset(
+          name: 'arknights_story_player-v0.5.0-windows-x64-setup.exe',
+          uri: Uri.parse('https://example.com/setup.exe'),
+        ),
+        AppUpdateAsset(
+          name: 'arknights_story_player-v0.5.0-android-arm64-v8a.apk',
+          uri: Uri.parse('https://example.com/arm64.apk'),
+        ),
+        AppUpdateAsset(
+          name: 'arknights_story_player-v0.5.0-android-universal.apk',
+          uri: Uri.parse('https://example.com/universal.apk'),
+        ),
+        AppUpdateAsset(
+          name: 'arknights_story_player-v0.5.0-macos-universal.dmg',
+          uri: Uri.parse('https://example.com/mac.dmg'),
+        ),
+      ],
+    );
+
+    test('按平台与 Android ABI 匹配首选安装包', () {
+      expect(
+        selectPreferredUpdateAsset(
+          mixedUpdate,
+          platform: TargetPlatform.windows,
+        )?.name,
+        'arknights_story_player-v0.5.0-windows-x64-setup.exe',
+      );
+      expect(
+        selectPreferredUpdateAsset(
+          mixedUpdate,
+          platform: TargetPlatform.android,
+          androidAbi: 'arm64-v8a',
+        )?.name,
+        'arknights_story_player-v0.5.0-android-arm64-v8a.apk',
+      );
+      expect(
+        selectPreferredUpdateAsset(
+          mixedUpdate,
+          platform: TargetPlatform.android,
+          androidAbi: 'x86_64',
+        )?.name,
+        'arknights_story_player-v0.5.0-android-universal.apk',
+      );
+      expect(
+        selectPreferredUpdateAsset(
+          mixedUpdate,
+          platform: TargetPlatform.macOS,
+        )?.name,
+        'arknights_story_player-v0.5.0-macos-universal.dmg',
+      );
+      expect(
+        selectPreferredUpdateAsset(
+          mixedUpdate,
+          platform: TargetPlatform.linux,
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('autoCheckUpdate 偏好', () {
+    test('默认开启，旧 JSON 与无效值回退 true，支持往返序列化', () {
+      expect(const PlaybackSettings().autoCheckUpdate, isTrue);
+      expect(PlaybackSettings.fromJson({}).autoCheckUpdate, isTrue);
+      expect(
+        PlaybackSettings.fromJson({'autoCheckUpdate': 'no'}).autoCheckUpdate,
+        isTrue,
+      );
+      expect(
+        PlaybackSettings.fromJson({'autoCheckUpdate': false}).autoCheckUpdate,
+        isFalse,
+      );
+      final encoded = const PlaybackSettings()
+          .copyWith(autoCheckUpdate: false)
+          .toJson();
+      expect(encoded['autoCheckUpdate'], isFalse);
+      expect(PlaybackSettings.fromJson(encoded).autoCheckUpdate, isFalse);
     });
   });
 }

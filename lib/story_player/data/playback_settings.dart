@@ -51,6 +51,7 @@ class PlaybackSettings {
     this.autoDelay = 2,
     this.typingMs = 40,
     this.lightTheme = false,
+    this.autoCheckUpdate = true,
     this.doctorName = '',
     this.storyOpenMode = StoryOpenMode.theater,
     this.readerFontSize = defaultReaderFontSize,
@@ -73,6 +74,9 @@ class PlaybackSettings {
 
   final double master, bgm, sfx, autoDelay, typingMs;
   final bool lightTheme;
+
+  /// 启动应用时是否自动检查新版本（默认开启）。
+  final bool autoCheckUpdate;
 
   /// 自定义博士称呼；空串表示沿用默认「博士」。
   final String doctorName;
@@ -130,6 +134,7 @@ class PlaybackSettings {
     double? autoDelay,
     double? typingMs,
     bool? lightTheme,
+    bool? autoCheckUpdate,
     String? doctorName,
     StoryOpenMode? storyOpenMode,
     double? readerFontSize,
@@ -158,6 +163,7 @@ class PlaybackSettings {
     autoDelay: autoDelay ?? this.autoDelay,
     typingMs: typingMs ?? this.typingMs,
     lightTheme: lightTheme ?? this.lightTheme,
+    autoCheckUpdate: autoCheckUpdate ?? this.autoCheckUpdate,
     doctorName: doctorName != null
         ? sanitizeDoctorName(doctorName)
         : this.doctorName,
@@ -203,6 +209,7 @@ class PlaybackSettings {
     'autoDelay': autoDelay,
     'typingMs': typingMs,
     'lightTheme': lightTheme,
+    'autoCheckUpdate': autoCheckUpdate,
     'doctorName': doctorName,
     'storyOpenMode': storyOpenMode.name,
     'readerFontSize': readerFontSize,
@@ -251,6 +258,9 @@ class PlaybackSettings {
       autoDelay: value('autoDelay', 2, 1, 5),
       typingMs: value('typingMs', 40, 10, 80),
       lightTheme: json['lightTheme'] == true,
+      autoCheckUpdate: json['autoCheckUpdate'] is bool
+          ? json['autoCheckUpdate'] as bool
+          : true,
       doctorName: json['doctorName'] is String
           ? sanitizeDoctorName(json['doctorName'] as String)
           : '',

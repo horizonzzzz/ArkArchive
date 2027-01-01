@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:arknights_story_player/app/app.dart';
 import 'package:arknights_story_player/app/story_index/story_index_format.dart';
+import 'package:arknights_story_player/app/update/app_update.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:arknights_story_player/app/story_index/story_search_engine.dart';
@@ -20,6 +24,7 @@ import '../helpers/editor_storage_fake.dart';
 import '../helpers/memory_cache.dart';
 
 import '../helpers/story_index_fixtures.dart';
+import '../helpers/update_fixtures.dart';
 const _main = StoryEntry(
   '14-1 余火 行动前',
   'main/14-1',
@@ -212,6 +217,8 @@ Future<_Repository> _mount(
   _Repository? repository,
   EditorStorage? editorStorage,
   Future<StorySearchEngine> Function()? storyIndexLoader,
+  AppUpdateClient? updateClient,
+  String? androidAbi,
 }) async {
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -232,6 +239,8 @@ Future<_Repository> _mount(
         repository: repo,
         editorStorage: editorStorage,
         storyIndexLoader: storyIndexLoader ?? _createStubSearchEngine,
+        updateClient: updateClient,
+        androidAbi: androidAbi,
       ),
     ),
   );
@@ -1439,5 +1448,183 @@ void main() {
     expect(find.byKey(const ValueKey('chapter-慈悲灯塔')), findsOneWidget);
     expect(find.text('想找的是台词？'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  group('启动自动检查更新', () {
+    AppUpdateClient makeClient({
+      required String responseTag,
+      required Directory directory,
+      VoidCallback? onRequest,
+      int statusCode = 200,
+    }) => AppUpdateClient(
+      currentVersion: '0.4.0',
+      files: TestUpdateStore(directory),
+      client: MockClient.streaming((request, bodyStream) async {
+        if (request.url.host == 'example.com') {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode('installer-bytes')),
+            200,
+            contentLength: 15,
+          );
+        }
+        onRequest?.call();
+        if (statusCode != 200) {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode('error')),
+            statusCode,
+          );
+        }
+        return http.StreamedResponse(
+          Stream.value(
+            utf8.encode(
+              releaseBody(
+                tag: responseTag,
+                body: '新增自动更新提醒。',
+                assets: const [
+                  {
+                    'name': 'arknights_story_player-v0.5.0-windows-x64-setup.exe',
+                    'browser_download_url': 'https://example.com/setup.exe',
+                    'size': 2048,
+                  },
+                ],
+              ),
+            ),
+          ),
+          200,
+        );
+      }),
+    );
+
+    Directory tempDir() {
+      final dir = Directory.systemTemp.createTempSync('launch-update-test');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      return dir;
+    }
+
+    testWidgets('开关关闭时不发起更新请求', (tester) async {
+      var requests = 0;
+      final repo = _Repository();
+      await repo.store.setPlaybackSettings(
+        const PlaybackSettings(autoCheckUpdate: false),
+      );
+      final client = makeClient(
+        responseTag: 'v0.5.0',
+        directory: tempDir(),
+        onRequest: () => requests++,
+      );
+      addTearDown(client.close);
+      await _mount(tester, repository: repo, updateClient: client);
+      expect(requests, 0);
+      expect(find.byKey(const ValueKey('auto-update-confirm')), findsNothing);
+    });
+
+    testWidgets('已是最新版本时保持静默', (tester) async {
+      var latestRequests = 0;
+      final latestClient = makeClient(
+        responseTag: 'v0.4.0',
+        directory: tempDir(),
+        onRequest: () => latestRequests++,
+      );
+      addTearDown(latestClient.close);
+      await _mount(tester, updateClient: latestClient);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(latestRequests, 1);
+      expect(find.byKey(const ValueKey('auto-update-confirm')), findsNothing);
+    });
+
+    testWidgets('检查失败时保持静默且无异常', (tester) async {
+      var failRequests = 0;
+      final failClient = makeClient(
+        responseTag: 'v0.5.0',
+        directory: tempDir(),
+        statusCode: 500,
+        onRequest: () => failRequests++,
+      );
+      addTearDown(failClient.close);
+      await _mount(tester, updateClient: failClient);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      // 主通道 HTTP 500 后会自动尝试 Atom 备用通道，总共发起 2 次请求并静默失败。
+      expect(failRequests, 2);
+      expect(find.byKey(const ValueKey('auto-update-confirm')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('有新版本时取消未勾选不再提醒则保持开关开启', (tester) async {
+      var requests = 0;
+      final repo = _Repository();
+      final client = makeClient(
+        responseTag: 'v0.5.0',
+        directory: tempDir(),
+        onRequest: () => requests++,
+      );
+      addTearDown(client.close);
+      await _mount(tester, repository: repo, updateClient: client);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(requests, 1);
+      expect(find.text('发现新版本'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('auto-update-cancel')));
+      await tester.pumpAndSettle();
+      expect(repo.store.playbackSettings.autoCheckUpdate, isTrue);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+    testWidgets('有新版本时勾选不再提醒并取消则自动关闭开关', (tester) async {
+      var requests = 0;
+      final repo = _Repository();
+      final client = makeClient(
+        responseTag: 'v0.5.0',
+        directory: tempDir(),
+        onRequest: () => requests++,
+      );
+      addTearDown(client.close);
+      await _mount(tester, repository: repo, updateClient: client);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(requests, 1);
+      expect(find.text('发现新版本'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('auto-update-dont-remind')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('auto-update-cancel')));
+      await tester.pumpAndSettle();
+      expect(repo.store.playbackSettings.autoCheckUpdate, isFalse);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+    testWidgets('点击立即更新保持开关开启并跳转关于页直接下载', (tester) async {
+      var requests = 0;
+      final repo = _Repository();
+      final dir = tempDir();
+      final client = makeClient(
+        responseTag: 'v0.5.0',
+        directory: dir,
+        onRequest: () => requests++,
+      );
+      addTearDown(client.close);
+      await _mount(tester, repository: repo, updateClient: client);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(requests, 1);
+      expect(find.text('发现新版本'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('auto-update-dont-remind')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('auto-update-confirm')));
+      await tester.pump();
+      await tester.runAsync(() async {
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (find.text('已保存到下载目录').evaluate().isEmpty &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+          await tester.pump();
+        }
+      });
+      expect(repo.store.playbackSettings.autoCheckUpdate, isTrue);
+      expect(find.text('关于'), findsWidgets);
+      expect(find.text('已保存到下载目录'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   });
 }

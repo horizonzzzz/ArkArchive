@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 
@@ -190,6 +191,56 @@ List<AppUpdateAsset> _conventionalAssets(String tag) {
         ),
       ),
   ];
+}
+
+/// 资产文件名中的平台标识；无匹配构建产物的平台返回 null。
+String? updateAssetPlatformToken(TargetPlatform platform) {
+  return switch (platform) {
+    TargetPlatform.android => '-android-',
+    TargetPlatform.windows => '-windows-',
+    TargetPlatform.macOS => '-macos-',
+    TargetPlatform.linux => '-linux-',
+    _ => null,
+  };
+}
+
+/// 从发布资产中挑出本设备应下载的那一个安装包。
+///
+/// Android 优先精确匹配设备 ABI，其次 universal，最后唯一候选；
+/// Windows 同时发布便携 ZIP 与安装器时优先选中安装器；
+/// 其他平台只有唯一候选时给出下载入口，否则返回 null（交回发布页面）。
+AppUpdateAsset? selectPreferredUpdateAsset(
+  AppUpdate update, {
+  required TargetPlatform platform,
+  String? androidAbi,
+}) {
+  final token = updateAssetPlatformToken(platform);
+  if (token == null) return null;
+  final matching = update.assets
+      .where((asset) => asset.name.contains(token))
+      .toList();
+  if (matching.isEmpty) return null;
+  if (token == '-android-') {
+    if (androidAbi != null) {
+      final exact = matching
+          .where((asset) => asset.name.contains('-$androidAbi.'))
+          .toList();
+      if (exact.isNotEmpty) return exact.first;
+    }
+    final universal = matching
+        .where((asset) => asset.name.contains('universal'))
+        .toList();
+    if (universal.isNotEmpty) return universal.first;
+    if (matching.length == 1) return matching.single;
+    return null;
+  }
+  if (token == '-windows-') {
+    final installers = matching
+        .where((asset) => asset.name.endsWith('-setup.exe'))
+        .toList();
+    if (installers.isNotEmpty) return installers.first;
+  }
+  return matching.length == 1 ? matching.single : null;
 }
 
 /// 检查与下载 GitHub Release 更新。

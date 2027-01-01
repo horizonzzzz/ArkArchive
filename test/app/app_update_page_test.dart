@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/update/app_update.dart';
 import 'package:arknights_story_player/app/home/settings_page.dart';
+import 'package:arknights_story_player/story_player/data/playback_settings.dart';
 import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -724,6 +725,143 @@ void main() {
       find.byKey(const ValueKey('about-check-update')),
     );
     expect(button.onPressed, isNull);
+    expect(find.byKey(const ValueKey('about-auto-check-update')), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('发现新版本时下载区域位于更新内容上方', (tester) async {
+    final client = AppUpdateClient(
+      client: _releaseClient(),
+      currentVersion: '0.4.0',
+    );
+    addTearDown(client.close);
+    await tester.pumpWidget(
+      _host(
+        SettingsPage(
+          concurrency: 4,
+          onConcurrencyChanged: (_) {},
+          isMobile: false,
+          isDesktop: true,
+          caching: false,
+          directoryBusy: false,
+          onOpenDirectory: () {},
+          onClearCache: () {},
+          onMoveDirectory: () {},
+          appVersion: '0.4.0',
+          update: client,
+        ),
+      ),
+    );
+    await tester.tap(find.text('关于'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+
+    final downloadRect = tester.getRect(
+      find.byKey(
+        const ValueKey(
+          'about-download-arknights_story_player-v0.5.0-windows-x64-setup.exe',
+        ),
+      ),
+    );
+    final notesHeadingRect = tester.getRect(find.text('更新内容'));
+    final notesRect = tester.getRect(find.text('修复若干问题。'));
+    expect(downloadRect.bottom, lessThan(notesHeadingRect.top));
+    expect(notesHeadingRect.bottom, lessThan(notesRect.top));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('关于页自动检查更新开关可切换并回调设置', (tester) async {
+    final client = AppUpdateClient(
+      client: _releaseClient(),
+      currentVersion: '0.4.0',
+    );
+    addTearDown(client.close);
+    PlaybackSettings? changed;
+    await tester.pumpWidget(
+      _host(
+        SettingsPage(
+          concurrency: 4,
+          onConcurrencyChanged: (_) {},
+          isMobile: false,
+          isDesktop: true,
+          caching: false,
+          directoryBusy: false,
+          onOpenDirectory: () {},
+          onClearCache: () {},
+          onMoveDirectory: () {},
+          appVersion: '0.4.0',
+          update: client,
+          settings: const PlaybackSettings(autoCheckUpdate: true),
+          onSettingsChanged: (value) => changed = value,
+        ),
+      ),
+    );
+    await tester.tap(find.text('关于'));
+    await tester.pumpAndSettle();
+
+    final switchFinder = find.byKey(const ValueKey('about-auto-check-update'));
+    expect(switchFinder, findsOneWidget);
+    await tester.tap(switchFinder);
+    await tester.pumpAndSettle();
+    expect(changed?.autoCheckUpdate, isFalse);
+  });
+
+  testWidgets('通过 openUpdateNonce 跳转到关于页并直接开始下载', (tester) async {
+    final directory = Directory.systemTemp.createTempSync('about-autostart');
+    addTearDown(() {
+      if (directory.existsSync()) directory.deleteSync(recursive: true);
+    });
+    final client = AppUpdateClient(
+      client: _releaseClient(),
+      currentVersion: '0.4.0',
+      files: TestUpdateStore(directory),
+    );
+    addTearDown(client.close);
+    final asset = AppUpdateAsset(
+      name: 'arknights_story_player-v0.5.0-windows-x64-setup.exe',
+      uri: Uri.parse('https://example.com/setup.exe'),
+      bytes: 2048,
+    );
+    final update = AppUpdate(
+      version: 'v0.5.0',
+      notes: '自动更新说明',
+      pageUri: AppUpdateLinks.releases,
+      assets: [asset],
+    );
+
+    await tester.pumpWidget(
+      _host(
+        SettingsPage(
+          concurrency: 4,
+          onConcurrencyChanged: (_) {},
+          isMobile: false,
+          isDesktop: true,
+          caching: false,
+          directoryBusy: false,
+          onOpenDirectory: () {},
+          onClearCache: () {},
+          onMoveDirectory: () {},
+          appVersion: '0.4.0',
+          update: client,
+          openUpdateNonce: 1,
+          pendingUpdate: update,
+          autoStartUpdateAsset: asset,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.runAsync(() async {
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (find.text('已保存到下载目录').evaluate().isEmpty &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+    });
+    expect(find.text('发现新版本'), findsOneWidget);
+    expect(find.text('自动更新说明'), findsOneWidget);
+    expect(find.text('已保存到下载目录'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

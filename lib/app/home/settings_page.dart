@@ -81,6 +81,10 @@ class SettingsPage extends StatefulWidget {
     this.pickMcpImportDir,
     this.openMcpSettingsNonce = 0,
     this.openAiSettingsNonce = 0,
+    this.openUpdateNonce = 0,
+    this.pendingUpdate,
+    this.autoStartUpdateAsset,
+    this.onManualUpdateCheck,
   });
   final bool concurrencyBusy;
   final bool active;
@@ -143,6 +147,14 @@ class SettingsPage extends StatefulWidget {
   /// 每次递增时，设置页自动跳转至「创作设置 → 外部 Agent（MCP）」。
   final int openMcpSettingsNonce;
   final int openAiSettingsNonce;
+
+  /// 每次递增时，设置页自动跳转至「关于 → 应用更新」，并按需展示已检出的更新及开始下载。
+  final int openUpdateNonce;
+  final AppUpdate? pendingUpdate;
+  final AppUpdateAsset? autoStartUpdateAsset;
+
+  /// 用户在关于页手动点击「检查更新」时通知外层，避免启动自动检查弹窗打断。
+  final VoidCallback? onManualUpdateCheck;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -196,6 +208,8 @@ class _SettingsPageState extends State<SettingsPage> {
         widget.aiSettingsRepository != null) {
       _category = 1;
       _editorSubpage = _EditorSubpage.chat;
+    } else if (widget.openUpdateNonce > 0 && widget.update != null) {
+      _applyPendingUpdate();
     }
   }
 
@@ -297,6 +311,10 @@ class _SettingsPageState extends State<SettingsPage> {
       _category = 1;
       _editorSubpage = _EditorSubpage.chat;
       unawaited(_loadAiSettings());
+    }
+    if (oldWidget.openUpdateNonce != widget.openUpdateNonce &&
+        widget.update != null) {
+      _applyPendingUpdate();
     }
     if (oldWidget.active && !widget.active) {
       _category = null;
@@ -2019,9 +2037,27 @@ class _SettingsPageState extends State<SettingsPage> {
   // 关于：应用信息、检查与下载更新、链接与声明。
   // ------------------------------------------------------------
 
+  void _applyPendingUpdate() {
+    _category = _aboutCategory;
+    _editorSubpage = null;
+    final pending = widget.pendingUpdate;
+    if (pending != null) {
+      _update = pending;
+      _updateError = null;
+      _updatePhase = _UpdatePhase.available;
+    }
+    final asset = widget.autoStartUpdateAsset;
+    if (asset != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _startAssetDownload(asset);
+      });
+    }
+  }
+
   Future<void> _checkUpdate() async {
     final update = widget.update;
     if (update == null || _updatePhase == _UpdatePhase.checking) return;
+    widget.onManualUpdateCheck?.call();
     setState(() => _updatePhase = _UpdatePhase.checking);
     try {
       final result = await update.check();
@@ -2313,6 +2349,18 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             _UpdatePhase.available => _updateAvailable(),
           },
+          if (widget.update != null) ...[
+            const AkDivider(spacing: 12),
+            AkListItem.switchTile(
+              key: const ValueKey('about-auto-check-update'),
+              padding: EdgeInsets.zero,
+              value: _settings.autoCheckUpdate,
+              title: '启动时自动检查更新',
+              subtitle: '有新版本时弹窗提醒，无更新或检查失败时静默跳过',
+              onChanged: (value) =>
+                  _changeSettings(_settings.copyWith(autoCheckUpdate: value)),
+            ),
+          ],
         ],
       ),
     );
@@ -2346,8 +2394,19 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ),
+        const SizedBox(height: 12),
+        ..._updateDownloadArea(update),
         if (update.notes.trim().isNotEmpty) ...[
-          const SizedBox(height: 10),
+          const AkDivider(spacing: 16),
+          Text(
+            '更新内容',
+            style: TextStyle(
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w600,
+              color: c.fgSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
           SelectableText(
             update.notes.trim(),
             style: TextStyle(
@@ -2357,21 +2416,8 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ],
-        const SizedBox(height: 14),
-        ..._updateDownloadArea(update),
       ],
     );
-  }
-
-  /// 资产文件名中的平台标识；无匹配构建产物的平台返回 null。
-  String? _assetPlatformToken() {
-    return switch (defaultTargetPlatform) {
-      TargetPlatform.android => '-android-',
-      TargetPlatform.windows => '-windows-',
-      TargetPlatform.macOS => '-macos-',
-      TargetPlatform.linux => '-linux-',
-      _ => null,
-    };
   }
 
   /// 更新下载区域：Windows 同时展示安装器和便携包。
@@ -2408,7 +2454,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 8),
       ],
-      _updateAssetRow(asset),
+      _updateAssetRow(asset, primary: true),
       if (defaultTargetPlatform == TargetPlatform.windows)
         for (final portable in update.assets.where(
           (candidate) =>
@@ -2420,40 +2466,12 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   /// 从发布资产中挑出本设备应下载的那一个安装包。
-  ///
-  /// Android 优先精确匹配设备 ABI，其次 universal，最后唯一候选；
-  /// Windows 同时发布便携 ZIP 与安装器时优先选中安装器，界面另展示 ZIP；
-  /// 其他平台只有唯一候选时给出下载入口，否则交回发布页面。
-  AppUpdateAsset? _preferredUpdateAsset(AppUpdate update) {
-    final token = _assetPlatformToken();
-    if (token == null) return null;
-    final matching = update.assets
-        .where((asset) => asset.name.contains(token))
-        .toList();
-    if (matching.isEmpty) return null;
-    if (token == '-android-') {
-      final abi = widget.androidAbi ?? _androidAbi;
-      if (abi != null) {
-        final exact = matching
-            .where((asset) => asset.name.contains('-$abi.'))
-            .toList();
-        if (exact.isNotEmpty) return exact.first;
-      }
-      final universal = matching
-          .where((asset) => asset.name.contains('universal'))
-          .toList();
-      if (universal.isNotEmpty) return universal.first;
-      if (matching.length == 1) return matching.single;
-      return null;
-    }
-    if (token == '-windows-') {
-      final installers = matching
-          .where((asset) => asset.name.endsWith('-setup.exe'))
-          .toList();
-      if (installers.isNotEmpty) return installers.first;
-    }
-    return matching.length == 1 ? matching.single : null;
-  }
+  AppUpdateAsset? _preferredUpdateAsset(AppUpdate update) =>
+      selectPreferredUpdateAsset(
+        update,
+        platform: defaultTargetPlatform,
+        androidAbi: widget.androidAbi ?? _androidAbi,
+      );
 
   Future<void> _detectAndroidAbi() async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
@@ -2461,7 +2479,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (mounted) setState(() => _androidAbi = abi);
   }
 
-  Widget _updateAssetRow(AppUpdateAsset asset) {
+  Widget _updateAssetRow(AppUpdateAsset asset, {bool primary = false}) {
     final c = AkControlTheme.colorsOf(context);
     final download = _downloads[asset.name];
     final active = download != null && download.active;
@@ -2618,7 +2636,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 AkButton(
                   key: ValueKey('about-download-${asset.name}'),
-                  variant: AkButtonVariant.outline,
+                  variant: primary
+                      ? AkButtonVariant.primary
+                      : AkButtonVariant.outline,
                   size: AkControlSize.sm,
                   onPressed: inApp
                       ? () => _startAssetDownload(asset)

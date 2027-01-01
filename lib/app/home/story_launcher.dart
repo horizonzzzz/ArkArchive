@@ -68,11 +68,15 @@ class StoryLauncher extends StatefulWidget {
     this.editorStorage,
     this.storyIndexLoader,
     this.onThemeChanged,
+    this.updateClient,
+    this.androidAbi,
   });
   final StoryRepository? repository;
   final EditorStorage? editorStorage;
   final Future<StorySearchEngine> Function()? storyIndexLoader;
   final ValueChanged<bool>? onThemeChanged;
+  final AppUpdateClient? updateClient;
+  final String? androidAbi;
 
   @override
   State<StoryLauncher> createState() => _StoryLauncherState();
@@ -157,6 +161,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
       : null;
   int _openMcpSettingsNonce = 0;
   int _openAiSettingsNonce = 0;
+  int _openUpdateNonce = 0;
+  AppUpdate? _pendingAutoUpdate;
+  AppUpdateAsset? _pendingAutoUpdateAsset;
   late final CollectionsStore _collections = CollectionsStore(
     _repository.store,
   );
@@ -192,8 +199,12 @@ class _StoryLauncherState extends State<StoryLauncher> {
   Future<bool>? _networkConfirmation;
   StreamSubscription<List<ConnectivityResult>>? _cacheNetworkSubscription;
 
-  final AppUpdateClient _updateClient = AppUpdateClient();
+  late final AppUpdateClient _updateClient =
+      widget.updateClient ?? AppUpdateClient();
+  bool get _ownsUpdateClient => widget.updateClient == null;
   String? _appVersion;
+  bool _autoUpdateChecked = false;
+  bool _manualUpdateInteracted = false;
 
   bool _isJobActive(CacheJob job) =>
       job.status == CacheJobStatus.waiting ||
@@ -434,6 +445,12 @@ class _StoryLauncherState extends State<StoryLauncher> {
   }
 
   Future<void> _loadAppVersion() async {
+    if (!_ownsUpdateClient && _updateClient.currentVersion != null) {
+      if (mounted) {
+        setState(() => _appVersion = _updateClient.currentVersion);
+      }
+      return;
+    }
     try {
       final info = await PackageInfo.fromPlatform();
       _updateClient.currentVersion = info.version;
@@ -467,8 +484,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
   }
 
   Future<void> _initialize() async {
-    unawaited(_loadAppVersion());
+    final versionLoad = _loadAppVersion();
     await _repository.store.loadSettings();
+    unawaited(_checkAutoUpdateOnLaunch(versionLoad));
     unawaited(_initializeAi());
     await _collections.load();
     _exportDirectory = await _repository.store.exportDirectory();
@@ -606,6 +624,166 @@ class _StoryLauncherState extends State<StoryLauncher> {
     if (!mounted) return;
     setState(() {
       _openAiSettingsNonce++;
+      _page = 3;
+    });
+  }
+
+  Future<void> _checkAutoUpdateOnLaunch(Future<void> versionLoad) async {
+    if (_autoUpdateChecked) return;
+    _autoUpdateChecked = true;
+    await versionLoad;
+    if (!mounted ||
+        !_repository.store.playbackSettings.autoCheckUpdate ||
+        _manualUpdateInteracted) {
+      return;
+    }
+    final current = _updateClient.currentVersion?.trim();
+    if (current == null || current.isEmpty) return;
+    final AppUpdate? update;
+    try {
+      update = await _updateClient.check();
+    } catch (_) {
+      // 启动自动检查失败（网络异常、限流等）时静默跳过，不打扰用户。
+      return;
+    }
+    if (!mounted ||
+        update == null ||
+        _manualUpdateInteracted ||
+        !_repository.store.playbackSettings.autoCheckUpdate) {
+      return;
+    }
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    String? abi = widget.androidAbi;
+    if (defaultTargetPlatform == TargetPlatform.android && abi == null) {
+      abi = await detectAndroidAbi();
+      if (!mounted ||
+          _manualUpdateInteracted ||
+          !_repository.store.playbackSettings.autoCheckUpdate ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+    }
+    final preferredAsset = selectPreferredUpdateAsset(
+      update,
+      platform: defaultTargetPlatform,
+      androidAbi: abi,
+    );
+    await _showAutoUpdateDialog(update, preferredAsset);
+  }
+
+  Future<void> _showAutoUpdateDialog(
+    AppUpdate update,
+    AppUpdateAsset? preferredAsset,
+  ) async {
+    final c = AkControlTheme.colorsOf(context);
+    final inApp =
+        defaultTargetPlatform == TargetPlatform.android ||
+        _repository.store.isDesktop;
+    final actionLabel = preferredAsset == null
+        ? '前往发布页'
+        : (inApp ? '立即更新' : '前往下载');
+    final currentVersion = _appVersion ?? _updateClient.currentVersion;
+    final subtitle = currentVersion == null || currentVersion.trim().isEmpty
+        ? update.version
+        : '${currentVersion.startsWith('v') ? currentVersion : 'v$currentVersion'} → ${update.version}';
+    final notes = update.notes.trim();
+    var dontRemindAgain = false;
+
+    final result = await showAkDialog<(bool, bool)?>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AkDialog(
+          size: AkDialogSize.sm,
+          title: '发现新版本',
+          subtitle: subtitle,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (notes.isNotEmpty)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 180),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      notes,
+                      style: TextStyle(
+                        fontSize: AkTypography.sm,
+                        color: c.fgSecondary,
+                        height: 1.6,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                const Text('检测到新的可用版本，是否立即下载更新？'),
+              if (preferredAsset != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  preferredAsset.bytes == null
+                      ? preferredAsset.name
+                      : '${preferredAsset.name} · ${(preferredAsset.bytes! / 1048576).toStringAsFixed(1)} MB',
+                  style: AkTypography.tacticalCode.copyWith(
+                    fontSize: AkTypography.overline,
+                    color: c.fgMuted,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 8),
+              AkListItem.checkboxTile(
+                key: const ValueKey('auto-update-dont-remind'),
+                padding: EdgeInsets.zero,
+                value: dontRemindAgain,
+                title: '不再提醒',
+                onChanged: (value) =>
+                    setDialogState(() => dontRemindAgain = value ?? false),
+              ),
+            ],
+          ),
+          actions: [
+            AkButton(
+              key: const ValueKey('auto-update-cancel'),
+              variant: AkButtonVariant.ghost,
+              size: AkControlSize.sm,
+              onPressed: () =>
+                  Navigator.pop(dialogContext, (false, dontRemindAgain)),
+              label: '取消',
+            ),
+            AkButton(
+              key: const ValueKey('auto-update-confirm'),
+              variant: AkButtonVariant.primary,
+              size: AkControlSize.sm,
+              onPressed: () =>
+                  Navigator.pop(dialogContext, (true, dontRemindAgain)),
+              label: actionLabel,
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (!mounted || result == null) return;
+    final (confirmed, dontRemind) = result;
+    if (!confirmed) {
+      if (dontRemind) {
+        await _changePlaybackSettings(
+          _repository.store.playbackSettings.copyWith(autoCheckUpdate: false),
+        );
+      }
+      return;
+    }
+    if (preferredAsset == null) {
+      unawaited(_openExternalLink(update.pageUri));
+      return;
+    }
+    if (!inApp) {
+      unawaited(_openExternalLink(preferredAsset.uri));
+      return;
+    }
+    setState(() {
+      _pendingAutoUpdate = update;
+      _pendingAutoUpdateAsset = preferredAsset;
+      _openUpdateNonce++;
       _page = 3;
     });
   }
@@ -2526,6 +2704,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                             onClearCache: _clearCache,
                                             appVersion: _appVersion,
                                             update: _updateClient,
+                                            androidAbi: widget.androidAbi,
                                             onOpenLink: _openExternalLink,
                                             editorDraftBytes: _editorDraftBytes,
                                             editorDraftLocation: _editorDraftLocation,
@@ -2541,6 +2720,12 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                             mcpHostController: _mcpHostController,
                                             openMcpSettingsNonce: _openMcpSettingsNonce,
                                             openAiSettingsNonce: _openAiSettingsNonce,
+                                            openUpdateNonce: _openUpdateNonce,
+                                            pendingUpdate: _pendingAutoUpdate,
+                                            autoStartUpdateAsset:
+                                                _pendingAutoUpdateAsset,
+                                            onManualUpdateCheck: () =>
+                                                _manualUpdateInteracted = true,
                                             directoryBusy:
                                                 _movingDirectory ||
                                                 _hasActiveJobs ||
@@ -3820,7 +4005,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _searchFocus.removeListener(_onSearchFocusChanged);
     _searchFocus.dispose();
     _search.dispose();
-    _updateClient.close();
+    if (_ownsUpdateClient) _updateClient.close();
     _ownedAssets?.close();
     super.dispose();
   }
