@@ -134,6 +134,7 @@ Future<void> _pumpEditor(
   EditorProject? incoming,
   Size size = const Size(1280, 800),
   bool active = true,
+  VoidCallback? onOpenAiSettings,
 }) async {
   if (storage.projects.isEmpty) {
     final seed = sampleProject(title: '集成测试作品');
@@ -154,6 +155,7 @@ Future<void> _pumpEditor(
           agentSessionStore: sessions,
           incoming: incoming,
           active: active,
+          onOpenAiSettings: onOpenAiSettings,
         ),
       ),
     ),
@@ -1725,6 +1727,75 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('agent-chat-stop')), findsNothing);
       expect(_historyDelayTime(storage, projectId), '2');
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('未配置模型时编辑器助手面板展示立即配置入口，并在快速配置通过后即时启用', (tester) async {
+      final storage = EditorStorageFake();
+      final project = sampleProject(title: '未配置助手引导作品');
+      storage.projects[project.id] = project;
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      final settings = AiSettingsRepository(
+        store: store,
+        secretStore: MemoryAiSecretStore(),
+      );
+      await settings.loadSettings();
+      final adapter = FakeChatModelAdapter(const []);
+      var openedProSettings = 0;
+
+      await _pumpEditor(
+        tester,
+        storage: storage,
+        store: store,
+        aiSettings: settings,
+        adapter: adapter,
+        previewService: StoryPreviewService(
+          renderer: FakePreviewFrameRenderer(),
+        ),
+        incoming: project,
+        size: const Size(1280, 800),
+        onOpenAiSettings: () => openedProSettings++,
+      );
+
+      await tester.tap(find.byKey(const Key('editor-agent-toggle')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('editor-agent-unconfigured-card')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('editor-agent-quick-setup')), findsOneWidget);
+      expect(
+        find.byKey(const Key('editor-agent-open-tutorial')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('editor-agent-open-pro-settings')));
+      await tester.pump();
+      expect(openedProSettings, 1);
+
+      // 编辑器内直达快速配置并验证启用。
+      await tester.tap(find.byKey(const Key('editor-agent-quick-setup')));
+      await tester.pumpAndSettle();
+      final keyField = find.descendant(
+        of: find.byKey(const Key('quick-ai-setup-api-key')),
+        matching: find.byType(EditableText),
+      );
+      await tester.enterText(keyField, 'sk-editor-quick-key');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('quick-ai-setup-submit')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('editor-agent-unconfigured-card')),
+        findsNothing,
+      );
+      expect(settings.current.chat.enabled, isTrue);
+      expect(settings.current.chat.activeProviderId, 'deepseek');
+      expect(await settings.readProviderApiKey('deepseek'), 'sk-editor-quick-key');
+      expect(find.byKey(const Key('agent-chat-model-switcher')), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();

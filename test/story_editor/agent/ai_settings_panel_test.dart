@@ -1,8 +1,14 @@
+import 'dart:convert';
+
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings_panel.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart'
     show CapabilityProbeResult, DiscoveredModelInfo;
+import 'package:arknights_story_player/story_editor/agent/models_dev_catalog.dart';
+import 'package:arknights_story_player/story_editor/agent/provider_presets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'agent_ui_test_helpers.dart';
@@ -347,8 +353,13 @@ void main() {
             settings: settings,
             onChanged: (next) => setState(() => settings = next),
             onTestChatProvider:
-                (provider, {apiKey, saveOnPass = false}) async =>
-                    CapabilityProbeResult(
+                (
+                  provider, {
+                  apiKey,
+                  saveOnPass = false,
+                  setActive = false,
+                  autoEnableChat = false,
+                }) async => CapabilityProbeResult(
                       baseUrl: provider.baseUrl,
                       resolvedModel: provider.activeModelId,
                       authOk: false,
@@ -420,7 +431,14 @@ void main() {
           builder: (context, setState) => AiSettingsPanel(
             settings: settings,
             onChanged: (next) => setState(() => settings = next),
-            onTestChatProvider: (provider, {apiKey, saveOnPass = false}) async {
+            onTestChatProvider:
+                (
+                  provider, {
+                  apiKey,
+                  saveOnPass = false,
+                  setActive = false,
+                  autoEnableChat = false,
+                }) async {
               testedProvider = provider;
               return CapabilityProbeResult(
                 baseUrl: provider.baseUrl,
@@ -915,5 +933,227 @@ void main() {
       find.byKey(const Key('ai-settings-open-image-model-picker')),
       findsNothing,
     );
+  });
+
+  testWidgets('快速配置弹窗支持三家官方平台、多模态标签、误贴网址引导、刷新模型与验证后自动启用', (tester) async {
+    setTestSurface(tester, size: const Size(1280, 2200));
+    var settings = const AiSettings();
+    final openedUrls = <Uri>[];
+    var capturedAutoEnable = false;
+    var capturedSetActive = false;
+    String? capturedKey;
+
+    await tester.pumpWidget(
+      wrapAgentWidget(
+        StatefulBuilder(
+          builder: (context, setState) => AiSettingsPanel(
+            settings: settings,
+            onChanged: (next) => setState(() => settings = next),
+            onOpenExternalLink: (uri) => openedUrls.add(uri),
+            onFetchProviderModels: (provider, {apiKey}) async => const [
+              DiscoveredModelInfo(id: 'deepseek-flash'),
+              DiscoveredModelInfo(id: 'deepseek-v4-pro'),
+              DiscoveredModelInfo(
+                id: 'deepseek-custom-new',
+                supportsVision: false,
+              ),
+            ],
+            onTestChatProvider:
+                (
+                  provider, {
+                  apiKey,
+                  saveOnPass = false,
+                  setActive = false,
+                  autoEnableChat = false,
+                }) async {
+                  capturedAutoEnable = autoEnableChat;
+                  capturedSetActive = setActive;
+                  capturedKey = apiKey;
+                  return CapabilityProbeResult(
+                    baseUrl: provider.baseUrl,
+                    resolvedModel: provider.activeModelId,
+                    authOk: true,
+                    toolsOk: true,
+                    visionOk: true,
+                    latencyMs: 31,
+                    testedAt: DateTime.utc(2027, 1, 1),
+                  );
+                },
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byKey(const Key('ai-settings-empty-guide')), findsOneWidget);
+    await tapKey(tester, 'ai-settings-quick-setup');
+    await tester.pumpAndSettle();
+
+    // 仅展示三家精简平台，且 DeepSeek 带 B 站教程外链。
+    expect(find.byKey(const Key('quick-ai-platform-deepseek')), findsOneWidget);
+    expect(find.byKey(const Key('quick-ai-platform-moonshot')), findsOneWidget);
+    expect(find.byKey(const Key('quick-ai-platform-zhipu')), findsOneWidget);
+    expect(find.byKey(const Key('quick-ai-platform-openai')), findsNothing);
+    await tapKey(tester, 'quick-ai-setup-tutorial');
+    expect(openedUrls, [Uri.parse(kDeepSeekTutorialUrl)]);
+
+    // 模型下拉清晰标注「支持图片 / 纯文本」Tag。
+    await tapKey(tester, 'quick-ai-setup-model-trigger');
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('quick-ai-model-option-deepseek-flash')),
+        matching: find.text('支持图片'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('quick-ai-model-option-deepseek-v4-pro')),
+        matching: find.text('纯文本'),
+      ),
+      findsOneWidget,
+    );
+    await tapKey(tester, 'quick-ai-model-option-deepseek-v4-pro');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('纯文本模型'), findsOneWidget);
+
+    // 误贴网址不报红错，引导前往专业配置。
+    await enterKey(
+      tester,
+      'quick-ai-setup-api-key',
+      'https://relay.example.com/v1',
+    );
+    expect(find.byKey(const Key('quick-ai-setup-url-hint')), findsOneWidget);
+
+    // 粘贴合法 Key（含 Bearer 前缀自动规整）并刷新模型列表。
+    await enterKey(tester, 'quick-ai-setup-api-key', 'Bearer sk-ds-live-123');
+    expect(find.byKey(const Key('quick-ai-setup-url-hint')), findsNothing);
+    await tapKey(tester, 'quick-ai-setup-refresh-models');
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('quick-ai-model-option-deepseek-custom-new')),
+      findsOneWidget,
+    );
+    await tapKey(tester, 'quick-ai-model-option-deepseek-flash');
+    await tester.pumpAndSettle();
+
+    await tapKey(tester, 'quick-ai-setup-submit');
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AkDialog), findsNothing);
+    expect(capturedAutoEnable, isTrue);
+    expect(capturedSetActive, isTrue);
+    expect(capturedKey, 'sk-ds-live-123');
+    expect(settings.chat.enabled, isTrue);
+    expect(settings.chat.activeProvider.presetId, 'deepseek');
+    expect(settings.chat.activeProvider.activeModelId, 'deepseek-flash');
+    expect(
+      settings.chat.activeProvider.modelProfiles['deepseek-flash']
+          ?.supportsVision,
+      isTrue,
+    );
+    expect(
+      settings.chat.activeProvider.modelProfiles['deepseek-v4-pro']
+          ?.supportsVision,
+      isFalse,
+    );
+  });
+
+  testWidgets('专业配置支持从 models.dev 按需拉取模型参数，且不覆盖用户手动修改项', (tester) async {
+    setTestSurface(tester, size: const Size(1280, 2200));
+    var settings = const AiSettings(
+      chat: AiChatConfig(
+        enabled: true,
+        activeProviderId: 'p1',
+        providers: [
+          AiChatProviderProfile(
+            id: 'p1',
+            name: '中转站',
+            baseUrl: 'https://relay.example.com/v1',
+          ),
+        ],
+      ),
+    );
+    final mockCatalog = ModelsDevCatalogService(
+      clientFactory: () => MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'deepseek': {
+              'models': {
+                'deepseek-v4-pro': {
+                  'id': 'deepseek-v4-pro',
+                  'name': 'DeepSeek V4 Pro',
+                  'modalities': {
+                    'input': ['text'],
+                    'output': ['text'],
+                  },
+                  'reasoning': true,
+                  'reasoning_options': [
+                    {
+                      'type': 'effort',
+                      'values': ['low', 'high', 'max'],
+                    },
+                  ],
+                  'limit': {'context': 1048576, 'output': 393216},
+                },
+              },
+            },
+          }),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(
+      wrapAgentWidget(
+        StatefulBuilder(
+          builder: (context, setState) => AiSettingsPanel(
+            settings: settings,
+            onChanged: (next) => setState(() => settings = next),
+            modelsDevCatalogService: mockCatalog,
+          ),
+        ),
+      ),
+    );
+
+    await tapKey(tester, 'ai-provider-edit-p1');
+    await tester.pumpAndSettle();
+
+    await enterKey(tester, 'ai-settings-chat-model', 'deepseek/deepseek-v4-pro');
+    await tapKey(tester, 'ai-settings-add-model');
+    await tester.pumpAndSettle();
+
+    // 用户先手动修改上下文上限为 128K，拉取参数时必须保留该自定义值。
+    await enterKey(
+      tester,
+      'ai-model-profile-context-input-deepseek/deepseek-v4-pro',
+      '128K',
+    );
+    await tapKey(
+      tester,
+      'ai-model-profile-fetch-meta-deepseek/deepseek-v4-pro',
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(
+        const Key('ai-model-profile-meta-notice-deepseek/deepseek-v4-pro'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('已保留手动修改项'), findsOneWidget);
+
+    await tapKey(tester, 'ai-provider-editor-save');
+    await tester.pumpAndSettle();
+
+    final saved = settings.chat
+        .providerById('p1')!
+        .modelProfiles['deepseek/deepseek-v4-pro']!;
+    expect(saved.supportsVision, isFalse);
+    expect(saved.supportsThinking, isTrue);
+    expect(saved.reasoningEfforts, ['low', 'high', 'max']);
+    expect(saved.maxOutputTokens, 393216);
+    expect(saved.contextWindowTokens, 128000);
   });
 }

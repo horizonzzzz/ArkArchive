@@ -2,8 +2,11 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
+import 'package:arknights_story_player/story_editor/agent/models_dev_catalog.dart';
 import 'package:arknights_story_player/story_editor/agent/provider_presets.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 
@@ -1403,6 +1406,193 @@ void main() {
       );
       final afterMerge = await repo.loadSettings();
       expect(afterMerge.mcp, localMcp);
+    });
+  });
+
+  group('精简快速配置预设、autoEnableChat 与 models.dev 参数查询', () {
+    test('快速配置预设仅暴露 DeepSeek、Kimi、智谱三家并包含已核对多模态与思考快照', () {
+      expect(
+        kQuickSetupProviderPresets.map((p) => p.id).toList(),
+        <String>['deepseek', 'moonshot', 'zhipu'],
+      );
+      final deepseek = chatProviderPresetById('deepseek')!;
+      expect(deepseek.tutorialUrl, kDeepSeekTutorialUrl);
+      expect(deepseek.consoleUrl, isNotEmpty);
+      expect(deepseek.defaultModelId, 'deepseek-flash');
+      expect(deepseek.defaultProfileFor('deepseek-flash')?.supportsVision, isTrue);
+      expect(
+        deepseek.defaultProfileFor('deepseek-v4-pro')?.supportsVision,
+        isFalse,
+      );
+      expect(
+        deepseek.defaultProfileFor('deepseek-flash')?.reasoningEfforts,
+        containsAll(<String>['low', 'high', 'max']),
+      );
+
+      final moonshot = chatProviderPresetById('moonshot')!;
+      expect(moonshot.consoleUrl, isNotEmpty);
+      expect(moonshot.defaultModelProfiles, isNotEmpty);
+      expect(
+        moonshot.defaultProfileFor('kimi-k3.2-flash')?.supportsVision,
+        isTrue,
+      );
+
+      final zhipu = chatProviderPresetById('zhipu')!;
+      expect(zhipu.consoleUrl, isNotEmpty);
+      expect(zhipu.defaultProfileFor('glm-5.4')?.supportsVision, isTrue);
+      expect(zhipu.defaultProfileFor('glm-5.3')?.supportsVision, isFalse);
+
+      // includeDefaultModels 为 true 时会写入全部精简模型画像。
+      final provider = deepseek.toProviderProfile(includeDefaultModels: true);
+      expect(provider.modelProfiles.keys, containsAll(['deepseek-flash', 'deepseek-v4-pro']));
+    });
+
+    test('saveChatProvider 支持 autoEnableChat 原子开启总开关且默认不改变原值', () async {
+      final store = _newAssetStore();
+      final repo = _newRepository(store);
+      await repo.loadSettings();
+      expect(repo.current.chat.enabled, isFalse);
+
+      final preset = chatProviderPresetById('deepseek')!;
+      await repo.saveChatProvider(
+        preset.toProviderProfile(includeDefaultModels: true),
+        newApiKey: 'sk-ds-1',
+        setActive: true,
+      );
+      expect((await repo.loadSettings()).chat.enabled, isFalse);
+
+      await repo.saveChatProvider(
+        preset.toProviderProfile(includeDefaultModels: true),
+        newApiKey: 'sk-ds-2',
+        setActive: true,
+        autoEnableChat: true,
+      );
+      final loaded = await repo.loadSettings();
+      expect(loaded.chat.enabled, isTrue);
+      expect(loaded.chat.activeProviderId, 'deepseek');
+      expect(await repo.readProviderApiKey('deepseek'), 'sk-ds-2');
+    });
+
+    test('ModelsDevCatalogService 支持精确与中转站前缀归一化匹配、缓存、超时与自定义字段保护', () async {
+      var requests = 0;
+      final mockPayload = jsonEncode({
+        'deepseek': {
+          'models': {
+            'deepseek-v4-pro': {
+              'id': 'deepseek-v4-pro',
+              'name': 'DeepSeek V4 Pro',
+              'modalities': {
+                'input': ['text'],
+                'output': ['text'],
+              },
+              'reasoning': true,
+              'reasoning_options': [
+                {'type': 'toggle'},
+                {
+                  'type': 'effort',
+                  'values': ['low', 'high', 'max'],
+                },
+              ],
+              'limit': {'context': 1048576, 'output': 393216},
+            },
+          },
+        },
+        'openai': {
+          'models': {
+            'gpt-6': {
+              'id': 'gpt-6',
+              'name': 'GPT-6',
+              'modalities': {
+                'input': ['text', 'image'],
+                'output': ['text'],
+              },
+              'reasoning': true,
+              'reasoning_options': [
+                {
+                  'type': 'effort',
+                  'values': ['default', 'low', 'medium', 'high'],
+                },
+              ],
+              'limit': {'context': 1050000, 'output': 128000},
+            },
+          },
+        },
+      });
+
+      final service = ModelsDevCatalogService(
+        clientFactory: () => MockClient((request) async {
+          requests++;
+          return http.Response(
+            mockPayload,
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+
+      final exact = await service.lookupModel(
+        'deepseek-v4-pro',
+        providerPresetId: 'deepseek',
+      );
+      expect(exact.found, isTrue);
+      expect(exact.matchedProviderId, 'deepseek');
+      expect(exact.profile!.supportsVision, isFalse);
+      expect(exact.profile!.supportsThinking, isTrue);
+      expect(exact.profile!.reasoningEfforts, ['low', 'high', 'max']);
+      expect(exact.profile!.contextWindowTokens, 1048576);
+      expect(exact.profile!.maxOutputTokens, 393216);
+
+      // 中转站前缀 + 标签后缀归一化匹配，且命中内存缓存不重复请求。
+      final relay = await service.lookupModel('openai/gpt-6:free');
+      expect(relay.found, isTrue);
+      expect(relay.matchedProviderId, 'openai');
+      expect(relay.profile!.modelId, 'openai/gpt-6:free');
+      expect(relay.profile!.supportsVision, isTrue);
+      expect(relay.profile!.reasoningEfforts, ['low', 'medium', 'high']);
+      expect(requests, 1);
+
+      // 未匹配模型返回温和错误提示而非抛异常。
+      final missing = await service.lookupModel('unknown-model-xyz');
+      expect(missing.found, isFalse);
+      expect(missing.error, contains('未匹配到'));
+
+      // 合并保护用户手动修改字段。
+      final merged = ModelsDevCatalogService.mergeProfile(
+        current: const AiModelProfile(
+          modelId: 'deepseek-v4-pro',
+          supportsVision: true,
+          contextWindowTokens: 64000,
+        ),
+        fetched: exact.profile!,
+        userModifiedFields: const {
+          ModelProfileField.supportsVision,
+          ModelProfileField.contextWindowTokens,
+        },
+      );
+      expect(merged.profile.supportsVision, isTrue);
+      expect(merged.profile.contextWindowTokens, 64000);
+      expect(merged.profile.supportsThinking, isTrue);
+      expect(merged.profile.reasoningEfforts, ['low', 'high', 'max']);
+      expect(merged.profile.maxOutputTokens, 393216);
+      expect(
+        merged.skippedCustomFields,
+        containsAll([
+          ModelProfileField.supportsVision,
+          ModelProfileField.contextWindowTokens,
+        ]),
+      );
+
+      // 超时返回错误提示而非抛异常。
+      final slowService = ModelsDevCatalogService(
+        timeout: const Duration(milliseconds: 20),
+        clientFactory: () => MockClient((_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+          return http.Response('{}', 200);
+        }),
+      );
+      final timedOut = await slowService.lookupModel('gpt-6');
+      expect(timedOut.found, isFalse);
+      expect(timedOut.error, contains('超时'));
     });
   });
 }

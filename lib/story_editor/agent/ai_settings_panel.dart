@@ -6,8 +6,11 @@ import 'package:arknights_story_player/app/theme/tokens/tokens.dart';
 import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart'
     show CapabilityProbeResult, DiscoveredModelInfo, sanitizeAiText;
+import 'package:arknights_story_player/story_editor/agent/models_dev_catalog.dart';
 import 'package:arknights_story_player/story_editor/agent/provider_presets.dart';
+import 'package:arknights_story_player/story_editor/agent/quick_ai_setup_sheet.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// 拉取对话服务 `/models` 列表时的回调；返回 null 表示请求未成功且调用方已提示原因。
 typedef AiFetchChatModelsCallback =
@@ -61,6 +64,8 @@ class AiSettingsPanel extends StatefulWidget {
     this.onActivateChatProvider,
     this.onFetchProviderModels,
     this.onTestChatProvider,
+    this.modelsDevCatalogService,
+    this.onOpenExternalLink,
   });
 
   final AiSettingsSection section;
@@ -86,6 +91,8 @@ class AiSettingsPanel extends StatefulWidget {
   final AiActivateChatProviderCallback? onActivateChatProvider;
   final AiFetchProviderModelsCallback? onFetchProviderModels;
   final AiTestChatProviderCallback? onTestChatProvider;
+  final ModelsDevCatalogService? modelsDevCatalogService;
+  final FutureOr<void> Function(Uri uri)? onOpenExternalLink;
 
   @override
   State<AiSettingsPanel> createState() => _AiSettingsPanelState();
@@ -97,6 +104,7 @@ typedef AiSaveChatProviderCallback =
       String? apiKey,
       bool clearApiKey,
       bool setActive,
+      bool autoEnableChat,
     });
 
 typedef AiTestChatProviderCallback =
@@ -104,6 +112,8 @@ typedef AiTestChatProviderCallback =
       AiChatProviderProfile provider, {
       String? apiKey,
       bool saveOnPass,
+      bool setActive,
+      bool autoEnableChat,
     });
 
 typedef AiFetchProviderModelsCallback =
@@ -322,6 +332,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
   void _applyProviderLocally(
     AiChatProviderProfile provider, {
     bool setActive = false,
+    bool autoEnableChat = false,
   }) {
     final existing = _settings.chat.providerById(provider.id);
     final effective =
@@ -330,6 +341,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
         : provider;
     var chat = _settings.chat.withUpsertedProvider(effective);
     if (setActive) chat = chat.withActiveProvider(provider.id);
+    if (autoEnableChat) chat = chat.copyWith(enabled: true);
     _settings = _settings.copyWith(chat: chat);
   }
 
@@ -338,6 +350,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     String? apiKey,
     bool clearApiKey = false,
     bool setActive = false,
+    bool autoEnableChat = false,
   }) async {
     final callback = widget.onSaveChatProvider;
     if (callback != null) {
@@ -347,11 +360,16 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           apiKey: apiKey,
           clearApiKey: clearApiKey,
           setActive: setActive,
+          autoEnableChat: autoEnableChat,
         );
         if (!mounted) return ok;
         if (ok) {
           setState(() {
-            _applyProviderLocally(provider, setActive: setActive);
+            _applyProviderLocally(
+              provider,
+              setActive: setActive,
+              autoEnableChat: autoEnableChat,
+            );
             if (apiKey != null && apiKey.trim().isNotEmpty) {
               _localKeyStatuses[provider.id] = true;
             }
@@ -375,7 +393,11 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
       }
     }
     setState(() {
-      _applyProviderLocally(provider, setActive: setActive);
+      _applyProviderLocally(
+        provider,
+        setActive: setActive,
+        autoEnableChat: autoEnableChat,
+      );
       if (apiKey != null && apiKey.trim().isNotEmpty) {
         _localKeyStatuses[provider.id] = true;
       }
@@ -562,6 +584,8 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
     AiChatProviderProfile provider, {
     String? apiKey,
     bool clearApiKey = false,
+    bool setActive = false,
+    bool autoEnableChat = false,
   }) async {
     final key = apiKey?.trim() ?? '';
     if (widget.onTestChatProvider != null) {
@@ -571,6 +595,8 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           // 空字符串用于告知实现方本次「测试并保存」要清除独立密钥。
           apiKey: clearApiKey ? '' : (key.isEmpty ? null : key),
           saveOnPass: true,
+          setActive: setActive,
+          autoEnableChat: autoEnableChat,
         );
         if (probe == null) return '测试连接失败：未返回探测结果。';
         if (!probe.authOk) {
@@ -588,7 +614,11 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           lastLatencyMs: probe.latencyMs,
         );
         setState(() {
-          _applyProviderLocally(updated);
+          _applyProviderLocally(
+            updated,
+            setActive: setActive,
+            autoEnableChat: autoEnableChat,
+          );
           if (key.isNotEmpty) _localKeyStatuses[provider.id] = true;
           if (clearApiKey) _localKeyStatuses[provider.id] = false;
           _providerErrors.remove(provider.id);
@@ -607,8 +637,51 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
       provider,
       apiKey: key.isEmpty ? null : key,
       clearApiKey: clearApiKey,
+      setActive: setActive,
+      autoEnableChat: autoEnableChat,
     );
     return ok ? null : '保存失败。';
+  }
+
+  String _quickProviderIdFor(ProviderPreset preset) {
+    if (_settings.chat.providerById(preset.id) == null) return preset.id;
+    return _generateProviderId();
+  }
+
+  Future<void> _openExternalUrl(String rawUrl) async {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) return;
+    final custom = widget.onOpenExternalLink;
+    if (custom != null) {
+      await custom(uri);
+      return;
+    }
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      // 无可用浏览器时不中断设置页操作。
+    }
+  }
+
+  Future<void> _openQuickSetup() async {
+    await showAkDialog<bool>(
+      context: context,
+      builder: (context) => QuickAiSetupSheet(
+        providerIdFactory: _quickProviderIdFor,
+        onTestAndSave: (draft, {required apiKey}) =>
+            _testAndSaveProviderFromEditor(
+              draft,
+              apiKey: apiKey,
+              setActive: true,
+              autoEnableChat: true,
+            ),
+        onFetchModels: widget.onFetchProviderModels == null
+            ? null
+            : _fetchModelsForProvider,
+        onOpenProSetup: () => unawaited(_openProviderEditor()),
+        onOpenExternalLink: widget.onOpenExternalLink,
+      ),
+    );
   }
 
   Future<void> _openProviderEditor({AiChatProviderProfile? provider}) async {
@@ -621,6 +694,7 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
         keyConfigured: _keyStatuses[providerId] ?? false,
         discoveredModels: widget.chatDiscoveredModels,
         modelCandidates: widget.chatModelCandidates,
+        modelsDevCatalogService: widget.modelsDevCatalogService,
         onSave: (draft, {apiKey, clearApiKey = false, setActive = false}) =>
             _saveProvider(
               draft,
@@ -730,12 +804,25 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                 },
               ),
             ),
+            if (providers.isNotEmpty) ...[
+              const SizedBox(width: AkSpacing.s2),
+              AkButton(
+                key: const Key('ai-settings-quick-setup'),
+                label: '快速配置',
+                icon: Icons.bolt_outlined,
+                variant: AkButtonVariant.outline,
+                size: AkControlSize.sm,
+                onPressed: () => unawaited(_openQuickSetup()),
+              ),
+            ],
             const SizedBox(width: AkSpacing.s2),
             AkButton(
               key: const Key('ai-settings-add-provider'),
-              label: '添加供应商',
-              icon: Icons.add,
-              variant: AkButtonVariant.primary,
+              label: providers.isEmpty ? '专业配置' : '添加供应商',
+              icon: providers.isEmpty ? Icons.tune : Icons.add,
+              variant: providers.isEmpty
+                  ? AkButtonVariant.outline
+                  : AkButtonVariant.primary,
               size: AkControlSize.sm,
               onPressed: () => unawaited(_openProviderEditor()),
             ),
@@ -744,14 +831,62 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
         const SizedBox(height: AkSpacing.s3),
         if (providers.isEmpty)
           Container(
+            key: const Key('ai-settings-empty-guide'),
             padding: const EdgeInsets.all(AkSpacing.s3),
             decoration: BoxDecoration(
               color: c.bgSurface2,
-              border: Border.all(color: c.borderSubtle),
+              border: Border(
+                top: BorderSide(color: c.borderSubtle),
+                right: BorderSide(color: c.borderSubtle),
+                bottom: BorderSide(color: c.borderSubtle),
+                left: BorderSide(color: c.accent, width: AkSpacing.barW),
+              ),
             ),
-            child: Text(
-              '尚未添加对话供应商。点击「添加供应商」从预设开始，或手动配置自定义接口。',
-              style: TextStyle(color: c.fgSecondary, fontSize: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '尚未添加对话供应商',
+                  style: TextStyle(
+                    color: c.fg,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '支持 DeepSeek、Kimi、智谱快速配置，粘贴 API Key 验证通过即自动启用；中转站或自定义协议可点右上角「专业配置」。',
+                  style: TextStyle(
+                    color: c.fgSecondary,
+                    fontSize: 12,
+                    height: 1.5,
+                  ),
+                ),
+                const SizedBox(height: AkSpacing.s3),
+                Wrap(
+                  spacing: AkSpacing.s2,
+                  runSpacing: AkSpacing.s2,
+                  children: [
+                    AkButton(
+                      key: const Key('ai-settings-quick-setup'),
+                      label: '快速配置',
+                      icon: Icons.bolt_outlined,
+                      variant: AkButtonVariant.primary,
+                      size: AkControlSize.sm,
+                      onPressed: () => unawaited(_openQuickSetup()),
+                    ),
+                    AkButton(
+                      key: const Key('ai-settings-quick-tutorial'),
+                      label: '看 DeepSeek 教程（B 站）',
+                      icon: Icons.play_circle_outline,
+                      variant: AkButtonVariant.outline,
+                      size: AkControlSize.sm,
+                      onPressed: () =>
+                          unawaited(_openExternalUrl(kDeepSeekTutorialUrl)),
+                    ),
+                  ],
+                ),
+              ],
             ),
           )
         else if (filtered.isEmpty)
@@ -1927,6 +2062,7 @@ class _ProviderEditorDialog extends StatefulWidget {
     required this.onSave,
     required this.onTestAndSave,
     this.onFetchModels,
+    this.modelsDevCatalogService,
   });
 
   final String providerId;
@@ -1952,6 +2088,7 @@ class _ProviderEditorDialog extends StatefulWidget {
     String? apiKey,
   })?
   onFetchModels;
+  final ModelsDevCatalogService? modelsDevCatalogService;
 
   @override
   State<_ProviderEditorDialog> createState() => _ProviderEditorDialogState();
@@ -1991,9 +2128,25 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   final Map<String, String?> _contextWindowErrors = <String, String?>{};
   final Map<String, String?> _thinkingBudgetErrors = <String, String?>{};
   final Map<String, String?> _maxOutputErrors = <String, String?>{};
+  final Map<String, Set<ModelProfileField>> _userModifiedModelFields =
+      <String, Set<ModelProfileField>>{};
+  final Set<String> _fetchingMetaModels = <String>{};
+  final Map<String, ({String text, bool isError})> _modelMetaNotices =
+      <String, ({String text, bool isError})>{};
   List<DiscoveredModelInfo> _discoveredModels = const <DiscoveredModelInfo>[];
 
+  static const List<String> _quickEffortPresets = <String>[
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ];
+
   bool get _isNew => widget.initial == null;
+
+  ModelsDevCatalogService get _catalogService =>
+      widget.modelsDevCatalogService ?? ModelsDevCatalogService.shared;
 
   @override
   void initState() {
@@ -2022,6 +2175,25 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     _activeModelId = initial?.activeModelId ?? '';
     _presetId = initial?.presetId ?? '';
     _keyConfigured = widget.keyConfigured;
+    for (final entry in _profiles.entries) {
+      final initialFields = <ModelProfileField>{};
+      final p = entry.value;
+      if (p.reasoningEfforts.isNotEmpty) {
+        initialFields.add(ModelProfileField.reasoningEfforts);
+      }
+      if (p.reasoningEffort.trim().isNotEmpty) {
+        initialFields.add(ModelProfileField.reasoningEffort);
+      }
+      if (p.contextWindowTokens != null) {
+        initialFields.add(ModelProfileField.contextWindowTokens);
+      }
+      if (p.maxOutputTokens != null) {
+        initialFields.add(ModelProfileField.maxOutputTokens);
+      }
+      if (initialFields.isNotEmpty) {
+        _userModifiedModelFields[entry.key] = initialFields;
+      }
+    }
     if (_activeModelId.isNotEmpty) _expandedModelIds.add(_activeModelId);
     _discoveredModels = widget.discoveredModels;
   }
@@ -2133,6 +2305,10 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   AiModelProfile _newProfile(String modelId) {
     final trimmed = modelId.trim();
     final discovered = _discoveredInfoFor(trimmed);
+    final preset = chatProviderPresetById(_presetId);
+    if (preset != null) {
+      return preset.buildModelProfile(trimmed, discovered: discovered);
+    }
     return AiModelProfile(
       modelId: trimmed,
       displayName: discovered?.displayName ?? '',
@@ -2140,6 +2316,79 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       supportsThinking: discovered?.supportsThinking ?? false,
       contextWindowTokens: discovered?.contextWindowTokens,
     );
+  }
+
+  void _markFieldModified(String modelId, ModelProfileField field) {
+    _userModifiedModelFields
+        .putIfAbsent(modelId, () => <ModelProfileField>{})
+        .add(field);
+  }
+
+  Future<void> _fetchModelMetadata(AiModelProfile profile) async {
+    final modelId = profile.modelId;
+    if (_fetchingMetaModels.contains(modelId)) return;
+    setState(() {
+      _fetchingMetaModels.add(modelId);
+      _modelMetaNotices.remove(modelId);
+    });
+    ModelsDevLookupResult result;
+    try {
+      result = await _catalogService.lookupModel(
+        modelId,
+        providerPresetId: _presetId.isEmpty ? null : _presetId,
+        baseUrl: _urlCtrl.text.trim(),
+      );
+    } finally {
+      if (mounted) setState(() => _fetchingMetaModels.remove(modelId));
+    }
+    if (!mounted) return;
+    if (!result.found) {
+      setState(() {
+        _modelMetaNotices[modelId] = (
+          text: result.error ?? '未能匹配到模型参数，请手动填写。',
+          isError: true,
+        );
+      });
+      return;
+    }
+    final latest = _profiles[modelId] ?? profile;
+    final modified =
+        _userModifiedModelFields[modelId] ?? const <ModelProfileField>{};
+    final merged = ModelsDevCatalogService.mergeProfile(
+      current: latest,
+      fetched: result.profile!,
+      userModifiedFields: modified,
+    );
+    setState(() {
+      _profiles[modelId] = merged.profile;
+      _expandedModelIds.add(modelId);
+      if (merged.appliedFields.contains(ModelProfileField.contextWindowTokens)) {
+        final tokens = merged.profile.contextWindowTokens;
+        final ctrl = _contextWindowControllers[modelId];
+        if (ctrl != null && tokens != null) {
+          ctrl.text = AiModelProfile.formatContextWindowTokens(tokens);
+        }
+        _contextWindowErrors.remove(modelId);
+      }
+      if (merged.appliedFields.contains(ModelProfileField.maxOutputTokens)) {
+        final maxOut = merged.profile.maxOutputTokens;
+        final ctrl = _maxOutputControllers[modelId];
+        if (ctrl != null && maxOut != null) {
+          ctrl.text = '$maxOut';
+        }
+        _maxOutputErrors.remove(modelId);
+      }
+      final source = result.matchedProviderId == null
+          ? 'models.dev'
+          : 'models.dev (${result.matchedProviderId})';
+      final suffix = merged.skippedCustomFields.isEmpty
+          ? ''
+          : '，已保留手动修改项';
+      _modelMetaNotices[modelId] = (
+        text: '已从 $source 回填参数$suffix。',
+        isError: false,
+      );
+    });
   }
 
   void _upsertProfile(AiModelProfile profile, {bool expand = false}) {
@@ -2153,6 +2402,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     setState(() {
       _profiles.remove(modelId);
       _expandedModelIds.remove(modelId);
+      _userModifiedModelFields.remove(modelId);
+      _modelMetaNotices.remove(modelId);
       if (_activeModelId.trim() == modelId) _activeModelId = '';
     });
   }
@@ -2216,6 +2467,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     ]);
     _effortController(profile.modelId).clear();
     if (merged.length == profile.reasoningEfforts.length) return;
+    _markFieldModified(profile.modelId, ModelProfileField.reasoningEfforts);
     _upsertProfile(
       profile.copyWith(reasoningEfforts: List<String>.unmodifiable(merged)),
       expand: true,
@@ -2229,6 +2481,10 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     final nextEffort = profile.reasoningEffort.trim() == effort
         ? ''
         : profile.reasoningEffort;
+    _markFieldModified(profile.modelId, ModelProfileField.reasoningEfforts);
+    if (nextEffort != profile.reasoningEffort) {
+      _markFieldModified(profile.modelId, ModelProfileField.reasoningEffort);
+    }
     _upsertProfile(
       profile.copyWith(
         reasoningEfforts: List<String>.unmodifiable(next),
@@ -2646,6 +2902,42 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                     children: [
                       Expanded(
                         child: Text(
+                          '模型参数',
+                          style: TextStyle(
+                            color: c.fgSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      AkButton(
+                        key: Key('ai-model-profile-fetch-meta-$modelId'),
+                        label: '拉取参数',
+                        icon: Icons.cloud_sync_outlined,
+                        size: AkControlSize.xs,
+                        variant: AkButtonVariant.outline,
+                        loading: _fetchingMetaModels.contains(modelId),
+                        onPressed: _fetchingMetaModels.contains(modelId)
+                            ? null
+                            : () => unawaited(_fetchModelMetadata(profile)),
+                      ),
+                    ],
+                  ),
+                  if (_modelMetaNotices[modelId] != null) ...[
+                    const SizedBox(height: AkSpacing.s2),
+                    AkNotice(
+                      key: Key('ai-model-profile-meta-notice-$modelId'),
+                      tone: _modelMetaNotices[modelId]!.isError
+                          ? AkNoticeTone.warning
+                          : AkNoticeTone.success,
+                      text: _modelMetaNotices[modelId]!.text,
+                    ),
+                  ],
+                  const SizedBox(height: AkSpacing.s2),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
                           '支持图片输入',
                           style: TextStyle(color: c.fg, fontSize: 12),
                         ),
@@ -2655,10 +2947,16 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                         value: profile.supportsVision,
                         compact: true,
                         semanticLabel: '$modelId 支持图片输入',
-                        onChanged: (value) => _upsertProfile(
-                          profile.copyWith(supportsVision: value),
-                          expand: true,
-                        ),
+                        onChanged: (value) {
+                          _markFieldModified(
+                            modelId,
+                            ModelProfileField.supportsVision,
+                          );
+                          _upsertProfile(
+                            profile.copyWith(supportsVision: value),
+                            expand: true,
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -2676,10 +2974,16 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                         value: profile.supportsThinking,
                         compact: true,
                         semanticLabel: '$modelId 支持思考',
-                        onChanged: (value) => _upsertProfile(
-                          profile.copyWith(supportsThinking: value),
-                          expand: true,
-                        ),
+                        onChanged: (value) {
+                          _markFieldModified(
+                            modelId,
+                            ModelProfileField.supportsThinking,
+                          );
+                          _upsertProfile(
+                            profile.copyWith(supportsThinking: value),
+                            expand: true,
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -2688,9 +2992,26 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                     _dialogLabel(
                       c,
                       '可用思考强度',
-                      help: '填写服务商支持的思考强度取值（如 low、medium、high），可用逗号批量录入；不选则使用服务端默认。',
+                      help: '填写服务商支持的思考强度取值（如 low、medium、high），可点选快捷档位或用逗号批量录入；不选则使用服务端默认。',
                     ),
                     const SizedBox(height: 4),
+                    Wrap(
+                      spacing: AkSpacing.s1,
+                      runSpacing: AkSpacing.s1,
+                      children: [
+                        for (final presetEffort in _quickEffortPresets)
+                          if (!profile.reasoningEfforts.contains(presetEffort))
+                            AkChip(
+                              key: Key(
+                                'ai-model-profile-effort-quick-$modelId-$presetEffort',
+                              ),
+                              label: '+ $presetEffort',
+                              onTap: () =>
+                                  _addReasoningEfforts(profile, presetEffort),
+                            ),
+                      ],
+                    ),
+                    const SizedBox(height: AkSpacing.s1),
                     Row(
                       children: [
                         Expanded(
@@ -2753,68 +3074,93 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                       ],
                       onChanged: (value) {
                         if (value == null) return;
+                        _markFieldModified(
+                          modelId,
+                          ModelProfileField.reasoningEffort,
+                        );
                         _upsertProfile(
                           profile.copyWith(reasoningEffort: value),
                           expand: true,
                         );
                       },
                     ),
-                    const SizedBox(height: AkSpacing.s2),
-                    _dialogLabel(
-                      c,
-                      '思考预算 Token（可选）',
-                      help: _thinkingHint(),
-                    ),
-                    const SizedBox(height: 4),
-                    AkInput(
-                      key: Key(
-                        'ai-model-profile-thinking-budget-input-$modelId',
-                      ),
-                      controller: _thinkingBudgetController(profile),
-                      hintText: '留空默认，如 -1（动态）或 8192',
-                      errorText: _thinkingBudgetErrors[modelId],
-                      compact: true,
-                      onChanged: (_) =>
-                          _clearModelFieldError(_thinkingBudgetErrors, modelId),
-                      onSubmitted: (_) => _commitModelNumericInputs(),
-                    ),
-                    const SizedBox(height: AkSpacing.s2),
-                    Text(
-                      '最大输出 Token（可选）',
-                      style: TextStyle(color: c.fgSecondary, fontSize: 11),
-                    ),
-                    const SizedBox(height: 4),
-                    AkInput(
-                      key: Key(
-                        'ai-model-profile-max-output-input-$modelId',
-                      ),
-                      controller: _maxOutputController(profile),
-                      hintText: '留空使用协议默认',
-                      errorText: _maxOutputErrors[modelId],
-                      compact: true,
-                      onChanged: (_) =>
-                          _clearModelFieldError(_maxOutputErrors, modelId),
-                      onSubmitted: (_) => _commitModelNumericInputs(),
-                    ),
                   ],
-                  const SizedBox(height: AkSpacing.s2),
-                  _dialogLabel(
-                    c,
-                    '上下文上限',
-                    help:
-                        '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，达到上限 85% 时为模型折叠早期历史（完整对话日志仍保留）。',
-                  ),
-                  const SizedBox(height: 4),
-                  AkInput(
-                    key: Key('ai-model-profile-context-input-$modelId'),
-                    controller: _contextWindowController(profile),
-                    hintText:
-                        '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，如 128K 或 150000',
-                    errorText: _contextWindowErrors[modelId],
-                    compact: true,
-                    onChanged: (_) =>
-                        _clearModelFieldError(_contextWindowErrors, modelId),
-                    onSubmitted: (_) => _commitModelNumericInputs(),
+                  const SizedBox(height: AkSpacing.s3),
+                  AkAccordion(
+                    key: Key('ai-model-profile-tokens-section-$modelId'),
+                    title: 'Token 与上下文',
+                    initiallyExpanded: true,
+                    children: [
+                      if (profile.supportsThinking) ...[
+                        _dialogLabel(
+                          c,
+                          '思考预算 Token（可选）',
+                          help: _thinkingHint(),
+                        ),
+                        const SizedBox(height: 4),
+                        AkInput(
+                          key: Key(
+                            'ai-model-profile-thinking-budget-input-$modelId',
+                          ),
+                          controller: _thinkingBudgetController(profile),
+                          hintText: '留空默认，如 -1（动态）或 8192',
+                          errorText: _thinkingBudgetErrors[modelId],
+                          compact: true,
+                          onChanged: (_) => _clearModelFieldError(
+                            _thinkingBudgetErrors,
+                            modelId,
+                          ),
+                          onSubmitted: (_) => _commitModelNumericInputs(),
+                        ),
+                        const SizedBox(height: AkSpacing.s2),
+                      ],
+                      Text(
+                        '最大输出 Token（可选）',
+                        style: TextStyle(color: c.fgSecondary, fontSize: 11),
+                      ),
+                      const SizedBox(height: 4),
+                      AkInput(
+                        key: Key(
+                          'ai-model-profile-max-output-input-$modelId',
+                        ),
+                        controller: _maxOutputController(profile),
+                        hintText: '留空使用协议默认',
+                        errorText: _maxOutputErrors[modelId],
+                        compact: true,
+                        onChanged: (_) {
+                          _markFieldModified(
+                            modelId,
+                            ModelProfileField.maxOutputTokens,
+                          );
+                          _clearModelFieldError(_maxOutputErrors, modelId);
+                        },
+                        onSubmitted: (_) => _commitModelNumericInputs(),
+                      ),
+                      const SizedBox(height: AkSpacing.s2),
+                      _dialogLabel(
+                        c,
+                        '上下文上限',
+                        help:
+                            '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，达到上限 85% 时为模型折叠早期历史（完整对话日志仍保留）。',
+                      ),
+                      const SizedBox(height: 4),
+                      AkInput(
+                        key: Key('ai-model-profile-context-input-$modelId'),
+                        controller: _contextWindowController(profile),
+                        hintText:
+                            '留空默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}，如 128K 或 150000',
+                        errorText: _contextWindowErrors[modelId],
+                        compact: true,
+                        onChanged: (_) {
+                          _markFieldModified(
+                            modelId,
+                            ModelProfileField.contextWindowTokens,
+                          );
+                          _clearModelFieldError(_contextWindowErrors, modelId);
+                        },
+                        onSubmitted: (_) => _commitModelNumericInputs(),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -3304,10 +3650,14 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
               ),
             ],
             const SizedBox(height: AkSpacing.s4),
-            const AkDivider(),
+            AkAccordion(
+              key: const Key('ai-provider-editor-models-section'),
+              title: '模型与思考强度',
+              subtitle: '添加或拉取模型列表，按需从 models.dev 拉取参数。',
+              initiallyExpanded: true,
+              children: [_buildModelSection(context, c)],
+            ),
             const SizedBox(height: AkSpacing.s3),
-            _buildModelSection(context, c),
-            const SizedBox(height: AkSpacing.s4),
             _buildCompatSection(c),
             if (_error != null && _error!.isNotEmpty) ...[
               const SizedBox(height: AkSpacing.s3),

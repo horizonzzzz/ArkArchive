@@ -2155,6 +2155,7 @@ class AiSettingsRepository {
     String? newApiKey,
     bool clearApiKey = false,
     bool setActive = false,
+    bool autoEnableChat = false,
   }) => _runSerialized(() async {
     final currentSettings = await _readPersistedSettings();
     final oldProvider = _findProvider(currentSettings.chat, provider.id);
@@ -2169,6 +2170,9 @@ class AiSettingsRepository {
     var nextChat = currentSettings.chat.withUpsertedProvider(nextProvider);
     if (setActive) {
       nextChat = nextChat.withActiveProvider(provider.id);
+    }
+    if (autoEnableChat) {
+      nextChat = nextChat.copyWith(enabled: true);
     }
     if (clearApiKey) {
       await _deleteProviderKeyUnlocked(provider.id);

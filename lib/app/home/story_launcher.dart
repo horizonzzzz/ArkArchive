@@ -156,6 +156,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
         )
       : null;
   int _openMcpSettingsNonce = 0;
+  int _openAiSettingsNonce = 0;
   late final CollectionsStore _collections = CollectionsStore(
     _repository.store,
   );
@@ -597,6 +598,14 @@ class _StoryLauncherState extends State<StoryLauncher> {
     if (!mounted) return;
     setState(() {
       _openMcpSettingsNonce++;
+      _page = 3;
+    });
+  }
+
+  void _openAiSettings() {
+    if (!mounted) return;
+    setState(() {
+      _openAiSettingsNonce++;
       _page = 3;
     });
   }
@@ -2531,6 +2540,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                             imageGenService: _imageGenService,
                                             mcpHostController: _mcpHostController,
                                             openMcpSettingsNonce: _openMcpSettingsNonce,
+                                            openAiSettingsNonce: _openAiSettingsNonce,
                                             directoryBusy:
                                                 _movingDirectory ||
                                                 _hasActiveJobs ||
@@ -2563,6 +2573,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                                 agentHostHandle: _editorAgentHostHandle,
                                                 mcpHostController: _mcpHostController,
                                                 onOpenMcpSettings: _openMcpSettings,
+                                                onOpenAiSettings: _openAiSettings,
                                               ),
                                             )
                                           else

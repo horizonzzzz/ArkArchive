@@ -38,6 +38,7 @@ Widget _settingsApp({
   ChatModelAdapter? chatModelAdapter,
   ImageGenService? imageGenService,
   EditorMcpHostController? mcpHostController,
+  int openAiSettingsNonce = 0,
 }) {
   return MaterialApp(
     theme: buildAppTheme(light: false),
@@ -56,6 +57,7 @@ Widget _settingsApp({
         chatModelAdapter: chatModelAdapter,
         imageGenService: imageGenService,
         mcpHostController: mcpHostController,
+        openAiSettingsNonce: openAiSettingsNonce,
       ),
     ),
   );
@@ -563,5 +565,47 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       mcpController.dispose();
     }
+  });
+
+  testWidgets('设置页快速配置验证通过后自动开启 chat.enabled，失败则回滚且支持直达对话模型子页', (tester) async {
+    _setLargeSurface(tester);
+    final store = _newStore();
+    final repo = await _newRepository(store);
+    final adapter = _FakeChatModelAdapter()
+      ..probeAuthOk = false
+      ..probeErrorSummary = '密钥无效';
+
+    await tester.pumpWidget(
+      _settingsApp(
+        isDesktop: true,
+        aiSettingsRepository: repo,
+        chatModelAdapter: adapter,
+        openAiSettingsNonce: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // openAiSettingsNonce 直达创作设置 -> 对话模型子页。
+    expect(find.byKey(const Key('ai-settings-quick-setup')), findsOneWidget);
+
+    // 验证失败时不开启 chat.enabled 且回滚未落盘供应商。
+    await _tapKey(tester, 'ai-settings-quick-setup');
+    await _enterKey(tester, 'quick-ai-setup-api-key', 'sk-bad-key');
+    await _tapKey(tester, 'quick-ai-setup-submit');
+    expect(find.byKey(const Key('quick-ai-setup-error')), findsOneWidget);
+    final afterFail = await repo.loadSettings();
+    expect(afterFail.chat.enabled, isFalse);
+    expect(afterFail.chat.effectiveProviders, isEmpty);
+
+    // 验证通过后自动开启 chat.enabled、设为激活供应商并隔离保存密钥。
+    adapter.probeAuthOk = true;
+    await _enterKey(tester, 'quick-ai-setup-api-key', 'sk-good-deepseek');
+    await _tapKey(tester, 'quick-ai-setup-submit');
+
+    final afterPass = await repo.loadSettings();
+    expect(afterPass.chat.enabled, isTrue);
+    expect(afterPass.chat.activeProviderId, 'deepseek');
+    expect(afterPass.chat.activeProvider.activeModelId, 'deepseek-flash');
+    expect(await repo.readProviderApiKey('deepseek'), 'sk-good-deepseek');
   });
 }

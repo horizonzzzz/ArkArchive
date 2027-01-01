@@ -80,6 +80,7 @@ class SettingsPage extends StatefulWidget {
     this.mcpHostController,
     this.pickMcpImportDir,
     this.openMcpSettingsNonce = 0,
+    this.openAiSettingsNonce = 0,
   });
   final bool concurrencyBusy;
   final bool active;
@@ -141,6 +142,7 @@ class SettingsPage extends StatefulWidget {
 
   /// 每次递增时，设置页自动跳转至「创作设置 → 外部 Agent（MCP）」。
   final int openMcpSettingsNonce;
+  final int openAiSettingsNonce;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -190,6 +192,10 @@ class _SettingsPageState extends State<SettingsPage> {
       _category = 1;
       _editorSubpage = _EditorSubpage.mcp;
       unawaited(_loadMcpProjects());
+    } else if (widget.openAiSettingsNonce > 0 &&
+        widget.aiSettingsRepository != null) {
+      _category = 1;
+      _editorSubpage = _EditorSubpage.chat;
     }
   }
 
@@ -285,6 +291,12 @@ class _SettingsPageState extends State<SettingsPage> {
       _category = 1;
       _editorSubpage = _EditorSubpage.mcp;
       unawaited(_loadMcpProjects());
+    }
+    if (oldWidget.openAiSettingsNonce != widget.openAiSettingsNonce &&
+        widget.aiSettingsRepository != null) {
+      _category = 1;
+      _editorSubpage = _EditorSubpage.chat;
+      unawaited(_loadAiSettings());
     }
     if (oldWidget.active && !widget.active) {
       _category = null;
@@ -539,6 +551,7 @@ class _SettingsPageState extends State<SettingsPage> {
     String? apiKey,
     bool clearApiKey = false,
     bool setActive = false,
+    bool autoEnableChat = false,
   }) async {
     final repo = widget.aiSettingsRepository;
     if (repo == null) return false;
@@ -551,10 +564,13 @@ class _SettingsPageState extends State<SettingsPage> {
         newApiKey: keyForRedaction.isEmpty ? null : keyForRedaction,
         clearApiKey: clearApiKey,
         setActive: setActive,
+        autoEnableChat: autoEnableChat,
       );
       await _refreshAiProviderState();
       _showAiNotice(
-        '已保存供应商「${provider.displayName}」。',
+        autoEnableChat
+            ? '已保存并启用「${provider.displayName}」。'
+            : '已保存供应商「${provider.displayName}」。',
         AkNoticeTone.success,
       );
       return true;
@@ -710,6 +726,8 @@ class _SettingsPageState extends State<SettingsPage> {
     AiChatProviderProfile provider, {
     String? apiKey,
     bool saveOnPass = false,
+    bool setActive = false,
+    bool autoEnableChat = false,
   }) async {
     final repo = widget.aiSettingsRepository;
     if (repo == null) return null;
@@ -823,10 +841,16 @@ class _SettingsPageState extends State<SettingsPage> {
       );
       if (saveOnPass) {
         if (probe.authOk) {
-          await repo.saveChatProvider(updated, setActive: false);
+          await repo.saveChatProvider(
+            updated,
+            setActive: setActive,
+            autoEnableChat: autoEnableChat,
+          );
           await _refreshAiProviderState();
           _showAiNotice(
-            '连接测试通过，已保存供应商「${updated.displayName}」。',
+            autoEnableChat
+                ? '连接测试通过，已启用「${updated.displayName}」。'
+                : '连接测试通过，已保存供应商「${updated.displayName}」。',
             AkNoticeTone.success,
           );
         } else {
@@ -1805,6 +1829,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onFetchImageModels: _handleFetchImageModels,
           onSaveImageConfig: _handleSaveImageConfig,
           onGenerateTestImage: _handleAiGenerateTestImage,
+          onOpenExternalLink: widget.onOpenLink,
           isDesktop: widget.isDesktop,
         ),
       ],

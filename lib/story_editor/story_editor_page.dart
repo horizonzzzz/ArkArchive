@@ -21,6 +21,8 @@ import 'package:arknights_story_player/story_editor/agent/editor_agent_session_m
 import 'package:arknights_story_player/story_editor/agent/editor_lore_provider.dart';
 import 'package:arknights_story_player/story_editor/agent/image_gen_service.dart';
 import 'package:arknights_story_player/story_editor/agent/mcp_editor_widgets.dart';
+import 'package:arknights_story_player/story_editor/agent/provider_presets.dart';
+import 'package:arknights_story_player/story_editor/agent/quick_ai_setup_sheet.dart';
 import 'package:arknights_story_player/story_editor/mcp/mcp.dart';
 import 'package:arknights_story_player/story_editor/preview_runner/story_preview_service.dart';
 import 'package:arknights_story_player/story_editor/shared/shared.dart';
@@ -193,6 +195,7 @@ class StoryEditorPage extends StatefulWidget {
     this.agentHostHandle,
     this.mcpHostController,
     this.onOpenMcpSettings,
+    this.onOpenAiSettings,
   });
   final EditorStorage storage;
   final AssetStore store;
@@ -217,6 +220,7 @@ class StoryEditorPage extends StatefulWidget {
   final EditorAgentHostHandle? agentHostHandle;
   final EditorMcpHostController? mcpHostController;
   final VoidCallback? onOpenMcpSettings;
+  final VoidCallback? onOpenAiSettings;
 
   @override
   State<StoryEditorPage> createState() => _StoryEditorPageState();

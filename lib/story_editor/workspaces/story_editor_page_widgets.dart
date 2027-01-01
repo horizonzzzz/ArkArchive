@@ -2397,6 +2397,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
       onRunStarting: () => _materializeTransientProject(projectId),
       onTakeOverFromMcp: () =>
           widget.mcpHostController?.stopAndTakeOverProject(projectId),
+      onOpenAiSettings: widget.onOpenAiSettings,
     );
   }
 
@@ -3294,6 +3295,201 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
     );
   }
 
+  Future<void> _openQuickAiSetupFromEditor(EditorAgentBridge bridge) async {
+    final repo = widget.aiSettingsRepository;
+    if (repo == null) {
+      widget.onOpenAiSettings?.call();
+      return;
+    }
+    final adapter =
+        widget.chatModelAdapter ?? const DartanticChatModelAdapter();
+    final configured = await showAkDialog<bool>(
+      context: context,
+      builder: (context) => QuickAiSetupSheet(
+        providerIdFactory: (preset) {
+          if (repo.current.chat.providerById(preset.id) == null) {
+            return preset.id;
+          }
+          return 'provider_${DateTime.now().microsecondsSinceEpoch}';
+        },
+        onFetchModels: (provider, {apiKey}) async {
+          final key = apiKey?.trim() ?? '';
+          final validation =
+              AiEndpointValidator.normalizeChatBaseUrlForProtocol(
+                provider.baseUrl.trim(),
+                protocol: provider.protocol,
+                allowLanHttp: provider.allowLanHttp,
+                compat: provider.compat,
+              );
+          if (!validation.isValid) return null;
+          final normalized = provider.copyWith(baseUrl: validation.baseUrl);
+          final discovery = await adapter.discoverModels(
+            config: AiChatConfig(
+              enabled: true,
+              activeProviderId: normalized.id,
+              providers: [normalized],
+            ),
+            apiKey: key,
+          );
+          if (discovery.listUnavailable || discovery.candidates.isEmpty) {
+            return null;
+          }
+          return discovery.modelInfos.isNotEmpty
+              ? discovery.modelInfos
+              : [
+                  for (final id in discovery.candidates)
+                    DiscoveredModelInfo(id: id),
+                ];
+        },
+        onTestAndSave: (provider, {required apiKey}) async {
+          final key = apiKey.trim();
+          final validation =
+              AiEndpointValidator.normalizeChatBaseUrlForProtocol(
+                provider.baseUrl.trim(),
+                protocol: provider.protocol,
+                allowLanHttp: provider.allowLanHttp,
+                compat: provider.compat,
+              );
+          if (!validation.isValid) {
+            return sanitizeAiText(
+              validation.error ?? '服务地址无效',
+              key,
+              protocol: provider.protocol,
+            );
+          }
+          final normalized = provider.copyWith(baseUrl: validation.baseUrl);
+          final modelId = normalized.activeModelId.trim();
+          if (modelId.isEmpty) return '请先选择模型。';
+          final probe = await adapter.probeCapabilities(
+            config: AiChatConfig(
+              enabled: true,
+              activeProviderId: normalized.id,
+              providers: [normalized],
+            ),
+            apiKey: key,
+            modelId: modelId,
+          );
+          if (!probe.authOk) {
+            return sanitizeAiText(
+              probe.errorSummary ?? '连接测试未通过，请检查 API Key 是否有效或有余额。',
+              key,
+              protocol: normalized.protocol,
+            );
+          }
+          final updated = normalized.copyWith(
+            capabilityCache: probe.toCapabilityCache(
+              protocol: normalized.protocol,
+            ),
+            lastLatencyMs: probe.latencyMs,
+          );
+          await repo.saveChatProvider(
+            updated,
+            newApiKey: key,
+            setActive: true,
+            autoEnableChat: true,
+          );
+          await bridge.refreshAiSettings();
+          return null;
+        },
+        onOpenProSetup: widget.onOpenAiSettings,
+        onOpenExternalLink: (uri) =>
+            _openExternalAgentLink('教程', uri.toString()),
+      ),
+    );
+    if (configured == true && mounted) {
+      _message('已启用对话模型，可以开始与剧情助手对话。');
+    }
+  }
+
+  Widget _buildUnconfiguredAgentCard(
+    AkSemantic c,
+    EditorAgentBridge bridge,
+  ) {
+    final canQuickSetup = widget.aiSettingsRepository != null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AkSpacing.s2,
+        AkSpacing.s2,
+        AkSpacing.s2,
+        0,
+      ),
+      child: Container(
+        key: const Key('editor-agent-unconfigured-card'),
+        padding: const EdgeInsets.all(AkSpacing.s3),
+        decoration: BoxDecoration(
+          color: c.bgSurface2,
+          border: Border(
+            top: BorderSide(color: c.borderSubtle),
+            right: BorderSide(color: c.borderSubtle),
+            bottom: BorderSide(color: c.borderSubtle),
+            left: BorderSide(color: c.accent, width: AkSpacing.barW),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '尚未配置对话模型',
+              style: TextStyle(
+                color: c.fg,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '填入 DeepSeek、Kimi 或智谱 API Key 即可开启剧情助手。',
+              style: TextStyle(
+                color: c.fgSecondary,
+                fontSize: 12,
+                height: 1.45,
+              ),
+            ),
+            const SizedBox(height: AkSpacing.s2),
+            Wrap(
+              spacing: AkSpacing.s2,
+              runSpacing: AkSpacing.s1,
+              children: [
+                if (canQuickSetup)
+                  AkButton(
+                    key: const Key('editor-agent-quick-setup'),
+                    label: '立即配置',
+                    icon: Icons.bolt_outlined,
+                    variant: AkButtonVariant.primary,
+                    size: AkControlSize.sm,
+                    onPressed: () =>
+                        unawaited(_openQuickAiSetupFromEditor(bridge)),
+                  ),
+                AkButton(
+                  key: const Key('editor-agent-open-tutorial'),
+                  label: '看教程（B 站）',
+                  icon: Icons.play_circle_outline,
+                  variant: AkButtonVariant.outline,
+                  size: AkControlSize.sm,
+                  onPressed: () => unawaited(
+                    _openExternalAgentLink(
+                      'DeepSeek 教程',
+                      kDeepSeekTutorialUrl,
+                    ),
+                  ),
+                ),
+                if (widget.onOpenAiSettings != null)
+                  AkButton(
+                    key: const Key('editor-agent-open-pro-settings'),
+                    label: '专业配置',
+                    icon: Icons.tune,
+                    variant: AkButtonVariant.ghost,
+                    size: AkControlSize.sm,
+                    onPressed: widget.onOpenAiSettings,
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _agentPanelPane() {
     final current = _project;
     if (current == null) return const SizedBox.shrink();
@@ -3368,20 +3564,7 @@ extension _StoryEditorAgentUi on _StoryEditorPageState {
           ),
         ),
         const AkDivider(),
-        if (!bridge.isChatConfigured)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(
-              AkSpacing.s2,
-              AkSpacing.s2,
-              AkSpacing.s2,
-              0,
-            ),
-            child: AkNotice(
-              tone: AkNoticeTone.info,
-              icon: Icons.info_outline,
-              text: '尚未配置对话模型。请先在 AI 设置中填写服务地址与模型，再回到剧情助手继续对话。',
-            ),
-          ),
+        if (!bridge.isChatConfigured) _buildUnconfiguredAgentCard(c, bridge),
         if (bridge.lastActionMessage != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(

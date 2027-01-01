@@ -64,7 +64,10 @@
 
 ### 多供应商、四协议与密钥隔离
 
-- **供应商档案与预设**：`AiChatProviderProfile` 支持维护多套配置（`id`、`name`、`protocol`、`presetId`、`baseUrl`、`allowLanHttp`、`activeModelId`、`modelProfiles`、`compat`、`capabilityCache`、`lastLatencyMs`、`sortOrder`）。`kChatProviderPresets` 提供 11 个预设：`openai`、`openai_responses`、`anthropic`、`google`、`deepseek`、`openrouter`、`siliconflow`、`zhipu`、`moonshot`、`ollama`（`requiresLanHttp: true`）与 `custom`。
+- **供应商档案与预设**：`AiChatProviderProfile` 支持维护多套配置（`id`、`name`、`protocol`、`presetId`、`baseUrl`、`allowLanHttp`、`activeModelId`、`modelProfiles`、`compat`、`capabilityCache`、`lastLatencyMs`、`sortOrder`）。`kChatProviderPresets` 提供 11 个预设：`openai`、`openai_responses`、`anthropic`、`google`、`deepseek`、`openrouter`、`siliconflow`、`moonshot`、`zhipu`、`ollama`（`requiresLanHttp: true`）与 `custom`。
+- **双模式配置入口（快速配置 + 专业配置）**：
+  - **快速配置（`QuickAiSetupSheet`）**：接入编辑器未配置态引导卡（`StoryEditorPage`）与设置页对话模型无供应商引导区；仅展示 `DeepSeek`（附 B 站注册与充值视频教程外链与官方控制台链接）、`Kimi / Moonshot`、`智谱 GLM` 三家精简官方平台及核对后的最新模型快照，模型下拉项旁显式以 `AkTag` 标注「支持图片 / 纯文本」，支持刷新 `/models`、误贴网址引导至专业配置；验证通过时通过 `saveChatProvider(..., setActive: true, autoEnableChat: true)` 原子开启 `chat.enabled` 并写入内置模型画像，对话底栏的模型与思考强度切换器直接复用。
+  - **专业配置（`_ProviderEditorDialog`）**：保留全部 11 个预设、四协议、中转站与局域网 HTTP 能力，分为「基础连接（常显）」「模型与思考强度（折叠组）」「Token 与上下文（模型内折叠组）」与「高级兼容参数（默认收起）」；每个模型提供「拉取参数」按钮，通过 `ModelsDevCatalogService` 按需联网请求 `https://models.dev/api.json`（15s 超时、内存缓存、支持 `vendor/model` 前缀与标签后缀归一化，**不随包打包全量目录**），失败不阻塞手填且不覆盖用户手动修改过的字段。
 - **模型画像（`AiModelProfile`）**：`supportsVision` 默认 `true`，`supportsThinking` 默认 `false`，支持 `reasoningEfforts` / `reasoningEffort`、`thinkingBudgetTokens`、`maxOutputTokens` 与 `contextWindowTokens`（默认 `256000`，压缩比例 `0.85`）。
 - **协议驱动与 HTTP 防护**：基于 `dartantic_ai: ^3.4.2` 与 `GuardedAiHttpClient`，由 `ChatProtocolRegistry` 注册四套驱动：
   - `openaiCompletions`：支持 `maxOutputTokensField` 重命名、`openaiEnableThinking`（发 `enable_thinking: true` 并移除 `reasoning_effort`）；启用 `normalizeOpenAiSse` 规范化流式工具调用中重复的 `id`/`type`/`function.name` 并将空字符串 `finish_reason` 转为 `null`。
