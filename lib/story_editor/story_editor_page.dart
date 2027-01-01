@@ -233,6 +233,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   /// 显式多选态：与「当前指令」分开，轻点单行只切换当前指令，长按/勾选才进入多选。
   bool _multiSelect = false;
+  bool _mobileInspectorOpen = false;
+  final DraggableScrollableController _mobileInspectorController =
+      DraggableScrollableController();
   final _undo = <_UndoEntry>[];
   final _redo = <_UndoEntry>[];
   final _navBack = <EditorPosition>[];
@@ -349,7 +352,10 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
 
   void _selectWorkspace(_EditorWorkspace target) {
     _commitPendingEdits();
-    setState(() => _workspace = target);
+    setState(() {
+      _workspace = target;
+      if (target != _EditorWorkspace.stage) _mobileInspectorOpen = false;
+    });
   }
 
   void _returnToWorks() {
@@ -362,6 +368,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       _project = null;
       _playing = false;
       _agentPanelOpen = false;
+      _mobileInspectorOpen = false;
       _workspace = _EditorWorkspace.stage;
     });
     _agentSessionManager.syncVisibility();
@@ -732,6 +739,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
       }
       if (typing == null || selectionChanged) _formVersion++;
       _typing = typing;
+      final nextLen =
+          next.scenes[targetScene].beats[targetBeat].commands.length;
+      if (_command < 0 || _command >= nextLen) {
+        _mobileInspectorOpen = false;
+      }
     });
     _agentBridge?.clearHighlights();
     _agentBridge?.syncManualProject(next);
@@ -879,6 +891,7 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
     _flush();
     _validationTimer?.cancel();
     _splitRevision.dispose();
+    _mobileInspectorController.dispose();
     _scriptState.dispose();
     _resources.dispose();
     super.dispose();
@@ -1496,6 +1509,9 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         : index.clamp(0, commands.length);
     commands.insert(target, next);
     _change(_withCommands(commands), selected: target);
+    if (_lastLayoutWidth < 960 && _workspace == _EditorWorkspace.stage) {
+      setState(() => _mobileInspectorOpen = true);
+    }
   }
 
   Future<void> _insertCommand(int index) =>
@@ -1545,6 +1561,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
   }
 
   void _commandAction(int index, String action) {
+    if (action == 'edit') {
+      if (index != _command) _selectCommand(index);
+      _openMobileInspectorSheet();
+      return;
+    }
     if (action == 'insert') {
       _insertCommand(index);
       return;
@@ -2952,35 +2973,52 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
               child: Column(
                 children: [
                   _sceneBar(),
-                  Expanded(child: _commands(inlineInspector: true)),
+                  Expanded(
+                    child: _commands(
+                      inlineInspector: false,
+                      mobileLayout: true,
+                    ),
+                  ),
                 ],
               ),
             ),
           ],
         );
       } else {
-        centerContent = ListView(
-          children: [
-            _sceneBar(),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: stage,
-            ),
-            transport,
-            _timelineInheritance(),
-            _outline(vertical: false, showScene: false),
-            const AkDivider(),
-            _commandHeader(showBeatActions: true),
-            if (_multiSelect && _selectedCommands.isNotEmpty) _batchBar(),
-            // 窄屏指令同样支持拖动重排（P0-6）。
-            ReorderableListView(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              buildDefaultDragHandles: false,
-              onReorderItem: _reorderCommands,
-              children: _commandRows(inlineInspector: true),
-            ),
-          ],
+        centerContent = LayoutBuilder(
+          builder: (context, bodyBox) {
+            final showCompactHeader = bodyBox.maxHeight >= 300;
+            final stageMaxH = math.min(
+              math.max(0.0, (bodyBox.maxWidth - 16) * 9 / 16),
+              math.max(80.0, bodyBox.maxHeight * 0.30),
+            );
+            return Column(
+              children: [
+                if (showCompactHeader) ...[
+                  _sceneBar(),
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: stageMaxH),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: stage,
+                      ),
+                    ),
+                  ),
+                  transport,
+                  _timelineInheritance(),
+                  _outline(vertical: false, showScene: false),
+                  const AkDivider(),
+                ],
+                Expanded(
+                  child: _commands(
+                    inlineInspector: false,
+                    mobileLayout: true,
+                  ),
+                ),
+              ],
+            );
+          },
         );
       }
       final workspaceContent = _workspace == _EditorWorkspace.script
@@ -3108,6 +3146,15 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
                 child: _agentPanelPane(),
               ),
             ),
+          if (!innerWide &&
+              _workspace == _EditorWorkspace.stage &&
+              _mobileInspectorOpen &&
+              _command >= 0 &&
+              _command < beat.commands.length &&
+              !agentOpen &&
+              !_multiSelect &&
+              !_structureDrawerOpen)
+            _mobileInspectorSheetOverlay(size.maxHeight),
           if (_structureDrawerOpen)
             _structureDrawerOverlay(
               structureTreeOf(

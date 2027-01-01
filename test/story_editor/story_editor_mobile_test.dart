@@ -19,6 +19,12 @@ void main() {
       expect(find.text('剧本台'), findsNothing);
       expect(find.text('演出'), findsOneWidget);
       expect(find.text('分镜'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('mobile-workspace-switcher')),
+        findsOneWidget,
+      );
+      expect(find.text('长按多选'), findsOneWidget);
+      expect(find.textContaining('Shift 连选'), findsNothing);
 
       // 切到移动端分镜切换页，点击卡片直接回到演出台
       await tester.tap(find.text('分镜'));
@@ -41,6 +47,11 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byTooltip('全局搜索'), findsOneWidget);
       expect(find.byType(EditorStructureTree), findsNothing);
+      final switcher = find.byKey(const ValueKey('mobile-workspace-switcher'));
+      expect(switcher, findsOneWidget);
+      expect(tester.getTopRight(switcher).dx, lessThanOrEqualTo(320));
+      expect(find.text('演出'), findsOneWidget);
+      expect(find.text('分镜'), findsOneWidget);
 
       await tester.tap(find.byTooltip('结构树'));
       await tester.pumpAndSettle();
@@ -132,7 +143,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('390×844 轻点指令行只选中当前指令，长按才进入多选且取消后批量条立即消失', (tester) async {
+    testWidgets('390×844 轻点指令行只切播放头不内联展开，编辑走底部属性抽屉，长按进入多选', (tester) async {
       await pumpStoryEditor(
         tester,
         phase2SampleProject(),
@@ -142,23 +153,49 @@ void main() {
       const first = '对白：博士，天快亮了。';
       const second = '对白：保持冷静，注意航线。';
       final batchBar = find.byKey(const ValueKey('editor-batch-bar'));
+      final sheet = find.byKey(const ValueKey('mobile-inspector-sheet'));
+      final stage = find.byTooltip('全屏试播');
+      final stageTopBefore = tester.getTopLeft(stage);
 
-      // 轻点一行只切换当前指令，不进入多选、不显示批量条与勾选框。
+      // 轻点一行只切换当前指令与播放头，列表保持紧凑、不内联展开表单。
       await tester.tap(find.text(first));
       await tester.pumpAndSettle();
       expect(batchBar, findsNothing);
+      expect(sheet, findsNothing);
       expect(find.byKey(const ValueKey('command-checkbox-1')), findsNothing);
+      expect(find.byKey(const ValueKey('command-edit-1')), findsOneWidget);
+      expect(find.byType(TextFormField), findsNothing);
+
+      // 再次轻点选中行打开页内底部属性抽屉，顶部预览区保持固定不动。
+      await tester.tap(find.text(first));
+      await tester.pumpAndSettle();
+      expect(sheet, findsOneWidget);
       expect(find.byType(TextFormField), findsWidgets);
+      expect(find.text('对白 · 第 2 条'), findsOneWidget);
+      expect(tester.getTopLeft(stage), stageTopBefore);
 
-      // 第二行在窄屏初次展开检查器后落到折叠线以下，先滚入视口。
-      await tester.ensureVisible(find.text(second));
+      // 抽屉内点击下一条按钮可实时切换当前指令并保持抽屉打开。
+      await tester.tap(find.byTooltip('下一条指令'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text(second));
-      await tester.pumpAndSettle();
-      expect(batchBar, findsNothing);
-      expect(find.byKey(const ValueKey('command-checkbox-2')), findsNothing);
+      expect(sheet, findsOneWidget);
+      expect(find.text('对白 · 第 3 条'), findsOneWidget);
 
-      // 长按同一行进入多选，保留该行并显示精简批量条。
+      // 关闭抽屉后列表依然紧凑，且保留当前选中项与属性按钮。
+      await tester.tap(find.byKey(const ValueKey('mobile-inspector-close')));
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+      expect(find.byType(TextFormField), findsNothing);
+      expect(find.byKey(const ValueKey('command-edit-2')), findsOneWidget);
+
+      // 从行内属性按钮亦可一键打开抽屉，随后收起。
+      await tester.tap(find.byKey(const ValueKey('command-edit-2')));
+      await tester.pumpAndSettle();
+      expect(sheet, findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('mobile-inspector-close')));
+      await tester.pumpAndSettle();
+      expect(sheet, findsNothing);
+
+      // 长按同一行进入多选，隐藏属性按钮并显示精简批量条。
       await tester.ensureVisible(find.text(second));
       await tester.pumpAndSettle();
       await tester.longPress(find.text(second));
@@ -166,6 +203,7 @@ void main() {
       expect(batchBar, findsOneWidget);
       expect(find.text('已选 1 条'), findsOneWidget);
       expect(find.byKey(const ValueKey('command-checkbox-2')), findsOneWidget);
+      expect(find.byKey(const ValueKey('command-edit-2')), findsNothing);
       for (final label in ['复制', '创建副本', '删除', '取消多选']) {
         expect(
           find.descendant(of: batchBar, matching: find.text(label)),
@@ -173,15 +211,17 @@ void main() {
         );
       }
 
-      // 取消多选立即隐藏批量条，但当前选中指令仍保留（内联检查器继续显示）。
+      // 取消多选立即隐藏批量条，当前选中指令仍保持紧凑且不自动弹出抽屉。
       await tester.tap(
         find.descendant(of: batchBar, matching: find.text('取消多选')),
       );
       await tester.pumpAndSettle();
       expect(batchBar, findsNothing);
+      expect(sheet, findsNothing);
       expect(find.byKey(const ValueKey('command-checkbox-2')), findsNothing);
       expect(find.text(second), findsOneWidget);
-      expect(find.byType(TextFormField), findsWidgets);
+      expect(find.byType(TextFormField), findsNothing);
+      expect(find.byKey(const ValueKey('command-edit-2')), findsOneWidget);
       // 行尾拖拽手柄仍保留，可继续排序。
       expect(find.byIcon(Icons.drag_handle), findsNWidgets(5));
       expect(tester.takeException(), isNull);

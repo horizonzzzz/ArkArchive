@@ -45,7 +45,9 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
   }
 
   /// 多选点击：支持单击、Shift 连续区间选、Ctrl/⌘ 增减单条（P0-3）。
-  void _onTapCommandRow(int index) {
+  ///
+  /// [openInspectorIfSelected] 为 true 时（移动端），再次点击已选中行会打开底部属性抽屉。
+  void _onTapCommandRow(int index, {bool openInspectorIfSelected = false}) {
     final keys = HardwareKeyboard.instance.logicalKeysPressed;
     final shift =
         keys.contains(LogicalKeyboardKey.shiftLeft) ||
@@ -65,6 +67,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
           ..addAll([for (var i = start; i <= end; i++) i]);
         _command = index;
         _multiSelect = true;
+        _mobileInspectorOpen = false;
         _typing = null;
         _formVersion++;
       });
@@ -72,6 +75,10 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
     }
     if (ctrl) {
       _toggleMultiCommand(index, keepExisting: true);
+      return;
+    }
+    if (openInspectorIfSelected && !_multiSelect && index == _command) {
+      _openMobileInspectorSheet();
       return;
     }
     _selectCommand(index);
@@ -87,6 +94,7 @@ extension _StoryEditorPageCommandSelection on _StoryEditorPageState {
     setState(() {
       if (!_multiSelect) {
         _multiSelect = true;
+        _mobileInspectorOpen = false;
         final existing = keepExisting && _command >= 0 && _command < _beatLength
             ? _command
             : null;

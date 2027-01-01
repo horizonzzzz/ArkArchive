@@ -807,31 +807,42 @@ void main() {
     expect(_engineOf(tester).state.subtitle?.text, '新终章');
   });
 
-  testWidgets('窄屏检查器连续输入不丢焦点（行身份跨编辑稳定）', (tester) async {
+  testWidgets('窄屏检查器连续输入不丢焦点（底部抽屉与舞台实时联动）', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await _open(tester, _stageProject());
 
-    // 选中对白指令：窄屏下检查器内联在指令列表的行内。
+    // 选中对白指令后再轻点打开底部属性抽屉，列表本身不再内联展开表单。
     await tester.tap(find.text('对白：第一句台词').last);
     await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(ReorderableListView),
+        matching: find.byType(TextFormField),
+      ),
+      findsNothing,
+    );
+    await tester.tap(find.text('对白：第一句台词').last);
+    await tester.pumpAndSettle();
+    final sheet = find.byKey(const ValueKey('mobile-inspector-sheet'));
+    expect(sheet, findsOneWidget);
     final fields = find.descendant(
-      of: find.byType(ReorderableListView),
+      of: sheet,
       matching: find.byType(TextFormField),
     );
     expect(fields, findsNWidgets(2)); // 说话人 + 台词
 
-    // 输入第一个字后，检查器输入框不应被整行替换（否则焦点丢失）。
+    // 输入第一个字后，抽屉内输入框不应被替换（否则焦点丢失）。
     final before = tester.element(fields.at(1));
     await tester.enterText(fields.at(1), '一');
     await tester.pump();
     expect(
       identical(tester.element(fields.at(1)), before),
       isTrue,
-      reason: '输入导致检查器随指令行被替换，焦点丢失',
+      reason: '输入导致底部抽屉内检查器重建，焦点丢失',
     );
 
-    // 连续编辑第二个字段（说话人）同样保持稳定，就地同步仍生效。
+    // 连续编辑第二个字段（说话人）同样保持稳定，舞台就地同步仍生效。
     final speakerBefore = tester.element(fields.at(0));
     await tester.enterText(fields.at(0), '陈');
     await tester.pump();

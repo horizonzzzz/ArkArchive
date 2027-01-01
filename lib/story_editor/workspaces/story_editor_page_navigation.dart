@@ -71,6 +71,7 @@ extension _StoryEditorPageNavigation on _StoryEditorPageState {
         ..addAll(clampedCmd >= 0 ? [clampedCmd] : const []);
       _selectionAnchor = clampedCmd >= 0 ? clampedCmd : null;
       _multiSelect = false;
+      _mobileInspectorOpen = false;
       _playing = false;
       _timelineSource = null;
       _typing = null;

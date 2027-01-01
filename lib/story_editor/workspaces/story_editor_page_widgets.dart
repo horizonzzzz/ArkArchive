@@ -251,28 +251,160 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     );
   }
 
-  /// 移动端底部检查器抽屉（peek / half / full 可拖拽抽屉）。
-  Future<void> _openMobileInspectorSheet() async {
-    _multiFormKey.currentState?.save();
-    final sheetFormKey = GlobalKey<FormState>();
-    await showAkBottomSheet<void>(
-      context: context,
-      builder: (sheetContext) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.55,
-        minChildSize: 0.3,
+  /// 移动端底部检查器抽屉（页内 Stack 覆盖层，实时响应式联动顶部舞台）。
+  void _openMobileInspectorSheet() {
+    if (_command < 0 || _command >= beat.commands.length) return;
+    _commitPendingEdits();
+    setState(() {
+      _multiSelect = false;
+      _mobileInspectorOpen = true;
+    });
+  }
+
+  void _closeMobileInspectorSheet() {
+    if (!_mobileInspectorOpen) return;
+    _commitPendingEdits();
+    FocusScope.of(context).unfocus();
+    setState(() => _mobileInspectorOpen = false);
+  }
+
+  /// 页内可拖拽底部属性抽屉：保持上方 16:9 舞台持续可见且可交互。
+  Widget _mobileInspectorSheetOverlay(double maxHeight) {
+    final c = AkControlTheme.colorsOf(context);
+    final entry = beat.commands[_command];
+    final title =
+        rawTagNames[entry.tag] ?? editorFields[entry.tag]?.$1 ?? '原始指令';
+    final sheetTitle = '$title · 第 ${_command + 1} 条';
+    final safeHeight = math.max(120.0, maxHeight);
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    const snapSizes = <double>[0.30, 0.54, 0.92];
+
+    return Positioned.fill(
+      child: DraggableScrollableSheet(
+        key: const ValueKey('mobile-inspector-sheet'),
+        controller: _mobileInspectorController,
+        initialChildSize: 0.54,
+        minChildSize: 0.18,
         maxChildSize: 0.92,
+        snap: true,
+        snapSizes: snapSizes,
         builder: (_, scrollController) => AkBottomSheet(
-          title: '属性',
-          padding: const EdgeInsets.fromLTRB(14, 8, 14, 16),
-          child: ListView(
-            controller: scrollController,
-            children: [_buildInspectorWidget(formKey: sheetFormKey)],
+          showDragHandle: false,
+          padding: EdgeInsets.zero,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragUpdate: (details) {
+                  if (!_mobileInspectorController.isAttached) return;
+                  final next =
+                      (_mobileInspectorController.size -
+                              details.delta.dy / safeHeight)
+                          .clamp(0.18, 0.92)
+                          .toDouble();
+                  _mobileInspectorController.jumpTo(next);
+                },
+                onVerticalDragEnd: (details) {
+                  if (!_mobileInspectorController.isAttached) return;
+                  final current = _mobileInspectorController.size;
+                  final velocity = details.primaryVelocity ?? 0;
+                  if (velocity > 420 || current < 0.24) {
+                    _closeMobileInspectorSheet();
+                    return;
+                  }
+                  final target = velocity < -420
+                      ? snapSizes.last
+                      : snapSizes.reduce(
+                          (a, b) =>
+                              (a - current).abs() <= (b - current).abs()
+                              ? a
+                              : b,
+                        );
+                  unawaited(
+                    _mobileInspectorController.animateTo(
+                      target,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                    ),
+                  );
+                },
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: c.bgSurface2,
+                    border: Border(bottom: BorderSide(color: c.borderSubtle)),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Center(
+                        child: Container(
+                          margin: const EdgeInsets.only(top: 6, bottom: 2),
+                          width: 32,
+                          height: 3,
+                          color: c.borderStrong,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 2, 6, 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                sheetTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: AkTypography.sans,
+                                  fontSize: AkTypography.base,
+                                  fontWeight: FontWeight.w700,
+                                  color: c.fg,
+                                ),
+                              ),
+                            ),
+                            AkIconButton(
+                              tooltip: '上一条指令',
+                              size: AkControlSize.xs,
+                              icon: Icons.chevron_left,
+                              onPressed: _command <= 0
+                                  ? null
+                                  : () => _stepCommand(-1),
+                            ),
+                            AkIconButton(
+                              tooltip: '下一条指令',
+                              size: AkControlSize.xs,
+                              icon: Icons.chevron_right,
+                              onPressed: _command + 1 >= beat.commands.length
+                                  ? null
+                                  : () => _stepCommand(1),
+                            ),
+                            const SizedBox(width: 2),
+                            AkIconButton(
+                              key: const ValueKey('mobile-inspector-close'),
+                              tooltip: '收起属性',
+                              size: AkControlSize.xs,
+                              icon: Icons.close,
+                              onPressed: _closeMobileInspectorSheet,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Expanded(
+                child: ListView(
+                  controller: scrollController,
+                  padding: EdgeInsets.fromLTRB(14, 8, 14, 16 + bottomInset),
+                  children: [_buildInspectorWidget()],
+                ),
+              ),
+            ],
           ),
         ),
       ),
     );
-    if (mounted) sheetFormKey.currentState?.save();
   }
 
   /// 跨分镜批量替换说话人（P1-15）：不依赖桌面剧本台，选中原说话人、新说话人与作用域后一次写入撤销栈。
@@ -664,46 +796,252 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
 
   Widget _toolbar({required bool wide, required bool compact}) {
     final c = AkControlTheme.colorsOf(context);
-    final Widget workspaceTabs;
-    if (wide) {
-      workspaceTabs = AkTabs(
-        style: AkTabStyle.underline,
-        scrollable: false,
-        selectedIndex: _workspace.index,
-        onSelected: (i) => _selectWorkspace(_EditorWorkspace.values[i]),
-        items: const [
-          AkTabItem(label: '演出台', icon: Icons.movie_creation_outlined),
-          AkTabItem(label: '编排台', icon: Icons.grid_view_outlined),
-          AkTabItem(label: '剧本台', icon: Icons.table_rows_outlined),
-        ],
-      );
-    } else if (compact) {
-      // 移动端轻量化：仅保留演出台与分镜切换，不上桌面式剧本表格。
-      workspaceTabs = AkTabs(
-        style: AkTabStyle.pill,
-        scrollable: true,
-        selectedIndex: _workspace == _EditorWorkspace.board ? 1 : 0,
-        onSelected: (i) => _selectWorkspace(
-          i == 0 ? _EditorWorkspace.stage : _EditorWorkspace.board,
+    final menuButton = IgnorePointer(
+      ignoring: _busy,
+      child: Opacity(
+        opacity: _busy ? 0.45 : 1,
+        child: AkMenuButton<String>(
+          tooltip: '作品操作',
+          size: AkControlSize.sm,
+          onSelected: (action) async {
+            switch (action) {
+              case 'works':
+                _returnToWorks();
+              case 'search':
+                _openGlobalSearch();
+              case 'play':
+                if (widget.onPlayProject != null) {
+                  await widget.onPlayProject!(project);
+                }
+              case 'assets':
+                await _assets();
+              case 'replace_material':
+                await _replaceMaterials();
+              case 'speaker':
+                await _openBatchSpeakerDialog();
+              case 'export_menu':
+                await _openExportMenu();
+              case 'duplicate':
+                await _duplicateProject();
+              case 'delete':
+                await _deleteProject();
+              case 'check':
+                final issues = _validateNow(project);
+                await _issues(
+                  issues.isEmpty
+                      ? [const EditorIssue('没有发现结构问题。')]
+                      : issues,
+                  title: '作品检查',
+                ).then((outcome) {
+                  if (outcome.goto != null) _gotoIssue(outcome.goto!);
+                });
+            }
+          },
+          itemBuilder: (_) => [
+            if (compact) ...[
+              const AkMenuEntry(value: 'works', label: '返回本地作品'),
+              const AkMenuEntry(value: 'search', label: '全局搜索'),
+            ],
+            AkMenuEntry(
+              value: 'play',
+              enabled: widget.onPlayProject != null,
+              label: '播放作品',
+            ),
+            const AkMenuEntry(value: 'assets', label: '作品素材管理'),
+            const AkMenuEntry(value: 'replace_material', label: '批量替换素材'),
+            const AkMenuEntry(value: 'speaker', label: '批量替换对白说话人'),
+            const AkMenuEntry(value: 'export_menu', label: '导出…'),
+            const AkMenuEntry(value: 'duplicate', label: '复制作品'),
+            const AkMenuEntry(value: 'check', label: '检查作品'),
+            const AkMenuEntry.divider(),
+            const AkMenuEntry(value: 'delete', label: '删除作品', danger: true),
+          ],
         ),
-        items: const [
-          AkTabItem(label: '演出', icon: Icons.movie_creation_outlined),
-          AkTabItem(label: '分镜', icon: Icons.view_carousel_outlined),
-        ],
-      );
-    } else {
-      workspaceTabs = AkTabs(
-        style: AkTabStyle.underline,
-        scrollable: false,
-        selectedIndex: _workspace.index,
-        onSelected: (i) => _selectWorkspace(_EditorWorkspace.values[i]),
-        items: const [
-          AkTabItem(label: '演出台', icon: Icons.movie_creation_outlined),
-          AkTabItem(label: '分镜切换', icon: Icons.view_carousel_outlined),
-          AkTabItem(label: '剧本台', icon: Icons.table_rows_outlined),
+      ),
+    );
+    final titleButton = AkButton(
+      variant: AkButtonVariant.ghost,
+      size: AkControlSize.sm,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      onPressed: _busy
+          ? null
+          : () async {
+              final original = project;
+              final title = await _title('作品名称', original.title);
+              if (mounted &&
+                  title != null &&
+                  identical(project, original) &&
+                  title != project.title) {
+                _change(project.copyWith(title: title));
+              }
+            },
+      child: compact
+          ? Text(
+              project.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AkTypography.sans,
+                fontSize: AkTypography.md,
+                fontWeight: FontWeight.w700,
+                color: c.fg,
+              ),
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  project.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.md,
+                    fontWeight: FontWeight.w700,
+                    color: c.fg,
+                  ),
+                ),
+                Text(
+                  _status,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.overline,
+                    color: c.fgMuted,
+                  ),
+                ),
+              ],
+            ),
+    );
+
+    if (compact) {
+      // 移动端双行紧凑顶栏：首行展示作品标题与高频主操作，次行用分段控件完整呈现「演出 / 分镜」。
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              if (_failedSave != null)
+                AkIconButton(
+                  tooltip: '保存失败，点击重试',
+                  size: AkControlSize.sm,
+                  color: c.danger,
+                  onPressed: _retrySave,
+                  icon: Icons.error_outline,
+                ),
+              AkIconButton(
+                tooltip: '本地作品',
+                size: AkControlSize.sm,
+                onPressed: _busy ? null : _returnToWorks,
+                icon: Icons.folder_open,
+              ),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: titleButton,
+                ),
+              ),
+              AkIconButton(
+                tooltip: _undoTooltip(),
+                size: AkControlSize.sm,
+                onPressed: _busy || _undo.isEmpty
+                    ? null
+                    : () => _history(redo: false),
+                icon: Icons.undo,
+              ),
+              AkIconButton(
+                tooltip: _redoTooltip(),
+                size: AkControlSize.sm,
+                onPressed: _busy || _redo.isEmpty
+                    ? null
+                    : () => _history(redo: true),
+                icon: Icons.redo,
+              ),
+              AkIconButton(
+                tooltip: '全屏试播',
+                size: AkControlSize.sm,
+                variant: AkButtonVariant.primary,
+                onPressed: _busy
+                    ? null
+                    : () => _preview(widget.settings.editorPreviewRange),
+                icon: Icons.play_arrow,
+              ),
+              menuButton,
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 4, 4),
+            child: Row(
+              children: [
+                AkSegmentedControl<int>(
+                  key: const ValueKey('mobile-workspace-switcher'),
+                  height: 28,
+                  selected: _workspace == _EditorWorkspace.board ? 1 : 0,
+                  onChanged: (i) => _selectWorkspace(
+                    i == 0 ? _EditorWorkspace.stage : _EditorWorkspace.board,
+                  ),
+                  segments: const [
+                    AkSegment(
+                      value: 0,
+                      label: '演出',
+                      icon: Icons.movie_creation_outlined,
+                    ),
+                    AkSegment(
+                      value: 1,
+                      label: '分镜',
+                      icon: Icons.view_carousel_outlined,
+                    ),
+                  ],
+                ),
+                const Spacer(),
+                AkIconButton(
+                  tooltip: '结构树',
+                  size: AkControlSize.sm,
+                  selected: _structureDrawerOpen,
+                  onPressed: () => setState(() {
+                    _structureDrawerOpen = !_structureDrawerOpen;
+                    if (_structureDrawerOpen) _mobileInspectorOpen = false;
+                  }),
+                  icon: Icons.account_tree_outlined,
+                ),
+                AkIconButton(
+                  tooltip: '全局搜索',
+                  size: AkControlSize.sm,
+                  onPressed: _busy ? null : _openGlobalSearch,
+                  icon: Icons.search,
+                ),
+                AkIconButton(
+                  key: const Key('editor-agent-toggle'),
+                  tooltip: '剧情助手',
+                  size: AkControlSize.sm,
+                  selected: _agentPanelOpen,
+                  onPressed: _busy ? null : _toggleAgentPanel,
+                  icon: Icons.smart_toy_outlined,
+                ),
+              ],
+            ),
+          ),
         ],
       );
     }
+
+    final workspaceTabs = AkTabs(
+      style: AkTabStyle.underline,
+      scrollable: false,
+      selectedIndex: _workspace.index,
+      onSelected: (i) => _selectWorkspace(_EditorWorkspace.values[i]),
+      items: wide
+          ? const [
+              AkTabItem(label: '演出台', icon: Icons.movie_creation_outlined),
+              AkTabItem(label: '编排台', icon: Icons.grid_view_outlined),
+              AkTabItem(label: '剧本台', icon: Icons.table_rows_outlined),
+            ]
+          : const [
+              AkTabItem(label: '演出台', icon: Icons.movie_creation_outlined),
+              AkTabItem(label: '分镜切换', icon: Icons.view_carousel_outlined),
+              AkTabItem(label: '剧本台', icon: Icons.table_rows_outlined),
+            ],
+    );
 
     return Row(
       children: [
@@ -724,63 +1062,9 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
         Expanded(
           child: Align(
             alignment: Alignment.centerLeft,
-            child: AkButton(
-              variant: AkButtonVariant.ghost,
-              size: AkControlSize.sm,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              onPressed: _busy
-                  ? null
-                  : () async {
-                      final original = project;
-                      final title = await _title('作品名称', original.title);
-                      if (mounted &&
-                          title != null &&
-                          identical(project, original) &&
-                          title != project.title) {
-                        _change(project.copyWith(title: title));
-                      }
-                    },
-              child: compact
-                  ? Text(
-                      project.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: AkTypography.sans,
-                        fontSize: AkTypography.md,
-                        fontWeight: FontWeight.w700,
-                        color: c.fg,
-                      ),
-                    )
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          project.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontFamily: AkTypography.sans,
-                            fontSize: AkTypography.md,
-                            fontWeight: FontWeight.w700,
-                            color: c.fg,
-                          ),
-                        ),
-                        Text(
-                          _status,
-                          style: TextStyle(
-                            fontFamily: AkTypography.sans,
-                            fontSize: AkTypography.overline,
-                            color: c.fgMuted,
-                          ),
-                        ),
-                      ],
-                    ),
-            ),
+            child: titleButton,
           ),
         ),
-        // 极窄屏让标签优先于标题，标签可横向滚动，避免顶栏溢出。
         if (wide) workspaceTabs else Flexible(flex: 4, child: workspaceTabs),
         if (wide) ...[
           const SizedBox(width: 8),
@@ -809,8 +1093,10 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
             tooltip: '结构树',
             size: AkControlSize.sm,
             selected: _structureDrawerOpen,
-            onPressed: () =>
-                setState(() => _structureDrawerOpen = !_structureDrawerOpen),
+            onPressed: () => setState(() {
+              _structureDrawerOpen = !_structureDrawerOpen;
+              if (_structureDrawerOpen) _mobileInspectorOpen = false;
+            }),
             icon: Icons.account_tree_outlined,
           ),
           AkIconButton(
@@ -822,31 +1108,20 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
         ],
         if (widget.store.isDesktop &&
             widget.mcpHostController != null &&
-            _project != null &&
-            !compact) ...[
+            _project != null) ...[
           const SizedBox(width: 4),
           _buildMcpToolbarChip(widget.mcpHostController!, _project!),
         ],
-        if (compact)
-          AkIconButton(
-            key: const Key('editor-agent-toggle'),
-            tooltip: '剧情助手',
-            size: AkControlSize.sm,
-            selected: _agentPanelOpen,
-            onPressed: _busy ? null : _toggleAgentPanel,
-            icon: Icons.smart_toy_outlined,
-          )
-        else
-          AkButton(
-            key: const Key('editor-agent-toggle'),
-            tooltip: '剧情助手',
-            size: AkControlSize.sm,
-            variant: AkButtonVariant.ghost,
-            selected: _agentPanelOpen,
-            onPressed: _busy ? null : _toggleAgentPanel,
-            icon: Icons.smart_toy_outlined,
-            label: '剧情助手',
-          ),
+        AkButton(
+          key: const Key('editor-agent-toggle'),
+          tooltip: '剧情助手',
+          size: AkControlSize.sm,
+          variant: AkButtonVariant.ghost,
+          selected: _agentPanelOpen,
+          onPressed: _busy ? null : _toggleAgentPanel,
+          icon: Icons.smart_toy_outlined,
+          label: '剧情助手',
+        ),
         AkIconButton(
           tooltip: _undoTooltip(),
           size: AkControlSize.sm,
@@ -861,91 +1136,17 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           onPressed: _busy || _redo.isEmpty ? null : () => _history(redo: true),
           icon: Icons.redo,
         ),
-        if (compact)
-          AkIconButton(
-            tooltip: '全屏试播',
-            size: AkControlSize.sm,
-            variant: AkButtonVariant.primary,
-            onPressed: _busy
-                ? null
-                : () => _preview(widget.settings.editorPreviewRange),
-            icon: Icons.play_arrow,
-          )
-        else ...[
-          const SizedBox(width: 4),
-          AkButton(
-            variant: AkButtonVariant.primary,
-            size: AkControlSize.sm,
-            onPressed: _busy
-                ? null
-                : () => _preview(widget.settings.editorPreviewRange),
-            icon: Icons.play_arrow,
-            label: '全屏试播',
-          ),
-        ],
-        IgnorePointer(
-          ignoring: _busy,
-          child: Opacity(
-            opacity: _busy ? 0.45 : 1,
-            child: AkMenuButton<String>(
-              tooltip: '作品操作',
-              size: AkControlSize.sm,
-              onSelected: (action) async {
-                switch (action) {
-                  case 'works':
-                    _returnToWorks();
-                  case 'search':
-                    _openGlobalSearch();
-                  case 'play':
-                    if (widget.onPlayProject != null) {
-                      await widget.onPlayProject!(project);
-                    }
-                  case 'assets':
-                    await _assets();
-                  case 'replace_material':
-                    await _replaceMaterials();
-                  case 'speaker':
-                    await _openBatchSpeakerDialog();
-                  case 'export_menu':
-                    await _openExportMenu();
-                  case 'duplicate':
-                    await _duplicateProject();
-                  case 'delete':
-                    await _deleteProject();
-                  case 'check':
-                    final issues = _validateNow(project);
-                    await _issues(
-                      issues.isEmpty
-                          ? [const EditorIssue('没有发现结构问题。')]
-                          : issues,
-                      title: '作品检查',
-                    ).then((outcome) {
-                      if (outcome.goto != null) _gotoIssue(outcome.goto!);
-                    });
-                }
-              },
-              itemBuilder: (_) => [
-                if (compact) ...[
-                  const AkMenuEntry(value: 'works', label: '返回本地作品'),
-                  const AkMenuEntry(value: 'search', label: '全局搜索'),
-                ],
-                AkMenuEntry(
-                  value: 'play',
-                  enabled: widget.onPlayProject != null,
-                  label: '播放作品',
-                ),
-                const AkMenuEntry(value: 'assets', label: '作品素材管理'),
-                const AkMenuEntry(value: 'replace_material', label: '批量替换素材'),
-                const AkMenuEntry(value: 'speaker', label: '批量替换对白说话人'),
-                const AkMenuEntry(value: 'export_menu', label: '导出…'),
-                const AkMenuEntry(value: 'duplicate', label: '复制作品'),
-                const AkMenuEntry(value: 'check', label: '检查作品'),
-                const AkMenuEntry.divider(),
-                const AkMenuEntry(value: 'delete', label: '删除作品', danger: true),
-              ],
-            ),
-          ),
+        const SizedBox(width: 4),
+        AkButton(
+          variant: AkButtonVariant.primary,
+          size: AkControlSize.sm,
+          onPressed: _busy
+              ? null
+              : () => _preview(widget.settings.editorPreviewRange),
+          icon: Icons.play_arrow,
+          label: '全屏试播',
         ),
+        menuButton,
       ],
     );
   }
@@ -1043,7 +1244,10 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     );
   }
 
-  Widget _commandHeader({required bool showBeatActions}) {
+  Widget _commandHeader({
+    required bool showBeatActions,
+    bool mobileLayout = false,
+  }) {
     final c = AkControlTheme.colorsOf(context);
     final multiCount = _selectedCommands.length;
     return Row(
@@ -1069,7 +1273,11 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
-                    multiCount > 1 ? '已选 $multiCount 条' : 'Shift 连选 · Ctrl 增减',
+                    multiCount > 1
+                        ? '已选 $multiCount 条'
+                        : mobileLayout
+                        ? '长按多选'
+                        : 'Shift 连选 · Ctrl 增减',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1378,9 +1586,15 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     return '$label → $to';
   }
 
-  Widget _commands({required bool inlineInspector}) => Column(
+  Widget _commands({
+    required bool inlineInspector,
+    bool mobileLayout = false,
+  }) => Column(
     children: [
-      _commandHeader(showBeatActions: inlineInspector),
+      _commandHeader(
+        showBeatActions: inlineInspector || mobileLayout,
+        mobileLayout: mobileLayout,
+      ),
       // 只有显式多选态（长按/Ctrl/勾选）才显示批量条，轻点单行不进入多选。
       if (_multiSelect && _selectedCommands.isNotEmpty) _batchBar(),
       Expanded(
@@ -1434,7 +1648,10 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
           child: ReorderableListView(
             buildDefaultDragHandles: false,
             onReorderItem: _reorderCommands,
-            children: _commandRows(inlineInspector: inlineInspector),
+            children: _commandRows(
+              inlineInspector: inlineInspector,
+              mobileLayout: mobileLayout,
+            ),
           ),
         ),
       ),
@@ -1578,13 +1795,16 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
     }
   }
 
-  /// 窄屏指令行与内联检查器合并为单个可重排 item，
-  /// 避免检查器成为独立拖动单位导致索引错位。
-  List<Widget> _commandRows({required bool inlineInspector}) {
+  /// 窄屏指令行保持紧凑单行；参数编辑改走页内可拖拽底部属性抽屉。
+  List<Widget> _commandRows({
+    required bool inlineInspector,
+    bool mobileLayout = false,
+  }) {
     final c = AkControlTheme.colorsOf(context);
+    final isMobile = inlineInspector || mobileLayout;
     final multiMode = _multiSelect && _selectedCommands.isNotEmpty;
     final aiHighlighted = _isAiHighlightedBeat();
-    // 只有显式多选态才显示勾选框，轻点单行不影响多选，长按一行才进入多选。
+    // 只有显式多选态才显示勾选框，轻点单行只切播放头（再点打开抽屉），长按一行才进入多选。
     return [
       if (beat.commands.isEmpty)
         Padding(
@@ -1636,7 +1856,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
       for (final (i, entry) in beat.commands.indexed)
         Column(
           // 行身份按位置而非指令对象标识：每次输入都会创建新的指令对象，
-          // 用 ObjectKey(entry) 会让内联检查器随整行被替换，输入一次即丢焦点。
+          // 用 ObjectKey(entry) 会让聚焦中的控件随整行被替换。
           key: ValueKey('command-$i'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1651,7 +1871,7 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                   unawaited(_handleCommandContextAction(i, action)),
               child: _HoverableCommandRow(
                 index: i,
-                inlineInspector: inlineInspector,
+                inlineInspector: isMobile,
                 selected: i == _command,
                 multiSelected: _selectedCommands.contains(i),
                 multiMode: multiMode,
@@ -1662,9 +1882,18 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                     editorFields[entry.tag]?.$1 ??
                     '原始指令',
                 subtitleText: entry.raw ?? _commandSummary(entry),
-                onTap: () => _onTapCommandRow(i),
+                onTap: () => _onTapCommandRow(
+                  i,
+                  openInspectorIfSelected: mobileLayout,
+                ),
                 onToggleMulti: () => _toggleMultiCommand(i),
                 onInsertAfter: () => unawaited(_insertCommand(i)),
+                onEditCommand: mobileLayout
+                    ? () {
+                        if (i != _command) _selectCommand(i);
+                        _openMobileInspectorSheet();
+                      }
+                    : null,
                 onOpenMenuAt: (globalPosition) => unawaited(
                   _openCommandContextMenuAt(
                     i,
@@ -1679,12 +1908,18 @@ extension _StoryEditorPageWidgets on _StoryEditorPageState {
                     fromLongPress: true,
                   ),
                 ),
-                mobileTrailing: inlineInspector
+                mobileTrailing: isMobile
                     ? AkMenuButton<String>(
                         tooltip: '指令操作 ${i + 1}',
                         size: AkControlSize.xs,
                         onSelected: (action) => _commandAction(i, action),
                         itemBuilder: (_) => [
+                          if (mobileLayout)
+                            const AkMenuEntry(
+                              value: 'edit',
+                              label: '编辑属性',
+                              icon: Icons.tune,
+                            ),
                           const AkMenuEntry(value: 'duplicate', label: '复制指令'),
                           const AkMenuEntry(value: 'insert', label: '在此之后插入'),
                           ..._reorderMenu(i, beat.commands.length),
@@ -1759,6 +1994,7 @@ class _HoverableCommandRow extends StatefulWidget {
     required this.onInsertAfter,
     required this.onOpenMenuAt,
     required this.onLongPressMenuAt,
+    this.onEditCommand,
     this.mobileTrailing,
   });
 
@@ -1776,6 +2012,7 @@ class _HoverableCommandRow extends StatefulWidget {
   final VoidCallback onInsertAfter;
   final ValueChanged<Offset> onOpenMenuAt;
   final ValueChanged<Offset> onLongPressMenuAt;
+  final VoidCallback? onEditCommand;
   final Widget? mobileTrailing;
 
   @override
@@ -1904,6 +2141,17 @@ class _HoverableCommandRowState extends State<_HoverableCommandRow> {
             ? Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (widget.onEditCommand != null &&
+                      widget.selected &&
+                      !widget.multiMode)
+                    AkIconButton(
+                      key: ValueKey('command-edit-$i'),
+                      tooltip: '编辑属性 ${i + 1}',
+                      size: AkControlSize.xs,
+                      color: c.accent,
+                      icon: Icons.tune,
+                      onPressed: widget.onEditCommand,
+                    ),
                   if (widget.mobileTrailing != null) widget.mobileTrailing!,
                   ReorderableDragStartListener(
                     index: i,
