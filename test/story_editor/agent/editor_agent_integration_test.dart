@@ -1068,7 +1068,11 @@ void main() {
                 ),
         onOpenAiSettings: () => openedSettings++,
       );
-      await bridge.refreshAiSettings();
+      // 尚未读取密钥状态缓存前，不将已配置模型误报为缺密钥。
+      expect(
+        bridge.modelSwitchOptions.every((option) => option.hasApiKey),
+        isTrue,
+      );
       await bridge.bindProject(project);
       expect(bridge.onOpenAiSettings, isNotNull);
       bridge.onOpenAiSettings!.call();

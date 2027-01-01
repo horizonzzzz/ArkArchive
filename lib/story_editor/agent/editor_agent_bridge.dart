@@ -304,7 +304,7 @@ class EditorAgentBridge extends ChangeNotifier {
             protocolLabel: provider.protocol.shortLabel,
             supportsVision:
                 profile?.supportsVision ?? provider.effectiveSupportsVision,
-            hasApiKey: _providerKeyStatuses[provider.id] ?? false,
+            hasApiKey: _providerKeyStatuses[provider.id] ?? true,
           ),
         );
       }
@@ -371,7 +371,7 @@ class EditorAgentBridge extends ChangeNotifier {
       _setNotice('切换对话模型失败，请稍后重试', isError: true);
       return;
     }
-    var hasKey = _providerKeyStatuses[option.providerId] ?? false;
+    var hasKey = _providerKeyStatuses[option.providerId] ?? true;
     try {
       hasKey = await _settingsRepository.hasProviderApiKey(option.providerId);
     } catch (_) {
@@ -384,15 +384,23 @@ class EditorAgentBridge extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  /// 重新读取 AI 设置与各供应商密钥状态，供设置变更后刷新模型切换器。
-  Future<void> refreshAiSettings() async {
+  Future<void> _loadAiSettingsSnapshot() async {
     try {
       await _settingsRepository.loadSettings();
-      _providerKeyStatuses = await _settingsRepository
-          .readProviderKeyStatuses();
+      final statuses = await _settingsRepository.readProviderKeyStatuses();
+      if (!_disposed) {
+        _providerKeyStatuses = statuses;
+      }
     } catch (_) {
-      _providerKeyStatuses = const <String, bool>{};
+      if (!_disposed) {
+        _providerKeyStatuses = const <String, bool>{};
+      }
     }
+  }
+
+  /// 重新读取 AI 设置与各供应商密钥状态，供设置变更后刷新模型切换器。
+  Future<void> refreshAiSettings() async {
+    await _loadAiSettingsSnapshot();
     if (!_disposed) notifyListeners();
   }
 
@@ -688,6 +696,7 @@ class EditorAgentBridge extends ChangeNotifier {
     _hasRollbackSnapshot = false;
     await _detachController();
     _workspace = null;
+    final settingsFuture = _loadAiSettingsSnapshot();
     try {
       final loaded = await _loadMaterialsWithTimeout();
       if (_disposed || generation != _bindGeneration) return;
@@ -800,6 +809,7 @@ class EditorAgentBridge extends ChangeNotifier {
       } catch (_) {
         // 会话记录损坏时从空白历史继续，不影响编辑。
       }
+      await settingsFuture;
       if (_disposed || generation != _bindGeneration) return;
       _lastActionMessage = null;
       _lastErrorText = sessionFallbackError;
