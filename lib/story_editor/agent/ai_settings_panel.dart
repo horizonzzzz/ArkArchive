@@ -782,41 +782,41 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           ],
         ),
         const SizedBox(height: AkSpacing.s3),
-        Row(
-          children: [
-            Expanded(
-              child: AkSelect<String>(
-                key: const Key('ai-settings-protocol-filter'),
-                value: filter,
-                size: AkControlSize.sm,
-                expand: true,
-                mobileSheetTitle: '按协议筛选供应商',
-                items: [
-                  AkMenuEntry(value: '', label: '全部（${providers.length}）'),
-                  for (final protocol in ChatApiProtocol.values)
-                    AkMenuEntry(
-                      value: protocol.name,
-                      label: '${protocol.shortLabel}（${countFor(protocol)}）',
-                    ),
-                ],
-                onChanged: (value) {
-                  if (value != null) setState(() => _protocolFilter = value);
-                },
-              ),
-            ),
-            if (providers.isNotEmpty) ...[
-              const SizedBox(width: AkSpacing.s2),
-              AkButton(
-                key: const Key('ai-settings-quick-setup'),
-                label: '快速配置',
-                icon: Icons.bolt_outlined,
-                variant: AkButtonVariant.outline,
-                size: AkControlSize.sm,
-                onPressed: () => unawaited(_openQuickSetup()),
-              ),
-            ],
-            const SizedBox(width: AkSpacing.s2),
-            AkButton(
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final protocolSelect = AkSelect<String>(
+              key: const Key('ai-settings-protocol-filter'),
+              value: filter,
+              size: AkControlSize.sm,
+              expand: true,
+              mobileSheetTitle: '按协议筛选供应商',
+              items: [
+                AkMenuEntry(value: '', label: '全部（${providers.length}）'),
+                for (final protocol in ChatApiProtocol.values)
+                  AkMenuEntry(
+                    value: protocol.name,
+                    label: '${protocol.shortLabel}（${countFor(protocol)}）',
+                  ),
+              ],
+              onChanged: (value) {
+                if (value != null) setState(() => _protocolFilter = value);
+              },
+            );
+            final isWide = providers.isEmpty
+                ? constraints.maxWidth >= 280
+                : constraints.maxWidth >= 480;
+            final quickButton = providers.isEmpty
+                ? null
+                : AkButton(
+                    key: const Key('ai-settings-quick-setup'),
+                    label: '快速配置',
+                    icon: Icons.bolt_outlined,
+                    variant: AkButtonVariant.outline,
+                    size: AkControlSize.sm,
+                    expand: !isWide,
+                    onPressed: () => unawaited(_openQuickSetup()),
+                  );
+            final addButton = AkButton(
               key: const Key('ai-settings-add-provider'),
               label: providers.isEmpty ? '专业配置' : '添加供应商',
               icon: providers.isEmpty ? Icons.tune : Icons.add,
@@ -824,9 +824,40 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
                   ? AkButtonVariant.outline
                   : AkButtonVariant.primary,
               size: AkControlSize.sm,
+              expand: !isWide,
               onPressed: () => unawaited(_openProviderEditor()),
-            ),
-          ],
+            );
+            if (isWide) {
+              return Row(
+                children: [
+                  Expanded(child: protocolSelect),
+                  if (quickButton != null) ...[
+                    const SizedBox(width: AkSpacing.s2),
+                    quickButton,
+                  ],
+                  const SizedBox(width: AkSpacing.s2),
+                  addButton,
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (quickButton != null)
+                  Row(
+                    children: [
+                      Expanded(child: quickButton),
+                      const SizedBox(width: AkSpacing.s2),
+                      Expanded(child: addButton),
+                    ],
+                  )
+                else
+                  addButton,
+                const SizedBox(height: AkSpacing.s2),
+                protocolSelect,
+              ],
+            );
+          },
         ),
         const SizedBox(height: AkSpacing.s3),
         if (providers.isEmpty)
@@ -933,6 +964,11 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
         ? '未选择模型'
         : provider.activeModelId.trim();
 
+    final showVisionIcon = profile != null
+        ? profile.supportsVision
+        : (cacheMatches && cache.visionOk);
+    final showThinkingIcon = profile != null && profile.supportsThinking;
+    final showToolsIcon = cacheMatches && cache.toolsOk;
     return Container(
       key: Key('ai-provider-card-${provider.id}'),
       margin: const EdgeInsets.only(bottom: AkSpacing.s3),
@@ -989,47 +1025,34 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           ),
           const SizedBox(height: AkSpacing.s2),
           Wrap(
-            spacing: 4,
+            spacing: 6,
             runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               AkTag(provider.protocol.shortLabel, tone: AkTagTone.outline),
-              AkTag(
-                keySaved ? '已保存密钥' : '未保存密钥',
-                tone: keySaved ? AkTagTone.successSoft : AkTagTone.subtle,
-              ),
-              if (cacheMatches) ...[
-                AkTag(
-                  cache.authOk ? '鉴权通过' : '鉴权失败',
-                  tone: cache.authOk
-                      ? AkTagTone.successSoft
-                      : AkTagTone.dangerSoft,
+              if (showVisionIcon)
+                _ModelCapabilityBadge.vision(
+                  key: Key('ai-provider-cap-vision-${provider.id}'),
                 ),
-                AkTag(
-                  cache.toolsOk ? '支持工具调用' : '不支持工具调用',
-                  tone: cache.toolsOk ? AkTagTone.successSoft : AkTagTone.subtle,
+              if (showThinkingIcon)
+                _ModelCapabilityBadge.thinking(
+                  key: Key('ai-provider-cap-thinking-${provider.id}'),
+                  effort: profile.reasoningEffort.trim(),
                 ),
-                AkTag(
-                  cache.visionOk ? '支持识图' : '不支持识图',
-                  tone: cache.visionOk
-                      ? AkTagTone.successSoft
-                      : AkTagTone.subtle,
+              if (showToolsIcon)
+                _ModelCapabilityBadge.tools(
+                  key: Key('ai-provider-cap-tools-${provider.id}'),
                 ),
-                if (cache.errorSummary != null &&
-                    cache.errorSummary!.trim().isNotEmpty)
-                  AkTag(cache.errorSummary!, tone: AkTagTone.warningSoft),
-              ],
-              if (profile != null && profile.supportsThinking)
-                AkTag(
-                  profile.reasoningEffort.trim().isNotEmpty
-                      ? '思考·${profile.reasoningEffort.trim()}'
-                      : '思考',
-                  tone: AkTagTone.accentSoft,
-                ),
-              if (profile != null)
-                AkTag(
-                  '上下文 ${AiModelProfile.formatContextWindowTokens(profile.effectiveContextWindowTokens)}',
-                  tone: AkTagTone.subtle,
-                ),
+              if (!keySaved && !provider.allowLanHttp)
+                const AkTag('未保存密钥', tone: AkTagTone.warningSoft),
+              if (cacheMatches && !cache.authOk)
+                const AkTag('鉴权失败', tone: AkTagTone.dangerSoft),
+              if (cacheMatches && cache.authOk && !cache.toolsOk)
+                const AkTag('不支持工具调用', tone: AkTagTone.warningSoft),
+              if (cacheMatches &&
+                  cache.errorSummary != null &&
+                  cache.errorSummary!.trim().isNotEmpty)
+                AkTag(cache.errorSummary!, tone: AkTagTone.warningSoft),
             ],
           ),
           const SizedBox(height: AkSpacing.s2),
@@ -1988,30 +2011,32 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
                                   ),
                                 ),
                                 const SizedBox(width: AkSpacing.s1),
-                                Wrap(
-                                  spacing: 4,
-                                  runSpacing: 4,
-                                  alignment: WrapAlignment.end,
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    if (exists)
+                                    if (exists) ...[
                                       const AkTag(
                                         '已添加',
                                         tone: AkTagTone.outline,
                                       ),
+                                      if (info.supportsVision == true ||
+                                          info.supportsThinking == true)
+                                        const SizedBox(width: 4),
+                                    ],
                                     if (info.supportsVision == true)
-                                      const AkTag(
-                                        '图片',
-                                        tone: AkTagTone.successSoft,
-                                      )
-                                    else if (info.supportsVision == false)
-                                      const AkTag(
-                                        '纯文本',
-                                        tone: AkTagTone.subtle,
+                                      _ModelCapabilityBadge.vision(
+                                        key: Key(
+                                          'ai-model-picker-cap-vision-${info.id}',
+                                        ),
                                       ),
+                                    if (info.supportsVision == true &&
+                                        info.supportsThinking == true)
+                                      const SizedBox(width: 4),
                                     if (info.supportsThinking == true)
-                                      const AkTag(
-                                        '思考',
-                                        tone: AkTagTone.accentSoft,
+                                      _ModelCapabilityBadge.thinking(
+                                        key: Key(
+                                          'ai-model-picker-cap-thinking-${info.id}',
+                                        ),
                                       ),
                                   ],
                                 ),
@@ -2812,7 +2837,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                       fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
                     ),
                   ),
-                  if (profile.displayName.isNotEmpty)
+                  if (profile.displayName.isNotEmpty &&
+                      profile.displayName != modelId)
                     Text(
                       profile.displayName,
                       maxLines: 1,
@@ -2822,38 +2848,25 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                 ],
               ),
             ),
-            const SizedBox(width: AkSpacing.s1),
-            Flexible(
-              child: Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                alignment: WrapAlignment.end,
+            if (profile.supportsVision || profile.supportsThinking) ...[
+              const SizedBox(width: AkSpacing.s2),
+              Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (isActive)
-                    const AkTag('当前', tone: AkTagTone.accentSoft),
-                  AkTag(
-                    profile.supportsVision ? '图片' : '纯文本',
-                    tone: profile.supportsVision
-                        ? AkTagTone.successSoft
-                        : AkTagTone.subtle,
-                  ),
-                  if (profile.supportsThinking)
-                    AkTag(
-                      profile.reasoningEffort.trim().isNotEmpty
-                          ? '思考·${profile.reasoningEffort.trim()}'
-                          : '思考',
-                      tone: AkTagTone.accentSoft,
+                  if (profile.supportsVision)
+                    _ModelCapabilityBadge.vision(
+                      key: Key('ai-model-profile-cap-vision-$modelId'),
                     ),
-                  AkTag(
-                    key: Key('ai-model-profile-context-badge-$modelId'),
-                    profile.contextWindowTokens == null
-                        ? '上下文 默认 ${AiModelProfile.formatContextWindowTokens(AiModelProfile.defaultContextWindowTokens)}'
-                        : '上下文 ${AiModelProfile.formatContextWindowTokens(profile.contextWindowTokens!)}',
-                    tone: AkTagTone.subtle,
-                  ),
+                  if (profile.supportsVision && profile.supportsThinking)
+                    const SizedBox(width: 4),
+                  if (profile.supportsThinking)
+                    _ModelCapabilityBadge.thinking(
+                      key: Key('ai-model-profile-cap-thinking-$modelId'),
+                      effort: profile.reasoningEffort.trim(),
+                    ),
                 ],
               ),
-            ),
+            ],
             const SizedBox(width: 4),
             AkIconButton(
               key: Key('ai-model-profile-expand-$modelId'),
@@ -3697,6 +3710,94 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
               : () => unawaited(_submitTestAndSave()),
         ),
       ],
+    );
+  }
+}
+
+enum _ModelCapabilityKind { vision, thinking, tools }
+
+/// 紧凑的模型能力图标徽章（仿 Cherry Studio 能力图标，遵循 Ak 直角与语义色令牌）。
+class _ModelCapabilityBadge extends StatelessWidget {
+  const _ModelCapabilityBadge.vision({super.key})
+    : kind = _ModelCapabilityKind.vision,
+      suffix = null;
+
+  const _ModelCapabilityBadge.thinking({super.key, String? effort})
+    : kind = _ModelCapabilityKind.thinking,
+      suffix = effort;
+
+  const _ModelCapabilityBadge.tools({super.key})
+    : kind = _ModelCapabilityKind.tools,
+      suffix = null;
+
+  final _ModelCapabilityKind kind;
+  final String? suffix;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final trimmedSuffix = suffix?.trim() ?? '';
+    final (icon, fg, bg, border, tooltip) = switch (kind) {
+      _ModelCapabilityKind.vision => (
+        Icons.visibility_outlined,
+        c.success,
+        c.successBg,
+        c.success.withValues(alpha: 0.30),
+        '支持图片输入',
+      ),
+      _ModelCapabilityKind.thinking => (
+        Icons.lightbulb_outline,
+        c.accent,
+        c.accentSubtle,
+        c.accentMuted,
+        trimmedSuffix.isEmpty ? '支持思考' : '支持思考（默认强度：$trimmedSuffix）',
+      ),
+      _ModelCapabilityKind.tools => (
+        Icons.build_outlined,
+        c.warning,
+        c.warningBg,
+        c.warning.withValues(alpha: 0.32),
+        '支持工具调用',
+      ),
+    };
+    final hasSuffix = trimmedSuffix.isNotEmpty;
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        label: tooltip,
+        child: Container(
+          height: AkSizing.tagHeight,
+          constraints: const BoxConstraints(minWidth: AkSizing.tagHeight),
+          padding: EdgeInsets.symmetric(horizontal: hasSuffix ? 5 : 3),
+          decoration: BoxDecoration(
+            color: bg,
+            border: Border.all(color: border),
+            borderRadius: AkRadius.none,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 13, color: fg),
+              if (hasSuffix) ...[
+                const SizedBox(width: 3),
+                Text(
+                  trimmedSuffix,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.overline,
+                    fontWeight: FontWeight.w600,
+                    color: fg,
+                    height: 1.1,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

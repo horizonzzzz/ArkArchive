@@ -96,7 +96,8 @@ void main() {
     expect(provider.allowLanHttp, isTrue);
     expect(settings.chat.activeProviderId, provider.id);
     expect(find.text('Ollama 本地模型'), findsOneWidget);
-    expect(find.text('未保存密钥'), findsOneWidget);
+    expect(find.text('未保存密钥'), findsNothing);
+    expect(find.text('已保存密钥'), findsNothing);
     expect(find.text('使用中'), findsOneWidget);
   });
 
@@ -135,15 +136,21 @@ void main() {
       ),
     );
 
-    expect(find.text('已保存密钥'), findsWidgets);
+    // 供应商卡片不再堆砌「已保存密钥」冗余标签，生图区域保持独立提示。
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('ai-provider-card-p1')),
+        matching: find.text('已保存密钥'),
+      ),
+      findsNothing,
+    );
     expect(find.text('图片密钥已保存'), findsOneWidget);
     await tapKey(tester, 'ai-settings-clear-image-key');
     expect(imageCleared, 1);
-    expect(find.text('已保存密钥'), findsWidgets);
 
     await tapKey(tester, 'ai-provider-edit-p1');
     await tester.pumpAndSettle();
-    expect(find.text('已保存密钥'), findsWidgets);
+    expect(find.text('已保存密钥'), findsOneWidget);
     await tapKey(tester, 'ai-provider-editor-clear-key');
     expect(find.text('密钥将在保存后清除'), findsOneWidget);
     await tapKey(tester, 'ai-provider-editor-save');
@@ -472,12 +479,21 @@ void main() {
       ),
       findsOneWidget,
     );
+    // 正常态不显示「鉴权通过」「支持工具调用」等冗余文字标签，改为紧凑能力图标。
     expect(
       find.descendant(
         of: find.byKey(const Key('ai-provider-card-p2')),
         matching: find.text('鉴权通过'),
       ),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const Key('ai-provider-cap-tools-p2')),
       findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('ai-provider-cap-vision-p2')),
+      findsNothing,
     );
   });
 
@@ -659,14 +675,31 @@ void main() {
       find.byKey(const Key('ai-model-profile-my-custom-model')),
       findsOneWidget,
     );
+    // 模型头部不再展示上下文数字徽章，改为紧凑能力图标（默认支持图片、不支持思考）。
     expect(
       find.byKey(const Key('ai-model-profile-context-badge-my-custom-model')),
+      findsNothing,
+    );
+    expect(find.textContaining('上下文 默认'), findsNothing);
+    expect(
+      find.byKey(const Key('ai-model-profile-cap-vision-my-custom-model')),
       findsOneWidget,
     );
-    expect(find.text('上下文 默认 256K'), findsOneWidget);
+    expect(
+      find.byKey(const Key('ai-model-profile-cap-thinking-my-custom-model')),
+      findsNothing,
+    );
 
     await tapKey(tester, 'ai-model-profile-vision-my-custom-model');
     await tapKey(tester, 'ai-model-profile-thinking-my-custom-model');
+    expect(
+      find.byKey(const Key('ai-model-profile-cap-vision-my-custom-model')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const Key('ai-model-profile-cap-thinking-my-custom-model')),
+      findsOneWidget,
+    );
     expect(
       find.byKey(const Key('ai-model-profile-effort-my-custom-model')),
       findsOneWidget,
@@ -1155,5 +1188,106 @@ void main() {
     expect(saved.reasoningEfforts, ['low', 'high', 'max']);
     expect(saved.maxOutputTokens, 393216);
     expect(saved.contextWindowTokens, 128000);
+  });
+
+  testWidgets('窄屏下协议筛选下拉独占整行不被挤压，卡片仅以图标展示模型能力且无冗余标签', (tester) async {
+    setTestSurface(tester, size: const Size(360, 900));
+    final settings = AiSettings(
+      chat: AiChatConfig(
+        enabled: true,
+        activeProviderId: 'deepseek',
+        providers: [
+          AiChatProviderProfile(
+            id: 'deepseek',
+            name: 'DeepSeek',
+            protocol: ChatApiProtocol.openaiCompletions,
+            baseUrl: 'https://api.deepseek.com',
+            activeModelId: 'deepseek-flash',
+            modelProfiles: const {
+              'deepseek-flash': AiModelProfile(
+                modelId: 'deepseek-flash',
+                displayName: 'DeepSeek V4 Flash',
+                supportsVision: true,
+                supportsThinking: true,
+                contextWindowTokens: 1048576,
+              ),
+            },
+            capabilityCache: ModelCapabilityCache(
+              baseUrl: 'https://api.deepseek.com',
+              modelId: 'deepseek-flash',
+              protocol: ChatApiProtocol.openaiCompletions,
+              authOk: true,
+              toolsOk: true,
+              visionOk: true,
+              testedAt: DateTime.utc(2027, 1, 1),
+            ),
+            lastLatencyMs: 320,
+          ),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      wrapAgentWidget(
+        SingleChildScrollView(
+          child: AiSettingsPanel(
+            settings: settings,
+            providerKeyStatuses: const {'deepseek': true},
+            onChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+
+    // 窄屏下协议筛选下拉独占整行，宽度充足，不再被按钮挤压。
+    final filterRect = tester.getRect(
+      find.byKey(const Key('ai-settings-protocol-filter')),
+    );
+    final quickRect = tester.getRect(
+      find.byKey(const Key('ai-settings-quick-setup')),
+    );
+    final addRect = tester.getRect(
+      find.byKey(const Key('ai-settings-add-provider')),
+    );
+    expect(filterRect.width, greaterThan(220));
+    expect(filterRect.top, greaterThanOrEqualTo(quickRect.bottom - 1));
+    expect(filterRect.top, greaterThanOrEqualTo(addRect.bottom - 1));
+
+    // 卡片不再展示「已保存密钥」「鉴权通过」「上下文」等冗余文字标签。
+    final card = find.byKey(const Key('ai-provider-card-deepseek'));
+    expect(
+      find.descendant(of: card, matching: find.text('已保存密钥')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('鉴权通过')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: card, matching: find.textContaining('上下文')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('支持识图')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('支持工具调用')),
+      findsNothing,
+    );
+
+    // 改为紧凑能力图标徽章展示（识图 / 思考 / 工具调用）。
+    expect(
+      find.byKey(const Key('ai-provider-cap-vision-deepseek')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('ai-provider-cap-thinking-deepseek')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('ai-provider-cap-tools-deepseek')),
+      findsOneWidget,
+    );
   });
 }

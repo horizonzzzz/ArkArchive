@@ -321,6 +321,7 @@ class _QuickAiSetupSheetState extends State<QuickAiSetupSheet> {
   Widget _visionTag(AiModelProfile profile) => AkTag(
     profile.supportsVision ? '支持图片' : '纯文本',
     key: Key('quick-ai-model-vision-${profile.modelId}'),
+    icon: profile.supportsVision ? Icons.visibility_outlined : null,
     tone: profile.supportsVision ? AkTagTone.successSoft : AkTagTone.subtle,
   );
 
@@ -585,13 +586,20 @@ class _QuickAiSetupSheetState extends State<QuickAiSetupSheet> {
                               key: Key(
                                 'quick-ai-model-option-vision-${item.modelId}',
                               ),
+                              icon: item.supportsVision
+                                  ? Icons.visibility_outlined
+                                  : null,
                               tone: item.supportsVision
                                   ? AkTagTone.successSoft
                                   : AkTagTone.subtle,
                             ),
                             if (item.supportsThinking &&
                                 item.reasoningEfforts.isNotEmpty)
-                              const AkTag('思考', tone: AkTagTone.accentSoft),
+                              const AkTag(
+                                '思考',
+                                icon: Icons.lightbulb_outline,
+                                tone: AkTagTone.accentSoft,
+                              ),
                           ],
                         ),
                       ],
