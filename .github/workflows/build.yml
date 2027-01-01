@@ -6,6 +6,12 @@ on:
     tags: [ '**' ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      android_arm64_only:
+        description: '仅构建 arm64-v8a 测试 APK（不发布 Release）'
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -44,7 +50,7 @@ jobs:
   # 1. Android ARM (arm64-v8a & armeabi-v7a)
   # ==========================================
   build-android:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     needs: [check]
     name: Android (ARM)
     runs-on: ubuntu-latest
@@ -95,18 +101,30 @@ jobs:
           EOF
 
       - name: Build APKs (Per ABI)
+        env:
+          ARM64_ONLY: ${{ inputs.android_arm64_only == true }}
         # 分包与通用包共用同一个 versionCode：否则先装分包再装通用包会被判为降级。
-        run: flutter build apk --release --split-per-abi -P force-version-code-ignoring-abi=true
+        run: |
+          if [ "$ARM64_ONLY" = "true" ]; then
+            flutter build apk --release --split-per-abi --target-platform android-arm64 -P force-version-code-ignoring-abi=true
+          else
+            flutter build apk --release --split-per-abi -P force-version-code-ignoring-abi=true
+          fi
 
       - name: Stage APKs
+        env:
+          ARM64_ONLY: ${{ inputs.android_arm64_only == true }}
         run: |
           mkdir -p dist
           version=$(sed -n 's/^version: \([^+]*\).*/\1/p' pubspec.yaml)
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/arknights_story_player-v${version}-android-arm64-v8a.apk"
-          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "dist/arknights_story_player-v${version}-android-armeabi-v7a.apk"
-          cp build/app/outputs/flutter-apk/app-x86_64-release.apk "dist/arknights_story_player-v${version}-android-x64.apk"
+          if [ "$ARM64_ONLY" != "true" ]; then
+            cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "dist/arknights_story_player-v${version}-android-armeabi-v7a.apk"
+            cp build/app/outputs/flutter-apk/app-x86_64-release.apk "dist/arknights_story_player-v${version}-android-x64.apk"
+          fi
 
       - name: Build Universal APK
+        if: ${{ inputs.android_arm64_only != true }}
         run: |
           version=$(sed -n 's/^version: \([^+]*\).*/\1/p' pubspec.yaml)
           flutter build apk --release
