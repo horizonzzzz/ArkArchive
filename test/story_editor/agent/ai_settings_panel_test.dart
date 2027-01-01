@@ -1190,7 +1190,7 @@ void main() {
     expect(saved.contextWindowTokens, 128000);
   });
 
-  testWidgets('窄屏下协议筛选下拉独占整行不被挤压，卡片仅以图标展示模型能力且无冗余标签', (tester) async {
+  testWidgets('窄屏下协议筛选下拉独占整行不被挤压，卡片能力图标与操作栏不溢出', (tester) async {
     setTestSurface(tester, size: const Size(360, 900));
     final settings = AiSettings(
       chat: AiChatConfig(
@@ -1223,6 +1223,16 @@ void main() {
             ),
             lastLatencyMs: 320,
           ),
+          const AiChatProviderProfile(
+            id: 'backup',
+            name: 'Backup',
+            protocol: ChatApiProtocol.openaiCompletions,
+            baseUrl: 'https://api.example.com',
+            activeModelId: 'model-a',
+            modelProfiles: {
+              'model-a': AiModelProfile(modelId: 'model-a'),
+            },
+          ),
         ],
       ),
     );
@@ -1232,7 +1242,7 @@ void main() {
         SingleChildScrollView(
           child: AiSettingsPanel(
             settings: settings,
-            providerKeyStatuses: const {'deepseek': true},
+            providerKeyStatuses: const {'deepseek': true, 'backup': true},
             onChanged: (_) {},
           ),
         ),
@@ -1289,5 +1299,30 @@ void main() {
       find.byKey(const Key('ai-provider-cap-tools-deepseek')),
       findsOneWidget,
     );
+
+    // 未启用卡片使用精简文案「启用」，且两个按钮与 4 个图标都不超出卡片右边界。
+    final backupCard = find.byKey(const Key('ai-provider-card-backup'));
+    final backupRect = tester.getRect(backupCard);
+    expect(
+      find.descendant(of: backupCard, matching: find.text('启用')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: backupCard, matching: find.text('切换启用')),
+      findsNothing,
+    );
+    for (final key in const [
+      'ai-provider-activate-backup',
+      'ai-provider-test-backup',
+      'ai-provider-model-menu-backup',
+      'ai-provider-edit-backup',
+      'ai-provider-duplicate-backup',
+      'ai-provider-delete-backup',
+    ]) {
+      final rect = tester.getRect(find.byKey(Key(key)));
+      expect(rect.left, greaterThanOrEqualTo(backupRect.left), reason: key);
+      expect(rect.right, lessThanOrEqualTo(backupRect.right), reason: key);
+    }
+    expect(tester.takeException(), isNull);
   });
 }

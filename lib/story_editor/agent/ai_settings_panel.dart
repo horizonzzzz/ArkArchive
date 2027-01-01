@@ -1058,73 +1058,86 @@ class _AiSettingsPanelState extends State<AiSettingsPanel> {
           const SizedBox(height: AkSpacing.s2),
           const AkDivider(),
           const SizedBox(height: AkSpacing.s1),
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: AkSpacing.s1,
+            runSpacing: AkSpacing.s1,
             children: [
-              if (!isActive) ...[
-                AkButton(
-                  key: Key('ai-provider-activate-${provider.id}'),
-                  label: '切换启用',
-                  variant: AkButtonVariant.outline,
-                  size: AkControlSize.sm,
-                  onPressed: () =>
-                      unawaited(_handleActivateProvider(provider)),
-                ),
-                const SizedBox(width: AkSpacing.s2),
-              ],
-              AkButton(
-                key: Key('ai-provider-test-${provider.id}'),
-                label: '测试连接',
-                icon: Icons.science_outlined,
-                variant: AkButtonVariant.standard,
-                size: AkControlSize.sm,
-                loading: testing,
-                onPressed: testing
-                    ? null
-                    : () => unawaited(_handleTestProvider(provider)),
-              ),
-              const Spacer(),
-              if (provider.modelProfiles.isNotEmpty)
-                AkMenuButton<String>(
-                  key: Key('ai-provider-model-menu-${provider.id}'),
-                  tooltip: '快速切换模型',
-                  mobileSheetTitle: '选择当前模型',
-                  icon: Icons.swap_horiz,
-                  size: AkControlSize.sm,
-                  itemBuilder: (context) => [
-                    for (final model in provider.modelProfiles.values)
-                      AkMenuEntry<String>(
-                        value: model.modelId,
-                        label: model.modelId,
-                        selected: model.modelId == provider.activeModelId,
-                      ),
-                  ],
-                  onSelected: (modelId) => unawaited(
-                    _handleActivateProvider(provider, modelId: modelId),
+              Wrap(
+                spacing: AkSpacing.s1,
+                runSpacing: AkSpacing.s1,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (!isActive)
+                    AkButton(
+                      key: Key('ai-provider-activate-${provider.id}'),
+                      label: '启用',
+                      variant: AkButtonVariant.outline,
+                      size: AkControlSize.sm,
+                      onPressed: () =>
+                          unawaited(_handleActivateProvider(provider)),
+                    ),
+                  AkButton(
+                    key: Key('ai-provider-test-${provider.id}'),
+                    label: '测试连接',
+                    icon: Icons.science_outlined,
+                    variant: AkButtonVariant.standard,
+                    size: AkControlSize.sm,
+                    loading: testing,
+                    onPressed: testing
+                        ? null
+                        : () => unawaited(_handleTestProvider(provider)),
                   ),
-                ),
-              AkIconButton(
-                key: Key('ai-provider-edit-${provider.id}'),
-                tooltip: '编辑',
-                icon: Icons.edit_outlined,
-                size: AkControlSize.sm,
-                onPressed: () =>
-                    unawaited(_openProviderEditor(provider: provider)),
+                ],
               ),
-              AkIconButton(
-                key: Key('ai-provider-duplicate-${provider.id}'),
-                tooltip: '复制',
-                icon: Icons.copy_outlined,
-                size: AkControlSize.sm,
-                onPressed: () =>
-                    unawaited(_handleDuplicateProvider(provider)),
-              ),
-              AkIconButton(
-                key: Key('ai-provider-delete-${provider.id}'),
-                tooltip: '删除',
-                icon: Icons.delete_outline,
-                size: AkControlSize.sm,
-                onPressed: () =>
-                    unawaited(_handleDeleteProvider(provider)),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (provider.modelProfiles.isNotEmpty)
+                    AkMenuButton<String>(
+                      key: Key('ai-provider-model-menu-${provider.id}'),
+                      tooltip: '快速切换模型',
+                      mobileSheetTitle: '选择当前模型',
+                      icon: Icons.swap_horiz,
+                      size: AkControlSize.sm,
+                      itemBuilder: (context) => [
+                        for (final model in provider.modelProfiles.values)
+                          AkMenuEntry<String>(
+                            value: model.modelId,
+                            label: model.modelId,
+                            selected: model.modelId == provider.activeModelId,
+                          ),
+                      ],
+                      onSelected: (modelId) => unawaited(
+                        _handleActivateProvider(provider, modelId: modelId),
+                      ),
+                    ),
+                  AkIconButton(
+                    key: Key('ai-provider-edit-${provider.id}'),
+                    tooltip: '编辑',
+                    icon: Icons.edit_outlined,
+                    size: AkControlSize.sm,
+                    onPressed: () =>
+                        unawaited(_openProviderEditor(provider: provider)),
+                  ),
+                  AkIconButton(
+                    key: Key('ai-provider-duplicate-${provider.id}'),
+                    tooltip: '复制',
+                    icon: Icons.copy_outlined,
+                    size: AkControlSize.sm,
+                    onPressed: () =>
+                        unawaited(_handleDuplicateProvider(provider)),
+                  ),
+                  AkIconButton(
+                    key: Key('ai-provider-delete-${provider.id}'),
+                    tooltip: '删除',
+                    icon: Icons.delete_outline,
+                    size: AkControlSize.sm,
+                    onPressed: () =>
+                        unawaited(_handleDeleteProvider(provider)),
+                  ),
+                ],
               ),
             ],
           ),
