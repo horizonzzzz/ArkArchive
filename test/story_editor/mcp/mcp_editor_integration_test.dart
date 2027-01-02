@@ -99,6 +99,22 @@ class _FakeLoreProvider implements EditorLoreProvider {
   }) async {
     return LoreRoguelikeReadResult(section: request.section);
   }
+
+  @override
+  Future<LoreMusicReadResult> readMusic(
+    LoreMusicReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    return const LoreMusicReadResult();
+  }
+
+  @override
+  Future<LoreComicReadResult> readComic(
+    LoreComicReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    return const LoreComicReadResult();
+  }
 }
 
 class _McpTestClient {

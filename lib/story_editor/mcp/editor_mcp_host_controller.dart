@@ -1172,14 +1172,24 @@ class EditorMcpHostController extends ChangeNotifier implements McpHostAdapter {
       loreProvider: loreProvider,
       toolName: toolName,
       arguments: arguments,
+      allowImages: true,
       isActive: () => !_disposed && !cancelToken.isCancelled,
       addCancelListener: cancelToken.addListener,
       removeCancelListener: cancelToken.removeListener,
     );
     cancelToken.ensureNotCancelled();
+    final images = <McpImageContent>[
+      for (final item in result.images)
+        McpImageContent(
+          bytes: item.bytes,
+          mimeType: item.mimeType,
+          label: item.label,
+        ),
+    ];
     return McpToolCallResult(
       payload: result.payload,
       text: result.jsonText,
+      images: images,
       isError: result.isError,
     );
   }

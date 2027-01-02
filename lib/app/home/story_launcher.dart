@@ -113,6 +113,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
     storyRepository: _repository,
     extraSearchEngineLoader: _loadLoreExtraSearchEngine,
     roguelikeRepository: _roguelikeRepository,
+    msrRepository: _msrRepository,
+    terraComicRepository: _terraRepository,
   );
   final _search = TextEditingController();
   final _searchFocus = FocusNode();

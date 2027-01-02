@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:arknights_story_player/story_editor/agent/ai_settings.dart';
 import 'package:arknights_story_player/story_editor/agent/builtin_agent_controller.dart';
 import 'package:arknights_story_player/story_editor/agent/editor_lore_provider.dart';
 import 'package:arknights_story_player/story_editor/agent/agent_chat_panel.dart';
 import 'package:arknights_story_player/story_editor/agent/chat_model_adapter.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 import '../../helpers/editor_storage_fake.dart';
 import '../../helpers/memory_cache.dart';
@@ -20,6 +23,7 @@ class _FakeLoreProvider implements EditorLoreProvider {
   LoreSearchRequest? lastSearch;
   LoreStoryReadRequest? lastStoryRead;
   LoreCharacterReadRequest? lastCharacterRead;
+  LoreComicReadRequest? lastComicRead;
   Future<LoreSearchResult> Function(
     LoreSearchRequest request,
     LoreCancelToken? cancelToken,
@@ -35,6 +39,11 @@ class _FakeLoreProvider implements EditorLoreProvider {
     LoreCancelToken? cancelToken,
   )?
   onCharacterRead;
+  Future<LoreComicReadResult> Function(
+    LoreComicReadRequest request,
+    LoreCancelToken? cancelToken,
+  )?
+  onComicRead;
   LoreSearchResult searchResult = _searchResult();
   LoreStoryReadResult storyResult = _textResult();
   LoreCharacterReadResult characterResult = _characterResult();
@@ -75,6 +84,25 @@ class _FakeLoreProvider implements EditorLoreProvider {
     LoreCancelToken? cancelToken,
   }) async {
     return LoreRoguelikeReadResult(section: request.section);
+  }
+
+  @override
+  Future<LoreMusicReadResult> readMusic(
+    LoreMusicReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    return const LoreMusicReadResult();
+  }
+
+  @override
+  Future<LoreComicReadResult> readComic(
+    LoreComicReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    lastComicRead = request;
+    final handler = onComicRead;
+    if (handler != null) return handler(request, cancelToken);
+    return const LoreComicReadResult();
   }
 }
 
@@ -511,6 +539,129 @@ void main() {
       );
       expect(groups.any((group) => group.summary.contains('检索档案')), isTrue);
       expect(groups.any((group) => group.summary.contains('读取档案')), isTrue);
+    });
+  });
+
+  group('泰拉记事社多模态漫画拼图与视觉门控', () {
+    test('支持视觉的模型读取漫画话数时注入 1 张带页码映射的拼图消息', () async {
+      final png = Uint8List.fromList(
+        img.encodePng(img.Image(width: 60, height: 80)),
+      );
+      var visualTurnVerified = false;
+      final provider = _FakeLoreProvider()
+        ..onComicRead = (request, _) async => LoreComicReadResult(
+          comicCid: '3114',
+          comicTitle: '序言组曲：火与路',
+          comicType: 1,
+          direction: 'left',
+          episodeCid: '1565',
+          episodeLabel: '01 · 上篇',
+          totalPages: 4,
+          rawPages: request.includeImages
+              ? [
+                  LoreComicRawPage(pageNum: 1, bytes: png, width: 60, height: 80),
+                  LoreComicRawPage(pageNum: 2, bytes: png, width: 60, height: 80),
+                  LoreComicRawPage(pageNum: 3, bytes: png, width: 60, height: 80),
+                ]
+              : const [],
+        );
+      final env = await openAgentTestEnv();
+      final adapter = FakeChatModelAdapter([
+        (_) async => agentTurn(
+          toolCalls: [
+            agentCall('comic-1', 'lore_read', {
+              'target': 'comic',
+              'comicCid': '3114',
+              'episodeCid': '1565',
+              'startPage': 1,
+              'pageCount': 3,
+            }),
+          ],
+        ),
+        (request) async {
+          final visualMsgs = request.messages
+              .where((m) => m.images.isNotEmpty)
+              .toList();
+          expect(visualMsgs, hasLength(1));
+          expect(visualMsgs.single.images.single.mimeType, 'image/jpeg');
+          expect(visualMsgs.single.text, contains('P1'));
+          expect(visualMsgs.single.text, contains('P3'));
+          visualTurnVerified = true;
+          return agentTurn(text: '已阅读漫画第 1-3 页');
+        },
+      ]);
+      final controller = env.controller(adapter, loreProvider: provider);
+      addTearDown(controller.dispose);
+      controller.attachSession(env.readSession());
+      await controller.sendUserMessage('看看漫画前 3 页');
+
+      expect(visualTurnVerified, isTrue);
+      expect(provider.lastComicRead?.includeImages, isTrue);
+      final toolPayload = decodedAgentToolMessages(controller).single;
+      expect(toolPayload['visualMode'], 'comic_contact_sheet');
+      expect(toolPayload['imagesReturned'], 1);
+      expect(toolPayload['readingOrderHint'], contains('右向左'));
+    });
+
+    test('纯文本模型（supportsVision=false）调用漫画阅读不拉取图片并返回清晰提示', () async {
+      final provider = _FakeLoreProvider()
+        ..onComicRead = (request, _) async => LoreComicReadResult(
+          comicCid: '3114',
+          comicTitle: '序言组曲：火与路',
+          episodeCid: '1565',
+          episodeLabel: '01 · 上篇',
+          totalPages: 4,
+          rawPages: const [],
+        );
+      final env = await openAgentTestEnv();
+      final baseSettings = testAiSettings();
+      final activeProvider = baseSettings.chat.activeProvider;
+      final textOnlySettings = baseSettings.copyWith(
+        chat: baseSettings.chat.copyWith(
+          providers: [
+            activeProvider.copyWith(
+              modelProfiles: {
+                activeProvider.activeModelId: AiModelProfile(
+                  modelId: activeProvider.activeModelId,
+                  supportsVision: false,
+                ),
+              },
+            ),
+          ],
+        ),
+      );
+      final adapter = FakeChatModelAdapter([
+        (_) async => agentTurn(
+          toolCalls: [
+            agentCall('comic-txt', 'lore_read', {
+              'target': 'comic',
+              'comicCid': '3114',
+              'episodeCid': '1565',
+            }),
+          ],
+        ),
+        (request) async {
+          expect(
+            request.messages.where((m) => m.images.isNotEmpty),
+            isEmpty,
+          );
+          return agentTurn(text: '当前模型无法查看图片');
+        },
+      ]);
+      final controller = env.controller(
+        adapter,
+        settings: textOnlySettings,
+        loreProvider: provider,
+      );
+      addTearDown(controller.dispose);
+      controller.attachSession(env.readSession());
+      await controller.sendUserMessage('读取漫画页面');
+
+      expect(provider.lastComicRead?.includeImages, isFalse);
+      final toolPayload = decodedAgentToolMessages(controller).single;
+      expect(toolPayload['visionSupported'], isFalse);
+      expect(toolPayload['imagesReturned'], 0);
+      expect((toolPayload['notices'] as List).join(' '), contains('多模态'));
     });
   });
 }

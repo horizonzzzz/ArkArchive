@@ -1318,10 +1318,18 @@ class BuiltinAgentController extends ChangeNotifier {
                   for (final (index, visual) in pendingVisuals.indexed)
                     '图${index + 1}：${visual.entries.map(formatEntry).join(' · ')}',
                 ].join('；');
+          final isComicOnly = pendingVisuals.every(
+            (v) =>
+                v.gridMode == 'comic_contact_sheet' ||
+                v.gridMode == 'comic_single',
+          );
+          final caption = isComicOnly
+              ? '《泰拉记事社》官方漫画页面图像（共 ${entries.length} 页，按左上角页码 P1/P2... 顺序阅读）：$mapping（若局部小字对白模糊，可对该页用 detailMode="single" 拉高清大图；后续新试播或下一轮对话会自动剥离这些临时图像）。'
+              : '素材视觉对比拼图（共 ${entries.length} 项，按左上角编号对应）：$mapping（仅作选图参考，请结合画面选定素材键；后续新试播或下一轮对话会自动剥离这些缩略图）。';
           // 放在全部 tool 响应之后，严格维持 assistant(toolCalls) -> tool... -> user(images) 协议顺序；
           // 标记为 previewFeedback 以便后续新试播或下一轮对话自动剥离旧缩略图。
           final previewMessage = AgentChatMessage.user(
-            '素材视觉对比拼图（共 ${entries.length} 项，按左上角编号对应）：$mapping（仅作选图参考，请结合画面选定素材键；后续新试播或下一轮对话会自动剥离这些缩略图）。',
+            caption,
             images: images,
             displayKind: AgentMessageDisplayKind.previewFeedback,
             turnId: _currentTurnId,
@@ -1661,7 +1669,7 @@ class BuiltinAgentController extends ChangeNotifier {
               }
             },
           );
-          if (call.name == 'asset_preview' &&
+          if ((call.name == 'asset_preview' || call.name == 'lore_read') &&
               result.images.isNotEmpty &&
               _isActive(generation)) {
             final output = result.images.single;

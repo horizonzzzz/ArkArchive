@@ -3,14 +3,19 @@ import 'dart:io' show gzip;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/app/character/character_archive_paths.dart';
+import 'package:arknights_story_player/app/comic/terra_repository.dart';
 import 'package:arknights_story_player/app/lore_extra/lore_extra_format.dart';
 import 'package:arknights_story_player/app/lore_extra/lore_extra_search.dart';
 import 'package:arknights_story_player/app/lore_extra/roguelike_archive_data.dart';
 import 'package:arknights_story_player/app/lore_extra/roguelike_archive_page.dart';
+import 'package:arknights_story_player/app/music/msr_repository.dart';
 import 'package:arknights_story_player/app/story_index/app_lore_provider.dart';
 import 'package:arknights_story_player/app/story_index/story_fulltext_panel.dart';
 import 'package:arknights_story_player/app/story_index/story_index_format.dart';
@@ -668,6 +673,285 @@ void main() {
         },
       );
       expect((rlRelicRes.payload['items'] as List).single['name'], '热水壶');
+    });
+
+    test('lore_search 与 lore_read 支持塞壬唱片歌词读取与泰拉记事社漫画拼图/单页查询', () async {
+      final samplePagePng = Uint8List.fromList(
+        img.encodePng(img.Image(width: 120, height: 180)),
+      );
+      var pageDownloadCalls = 0;
+      http.Response jsonOk(Object body) => http.Response.bytes(
+        utf8.encode(jsonEncode(body)),
+        200,
+        headers: const {'content-type': 'application/json; charset=utf-8'},
+      );
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        if (url == MsrRepository.albumsUri.toString()) {
+          return jsonOk({
+            'code': 0,
+            'data': [
+              {
+                'cid': '6647',
+                'name': 'Operation Pyrite',
+                'coverUrl': '',
+                'artistes': ['塞壬唱片-MSR'],
+              },
+            ],
+          });
+        }
+        if (url == MsrRepository.songsUri.toString()) {
+          return jsonOk({
+            'code': 0,
+            'data': {
+              'list': [
+                {
+                  'cid': '1001',
+                  'name': 'Burn Me to the Ground',
+                  'albumCid': '6647',
+                  'artists': ['塞壬唱片-MSR'],
+                },
+              ],
+            },
+          });
+        }
+        if (url == MsrRepository.albumDetailUri('6647').toString()) {
+          return jsonOk({
+            'code': 0,
+            'data': {
+              'cid': '6647',
+              'name': 'Operation Pyrite',
+              'intro': '黄铁行动主题曲专辑简介。',
+              'belong': 'arknights',
+              'coverUrl': '',
+              'coverDeUrl': '',
+              'songs': [
+                {
+                  'cid': '1001',
+                  'name': 'Burn Me to the Ground',
+                  'artistes': ['塞壬唱片-MSR'],
+                },
+              ],
+            },
+          });
+        }
+        if (url == MsrRepository.songDetailUri('1001').toString()) {
+          return jsonOk({
+            'code': 0,
+            'data': {
+              'cid': '1001',
+              'name': 'Burn Me to the Ground',
+              'albumCid': '6647',
+              'sourceUrl': 'https://res01.hycdn.cn/s/1/a.wav',
+              'lyricUrl': 'https://web.hycdn.cn/siren/lyric/pyrite.lrc',
+              'mvUrl': null,
+              'mvCoverUrl': null,
+              'artists': ['塞壬唱片-MSR'],
+            },
+          });
+        }
+        if (url == 'https://web.hycdn.cn/siren/lyric/pyrite.lrc') {
+          return http.Response.bytes(
+            utf8.encode('[00:05.00]Burn me to the ground\n[00:12.00]Rise again'),
+            200,
+          );
+        }
+        if (url == TerraComicRepository.comicsUri.toString()) {
+          return jsonOk({
+            'code': 0,
+            'data': [
+              {
+                'cid': '3114',
+                'type': 1,
+                'cover': '',
+                'title': '序言组曲：火与路',
+                'subtitle': '',
+                'authors': ['鹰角网络'],
+              },
+            ],
+          });
+        }
+        if (url == TerraComicRepository.comicDetailUri('3114').toString()) {
+          return jsonOk({
+            'code': 0,
+            'data': {
+              'cid': '3114',
+              'type': 1,
+              'cover': '',
+              'title': '序言组曲：火与路',
+              'subtitle': '',
+              'authors': ['鹰角网络'],
+              'keywords': ['塔露拉'],
+              'introduction': '浴火前行',
+              'direction': 'left',
+              'episodes': [
+                {
+                  'cid': '1565',
+                  'type': 1,
+                  'shortTitle': '01',
+                  'title': '上篇',
+                  'displayTime': 1793289600,
+                },
+              ],
+              'updateTime': 1793289600,
+            },
+          });
+        }
+        if (url ==
+            TerraComicRepository.episodeDetailUri('3114', '1565').toString()) {
+          return jsonOk({
+            'code': 0,
+            'data': {
+              'title': '上篇',
+              'shortTitle': '01',
+              'type': 1,
+              'likes': 99,
+              'pageInfos': [
+                {'width': 1200, 'height': 1691, 'doublePage': false},
+                {'width': 1200, 'height': 1691, 'doublePage': false},
+                {'width': 1200, 'height': 1691, 'doublePage': false},
+              ],
+            },
+          });
+        }
+        if (url.contains('/page?pageNum=')) {
+          return jsonOk({
+            'code': 0,
+            'data': {
+              'pageNum': 1,
+              'url': 'https://res01.hycdn.cn/s/1/comic.png',
+            },
+          });
+        }
+        if (url == 'https://res01.hycdn.cn/s/1/comic.png') {
+          pageDownloadCalls++;
+          return http.Response.bytes(samplePagePng, 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final store = AssetStore(client: client, cache: MemoryCache());
+      addTearDown(store.close);
+      final storyEngine = await openTestStorySearchEngine(
+        meta: const StoryIndexMeta(
+          version: storyIndexFormatVersion,
+          bucketCount: 4,
+          storiesPerChunk: 24,
+          stories: [],
+          speakers: [],
+        ),
+        blocks: const [],
+      );
+      final provider = AppLoreProvider(
+        storyEngineLoader: () async => storyEngine,
+        characterRepository: CharacterRepository(
+          bundle: _MemoryBundle({
+            'assets/characters/index.json': jsonEncode({
+              'schema': 1,
+              'version': 'v1',
+              'generatedAt': '2026-12-01T00:00:00Z',
+              'coverage': {'complete': true},
+              'people': [],
+              'stories': {},
+            }),
+          }, const {}),
+        ),
+        storyRepository: StoryRepository(store),
+        msrRepository: MsrRepository(store),
+        terraComicRepository: TerraComicRepository(store),
+      );
+
+      // 1. 检索塞壬唱片与泰拉记事社
+      final mediaSearch = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {
+          'query': 'Pyrite',
+          'sourceTypes': ['music'],
+        },
+      );
+      expect(mediaSearch.isError, isFalse);
+      final musicHits = mediaSearch.payload['extraHits'] as List;
+      expect(musicHits, isNotEmpty);
+      expect(musicHits.first['sourceType'], 'music');
+
+      final comicSearch = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {
+          'query': '火与路',
+          'sourceTypes': ['comic'],
+        },
+      );
+      expect(comicSearch.isError, isFalse);
+      expect((comicSearch.payload['extraHits'] as List).single['entryId'], '3114');
+
+      // 2. 读取塞壬唱片单曲与 LRC 歌词
+      final songRead = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {'target': 'music', 'songCid': '1001'},
+      );
+      expect(songRead.isError, isFalse);
+      expect(songRead.payload['albumIntro'], '黄铁行动主题曲专辑简介。');
+      expect(songRead.payload['hasLyrics'], isTrue);
+      expect((songRead.payload['lyrics'] as List).first, contains('Burn me to the ground'));
+
+      // 3. 无视觉能力读取漫画话数：不下载页面图，仅返回页数元信息
+      final noVisionRead = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        allowImages: false,
+        arguments: {
+          'target': 'comic',
+          'comicCid': '3114',
+          'episodeCid': '1565',
+        },
+      );
+      expect(noVisionRead.isError, isFalse);
+      expect(pageDownloadCalls, 0);
+      expect(noVisionRead.images, isEmpty);
+      expect(noVisionRead.payload['visionSupported'], isFalse);
+
+      // 4. 多模态视觉读取漫画话数（默认 sheet 拼图模式）：3 页拼成 1 张合法 JPEG 对照图
+      final sheetRead = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        allowImages: true,
+        arguments: {
+          'target': 'comic',
+          'comicCid': '3114',
+          'episodeCid': '1565',
+          'startPage': 1,
+          'pageCount': 3,
+        },
+      );
+      expect(sheetRead.isError, isFalse);
+      expect(pageDownloadCalls, 3);
+      expect(sheetRead.payload['visualMode'], 'comic_contact_sheet');
+      expect(sheetRead.images, hasLength(1));
+      final decodedSheet = img.decodeJpg(sheetRead.images.single.bytes);
+      expect(decodedSheet, isNotNull);
+      expect(decodedSheet!.width, greaterThan(500));
+      expect(decodedSheet.height, greaterThan(500));
+
+      // 5. 单页高清精读模式（detailMode="single"）：命中页面缓存零重复下载
+      final singleRead = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        allowImages: true,
+        arguments: {
+          'target': 'comic',
+          'comicCid': '3114',
+          'episodeCid': '1565',
+          'pageNumbers': [2],
+          'detailMode': 'single',
+        },
+      );
+      expect(singleRead.isError, isFalse);
+      expect(pageDownloadCalls, 3); // 复用逻辑键页面缓存，零新增下载
+      expect(singleRead.payload['visualMode'], 'comic_single');
+      expect(singleRead.images, hasLength(1));
     });
   });
 

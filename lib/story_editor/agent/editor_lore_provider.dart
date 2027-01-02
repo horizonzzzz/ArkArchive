@@ -3,6 +3,8 @@
 /// 本文件只描述请求、响应和异常，不依赖具体索引实现，便于测试注入与模块解耦。
 library;
 
+import 'dart:typed_data';
+
 /// 可取消的同步令牌，语义与对话模型的取消令牌一致。
 class LoreCancelToken {
   final Set<void Function()> _listeners = <void Function()>{};
@@ -56,6 +58,8 @@ enum LoreStoryReadView { text, raw }
 enum LoreCharacterSection { all, profile, appearances, modules, voices, skins }
 
 enum LoreRoguelikeSection { summary, relics, squads, endings }
+
+enum LoreComicDetailMode { sheet, single }
 
 enum LoreRawAnchorStatus { exact, relocated, approximate }
 
@@ -141,6 +145,44 @@ class LoreRoguelikeReadRequest {
   final String? topicId;
   final LoreRoguelikeSection section;
   final String? entryId;
+  final int cursor;
+  final int limit;
+}
+
+class LoreMusicReadRequest {
+  const LoreMusicReadRequest({
+    this.albumCid,
+    this.songCid,
+    this.cursor = 0,
+    this.limit = 20,
+  });
+
+  final String? albumCid;
+  final String? songCid;
+  final int cursor;
+  final int limit;
+}
+
+class LoreComicReadRequest {
+  const LoreComicReadRequest({
+    this.comicCid,
+    this.episodeCid,
+    this.startPage = 1,
+    this.pageCount = 4,
+    this.pageNumbers = const <int>[],
+    this.includeImages = false,
+    this.detailMode = LoreComicDetailMode.sheet,
+    this.cursor = 0,
+    this.limit = 20,
+  });
+
+  final String? comicCid;
+  final String? episodeCid;
+  final int startPage;
+  final int pageCount;
+  final List<int> pageNumbers;
+  final bool includeImages;
+  final LoreComicDetailMode detailMode;
   final int cursor;
   final int limit;
 }
@@ -671,6 +713,162 @@ class LoreRoguelikeReadResult {
   };
 }
 
+class LoreMusicReadResult {
+  const LoreMusicReadResult({
+    this.albumCid,
+    this.albumName,
+    this.albumIntro,
+    this.songCid,
+    this.songName,
+    this.artists = const <String>[],
+    this.hasLyrics = false,
+    this.lyrics = const <String>[],
+    this.mvUrl,
+    this.officialUrl,
+    this.albums = const <Map<String, Object?>>[],
+    this.songs = const <Map<String, Object?>>[],
+    this.nextCursor,
+    this.truncated = false,
+    this.notices = const <String>[],
+  });
+
+  final String? albumCid;
+  final String? albumName;
+  final String? albumIntro;
+  final String? songCid;
+  final String? songName;
+  final List<String> artists;
+  final bool hasLyrics;
+  final List<String> lyrics;
+  final String? mvUrl;
+  final String? officialUrl;
+  final List<Map<String, Object?>> albums;
+  final List<Map<String, Object?>> songs;
+  final int? nextCursor;
+  final bool truncated;
+  final List<String> notices;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    if (albumCid != null && albumCid!.isNotEmpty) 'albumCid': albumCid,
+    if (albumName != null && albumName!.isNotEmpty) 'albumName': albumName,
+    if (albumIntro != null && albumIntro!.isNotEmpty) 'albumIntro': albumIntro,
+    if (songCid != null && songCid!.isNotEmpty) 'songCid': songCid,
+    if (songName != null && songName!.isNotEmpty) 'songName': songName,
+    if (artists.isNotEmpty) 'artists': List<String>.of(artists),
+    if (songCid != null && songCid!.isNotEmpty) 'hasLyrics': hasLyrics,
+    if (lyrics.isNotEmpty) 'lyrics': List<String>.of(lyrics),
+    if (mvUrl != null && mvUrl!.isNotEmpty) 'mvUrl': mvUrl,
+    if (officialUrl != null && officialUrl!.isNotEmpty)
+      'officialUrl': officialUrl,
+    if (albums.isNotEmpty)
+      'albums': [for (final item in albums) Map<String, Object?>.of(item)],
+    if (songs.isNotEmpty)
+      'songs': [for (final item in songs) Map<String, Object?>.of(item)],
+    if (nextCursor != null) 'nextCursor': nextCursor,
+    'truncated': truncated,
+    if (notices.isNotEmpty) 'notices': List<String>.of(notices),
+  };
+}
+
+/// 漫画单页原始图像字节与元信息，由工具执行器在独立 Isolate 中拼装为多模态对照拼图或高清单页。
+class LoreComicRawPage {
+  const LoreComicRawPage({
+    required this.pageNum,
+    required this.bytes,
+    this.width = 0,
+    this.height = 0,
+    this.doublePage = false,
+  });
+
+  final int pageNum;
+  final Uint8List bytes;
+  final int width;
+  final int height;
+  final bool doublePage;
+}
+
+class LoreComicReadResult {
+  const LoreComicReadResult({
+    this.comicCid,
+    this.comicTitle,
+    this.subtitle,
+    this.comicType,
+    this.typeLabel,
+    this.authors = const <String>[],
+    this.keywords = const <String>[],
+    this.introduction,
+    this.direction,
+    this.officialUrl,
+    this.episodeCid,
+    this.episodeLabel,
+    this.totalPages,
+    this.nextStartPage,
+    this.comics = const <Map<String, Object?>>[],
+    this.episodes = const <Map<String, Object?>>[],
+    this.pageInfos = const <Map<String, Object?>>[],
+    this.rawPages = const <LoreComicRawPage>[],
+    this.failedPages = const <int>[],
+    this.nextCursor,
+    this.truncated = false,
+    this.notices = const <String>[],
+  });
+
+  final String? comicCid;
+  final String? comicTitle;
+  final String? subtitle;
+  final int? comicType;
+  final String? typeLabel;
+  final List<String> authors;
+  final List<String> keywords;
+  final String? introduction;
+  final String? direction;
+  final String? officialUrl;
+  final String? episodeCid;
+  final String? episodeLabel;
+  final int? totalPages;
+  final int? nextStartPage;
+  final List<Map<String, Object?>> comics;
+  final List<Map<String, Object?>> episodes;
+  final List<Map<String, Object?>> pageInfos;
+  final List<LoreComicRawPage> rawPages;
+  final List<int> failedPages;
+  final int? nextCursor;
+  final bool truncated;
+  final List<String> notices;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    if (comicCid != null && comicCid!.isNotEmpty) 'comicCid': comicCid,
+    if (comicTitle != null && comicTitle!.isNotEmpty) 'comicTitle': comicTitle,
+    if (subtitle != null && subtitle!.isNotEmpty) 'subtitle': subtitle,
+    if (comicType != null) 'comicType': comicType,
+    if (typeLabel != null && typeLabel!.isNotEmpty) 'typeLabel': typeLabel,
+    if (authors.isNotEmpty) 'authors': List<String>.of(authors),
+    if (keywords.isNotEmpty) 'keywords': List<String>.of(keywords),
+    if (introduction != null && introduction!.isNotEmpty)
+      'introduction': introduction,
+    if (direction != null && direction!.isNotEmpty) 'direction': direction,
+    if (officialUrl != null && officialUrl!.isNotEmpty)
+      'officialUrl': officialUrl,
+    if (episodeCid != null && episodeCid!.isNotEmpty) 'episodeCid': episodeCid,
+    if (episodeLabel != null && episodeLabel!.isNotEmpty)
+      'episodeLabel': episodeLabel,
+    if (totalPages != null) 'totalPages': totalPages,
+    if (nextStartPage != null) 'nextStartPage': nextStartPage,
+    if (comics.isNotEmpty)
+      'comics': [for (final item in comics) Map<String, Object?>.of(item)],
+    if (episodes.isNotEmpty)
+      'episodes': [for (final item in episodes) Map<String, Object?>.of(item)],
+    if (pageInfos.isNotEmpty)
+      'pageInfos': [
+        for (final item in pageInfos) Map<String, Object?>.of(item),
+      ],
+    if (failedPages.isNotEmpty) 'failedPages': List<int>.of(failedPages),
+    if (nextCursor != null) 'nextCursor': nextCursor,
+    'truncated': truncated,
+    if (notices.isNotEmpty) 'notices': List<String>.of(notices),
+  };
+}
+
 /// 编辑器侧的剧情与人物档案只读检索接口。
 abstract interface class EditorLoreProvider {
   Future<LoreSearchResult> search(
@@ -690,6 +888,16 @@ abstract interface class EditorLoreProvider {
 
   Future<LoreRoguelikeReadResult> readRoguelike(
     LoreRoguelikeReadRequest request, {
+    LoreCancelToken? cancelToken,
+  });
+
+  Future<LoreMusicReadResult> readMusic(
+    LoreMusicReadRequest request, {
+    LoreCancelToken? cancelToken,
+  });
+
+  Future<LoreComicReadResult> readComic(
+    LoreComicReadRequest request, {
     LoreCancelToken? cancelToken,
   });
 }

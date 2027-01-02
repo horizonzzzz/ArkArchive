@@ -162,7 +162,7 @@ abstract final class StoryEditorToolRegistry {
       specs.addAll([
         _spec(
           'lore_search',
-          '检索明日方舟原作剧情、人物档案、模组故事、干员语音、时装文案与集成战略档案（只读）。用于查证原作剧情、人物设定、台词口吻或官方演出参考；不读取当前作品（用 story_read），也不查素材键（用 asset_search）。query 与 chapter/groupType/speaker/personId/sourceTypes 至少填一项。',
+          '检索明日方舟原作剧情、人物档案、模组故事、干员语音、时装文案、集成战略档案，以及塞壬唱片（music）与《泰拉记事社》官方漫画（comic）（只读）。用于查证原作剧情、人物设定、台词口吻、歌曲歌词或官方漫画编目；不读取当前作品（用 story_read），也不查素材键（用 asset_search）。query 与 chapter/groupType/speaker/personId/sourceTypes 至少填一项。',
           properties: const {
             'scope': {
               'type': 'string',
@@ -173,10 +173,18 @@ abstract final class StoryEditorToolRegistry {
               'type': 'array',
               'items': {
                 'type': 'string',
-                'enum': ['story', 'module', 'voice', 'skin', 'roguelike'],
+                'enum': [
+                  'story',
+                  'module',
+                  'voice',
+                  'skin',
+                  'roguelike',
+                  'music',
+                  'comic',
+                ],
               },
               'description':
-                  '可选来源过滤：story（AVG剧情）/ module（干员模组）/ voice（干员语音）/ skin（时装文案）/ roguelike（集成战略）',
+                  '可选来源过滤：story（AVG剧情）/ module（干员模组）/ voice（干员语音）/ skin（时装文案）/ roguelike（集成战略）/ music（塞壬唱片专辑与曲目）/ comic（泰拉记事社官方漫画）',
             },
             'query': {'type': 'string', 'description': '关键词'},
             'chapter': {'type': 'string', 'description': '章节过滤'},
@@ -202,13 +210,13 @@ abstract final class StoryEditorToolRegistry {
         ),
         _spec(
           'lore_read',
-          '展开读取原作剧情文本/原始脚本、人物档案（含模组/语音/时装）或集成战略档案（只读）。target="story" 读取 storyPath 对应剧情；target="character" 读取人物档案（默认 section="all" 仅返回 profile 与 appearances，按需传 section="modules"/"voices"/"skins"）；target="roguelike" 读取集成战略主题清单或收藏品/月度小队/结局。',
+          '展开读取原作剧情文本/原始脚本、人物档案（含模组/语音/时装）、集成战略档案、塞壬唱片（专辑简介与 LRC 歌词）或《泰拉记事社》官方漫画（目录、话数与多模态拼图页面）（只读）。target="story" 读取 storyPath 对应剧情；target="character" 读取人物档案（默认 section="all" 仅返回 profile 与 appearances，按需传 section="modules"/"voices"/"skins"）；target="roguelike" 读取集成战略主题清单或收藏品/月度小队/结局；target="music" 省略参数返专辑清单，传 albumCid 返专辑简介与曲目，传 songCid 返完整 LRC 歌词；target="comic" 省略参数返漫画清单，传 comicCid 返简介与话数，传 comicCid+episodeCid 在支持图片多模态时返回带页码编号的漫画对照拼图（detailMode="sheet" 每次 2~6 页，需放大读小字对白时传 detailMode="single" 看单页）。',
           required: const ['target'],
           properties: const {
             'target': {
               'type': 'string',
-              'enum': ['story', 'character', 'roguelike'],
-              'description': '读取目标：story、character 或 roguelike',
+              'enum': ['story', 'character', 'roguelike', 'music', 'comic'],
+              'description': '读取目标：story、character、roguelike、music 或 comic',
             },
             'storyPath': {
               'type': 'string',
@@ -263,6 +271,46 @@ abstract final class StoryEditorToolRegistry {
             'entryId': {
               'type': 'string',
               'description': 'target=roguelike 时可选条目 ID 精准读取',
+            },
+            'albumCid': {
+              'type': 'string',
+              'description': 'target=music 时的塞壬唱片专辑 CID；与 songCid 均省略时返回专辑清单',
+            },
+            'songCid': {
+              'type': 'string',
+              'description': 'target=music 时的塞壬唱片单曲 CID；传入时读取单曲信息与官方 LRC 同步歌词',
+            },
+            'comicCid': {
+              'type': 'string',
+              'description': 'target=comic 时的泰拉记事社漫画 CID；省略返回漫画清单',
+            },
+            'episodeCid': {
+              'type': 'string',
+              'description': 'target=comic 时的话数 CID；省略返回简介与话数目录，传入时读取本话页面',
+            },
+            'startPage': {
+              'type': 'integer',
+              'description': 'target=comic 且传入 episodeCid 时的起始 1 基页码，默认 1',
+            },
+            'pageCount': {
+              'type': 'integer',
+              'description': 'target=comic 且 detailMode=sheet 时本次拼图读取页数，默认 4，上限 6',
+            },
+            'pageNumbers': {
+              'type': 'array',
+              'items': {'type': 'integer'},
+              'description': 'target=comic 时可选精确 1 基页码列表（最多 6 页，优先于 startPage/pageCount）',
+            },
+            'includeImages': {
+              'type': 'boolean',
+              'description':
+                  'target=comic 且传入 episodeCid 时是否返回漫画图像拼图（仅支持图片多模态的模型生效，默认 true）',
+            },
+            'detailMode': {
+              'type': 'string',
+              'enum': ['sheet', 'single'],
+              'description':
+                  'target=comic 看页清晰度模式：sheet（默认，多页拼成 1 张带 P1..PN 角标对照图，省 token 高效速览）；single（单页高清图，用于细读小字对白）',
             },
             'section': {
               'type': 'string',

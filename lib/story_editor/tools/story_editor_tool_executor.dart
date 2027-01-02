@@ -40,6 +40,121 @@ Future<Uint8List?> _runBuildAssetContactSheetJpeg(
   return Isolate.run(() => _buildAssetContactSheetJpeg(copies));
 }
 
+Future<Uint8List?> _runEncodeComicSinglePageJpeg(Uint8List bytes) {
+  final copy = Uint8List.fromList(bytes);
+  return Isolate.run(() => _encodeComicSinglePageJpeg(copy));
+}
+
+Uint8List? _encodeComicSinglePageJpeg(Uint8List bytes) {
+  try {
+    final decoded = image.decodeImage(bytes);
+    if (decoded == null) return null;
+    var target = decoded;
+    const maxWidth = 1024;
+    const maxHeight = 1800;
+    final scale = math.min(
+      1.0,
+      math.min(maxWidth / decoded.width, maxHeight / decoded.height),
+    );
+    if (scale < 1.0) {
+      target = image.copyResize(
+        decoded,
+        width: math.max(1, (decoded.width * scale).round()),
+        height: math.max(1, (decoded.height * scale).round()),
+        interpolation: image.Interpolation.average,
+      );
+    }
+    return Uint8List.fromList(image.encodeJpg(target, quality: 82));
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<Uint8List?> _runBuildComicContactSheetJpeg(
+  List<({int pageNum, Uint8List bytes})> pages, {
+  required bool tallStrip,
+}) {
+  final copies = [
+    for (final p in pages)
+      (pageNum: p.pageNum, bytes: Uint8List.fromList(p.bytes)),
+  ];
+  return Isolate.run(
+    () => _buildComicContactSheetJpeg(copies, tallStrip: tallStrip),
+  );
+}
+
+Uint8List? _buildComicContactSheetJpeg(
+  List<({int pageNum, Uint8List bytes})> pages, {
+  required bool tallStrip,
+}) {
+  try {
+    final decoded = <({int pageNum, image.Image img})>[];
+    for (final item in pages) {
+      final img = image.decodeImage(item.bytes);
+      if (img != null) decoded.add((pageNum: item.pageNum, img: img));
+    }
+    if (decoded.isEmpty) return null;
+    final count = decoded.length;
+    final cols = count <= 4 ? 2 : 3;
+    final rows = (count / cols).ceil();
+    final (cellWidth, cellHeight) = switch (count) {
+      <= 2 => tallStrip ? (420, 960) : (540, 760),
+      <= 4 => tallStrip ? (400, 860) : (500, 700),
+      _ => tallStrip ? (340, 760) : (420, 600),
+    };
+    const gap = 8;
+    final width = cols * cellWidth + (cols + 1) * gap;
+    final height = rows * cellHeight + (rows + 1) * gap;
+    final sheet = image.Image(width: width, height: height);
+    image.fill(sheet, color: image.ColorRgb8(24, 28, 34));
+
+    for (var i = 0; i < count; i++) {
+      final col = i % cols;
+      final row = i ~/ cols;
+      final x = gap + col * (cellWidth + gap);
+      final y = gap + row * (cellHeight + gap);
+      final src = decoded[i].img;
+      final scale = math.min(cellWidth / src.width, cellHeight / src.height);
+      final targetW = math.max(1, (src.width * scale).round());
+      final targetH = math.max(1, (src.height * scale).round());
+      final fitted = image.copyResize(
+        src,
+        width: targetW,
+        height: targetH,
+        interpolation: image.Interpolation.average,
+      );
+      image.compositeImage(
+        sheet,
+        fitted,
+        dstX: x + (cellWidth - targetW) ~/ 2,
+        dstY: y + (cellHeight - targetH) ~/ 2,
+      );
+
+      final tag = 'P${decoded[i].pageNum}';
+      final badgeW = 24 + tag.length * 14;
+      image.fillRect(
+        sheet,
+        x1: x + 4,
+        y1: y + 4,
+        x2: x + 4 + badgeW,
+        y2: y + 36,
+        color: image.ColorRgba8(18, 22, 28, 228),
+      );
+      image.drawString(
+        sheet,
+        tag,
+        font: image.arial24,
+        x: x + 12,
+        y: y + 8,
+        color: image.ColorRgb8(255, 224, 96),
+      );
+    }
+    return Uint8List.fromList(image.encodeJpg(sheet, quality: 80));
+  } catch (_) {
+    return null;
+  }
+}
+
 Uint8List? _buildAssetContactSheetJpeg(List<Uint8List> encodedImages) {
   try {
     final decodedImages = <image.Image>[];
@@ -420,6 +535,7 @@ class StoryEditorToolExecutor {
         case 'lore_read':
           return await _toolLoreRead(
             arguments,
+            allowImages: allowImages,
             isActive: activeCheck,
             addCancelListener: addCancelListener,
             removeCancelListener: removeCancelListener,
@@ -1267,6 +1383,7 @@ class StoryEditorToolExecutor {
     required EditorLoreProvider? loreProvider,
     required String toolName,
     required Map<String, Object?> arguments,
+    bool allowImages = false,
     bool Function()? isActive,
     void Function(void Function() listener)? addCancelListener,
     void Function(void Function() listener)? removeCancelListener,
@@ -1288,6 +1405,7 @@ class StoryEditorToolExecutor {
         return await _executeLoreRead(
           loreProvider: loreProvider,
           args: arguments,
+          allowImages: allowImages,
           isActive: activeCheck,
           addCancelListener: addCancelListener,
           removeCancelListener: removeCancelListener,
@@ -1371,10 +1489,12 @@ class StoryEditorToolExecutor {
         'voice',
         'skin',
         'roguelike',
+        'music',
+        'comic',
       }.contains(s.toLowerCase())) {
         return _toolError(
           'INVALID_OPERATION',
-          'sourceTypes 仅支持 story / module / voice / skin / roguelike：$s',
+          'sourceTypes 仅支持 story / module / voice / skin / roguelike / music / comic：$s',
         );
       }
     }
@@ -1441,12 +1561,14 @@ class StoryEditorToolExecutor {
 
   Future<StoryToolExecutionResult> _toolLoreRead(
     Map<String, Object?> args, {
+    required bool allowImages,
     required bool Function() isActive,
     void Function(void Function() listener)? addCancelListener,
     void Function(void Function() listener)? removeCancelListener,
   }) => _executeLoreRead(
     loreProvider: loreProvider,
     args: args,
+    allowImages: allowImages,
     isActive: isActive,
     addCancelListener: addCancelListener,
     removeCancelListener: removeCancelListener,
@@ -1456,6 +1578,7 @@ class StoryEditorToolExecutor {
   static Future<StoryToolExecutionResult> _executeLoreRead({
     required EditorLoreProvider? loreProvider,
     required Map<String, Object?> args,
+    bool allowImages = false,
     required bool Function() isActive,
     void Function(void Function() listener)? addCancelListener,
     void Function(void Function() listener)? removeCancelListener,
@@ -1466,10 +1589,14 @@ class StoryEditorToolExecutor {
       return _toolError('NOT_AUTHORIZED', 'lore_read 未配置本地档案检索。');
     }
     final target = _str(args['target']);
-    if (target != 'story' && target != 'character' && target != 'roguelike') {
+    if (target != 'story' &&
+        target != 'character' &&
+        target != 'roguelike' &&
+        target != 'music' &&
+        target != 'comic') {
       return _toolError(
         'INVALID_OPERATION',
-        'target 必填，仅支持 story / character / roguelike。',
+        'target 必填，仅支持 story / character / roguelike / music / comic。',
       );
     }
     if (target == 'story') {
@@ -1575,6 +1702,224 @@ class StoryEditorToolExecutor {
           return result.toJson();
         },
       );
+    }
+    if (target == 'music') {
+      final albumCid = _str(args['albumCid']);
+      final songCid = _str(args['songCid']);
+      final cursor = math.max(0, _int(args['cursor']) ?? 0);
+      final limit = math.min(50, math.max(1, _int(args['limit']) ?? 20));
+      final request = LoreMusicReadRequest(
+        albumCid: albumCid,
+        songCid: songCid,
+        cursor: cursor,
+        limit: limit,
+      );
+      final dedupeKey = _loreDedupeKey('lore_read', args);
+      final duplicate = _duplicateLoreNotice(
+        'lore_read',
+        dedupeKey,
+        dedupeCounts,
+      );
+      if (duplicate != null) return duplicate;
+      return _executeLoreCall(
+        dedupeKey,
+        dedupeCounts: dedupeCounts,
+        isActive: isActive,
+        addCancelListener: addCancelListener,
+        removeCancelListener: removeCancelListener,
+        invoke: (token) async {
+          final result = await provider.readMusic(request, cancelToken: token);
+          return result.toJson();
+        },
+      );
+    }
+    if (target == 'comic') {
+      final comicCid = _str(args['comicCid']);
+      final episodeCid = _str(args['episodeCid']);
+      final startPage = math.max(1, _int(args['startPage']) ?? 1);
+      final pageCount = math.min(6, math.max(1, _int(args['pageCount']) ?? 4));
+      final rawPageNumbers = args['pageNumbers'];
+      if (rawPageNumbers != null && rawPageNumbers is! List) {
+        return _toolError('INVALID_OPERATION', 'pageNumbers 必须是正整数数组。');
+      }
+      final pageNumbers = <int>[];
+      if (rawPageNumbers is List) {
+        for (final item in rawPageNumbers) {
+          final parsed = _int(item);
+          if (parsed == null || parsed < 1) {
+            return _toolError('INVALID_OPERATION', 'pageNumbers 仅支持正整数页码。');
+          }
+          pageNumbers.add(parsed);
+        }
+      }
+      final rawDetailMode = args['detailMode'];
+      final detailMode = rawDetailMode == null
+          ? LoreComicDetailMode.sheet
+          : switch (_str(rawDetailMode)) {
+              'sheet' => LoreComicDetailMode.sheet,
+              'single' => LoreComicDetailMode.single,
+              _ => null,
+            };
+      if (detailMode == null) {
+        return _toolError(
+          'INVALID_OPERATION',
+          'detailMode 仅支持 sheet / single。',
+        );
+      }
+      final requestedIncludeImages = args['includeImages'] is bool
+          ? args['includeImages'] as bool
+          : episodeCid != null;
+      final effectiveIncludeImages =
+          episodeCid != null && requestedIncludeImages && allowImages;
+      final cursor = math.max(0, _int(args['cursor']) ?? 0);
+      final limit = math.min(50, math.max(1, _int(args['limit']) ?? 20));
+      final request = LoreComicReadRequest(
+        comicCid: comicCid,
+        episodeCid: episodeCid,
+        startPage: startPage,
+        pageCount: pageCount,
+        pageNumbers: pageNumbers,
+        includeImages: effectiveIncludeImages,
+        detailMode: detailMode,
+        cursor: cursor,
+        limit: limit,
+      );
+      final dedupeKey = _loreDedupeKey('lore_read', args);
+      final duplicate = _duplicateLoreNotice(
+        'lore_read',
+        dedupeKey,
+        dedupeCounts,
+      );
+      if (duplicate != null) return duplicate;
+      final token = LoreCancelToken();
+      void onCancel() => token.cancel();
+      addCancelListener?.call(onCancel);
+      try {
+        if (token.isCancelled || !isActive()) {
+          return _toolError('CANCELLED', '运行已停止，已取消档案读取。');
+        }
+        final result = await provider.readComic(request, cancelToken: token);
+        if (token.isCancelled || !isActive()) {
+          return _toolError('CANCELLED', '运行已停止，已取消档案读取。');
+        }
+        final payload = Map<String, Object?>.of(result.toJson());
+        final notices = <String>[
+          for (final n in result.notices) n,
+        ];
+        final images = <StoryToolImageOutput>[];
+        final visualEntries = <StoryAssetPreviewVisualEntry>[];
+        var gridMode = '';
+
+        if (episodeCid != null) {
+          payload['visionSupported'] = allowImages;
+          if (requestedIncludeImages && !allowImages) {
+            payload['imagesReturned'] = 0;
+            notices.add(
+              '当前模型不支持图片多模态理解，未拉取漫画页面图像；如需查看画面与气泡对白，请切换支持视觉的多模态模型。',
+            );
+          } else if (effectiveIncludeImages && result.rawPages.isNotEmpty) {
+            final isSingle =
+                result.rawPages.length == 1 ||
+                detailMode == LoreComicDetailMode.single;
+            final tallStrip = result.comicType == 3;
+            Uint8List? encodedJpeg;
+            if (isSingle) {
+              final page = result.rawPages.first;
+              encodedJpeg = await _runEncodeComicSinglePageJpeg(page.bytes);
+              if (encodedJpeg != null && encodedJpeg.isNotEmpty) {
+                gridMode = 'comic_single';
+                visualEntries.add(
+                  StoryAssetPreviewVisualEntry(
+                    gridIndex: page.pageNum,
+                    key: 'P${page.pageNum}',
+                    label:
+                        '第 ${page.pageNum} 页${page.doublePage ? '（跨页）' : ''}',
+                  ),
+                );
+              }
+            } else {
+              encodedJpeg = await _runBuildComicContactSheetJpeg([
+                for (final p in result.rawPages)
+                  (pageNum: p.pageNum, bytes: p.bytes),
+              ], tallStrip: tallStrip);
+              if (encodedJpeg != null && encodedJpeg.isNotEmpty) {
+                gridMode = 'comic_contact_sheet';
+                for (final p in result.rawPages) {
+                  visualEntries.add(
+                    StoryAssetPreviewVisualEntry(
+                      gridIndex: p.pageNum,
+                      key: 'P${p.pageNum}',
+                      label: '第 ${p.pageNum} 页${p.doublePage ? '（跨页）' : ''}',
+                    ),
+                  );
+                }
+              }
+            }
+            if (token.isCancelled || !isActive()) {
+              return _toolError('CANCELLED', '运行已停止，已取消档案读取。');
+            }
+            if (encodedJpeg != null && encodedJpeg.isNotEmpty) {
+              final rangeLabel = visualEntries.length == 1
+                  ? visualEntries.first.key
+                  : '${visualEntries.first.key}-${visualEntries.last.key}';
+              final titleLabel =
+                  '${result.comicTitle ?? comicCid} ${result.episodeLabel ?? episodeCid} $rangeLabel'
+                      .trim();
+              images.add(
+                StoryToolImageOutput(
+                  bytes: encodedJpeg,
+                  mimeType: 'image/jpeg',
+                  label: titleLabel,
+                  metadata: {
+                    'kind': gridMode,
+                    'comicCid': comicCid,
+                    'comicTitle': result.comicTitle ?? '',
+                    'episodeCid': episodeCid,
+                    'episodeLabel': result.episodeLabel ?? '',
+                    'direction': result.direction ?? 'right',
+                    'totalPages': result.totalPages ?? 0,
+                  },
+                ),
+              );
+              payload['imagesReturned'] = 1;
+              payload['visualMode'] = gridMode;
+              payload['visualGrid'] = [
+                for (final e in visualEntries) e.toJson(),
+              ];
+              final isRtl = (result.direction ?? '').toLowerCase() == 'left';
+              payload['readingOrderHint'] = isRtl
+                  ? '拼图格按左上角页码 P1/P2... 从小到大顺序阅读；本漫为日漫右向左排版，单页内分镜与对白气泡请按右上→左下顺序阅读。若局部小字模糊，可对该页传 detailMode="single" 与 pageNumbers=[页码] 查看高清大图。'
+                  : '拼图格按左上角页码 P1/P2... 从小到大顺序阅读；若局部小字模糊，可对该页传 detailMode="single" 与 pageNumbers=[页码] 查看高清大图。';
+            } else {
+              payload['imagesReturned'] = 0;
+              notices.add('漫画页面拼图编码失败，请重试或改用单页模式读取。');
+            }
+          } else {
+            payload['imagesReturned'] = 0;
+          }
+        }
+        if (notices.isNotEmpty) payload['notices'] = notices;
+
+        final bounded = _boundLorePayload(payload);
+        if (bounded == null) {
+          return _toolError(
+            'RESULT_TOO_LARGE',
+            '结果过大且无法安全裁剪，请收窄检索条件或分页读取。',
+          );
+        }
+        if (dedupeCounts != null) {
+          dedupeCounts[dedupeKey] = (dedupeCounts[dedupeKey] ?? 0) + 1;
+        }
+        return StoryToolExecutionResult(
+          payload: bounded.$1,
+          jsonText: bounded.$2,
+          images: images,
+          previewVisualEntries: visualEntries,
+          previewGridMode: gridMode,
+        );
+      } finally {
+        removeCancelListener?.call(onCancel);
+      }
     }
     final personId = _str(args['personId']);
     if (personId == null) {

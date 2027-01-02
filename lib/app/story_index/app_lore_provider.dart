@@ -5,9 +5,13 @@ import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
+import 'package:arknights_story_player/app/comic/terra_models.dart';
+import 'package:arknights_story_player/app/comic/terra_repository.dart';
 import 'package:arknights_story_player/app/lore_extra/lore_extra_format.dart';
 import 'package:arknights_story_player/app/lore_extra/lore_extra_search.dart';
 import 'package:arknights_story_player/app/lore_extra/roguelike_archive_data.dart';
+import 'package:arknights_story_player/app/music/msr_models.dart';
+import 'package:arknights_story_player/app/music/msr_repository.dart';
 import 'package:arknights_story_player/app/story_index/story_index_format.dart';
 import 'package:arknights_story_player/app/story_index/story_line_replay.dart';
 import 'package:arknights_story_player/app/story_index/story_search_engine.dart';
@@ -25,6 +29,8 @@ class AppLoreProvider implements EditorLoreProvider {
     required this.storyRepository,
     this.extraSearchEngineLoader,
     RoguelikeRepository? roguelikeRepository,
+    this.msrRepository,
+    this.terraComicRepository,
     this.maxCachedRawScripts = 8,
     this.rawDownloadTimeout = const Duration(seconds: 15),
   }) : roguelikeRepository = roguelikeRepository ?? RoguelikeRepository();
@@ -34,6 +40,8 @@ class AppLoreProvider implements EditorLoreProvider {
   final StoryRepository storyRepository;
   final Future<LoreExtraSearchEngine?> Function()? extraSearchEngineLoader;
   final RoguelikeRepository roguelikeRepository;
+  final MsrRepository? msrRepository;
+  final TerraComicRepository? terraComicRepository;
   final int maxCachedRawScripts;
   final Duration rawDownloadTimeout;
 
@@ -153,15 +161,21 @@ class AppLoreProvider implements EditorLoreProvider {
     };
     final requestedExtraTypes = <LoreExtraSourceType>{};
     var includeStory = normalizedSourceTypes.isEmpty;
+    var explicitMusic = false;
+    var explicitComic = false;
     for (final s in normalizedSourceTypes) {
       if (s == 'story') {
         includeStory = true;
+      } else if (s == 'music') {
+        explicitMusic = true;
+      } else if (s == 'comic') {
+        explicitComic = true;
       } else {
         final parsed = LoreExtraSourceType.tryParse(s);
         if (parsed == null) {
           throw LoreProviderException(
             'INVALID_OPERATION',
-            'sourceTypes 仅支持 story / module / voice / skin / roguelike：$s',
+            'sourceTypes 仅支持 story / module / voice / skin / roguelike / music / comic：$s',
           );
         }
         requestedExtraTypes.add(parsed);
@@ -170,7 +184,9 @@ class AppLoreProvider implements EditorLoreProvider {
 
     final needsEngine = scope != LoreSearchScope.character && includeStory;
     final needsCharacter =
-        scope == LoreSearchScope.all || scope == LoreSearchScope.character;
+        normalizedSourceTypes.isEmpty &&
+            (scope == LoreSearchScope.all || scope == LoreSearchScope.character) ||
+        scope == LoreSearchScope.character;
 
     final engine = needsEngine ? await _loadEngine() : await _tryLoadEngine();
     final charIndex = needsCharacter
@@ -196,7 +212,7 @@ class AppLoreProvider implements EditorLoreProvider {
     final notices = <String>[];
 
     final characters = <LoreCharacterHit>[];
-    if (scope == LoreSearchScope.all || scope == LoreSearchScope.character) {
+    if (needsCharacter) {
       if (charIndex != null) {
         final personId = request.personId?.trim() ?? '';
         final charQuery = request.query.trim().isNotEmpty
@@ -307,6 +323,72 @@ class AppLoreProvider implements EditorLoreProvider {
       }
     } else if (requestedExtraTypes.isNotEmpty && extraEngine == null) {
       notices.add('扩展档案索引未就绪，暂时无法检索模组/语音/时装/集成战略文本。');
+    }
+
+    // 塞壬唱片检索：显式指定 sourceTypes=["music"] 时按需拉取目录，默认全局检索仅复用内存已热目录以免阻塞离线查询。
+    final shouldSearchMusic =
+        explicitMusic ||
+        (normalizedSourceTypes.isEmpty &&
+            scope == LoreSearchScope.all &&
+            request.query.trim().isNotEmpty &&
+            msrRepository?.cachedCatalog != null);
+    if (shouldSearchMusic) {
+      final repo = msrRepository;
+      if (repo == null) {
+        if (explicitMusic) {
+          notices.add('塞壬唱片档案未配置，暂时无法检索音乐目录。');
+        }
+      } else {
+        try {
+          final catalog = explicitMusic
+              ? await repo.loadCatalog()
+              : repo.cachedCatalog!;
+          _throwIfCancelled(cancelToken, '检索已取消。');
+          final musicHits = _searchMusicCatalog(
+            catalog,
+            request.query,
+            limit: math.max(1, request.limit),
+          );
+          if (musicHits.truncated) truncated = true;
+          extraHits.addAll(musicHits.items);
+        } catch (error) {
+          if (error is LoreProviderException) rethrow;
+          notices.add('塞壬唱片目录暂时不可用：$error');
+        }
+      }
+    }
+
+    // 泰拉记事社检索：显式指定 sourceTypes=["comic"] 时按需拉取目录，默认全局检索仅复用内存已热目录。
+    final shouldSearchComic =
+        explicitComic ||
+        (normalizedSourceTypes.isEmpty &&
+            scope == LoreSearchScope.all &&
+            request.query.trim().isNotEmpty &&
+            terraComicRepository?.cachedComics != null);
+    if (shouldSearchComic) {
+      final repo = terraComicRepository;
+      if (repo == null) {
+        if (explicitComic) {
+          notices.add('泰拉记事社档案未配置，暂时无法检索漫画目录。');
+        }
+      } else {
+        try {
+          final comics = explicitComic
+              ? await repo.loadComics()
+              : repo.cachedComics!;
+          _throwIfCancelled(cancelToken, '检索已取消。');
+          final comicHits = _searchComicCatalog(
+            comics,
+            request.query,
+            limit: math.max(1, request.limit),
+          );
+          if (comicHits.truncated) truncated = true;
+          extraHits.addAll(comicHits.items);
+        } catch (error) {
+          if (error is LoreProviderException) rethrow;
+          notices.add('泰拉记事社目录暂时不可用：$error');
+        }
+      }
     }
 
     return LoreSearchResult(
@@ -1355,6 +1437,462 @@ class AppLoreProvider implements EditorLoreProvider {
       items: allItems.sublist(start, end),
       nextCursor: end < allItems.length ? end : null,
       truncated: end < allItems.length,
+    );
+  }
+
+  ({List<LoreExtraHitItem> items, bool truncated}) _searchMusicCatalog(
+    MsrCatalog catalog,
+    String rawQuery, {
+    required int limit,
+  }) {
+    final tokens = rawQuery
+        .trim()
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    bool matches(String haystack) {
+      if (tokens.isEmpty) return true;
+      final lower = haystack.toLowerCase();
+      return tokens.every(lower.contains);
+    }
+
+    final albumMap = {for (final a in catalog.albums) a.cid: a};
+    final results = <LoreExtraHitItem>[];
+    for (final album in catalog.albums) {
+      if (!matches('${album.name} ${album.artistLabel}')) continue;
+      results.add(
+        LoreExtraHitItem(
+          sourceType: 'music',
+          subType: 'album',
+          entryId: album.cid,
+          topicId: album.cid,
+          topicName: album.name,
+          title: album.name,
+          subtitle: album.artistLabel,
+          excerpt: '塞壬唱片专辑（albumCid=${album.cid}）· ${album.artistLabel}',
+        ),
+      );
+    }
+    for (final song in catalog.songs) {
+      final album = albumMap[song.albumCid];
+      final albumName = album?.name ?? '';
+      if (!matches('${song.name} ${song.artistLabel} $albumName')) continue;
+      results.add(
+        LoreExtraHitItem(
+          sourceType: 'music',
+          subType: 'song',
+          entryId: song.cid,
+          topicId: song.albumCid,
+          topicName: albumName,
+          title: song.name,
+          subtitle: albumName.isEmpty
+              ? song.artistLabel
+              : '${song.artistLabel} · $albumName',
+          excerpt:
+              '塞壬唱片单曲（songCid=${song.cid}，albumCid=${song.albumCid}）',
+        ),
+      );
+    }
+    final truncated = results.length > limit;
+    return (items: results.take(limit).toList(), truncated: truncated);
+  }
+
+  ({List<LoreExtraHitItem> items, bool truncated}) _searchComicCatalog(
+    List<TerraComicSummary> comics,
+    String rawQuery, {
+    required int limit,
+  }) {
+    final tokens = rawQuery
+        .trim()
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    bool matches(String haystack) {
+      if (tokens.isEmpty) return true;
+      final lower = haystack.toLowerCase();
+      return tokens.every(lower.contains);
+    }
+
+    final results = <LoreExtraHitItem>[];
+    for (final comic in comics) {
+      if (!matches(
+        '${comic.title} ${comic.subtitle} ${comic.authorLabel} ${comic.typeLabel}',
+      )) {
+        continue;
+      }
+      results.add(
+        LoreExtraHitItem(
+          sourceType: 'comic',
+          subType: comic.typeLabel,
+          entryId: comic.cid,
+          title: comic.title,
+          subtitle: comic.subtitle.isEmpty
+              ? comic.authorLabel
+              : '${comic.typeLabel} · ${comic.subtitle}',
+          excerpt:
+              '《泰拉记事社》${comic.typeLabel}（comicCid=${comic.cid}）· ${comic.authorLabel}',
+        ),
+      );
+    }
+    final truncated = results.length > limit;
+    return (items: results.take(limit).toList(), truncated: truncated);
+  }
+
+  @override
+  Future<LoreMusicReadResult> readMusic(
+    LoreMusicReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    _throwIfCancelled(cancelToken, '塞壬唱片档案读取已取消。');
+    final repo = msrRepository;
+    if (repo == null) {
+      throw const LoreProviderException(
+        'MEDIA_LORE_UNAVAILABLE',
+        '塞壬唱片档案未配置。',
+      );
+    }
+    final songCid = request.songCid?.trim() ?? '';
+    final albumCid = request.albumCid?.trim() ?? '';
+    final cursor = math.max(0, request.cursor);
+    final limit = math.max(1, request.limit);
+
+    if (songCid.isNotEmpty) {
+      MsrSongDetail song;
+      try {
+        song = await repo.fetchSongDetail(songCid);
+      } catch (error) {
+        throw LoreProviderException(
+          'MUSIC_NOT_FOUND',
+          '无法读取塞壬唱片单曲（songCid=$songCid）：$error',
+        );
+      }
+      _throwIfCancelled(cancelToken, '塞壬唱片档案读取已取消。');
+
+      MsrAlbumDetail? album;
+      final effectiveAlbumCid = song.albumCid.isNotEmpty
+          ? song.albumCid
+          : albumCid;
+      if (effectiveAlbumCid.isNotEmpty) {
+        try {
+          album = await repo.loadAlbumDetail(effectiveAlbumCid);
+        } catch (_) {}
+      }
+      _throwIfCancelled(cancelToken, '塞壬唱片档案读取已取消。');
+
+      final lyrics = <String>[];
+      final notices = <String>[];
+      if (song.hasLyrics) {
+        try {
+          final doc = await repo.loadLyrics(song.lyricUrl!);
+          for (final line in doc.lines) {
+            final sec = line.timestamp.inSeconds;
+            final mm = (sec ~/ 60).toString().padLeft(2, '0');
+            final ss = (sec % 60).toString().padLeft(2, '0');
+            lyrics.add('[$mm:$ss] ${line.text.replaceAll('\n', ' / ')}');
+          }
+        } catch (error) {
+          notices.add('LRC 歌词拉取失败：$error');
+        }
+      } else {
+        notices.add('该曲目为纯音乐或暂无官方同步歌词。');
+      }
+
+      return LoreMusicReadResult(
+        albumCid: effectiveAlbumCid.isEmpty ? null : effectiveAlbumCid,
+        albumName: album?.name,
+        albumIntro: album?.intro,
+        songCid: song.cid,
+        songName: song.name,
+        artists: song.artists,
+        hasLyrics: lyrics.isNotEmpty,
+        lyrics: lyrics,
+        mvUrl: song.mvUrl,
+        officialUrl: effectiveAlbumCid.isNotEmpty
+            ? MsrRepository.albumOfficialUri(effectiveAlbumCid).toString()
+            : MsrRepository.officialSiteUrl,
+        notices: notices,
+      );
+    }
+
+    if (albumCid.isNotEmpty) {
+      MsrAlbumDetail detail;
+      try {
+        detail = await repo.loadAlbumDetail(albumCid);
+      } catch (error) {
+        throw LoreProviderException(
+          'MUSIC_NOT_FOUND',
+          '无法读取塞壬唱片专辑（albumCid=$albumCid）：$error',
+        );
+      }
+      _throwIfCancelled(cancelToken, '塞壬唱片档案读取已取消。');
+      final start = math.min(cursor, detail.songs.length);
+      final end = math.min(detail.songs.length, start + limit);
+      return LoreMusicReadResult(
+        albumCid: detail.cid,
+        albumName: detail.name,
+        albumIntro: detail.intro,
+        officialUrl: MsrRepository.albumOfficialUri(detail.cid).toString(),
+        songs: [
+          for (final s in detail.songs.sublist(start, end))
+            <String, Object?>{
+              'songCid': s.cid,
+              'name': s.name,
+              'artists': s.artists,
+            },
+        ],
+        nextCursor: end < detail.songs.length ? end : null,
+        truncated: end < detail.songs.length,
+      );
+    }
+
+    MsrCatalog catalog;
+    try {
+      catalog = await repo.loadCatalog();
+    } catch (error) {
+      throw LoreProviderException('MEDIA_FETCH_FAILED', '塞壬唱片目录加载失败：$error');
+    }
+    _throwIfCancelled(cancelToken, '塞壬唱片档案读取已取消。');
+    final start = math.min(cursor, catalog.albums.length);
+    final end = math.min(catalog.albums.length, start + limit);
+    return LoreMusicReadResult(
+      officialUrl: MsrRepository.officialSiteUrl,
+      albums: [
+        for (final a in catalog.albums.sublist(start, end))
+          <String, Object?>{
+            'albumCid': a.cid,
+            'name': a.name,
+            'artistes': a.artistes,
+          },
+      ],
+      nextCursor: end < catalog.albums.length ? end : null,
+      truncated: end < catalog.albums.length,
+    );
+  }
+
+  @override
+  Future<LoreComicReadResult> readComic(
+    LoreComicReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    _throwIfCancelled(cancelToken, '泰拉记事社档案读取已取消。');
+    final repo = terraComicRepository;
+    if (repo == null) {
+      throw const LoreProviderException(
+        'MEDIA_LORE_UNAVAILABLE',
+        '泰拉记事社档案未配置。',
+      );
+    }
+    final comicCid = request.comicCid?.trim() ?? '';
+    final episodeCid = request.episodeCid?.trim() ?? '';
+    final cursor = math.max(0, request.cursor);
+    final limit = math.max(1, request.limit);
+
+    if (comicCid.isEmpty) {
+      List<TerraComicSummary> comics;
+      try {
+        comics = await repo.loadComics();
+      } catch (error) {
+        throw LoreProviderException('MEDIA_FETCH_FAILED', '泰拉记事社目录加载失败：$error');
+      }
+      _throwIfCancelled(cancelToken, '泰拉记事社档案读取已取消。');
+      final start = math.min(cursor, comics.length);
+      final end = math.min(comics.length, start + limit);
+      return LoreComicReadResult(
+        officialUrl: TerraComicRepository.officialSiteUrl,
+        comics: [
+          for (final c in comics.sublist(start, end))
+            <String, Object?>{
+              'comicCid': c.cid,
+              'title': c.title,
+              if (c.subtitle.isNotEmpty) 'subtitle': c.subtitle,
+              'type': c.type,
+              'typeLabel': c.typeLabel,
+              'authors': c.authors,
+            },
+        ],
+        nextCursor: end < comics.length ? end : null,
+        truncated: end < comics.length,
+      );
+    }
+
+    TerraComicDetail detail;
+    try {
+      detail = await repo.loadComicDetail(comicCid);
+    } catch (error) {
+      throw LoreProviderException(
+        'COMIC_NOT_FOUND',
+        '无法读取泰拉记事社漫画（comicCid=$comicCid）：$error',
+      );
+    }
+    _throwIfCancelled(cancelToken, '泰拉记事社档案读取已取消。');
+
+    if (episodeCid.isEmpty) {
+      final chrono = detail.chronologicalEpisodes;
+      final start = math.min(cursor, chrono.length);
+      final end = math.min(chrono.length, start + limit);
+      return LoreComicReadResult(
+        comicCid: detail.cid,
+        comicTitle: detail.title,
+        subtitle: detail.subtitle,
+        comicType: detail.type,
+        typeLabel: detail.typeLabel,
+        authors: detail.authors,
+        keywords: detail.keywords,
+        introduction: detail.introduction,
+        direction: detail.direction,
+        officialUrl: TerraComicRepository.comicOfficialUri(detail.cid)
+            .toString(),
+        episodes: [
+          for (final ep in chrono.sublist(start, end))
+            <String, Object?>{
+              'episodeCid': ep.cid,
+              'shortTitle': ep.shortTitle,
+              'title': ep.title,
+              'displayLabel': ep.displayLabel,
+            },
+        ],
+        nextCursor: end < chrono.length ? end : null,
+        truncated: end < chrono.length,
+      );
+    }
+
+    final epSummary = detail.episodes
+        .where((e) => e.cid == episodeCid)
+        .firstOrNull;
+    TerraEpisodeDetail epDetail;
+    try {
+      epDetail = await repo.loadEpisodeDetail(comicCid, episodeCid);
+    } catch (error) {
+      throw LoreProviderException(
+        'COMIC_EPISODE_NOT_FOUND',
+        '无法读取漫画话数（comicCid=$comicCid, episodeCid=$episodeCid）：$error',
+      );
+    }
+    _throwIfCancelled(cancelToken, '泰拉记事社档案读取已取消。');
+
+    final totalPages = epDetail.pageCount;
+    final episodeLabel =
+        epSummary?.displayLabel ??
+        (epDetail.shortTitle.isEmpty ? epDetail.title : epDetail.shortTitle);
+
+    if (totalPages == 0) {
+      return LoreComicReadResult(
+        comicCid: detail.cid,
+        comicTitle: detail.title,
+        comicType: detail.type,
+        typeLabel: detail.typeLabel,
+        direction: detail.direction,
+        officialUrl: TerraComicRepository.comicOfficialUri(detail.cid)
+            .toString(),
+        episodeCid: episodeCid,
+        episodeLabel: episodeLabel,
+        totalPages: 0,
+        notices: const ['本话暂无可读取页面。'],
+      );
+    }
+
+    final maxPerCall = request.detailMode == LoreComicDetailMode.single ? 1 : 6;
+    final selectedPages = <int>[];
+    var usedExplicitPages = false;
+    if (request.pageNumbers.isNotEmpty) {
+      usedExplicitPages = true;
+      final seen = <int>{};
+      for (final p in request.pageNumbers) {
+        if (p >= 1 && p <= totalPages && seen.add(p)) {
+          selectedPages.add(p);
+          if (selectedPages.length >= maxPerCall) break;
+        }
+      }
+    }
+    if (selectedPages.isEmpty) {
+      final startPage = request.startPage.clamp(1, totalPages);
+      final count = request.detailMode == LoreComicDetailMode.single
+          ? 1
+          : request.pageCount.clamp(1, maxPerCall);
+      final endPage = math.min(totalPages, startPage + count - 1);
+      for (var p = startPage; p <= endPage; p++) {
+        selectedPages.add(p);
+      }
+    }
+
+    final nextStartPage = !usedExplicitPages && selectedPages.last < totalPages
+        ? selectedPages.last + 1
+        : null;
+    final selectedPageInfos = [
+      for (final p in selectedPages)
+        <String, Object?>{
+          'pageNum': p,
+          'width': epDetail.pageInfos[p - 1].width,
+          'height': epDetail.pageInfos[p - 1].height,
+          if (epDetail.pageInfos[p - 1].doublePage) 'doublePage': true,
+        },
+    ];
+
+    final rawPages = <LoreComicRawPage>[];
+    final failedPages = <int>[];
+    final notices = <String>[];
+
+    if (request.includeImages) {
+      // 有界并发 4 路拉取所选漫画页（复用 200 MB LRU 逻辑键缓存）。
+      final results = <int, LoreComicRawPage>{};
+      var cursorIdx = 0;
+      Future<void> worker() async {
+        while (cursorIdx < selectedPages.length) {
+          _throwIfCancelled(cancelToken, '漫画页面拉取已取消。');
+          final pageNum = selectedPages[cursorIdx++];
+          try {
+            final bytes = await repo.loadPageBytes(
+              comicCid,
+              episodeCid,
+              pageNum,
+            );
+            _throwIfCancelled(cancelToken, '漫画页面拉取已取消。');
+            final info = epDetail.pageInfos[pageNum - 1];
+            results[pageNum] = LoreComicRawPage(
+              pageNum: pageNum,
+              bytes: bytes,
+              width: info.width,
+              height: info.height,
+              doublePage: info.doublePage,
+            );
+          } catch (error) {
+            if (error is LoreProviderException) rethrow;
+            failedPages.add(pageNum);
+          }
+        }
+      }
+
+      await Future.wait(
+        List.generate(math.min(4, selectedPages.length), (_) => worker()),
+      );
+      for (final pageNum in selectedPages) {
+        final loaded = results[pageNum];
+        if (loaded != null) rawPages.add(loaded);
+      }
+      if (failedPages.isNotEmpty) {
+        failedPages.sort();
+        notices.add('部分漫画页加载失败：第 ${failedPages.join("、")} 页。');
+      }
+    }
+
+    return LoreComicReadResult(
+      comicCid: detail.cid,
+      comicTitle: detail.title,
+      comicType: detail.type,
+      typeLabel: detail.typeLabel,
+      direction: detail.direction,
+      officialUrl: TerraComicRepository.comicOfficialUri(detail.cid).toString(),
+      episodeCid: episodeCid,
+      episodeLabel: episodeLabel,
+      totalPages: totalPages,
+      nextStartPage: nextStartPage,
+      pageInfos: selectedPageInfos,
+      rawPages: rawPages,
+      failedPages: failedPages,
+      truncated: nextStartPage != null,
+      notices: notices,
     );
   }
 }
