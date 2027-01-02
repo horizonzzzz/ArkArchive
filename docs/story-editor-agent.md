@@ -107,7 +107,7 @@
 | 共享 | `story_validate` | 无 | 运行作品静态结构、分支标签与资源引用校验 |
 | 共享 | `story_preview` | `route`（可选，键为 `decision` 引用） | 执行离屏虚拟时钟试播，返回轨迹、检查项、时长口径与画面摘要 |
 | 共享 | `evidence_read` | `reportId`、`fromMs`、`toMs`、`frameId`、`commandRef`、`beatRef`、`includeImage` | 按引用或时间窗调取试播证据；`includeImage` 仅在 `includeEvidenceImage: true` 时暴露 |
-| 共享（条件） | `lore_search` | `scope`、`sourceTypes`（`story`/`module`/`voice`/`skin`/`roguelike`/`music`/`comic`）、`query`、`chapter`、`groupType`、`speaker`、`personId`、`formId`、`lineTypes`、`sort`、`limit`、`maxHitsPerStory` | 仅注入 `EditorLoreProvider` 时暴露；`query`/`chapter`/`groupType`/`speaker`/`personId`/`formId`/`sourceTypes` 至少填一项；只读检索随包剧情、人物档案、模组、语音、时装、集成战略，以及塞壬唱片与《泰拉记事社》官方漫画目录元数据。`scope=dialogue` 或传剧情专属过滤时默认不混入扩展档案；`formId` 仅适用于 `module`/`voice`/`skin`（省略 `sourceTypes` 时自动收敛至这三类）或 `scope=character`，与剧情范围/过滤冲突时报错。返回结果包含 `searchedSources`/`skippedSources`、真实 `source`（`local_bundle`/`remote_cache`/`mixed`），每条 `extraHits` 附带可直接传给 `lore_read` 的精准 `readArgs`（含 `entryId`） |
+| 共享（条件） | `lore_search` | `scope`、`sourceTypes`（`story`/`module`/`voice`/`skin`/`roguelike`/`music`/`comic`）、`query`、`chapter`、`groupType`、`speaker`、`personId`、`formId`、`lineTypes`、`sort`、`limit`、`maxHitsPerStory` | 仅注入 `EditorLoreProvider` 时暴露；`query`/`chapter`/`groupType`/`speaker`/`personId`/`formId`/`sourceTypes` 至少填一项；只读检索随包剧情、人物档案、模组、语音、时装、集成战略，以及塞壬唱片与《泰拉记事社》官方漫画目录元数据。`scope=dialogue` 或传剧情专属过滤时默认不混入扩展档案；`formId` 仅适用于 `module`/`voice`/`skin`（省略 `sourceTypes` 时自动收敛至这三类）或 `scope=character`，与剧情范围/过滤冲突时报错。返回结果包含 `totalHits`、`searchedSources`/`skippedSources`、真实 `source`（`local_bundle`/`remote_cache`/`mixed`），零命中时附带 `notices` 提示检索结果为空与目录读取入口；每条 `extraHits` 附带可直接传给 `lore_read` 的精准 `readArgs`（含 `entryId`） |
 | 共享（条件） | `lore_read` | `target`（`story`/`character`/`roguelike`/`music`/`comic`）、`storyPath`/`personId`/`formId`/`topicId`/`entryId`/`albumCid`/`songCid`/`comicCid`/`episodeCid`、`section`、`view`（`text`/`raw`）、`startPage`/`pageCount`/`pageNumbers`/`includeImages`/`detailMode`（`sheet`/`single`）与分页参数 | 注入 `EditorLoreProvider` 后可用。优先使用搜索结果中的 `readArgs`，详见下方档案查询与分页约定。 |
 | 共享（写权限） | `asset_import` | 内置：`attachmentRef`；MCP：`filePath`（必填）、`name`（可选） | 校验魔数、图片尺寸与配额后暂存并返回 `assetRef`；MCP 端须处于活跃编辑回合，否则返回 `EDIT_SESSION_REQUIRED`（打断返 `EDIT_INTERRUPTED`，超时返 `EDIT_SESSION_TIMEOUT`） |
 | 共享（写权限） | `story_patch` | `operations`（必填）、`baseRevision`（必填）、`requestId`、`dryRun` | 预演或提交批量事务，支持 `requestId` 幂等校验（内容不同抛 `REQUEST_ID_CONFLICT`）；MCP 端（含 `dryRun`）须处于活跃编辑回合，未开启返 `EDIT_SESSION_REQUIRED`，被「停止并接管」打断返 `EDIT_INTERRUPTED`，空闲超时返 `EDIT_SESSION_TIMEOUT` |
@@ -123,7 +123,7 @@
 
 ### 档案查询与分页
 
-Agent 与 MCP 共用 `LoreReadLocator` 和 `StoryEditorToolExecutor`。读取搜索命中时优先原样传入 `readArgs`。混用其他目标的字段、精确读取时同时传正数游标、视图与锚点冲突等情况会返回 `INVALID_OPERATION`。已有的剧情、人物、集成战略和媒体未找到错误码保持兼容。
+Agent 与 MCP 共用 `LoreReadLocator` 和 `StoryEditorToolExecutor`。读取搜索命中时优先原样传入 `readArgs`。入参中的 `null`、空字符串与空数组按未提供归一化处理；混用其他目标的非空字段、精确读取时同时传正数游标、视图与锚点冲突等情况会聚合全部问题一次性返回 `INVALID_OPERATION`，并附带当前 `target` 的 `allowedFields` 与最小示例。已有的剧情、人物、集成战略和媒体未找到错误码保持兼容。
 
 | 目标 | 定位与边界 |
 | --- | --- |

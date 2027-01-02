@@ -162,7 +162,7 @@ abstract final class StoryEditorToolRegistry {
       specs.addAll([
         _spec(
           'lore_search',
-          '检索明日方舟原作剧情、人物档案、模组故事、干员语音、时装文案、集成战略档案，以及塞壬唱片（music）与《泰拉记事社》官方漫画（comic）（只读）。用于查证原作剧情、人物设定、台词口吻、歌曲或官方漫画编目；不读取当前作品（用 story_read），也不查素材键（用 asset_search）。query 与 chapter/groupType/speaker/personId/formId/sourceTypes 至少填一项。注意：chapter/groupType/speaker/lineTypes 仅适用于 AVG 剧情（story），scope="dialogue" 或传入剧情专属过滤时默认不混入扩展档案；music 与 comic 仅做目录元数据检索（歌词与漫画正文需通过 lore_read 展开），且冷启动默认全局检索会跳过未预热的远程目录（需查音乐/漫画请显式传 sourceTypes=["music"] 或 ["comic"]）。返回结果中的 extraHits 已附带可直接传给 lore_read 的 readArgs，searchedSources/skippedSources 说明本次实际覆盖来源。',
+          '检索明日方舟原作剧情、人物档案、模组故事、干员语音、时装文案、集成战略档案，以及塞壬唱片（music）与《泰拉记事社》官方漫画（comic）（只读）。用于查证原作剧情、人物设定、台词口吻、歌曲或官方漫画编目；不读取当前作品（用 story_read），也不查素材键（用 asset_search）。query 与 chapter/groupType/speaker/personId/formId/sourceTypes 至少填一项。注意：chapter/groupType/speaker/lineTypes 仅适用于 AVG 剧情（story），scope="dialogue" 或传入剧情专属过滤时默认不混入扩展档案；music 与 comic 仅做目录元数据检索（歌词与漫画正文需通过 lore_read 展开），且冷启动默认全局检索会跳过未预热的远程目录（需查音乐/漫画请显式传 sourceTypes=["music"] 或 ["comic"]）；若只需浏览集成战略、塞壬唱片或官方漫画完整目录，直接调用 lore_read(target=...) 并省略具体 ID。返回结果包含 totalHits、searchedSources/skippedSources，extraHits 已附带可直接传给 lore_read 的 readArgs。',
           properties: const {
             'scope': {
               'type': 'string',
@@ -216,8 +216,13 @@ abstract final class StoryEditorToolRegistry {
         ),
         _spec(
           'lore_read',
-          '只读查询原作资料。优先直接使用 lore_search 返回的 readArgs，混传其他 target 的参数会返回 INVALID_OPERATION。'
-          'story 读取剧情文本或原始脚本，character 默认读取人物档案与出场记录，roguelike 读取集成战略资料，music 读取专辑或歌词，comic 读取漫画目录、话数或页面。'
+          '只读查询原作资料。优先直接使用 lore_search 返回的 readArgs；手动调用时仅传当前 target 适用的字段，未用到的可选参数请直接省略（不要填空字符串或默认值），混传其他 target 的非空参数会返回 INVALID_OPERATION 并附带合法字段表。'
+          '各 target 允许字段：'
+          'story（storyPath 必填，可选 view/anchorLineIndex/anchorCommandIndex/startIndex/startCommandIndex/before/after/limit）；'
+          'character（personId 必填，可选 section/formId/entryId/cursor/limit）；'
+          'roguelike（可选 topicId/section/entryId/cursor/limit，省略 topicId 返回主题清单）；'
+          'music（可选 albumCid/songCid/cursor/limit，均省略返回专辑清单）；'
+          'comic（可选 comicCid/episodeCid/startPage/pageCount/pageNumbers/detailMode/includeImages/cursor/limit，均省略返回漫画清单）。'
           '人物条目重名时根据 AMBIGUOUS_ENTRY 提示补充 formId。列表按 nextCursor 继续，遇到 RESULT_TOO_LARGE 时减小 limit 或指定分区。',
           required: const ['target'],
           properties: const {

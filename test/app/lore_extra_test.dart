@@ -1720,7 +1720,82 @@ void main() {
           LoreErrorCode.invalidOperation,
           reason: '$args',
         );
+        expect(res.payload['allowedFields'], isA<List>(), reason: '$args');
+        expect(res.payload['example'], isA<Map>(), reason: '$args');
       }
+
+      // 5.1 多字段同时非法时一次性聚合报错并附带目标允许字段表与最小示例
+      final multiInvalid = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'roguelike',
+          'albumCid': '6647',
+          'after': 10,
+          'view': 'text',
+          'startIndex': 0,
+          'section': 'relics',
+        },
+      );
+      expect(multiInvalid.isError, isTrue);
+      expect(multiInvalid.payload['code'], LoreErrorCode.invalidOperation);
+      expect(
+        multiInvalid.payload['unsupportedFields'],
+        ['after', 'albumCid', 'startIndex', 'view'],
+      );
+      expect(
+        multiInvalid.payload['allowedFields'],
+        containsAll(['target', 'topicId', 'entryId', 'section', 'cursor', 'limit']),
+      );
+      expect(multiInvalid.payload['example'], {'target': 'roguelike'});
+      expect(multiInvalid.payload['message'], contains('topicId'));
+
+      // 5.2 空字符串与空数组占位按“未提供”归一化，不误触发跨目标或非空校验失败
+      final emptyPlaceholders = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'roguelike',
+          'topicId': '',
+          'entryId': '   ',
+          'section': '',
+          'albumCid': '',
+          'comicCid': '',
+          'view': '',
+          'pageNumbers': const <int>[],
+        },
+      );
+      expect(emptyPlaceholders.isError, isFalse);
+      expect(emptyPlaceholders.payload['topics'], isNotEmpty);
+
+      // 5.3 必填字段传空字符串仍会触发必填报错，不会静默放过
+      final emptyRequired = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {'target': 'character', 'personId': '   '},
+      );
+      expect(emptyRequired.isError, isTrue);
+      expect(emptyRequired.payload['code'], LoreErrorCode.invalidOperation);
+      expect(emptyRequired.payload['message'], contains('personId 必填'));
+
+      // 5.4 lore_search 零命中时显式返回 totalHits=0 并附带可行动提示（不静默空返回）
+      final zeroHit = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {
+          'sourceTypes': ['roguelike'],
+          'query': '集成战略',
+          'scope': '',
+          'sort': '',
+        },
+      );
+      expect(zeroHit.isError, isFalse);
+      expect(zeroHit.payload['totalHits'], 0);
+      expect(zeroHit.payload['searchedSources'], ['roguelike']);
+      expect(
+        (zeroHit.payload['notices'] as List).join(' '),
+        contains('lore_read(target="roguelike")'),
+      );
 
       // 6. LoreReadLocator 生成器本身也遵守统一校验契约
       expect(

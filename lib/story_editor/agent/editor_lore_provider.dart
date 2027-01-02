@@ -43,10 +43,17 @@ class LoreCancelToken {
 
 /// 档案检索提供者返回的结构化错误。
 class LoreProviderException implements Exception {
-  const LoreProviderException(this.code, this.message);
+  const LoreProviderException(
+    this.code,
+    this.message, {
+    this.details = const <String, Object?>{},
+  });
 
   final String code;
   final String message;
+
+  /// 可选结构化纠错元数据（如 `allowedFields`、`unsupportedFields`、`example`）。
+  final Map<String, Object?> details;
 
   @override
   String toString() => 'LoreProviderException($code): $message';
@@ -225,110 +232,188 @@ abstract final class LoreReadLocator {
     return args;
   }
 
-  static Never _invalid(String message) =>
-      throw LoreProviderException(LoreErrorCode.invalidOperation, message);
+  static Never _invalid(
+    String message, {
+    Map<String, Object?> details = const <String, Object?>{},
+  }) => throw LoreProviderException(
+    LoreErrorCode.invalidOperation,
+    message,
+    details: details,
+  );
+
+  /// 返回指定 `target` 允许传入的全部参数键（含 `target` 与通用分页 `limit`）。
+  static List<String> allowedFieldsForTarget(String target) {
+    final allowed = _allowedKeysByTarget[target];
+    if (allowed == null) return const <String>['target'];
+    return <String>['target', ...allowed, 'limit'];
+  }
+
+  /// 返回指定 `target` 的最小有效调用示例，用于参数校验失败时辅助纠错。
+  static Map<String, Object?>? readExample(String target) => switch (target) {
+    'story' => const <String, Object?>{
+      'target': 'story',
+      'storyPath': 'obt/main/level_main_00-01_beg',
+    },
+    'character' => const <String, Object?>{
+      'target': 'character',
+      'personId': 'op:char_002_amiya',
+    },
+    'roguelike' => const <String, Object?>{'target': 'roguelike'},
+    'music' => const <String, Object?>{'target': 'music'},
+    'comic' => const <String, Object?>{'target': 'comic'},
+    _ => null,
+  };
+
+  /// 归一化工具原始入参：移除 `null`、空/纯空白字符串与空数组，按“未提供”处理。
+  static Map<String, Object?> normalizeRawReadArgs(Map<String, Object?> args) {
+    final normalized = <String, Object?>{};
+    for (final entry in args.entries) {
+      final value = entry.value;
+      if (value == null) continue;
+      if (value is String && value.trim().isEmpty) continue;
+      if (value is List && value.isEmpty) continue;
+      normalized[entry.key] = value;
+    }
+    return normalized;
+  }
 
   /// 工具入参与搜索结果使用同一组规则。直接调用 Provider 也需要校验定位参数。
-  static void validateRawReadArgs(Map<String, Object?> args) {
+  static void validateRawReadArgs(Map<String, Object?> rawArgs) {
+    final args = normalizeRawReadArgs(rawArgs);
     final target = _str(args['target']);
     final allowed = _allowedKeysByTarget[target];
     if (allowed == null) {
-      _invalid('target 必填，可选值为 ${_allowedKeysByTarget.keys.join(" / ")}。');
+      _invalid(
+        'target 必填，可选值为 ${_allowedKeysByTarget.keys.join(" / ")}。',
+        details: <String, Object?>{
+          'allowedTargets': _allowedKeysByTarget.keys.toList(growable: false),
+        },
+      );
     }
+    final errors = <String>[];
+    final unsupportedKeys = <String>[];
     for (final key in args.keys) {
-      if (args[key] == null || key == 'target' || key == 'limit') continue;
-      if (!allowed.contains(key)) _invalid('target=$target 不支持参数 $key。');
+      if (key == 'target' || key == 'limit') continue;
+      if (!allowed.contains(key)) {
+        unsupportedKeys.add(key);
+        continue;
+      }
       if ((key.endsWith('Id') || key.endsWith('Cid')) &&
           _str(args[key]) == null) {
-        _invalid('$key 必须是非空字符串。');
+        errors.add('$key 必须是非空字符串。');
       }
+    }
+    if (unsupportedKeys.isNotEmpty) {
+      unsupportedKeys.sort();
+      errors.insert(
+        0,
+        'target=$target 不支持参数 ${unsupportedKeys.join("、")}。',
+      );
     }
     final exact = _str(args['entryId']) != null;
     if (exact && (_int(args['cursor']) ?? 0) > 0) {
-      _invalid('entryId 精准读取仅返回单条记录，不能与 cursor > 0 同用。');
+      errors.add('entryId 精准读取仅返回单条记录，不能与 cursor > 0 同用。');
     }
     switch (target) {
       case 'story':
         if (_str(args['storyPath']) == null) {
-          _invalid('target=story 时 storyPath 必填。');
+          errors.add('target=story 时 storyPath 必填。');
         }
         final view = args['view'] == null
             ? LoreStoryReadView.text
             : parseStoryView(_str(args['view']));
-        if (view == null) _invalid('view 仅支持 text / raw。');
-        if (view == LoreStoryReadView.text &&
-            (args['anchorCommandIndex'] != null ||
-                args['startCommandIndex'] != null)) {
-          _invalid('指令定位需要 view="raw"，文本定位请使用 anchorLineIndex 或 startIndex。');
-        }
-        if (view == LoreStoryReadView.raw && args['startIndex'] != null) {
-          _invalid('view="raw" 请使用 startCommandIndex。');
+        if (view == null) {
+          errors.add('view 仅支持 text / raw。');
+        } else {
+          if (view == LoreStoryReadView.text &&
+              (args['anchorCommandIndex'] != null ||
+                  args['startCommandIndex'] != null)) {
+            errors.add('指令定位需要 view="raw"，文本定位请使用 anchorLineIndex 或 startIndex。');
+          }
+          if (view == LoreStoryReadView.raw && args['startIndex'] != null) {
+            errors.add('view="raw" 请使用 startCommandIndex。');
+          }
         }
       case 'character':
         if (_str(args['personId']) == null) {
-          _invalid('target=character 时 personId 必填。');
+          errors.add('target=character 时 personId 必填。');
         }
         final section = args['section'] == null
             ? LoreCharacterSection.all
             : parseCharacterSection(_str(args['section']));
         if (section == null) {
-          _invalid(
+          errors.add(
             '人物 section 仅支持 all / profile / appearances / modules / voices / skins。',
           );
-        }
-        if (exact && !characterEntrySections.contains(section)) {
-          _invalid(
-            '人物 entryId 必须配合 section="modules" / "voices" / "skins" 使用。',
-          );
-        }
-        if (args['formId'] != null &&
-            section == LoreCharacterSection.appearances) {
-          _invalid('人物出场记录不支持按 formId 过滤。');
+        } else {
+          if (exact && !characterEntrySections.contains(section)) {
+            errors.add(
+              '人物 entryId 必须配合 section="modules" / "voices" / "skins" 使用。',
+            );
+          }
+          if (args['formId'] != null &&
+              section == LoreCharacterSection.appearances) {
+            errors.add('人物出场记录不支持按 formId 过滤。');
+          }
         }
       case 'roguelike':
         final section = args['section'] == null
             ? LoreRoguelikeSection.summary
             : parseRoguelikeSection(_str(args['section']));
         if (section == null) {
-          _invalid('集成战略 section 仅支持 summary / relics / squads / endings。');
-        }
-        if (_str(args['topicId']) == null &&
+          errors.add('集成战略 section 仅支持 summary / relics / squads / endings。');
+        } else if (_str(args['topicId']) == null &&
             (section != LoreRoguelikeSection.summary || exact)) {
-          _invalid('指定非 summary 分区或 entryId 时必须提供 topicId。');
+          errors.add('指定非 summary 分区或 entryId 时必须提供 topicId。');
         }
       case 'comic':
         final episode = _str(args['episodeCid']);
         if (episode != null && _str(args['comicCid']) == null) {
-          _invalid('传入 episodeCid 必须同时提供 comicCid。');
+          errors.add('传入 episodeCid 必须同时提供 comicCid。');
         }
-        for (final key in [
-          'startPage',
-          'pageCount',
-          'pageNumbers',
-          'detailMode',
-          'includeImages',
-        ]) {
-          if (episode == null && args[key] != null) {
-            _invalid('$key 需要指定 episodeCid。');
-          }
+        final episodeOnlyKeys = <String>[
+          for (final key in const [
+            'startPage',
+            'pageCount',
+            'pageNumbers',
+            'detailMode',
+            'includeImages',
+          ])
+            if (episode == null && args[key] != null) key,
+        ];
+        if (episodeOnlyKeys.isNotEmpty) {
+          errors.add('${episodeOnlyKeys.join("、")} 需要指定 episodeCid。');
         }
         final pages = args['pageNumbers'];
         if (pages != null &&
             (pages is! List || pages.any((item) => (_int(item) ?? 0) < 1))) {
-          _invalid('pageNumbers 必须是正整数数组。');
+          errors.add('pageNumbers 必须是正整数数组。');
         }
-        for (final key in ['startPage', 'pageCount']) {
+        for (final key in const ['startPage', 'pageCount']) {
           if (args[key] != null && (_int(args[key]) ?? 0) < 1) {
-            _invalid('$key 必须为正整数。');
+            errors.add('$key 必须为正整数。');
           }
         }
         if (args['detailMode'] != null &&
             parseComicDetailMode(_str(args['detailMode'])) == null) {
-          _invalid('detailMode 仅支持 sheet / single。');
+          errors.add('detailMode 仅支持 sheet / single。');
         }
         if (args['includeImages'] != null && args['includeImages'] is! bool) {
-          _invalid('includeImages 必须为布尔值。');
+          errors.add('includeImages 必须为布尔值。');
         }
+    }
+    if (errors.isNotEmpty) {
+      final allowedFields = allowedFieldsForTarget(target!);
+      final example = readExample(target);
+      _invalid(
+        '${errors.join(" ")} target=$target 支持的参数：${allowedFields.join("、")}（未使用的可选参数请直接省略）。',
+        details: <String, Object?>{
+          'target': target,
+          if (unsupportedKeys.isNotEmpty) 'unsupportedFields': unsupportedKeys,
+          'allowedFields': allowedFields,
+          'example': ?example,
+        },
+      );
     }
   }
 
@@ -767,10 +852,14 @@ class LoreSearchResult {
   final bool truncated;
   final List<String> notices;
 
+  int get totalHits =>
+      characters.length + stories.length + dialogues.length + extraHits.length;
+
   Map<String, Object?> toJson() => <String, Object?>{
     'scope': scope.name,
     'source': source,
     'snapshot': snapshot.toJson(),
+    'totalHits': totalHits,
     if (searchedSources.isNotEmpty)
       'searchedSources': List<String>.of(searchedSources),
     if (skippedSources.isNotEmpty)

@@ -580,7 +580,7 @@ class StoryEditorToolExecutor {
         },
       );
     } on LoreProviderException catch (error) {
-      return _toolError(error.code, error.message);
+      return _toolError(error.code, error.message, details: error.details);
     } catch (error) {
       return _toolError('TOOL_FAILED', '$error');
     }
@@ -1414,7 +1414,7 @@ class StoryEditorToolExecutor {
       }
       return _toolError('NOT_AUTHORIZED', '工具 $toolName 不是受支持的考据工具。');
     } on LoreProviderException catch (error) {
-      return _toolError(error.code, error.message);
+      return _toolError(error.code, error.message, details: error.details);
     } catch (error) {
       return _toolError('TOOL_FAILED', '$error');
     }
@@ -1447,7 +1447,9 @@ class StoryEditorToolExecutor {
       return _toolError('NOT_AUTHORIZED', 'lore_search 未配置本地档案检索。');
     }
     final rawScope = args['scope'];
-    final scope = rawScope == null
+    final scopeIsOmitted =
+        rawScope == null || (rawScope is String && rawScope.trim().isEmpty);
+    final scope = scopeIsOmitted
         ? LoreSearchScope.all
         : switch (_str(rawScope)) {
             'all' => LoreSearchScope.all,
@@ -1498,7 +1500,10 @@ class StoryEditorToolExecutor {
         );
       }
     }
-    final sort = args['sort'] == null ? 'relevance' : _str(args['sort']);
+    final rawSort = args['sort'];
+    final sortIsOmitted =
+        rawSort == null || (rawSort is String && rawSort.trim().isEmpty);
+    final sort = sortIsOmitted ? 'relevance' : _str(rawSort);
     if (sort != 'relevance' && sort != 'storyOrder') {
       return _toolError(
         'INVALID_OPERATION',
@@ -1591,7 +1596,9 @@ class StoryEditorToolExecutor {
     if (provider == null) {
       return _toolError('NOT_AUTHORIZED', 'lore_read 未配置本地档案检索。');
     }
-    LoreReadLocator.validateRawReadArgs(args);
+    final normalizedArgs = LoreReadLocator.normalizeRawReadArgs(args);
+    LoreReadLocator.validateRawReadArgs(normalizedArgs);
+    args = normalizedArgs;
     final target = _str(args['target'])!;
     if (target == 'story') {
       final storyPath = _str(args['storyPath'])!;
@@ -2450,11 +2457,19 @@ class StoryEditorToolExecutor {
         normalized == 'character';
   }
 
-  static StoryToolExecutionResult _toolError(String code, String message) =>
-      StoryToolExecutionResult(
-        isError: true,
-        payload: {'ok': false, 'code': code, 'message': message},
-      );
+  static StoryToolExecutionResult _toolError(
+    String code,
+    String message, {
+    Map<String, Object?> details = const <String, Object?>{},
+  }) => StoryToolExecutionResult(
+    isError: true,
+    payload: {
+      'ok': false,
+      'code': code,
+      'message': message,
+      if (details.isNotEmpty) ...details,
+    },
+  );
 
   static String? _str(Object? value) =>
       value is String && value.trim().isNotEmpty ? value.trim() : null;

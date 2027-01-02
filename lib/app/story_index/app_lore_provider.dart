@@ -504,6 +504,28 @@ class AppLoreProvider implements EditorLoreProvider {
         ? 'mixed'
         : (usedRemote ? 'remote_cache' : 'local_bundle');
 
+    final totalHits =
+        characters.length +
+        stories.length +
+        dialogues.length +
+        extraHits.length;
+    if (totalHits == 0 && searchedSources.isNotEmpty) {
+      final catalogSources = <String>[
+        if (searchedSources.contains('roguelike')) 'roguelike',
+        if (searchedSources.contains('music')) 'music',
+        if (searchedSources.contains('comic')) 'comic',
+      ];
+      if (catalogSources.isNotEmpty) {
+        notices.add(
+          '已检索 ${searchedSources.join(" / ")}，但当前条件未命中（totalHits=0）。'
+          '${catalogSources.join(" / ")} 按具体主题、条目、曲名或作品名检索，不匹配泛分类词；'
+          '如需浏览完整目录，可直接调用 lore_read(target="${catalogSources.first}") 并省略具体 ID。',
+        );
+      } else if (notices.isEmpty) {
+        notices.add('已检索 ${searchedSources.join(" / ")}，但当前条件未命中（totalHits=0）。');
+      }
+    }
+
     return LoreSearchResult(
       scope: scope,
       source: resultSource,
