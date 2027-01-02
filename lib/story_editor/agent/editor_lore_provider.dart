@@ -124,6 +124,7 @@ class LoreCharacterReadRequest {
     required this.personId,
     this.section = LoreCharacterSection.all,
     this.formId,
+    this.entryId,
     this.cursor = 0,
     this.limit = 20,
     this.maxCharsBudget,
@@ -132,6 +133,7 @@ class LoreCharacterReadRequest {
   final String personId;
   final LoreCharacterSection section;
   final String? formId;
+  final String? entryId;
   final int cursor;
   final int limit;
   final int? maxCharsBudget;
@@ -637,6 +639,7 @@ class LoreCharacterReadResult {
     this.appearances = const <LoreCharacterAppearanceItem>[],
     this.modules = const <Map<String, Object?>>[],
     this.voiceLangs = const <Map<String, Object?>>[],
+    this.voiceLangsByForm = const <String, List<Map<String, Object?>>>{},
     this.voices = const <Map<String, Object?>>[],
     this.skins = const <Map<String, Object?>>[],
     this.extraCounts,
@@ -660,6 +663,7 @@ class LoreCharacterReadResult {
   final List<LoreCharacterAppearanceItem> appearances;
   final List<Map<String, Object?>> modules;
   final List<Map<String, Object?>> voiceLangs;
+  final Map<String, List<Map<String, Object?>>> voiceLangsByForm;
   final List<Map<String, Object?>> voices;
   final List<Map<String, Object?>> skins;
   final Map<String, int>? extraCounts;
@@ -693,6 +697,13 @@ class LoreCharacterReadResult {
       'voiceLangs': [
         for (final item in voiceLangs) Map<String, Object?>.of(item),
       ],
+    if (voiceLangsByForm.isNotEmpty)
+      'voiceLangsByForm': <String, List<Map<String, Object?>>>{
+        for (final entry in voiceLangsByForm.entries)
+          entry.key: [
+            for (final item in entry.value) Map<String, Object?>.of(item),
+          ],
+      },
     if (voices.isNotEmpty)
       'voices': [for (final item in voices) Map<String, Object?>.of(item)],
     if (skins.isNotEmpty)

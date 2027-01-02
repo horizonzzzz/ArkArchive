@@ -1332,7 +1332,7 @@ void _assetTests() {
     ]);
   });
 
-  test('随包人物、扩展与剧情全文索引版本对齐，且联动语音具备有效音频目录', () async {
+  test('随包人物、扩展、剧情全文与编辑器素材索引版本对齐，且联动语音具备有效音频目录', () async {
     final charManifest =
         jsonDecode(await File('assets/characters/manifest.json').readAsString())
             as Map<String, dynamic>;
@@ -1344,10 +1344,16 @@ void _assetTests() {
               await File('assets/story_index/manifest.json').readAsString(),
             )
             as Map<String, dynamic>;
+    final editorMaterialIndex =
+        jsonDecode(
+              await File('assets/editor/material_index.json').readAsString(),
+            )
+            as Map<String, dynamic>;
     final charVersion = charManifest['version'] as String;
     expect(charVersion, isNotEmpty);
     expect(loreManifest['characterArchiveVersion'], charVersion);
     expect(storyManifest['characterArchiveVersion'], charVersion);
+    expect(editorMaterialIndex['characterArchiveVersion'], charVersion);
 
     final tachakDetail =
         jsonDecode(

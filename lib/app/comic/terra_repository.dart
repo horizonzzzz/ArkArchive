@@ -233,13 +233,14 @@ class TerraComicRepository extends ChangeNotifier {
     final pending = _inflightPages[memKey];
     if (pending != null) return pending;
 
-    final future = _fetchPageBytes(comicCid, episodeCid, pageNum, memKey);
+    late final Future<Uint8List> future;
+    future = _fetchPageBytes(comicCid, episodeCid, pageNum, memKey)
+        .whenComplete(() {
+          if (identical(_inflightPages[memKey], future)) {
+            _inflightPages.remove(memKey);
+          }
+        });
     _inflightPages[memKey] = future;
-    future.whenComplete(() {
-      if (identical(_inflightPages[memKey], future)) {
-        _inflightPages.remove(memKey);
-      }
-    });
     return future;
   }
 

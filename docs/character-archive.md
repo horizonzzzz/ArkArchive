@@ -105,7 +105,7 @@ dart run tool/character_index/build.dart --help
 - `namedLineCoverage` ≥70%，`top200NamedLineCoverage` ≥90%；前者分母为全部非空具名 dialogue，包含被排除称呼，后者先选台词量前 200 个称呼再计算匹配率。
 - 标准形态立绘覆盖率 `baseFormPortraitCoverage` ≥95%，无依赖异格图兜底的标准形态，无未复核异格候选，非 `--skip-lore-extra` 模式下扩展脚本无缺失/空正文且扩展倒排索引非空，`remainingGates` 为空。
 - 必须实际使用 `--verify-art`。当前不指定此参数会跳过图片门槛，单看 `releaseReady` 不能证明图片验收完成。卡片与候选图须按 `forms` 顺序取图，不能依赖上游 JSON 键序。
-- 人物档案更新并打包后须同步执行 `dart run tool/story_index/build.dart --strict --bundle assets/story_index` 重建剧情全文索引，保持 `assets/story_index/manifest.json`、`assets/lore_extra/manifest.json` 中的 `characterArchiveVersion` 与 `assets/characters/manifest.json` 版本号一致。
+- 人物档案更新并打包后须同步执行 `dart run tool/story_index/build.dart --strict --bundle assets/story_index` 与 `dart run tool/editor_materials/build.dart --offline` 重建剧情全文索引和编辑器素材索引，保持 `assets/story_index/manifest.json`、`assets/lore_extra/manifest.json`、`assets/editor/material_index.json` 中的 `characterArchiveVersion` 与 `assets/characters/manifest.json` 版本号一致。
 
 构建元数据异常会失败；部分脚本失败时写入 `<out>-failed`、返回退出码 1，并保留上次成功输出。生成器先写临时目录再替换，失败时恢复备份；这不是并发读取事务，同一缓存或输出目录不能同时构建。打包器只接受完整、通过验收、索引/报告/扩展档案属于同一批次的数据，并校验详情引用和人物 ID。
 

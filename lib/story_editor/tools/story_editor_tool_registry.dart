@@ -194,7 +194,8 @@ abstract final class StoryEditorToolRegistry {
             'personId': {'type': 'string', 'description': '人物 ID 过滤'},
             'formId': {
               'type': 'string',
-              'description': '可选干员形态/异格 ID 过滤（适用于 module/voice/skin）',
+              'description':
+                  '可选干员形态/异格 ID 过滤：仅适用于 module / voice / skin（省略 sourceTypes 时自动限定这三类）或 scope="character"；不可与 scope="dialogue"/"story"、剧情过滤或 story/roguelike/music/comic 同用',
             },
             'lineTypes': {
               'type': 'array',
@@ -276,7 +277,7 @@ abstract final class StoryEditorToolRegistry {
             'entryId': {
               'type': 'string',
               'description':
-                  'target=roguelike 时可选条目 ID 精准读取；与 topicId 联用时若省略 section 会自动跨收藏品/小队/结局定位',
+                  '可选条目 ID 精准读取：target=roguelike 时可省略 section 自动跨收藏品/小队/结局定位；target=character 且 section 为 modules/voices/skins 时按模组 ID、语音 ID（如 CN_044）或时装 skinId 精准读取单条',
             },
             'albumCid': {
               'type': 'string',

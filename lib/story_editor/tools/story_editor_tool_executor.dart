@@ -1961,12 +1961,14 @@ class StoryEditorToolExecutor {
       );
     }
     final formId = _str(args['formId']);
+    final entryId = _str(args['entryId']);
     final cursor = math.max(0, _int(args['cursor']) ?? 0);
     final limit = math.min(50, math.max(1, _int(args['limit']) ?? 20));
     final request = LoreCharacterReadRequest(
       personId: personId,
       section: section,
       formId: formId,
+      entryId: entryId,
       cursor: cursor,
       limit: limit,
       maxCharsBudget: _loreResultBudget,

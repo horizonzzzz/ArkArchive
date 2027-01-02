@@ -799,6 +799,108 @@ void main() {
       expect(dialogueOnly.isError, isFalse);
       expect(dialogueOnly.payload['extraHits'], isNull);
       expect(dialogueOnly.payload['searchedSources'], ['story']);
+
+      // 7. 人物扩展资源支持 entryId 精准读取，且搜索返回的 readArgs 包含 entryId
+      final voiceSearch = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {
+          'sourceTypes': ['voice'],
+          'query': '全神贯注',
+          'formId': 'char_002_amiya',
+        },
+      );
+      expect(voiceSearch.isError, isFalse);
+      final voiceReadArgs =
+          (voiceSearch.payload['extraHits'] as List).single['readArgs']
+              as Map<String, Object?>;
+      expect(voiceReadArgs, {
+        'target': 'character',
+        'personId': 'op:char_002_amiya',
+        'section': 'voices',
+        'formId': 'char_002_amiya',
+        'entryId': 'CN_001',
+      });
+      final exactVoice = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: voiceReadArgs,
+      );
+      expect(exactVoice.isError, isFalse);
+      expect((exactVoice.payload['voices'] as List).single['id'], 'CN_001');
+
+      final exactModule = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:char_002_amiya',
+          'section': 'modules',
+          'entryId': 'uniequip_002_amiya',
+        },
+      );
+      expect((exactModule.payload['modules'] as List).single['id'], 'uniequip_002_amiya');
+
+      final exactSkin = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:char_002_amiya',
+          'section': 'skins',
+          'entryId': 'char_002_amiya@winter#1',
+        },
+      );
+      expect((exactSkin.payload['skins'] as List).single['skinId'], 'char_002_amiya@winter#1');
+
+      // 8. formId 严格收敛查询范围，拒绝不兼容的 scope / sourceTypes / 剧情过滤组合
+      final nonexistentForm = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {'formId': 'nonexistent_form'},
+      );
+      expect(nonexistentForm.isError, isFalse);
+      expect(nonexistentForm.payload['stories'], isNull);
+      expect(nonexistentForm.payload['dialogues'], isNull);
+      expect(nonexistentForm.payload['extraHits'], isNull);
+      expect(
+        nonexistentForm.payload['searchedSources'],
+        containsAll(['module', 'voice', 'skin']),
+      );
+
+      final formWithDialogue = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {
+          'scope': 'dialogue',
+          'speaker': 'NON_EXISTENT',
+          'formId': 'char_002_amiya',
+        },
+      );
+      expect(formWithDialogue.isError, isTrue);
+      expect(formWithDialogue.payload['code'], 'INVALID_OPERATION');
+
+      final formWithStorySource = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {
+          'sourceTypes': ['story'],
+          'formId': 'char_002_amiya',
+        },
+      );
+      expect(formWithStorySource.isError, isTrue);
+      expect(formWithStorySource.payload['code'], 'INVALID_OPERATION');
+
+      final formCharScope = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {
+          'scope': 'character',
+          'formId': 'nonexistent_form',
+        },
+      );
+      expect(formCharScope.isError, isFalse);
+      expect(formCharScope.payload['characters'], isNull);
     });
 
     test('长内容分页按字符预算精确计算 nextCursor 不跳条目，单条超长安全截断', () async {
@@ -1321,6 +1423,70 @@ void main() {
         warfarinSquads.hits.any((h) => h.doc.title == '卡兹戴尔联谊会'),
         isTrue,
       );
+
+      // 验证真实随包人物：第 20 条之后的语音可通过 readArgs 精准读取，且多形态语种差异按 formId 分组返回。
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      final storyEngine = await openTestStorySearchEngine(
+        meta: const StoryIndexMeta(
+          version: storyIndexFormatVersion,
+          bucketCount: 4,
+          storiesPerChunk: 24,
+          stories: [],
+          speakers: [],
+        ),
+        blocks: const [],
+      );
+      final realProvider = AppLoreProvider(
+        storyEngineLoader: () async => storyEngine,
+        characterRepository: charRepo,
+        storyRepository: StoryRepository(store),
+        extraSearchEngineLoader: () async => extraEngine,
+        roguelikeRepository: rlRepo,
+      );
+
+      final annivSearch = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: realProvider,
+        toolName: 'lore_search',
+        arguments: {
+          'sourceTypes': ['voice'],
+          'query': '周年庆典',
+          'formId': 'char_1013_chen2',
+        },
+      );
+      expect(annivSearch.isError, isFalse);
+      final annivReadArgs =
+          (annivSearch.payload['extraHits'] as List).first['readArgs']
+              as Map<String, Object?>;
+      expect(annivReadArgs['entryId'], 'CN_044');
+      final annivRead = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: realProvider,
+        toolName: 'lore_read',
+        arguments: annivReadArgs,
+      );
+      expect(annivRead.isError, isFalse);
+      expect((annivRead.payload['voices'] as List).single['id'], 'CN_044');
+
+      // 梓兰基础形态 4 语种、异格形态 2 语种：未传 formId 时返回 voiceLangsByForm，不返回误导性单形态 voiceLangs。
+      final orchidVoices = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: realProvider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:char_278_orchid',
+          'section': 'voices',
+        },
+      );
+      expect(orchidVoices.isError, isFalse);
+      expect(orchidVoices.payload['voiceLangs'], isNull);
+      final langsByForm =
+          orchidVoices.payload['voiceLangsByForm'] as Map<String, Object?>;
+      expect(langsByForm.length, greaterThanOrEqualTo(2));
+      expect((langsByForm['char_278_orchid'] as List).length, 4);
+      final altLangs = langsByForm.entries
+          .firstWhere((e) => e.key != 'char_278_orchid')
+          .value as List;
+      expect(altLangs.length, 2);
     });
   });
 }

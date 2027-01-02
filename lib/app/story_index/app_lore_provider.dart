@@ -166,8 +166,36 @@ class AppLoreProvider implements EditorLoreProvider {
       for (final raw in request.sourceTypes)
         if (raw.trim().isNotEmpty) raw.trim().toLowerCase(),
     };
+    const formSupportedSources = <String>{'module', 'voice', 'skin'};
+    if (formId.isNotEmpty) {
+      if (scope == LoreSearchScope.dialogue || scope == LoreSearchScope.story) {
+        throw LoreProviderException(
+          'INVALID_OPERATION',
+          'formId 仅适用于干员扩展档案（module / voice / skin）或 scope="character"，不能与 scope="${scope.name}" 同用。',
+        );
+      }
+      if (hasStorySpecificFilters) {
+        throw const LoreProviderException(
+          'INVALID_OPERATION',
+          'formId 不能与 chapter / groupType / speaker / lineTypes 剧情过滤条件同用。',
+        );
+      }
+      if (normalizedSourceTypes.isNotEmpty) {
+        final unsupported = normalizedSourceTypes
+            .where((s) => !formSupportedSources.contains(s))
+            .toList()
+          ..sort();
+        if (unsupported.isNotEmpty) {
+          throw LoreProviderException(
+            'INVALID_OPERATION',
+            'formId 仅支持配合 module / voice / skin 使用，不支持与 ${unsupported.join(" / ")} 同用。',
+          );
+        }
+      }
+    }
+
     final requestedExtraTypes = <LoreExtraSourceType>{};
-    var includeStory = normalizedSourceTypes.isEmpty;
+    var includeStory = normalizedSourceTypes.isEmpty && formId.isEmpty;
     var explicitMusic = false;
     var explicitComic = false;
     for (final s in normalizedSourceTypes) {
@@ -188,12 +216,23 @@ class AppLoreProvider implements EditorLoreProvider {
         requestedExtraTypes.add(parsed);
       }
     }
+    if (formId.isNotEmpty &&
+        normalizedSourceTypes.isEmpty &&
+        scope == LoreSearchScope.all) {
+      requestedExtraTypes.addAll(const [
+        LoreExtraSourceType.module,
+        LoreExtraSourceType.voice,
+        LoreExtraSourceType.skin,
+      ]);
+    }
 
     final needsEngine = scope != LoreSearchScope.character && includeStory;
     final needsCharacter =
-        normalizedSourceTypes.isEmpty &&
-            !hasStorySpecificFilters &&
-            (scope == LoreSearchScope.all || scope == LoreSearchScope.character) ||
+        (normalizedSourceTypes.isEmpty &&
+                !hasStorySpecificFilters &&
+                formId.isEmpty &&
+                (scope == LoreSearchScope.all ||
+                    scope == LoreSearchScope.character)) ||
         scope == LoreSearchScope.character;
 
     final engine = needsEngine ? await _loadEngine() : await _tryLoadEngine();
@@ -203,8 +242,8 @@ class AppLoreProvider implements EditorLoreProvider {
     final shouldSearchExtra =
         requestedExtraTypes.isNotEmpty ||
         (normalizedSourceTypes.isEmpty &&
-            ((scope == LoreSearchScope.all && !hasStorySpecificFilters) ||
-                formId.isNotEmpty));
+            scope == LoreSearchScope.all &&
+            !hasStorySpecificFilters);
     final extraEngine = shouldSearchExtra ? await _tryLoadExtraEngine() : null;
     _throwIfCancelled(cancelToken, '检索已取消。');
 
@@ -244,15 +283,23 @@ class AppLoreProvider implements EditorLoreProvider {
         final shouldSearchCharacters =
             scope == LoreSearchScope.character ||
             personId.isNotEmpty ||
+            formId.isNotEmpty ||
             charQuery.isNotEmpty;
         if (shouldSearchCharacters) {
           markSearched('character');
           usedLocal = true;
-          final matched = personId.isNotEmpty
+          var matched = personId.isNotEmpty
               ? charIndex.people
                     .where((person) => person.id == personId)
                     .toList()
               : charIndex.search(query: charQuery);
+          if (formId.isNotEmpty) {
+            matched = matched
+                .where(
+                  (person) => person.forms.any((form) => form.id == formId),
+                )
+                .toList();
+          }
           final limit = math.max(0, request.limit);
           if (matched.length > limit) truncated = true;
           characters.addAll(matched.take(limit).map(_characterHit));
@@ -378,6 +425,7 @@ class AppLoreProvider implements EditorLoreProvider {
         normalizedSourceTypes.isEmpty &&
         scope == LoreSearchScope.all &&
         !hasStorySpecificFilters &&
+        formId.isEmpty &&
         request.query.trim().isNotEmpty;
     final shouldSearchMusic =
         explicitMusic ||
@@ -1177,6 +1225,7 @@ class AppLoreProvider implements EditorLoreProvider {
 
     final section = request.section;
     final formFilter = request.formId?.trim() ?? '';
+    final entryFilter = request.entryId?.trim() ?? '';
     final profile = <LoreCharacterProfileEntry>[];
     if (section == LoreCharacterSection.all ||
         section == LoreCharacterSection.profile) {
@@ -1196,6 +1245,7 @@ class AppLoreProvider implements EditorLoreProvider {
     final appearances = <LoreCharacterAppearanceItem>[];
     final modules = <Map<String, Object?>>[];
     final voiceLangs = <Map<String, Object?>>[];
+    final voiceLangsByForm = <String, List<Map<String, Object?>>>{};
     final voices = <Map<String, Object?>>[];
     final skins = <Map<String, Object?>>[];
     final notices = <String>[];
@@ -1258,7 +1308,8 @@ class AppLoreProvider implements EditorLoreProvider {
     if (section == LoreCharacterSection.modules) {
       final allModules = <Map<String, Object?>>[
         for (final m in detail.modules)
-          if (formFilter.isEmpty || m.appliesTo(formFilter))
+          if ((formFilter.isEmpty || m.appliesTo(formFilter)) &&
+              (entryFilter.isEmpty || m.id == entryFilter))
             <String, Object?>{
               'id': m.id,
               'formId': m.formId,
@@ -1285,19 +1336,49 @@ class AppLoreProvider implements EditorLoreProvider {
     }
 
     if (section == LoreCharacterSection.voices) {
-      final targetForm = formFilter.isNotEmpty
-          ? formFilter
-          : (person.forms.firstOrNull?.id ?? '');
-      for (final lang in detail.langsForForm(targetForm)) {
-        voiceLangs.add(<String, Object?>{
-          'lang': lang.lang,
-          'label': lang.displayLabel,
-          if (lang.cv.isNotEmpty) 'cv': List<String>.of(lang.cv),
-        });
+      List<Map<String, Object?>> serializeLangs(List<CharacterVoiceLang> list) =>
+          [
+            for (final lang in list)
+              <String, Object?>{
+                'lang': lang.lang,
+                'label': lang.displayLabel,
+                if (lang.cv.isNotEmpty) 'cv': List<String>.of(lang.cv),
+              },
+          ];
+
+      if (formFilter.isNotEmpty) {
+        voiceLangs.addAll(serializeLangs(detail.langsForForm(formFilter)));
+      } else {
+        final orderedFormIds = <String>[
+          for (final form in person.forms)
+            if (form.id.isNotEmpty) form.id,
+          for (final key in detail.voiceLangs.keys)
+            if (key.isNotEmpty && !person.forms.any((f) => f.id == key)) key,
+        ];
+        final byForm = <String, List<Map<String, Object?>>>{};
+        for (final fid in orderedFormIds) {
+          final serialized = serializeLangs(detail.langsForForm(fid));
+          if (serialized.isNotEmpty) {
+            byForm[fid] = serialized;
+          }
+        }
+        if (byForm.length <= 1) {
+          if (byForm.isNotEmpty) {
+            voiceLangs.addAll(byForm.values.first);
+          }
+        } else {
+          voiceLangsByForm.addAll(byForm);
+          final distinctShapes = byForm.values.map(jsonEncode).toSet();
+          if (distinctShapes.length == 1) {
+            voiceLangs.addAll(byForm.values.first);
+          }
+        }
       }
+
       final allVoices = <Map<String, Object?>>[
         for (final v in detail.voices)
-          if (formFilter.isEmpty || v.appliesTo(formFilter))
+          if ((formFilter.isEmpty || v.appliesTo(formFilter)) &&
+              (entryFilter.isEmpty || v.id == entryFilter))
             <String, Object?>{
               'id': v.id,
               'formId': v.formId,
@@ -1312,7 +1393,10 @@ class AppLoreProvider implements EditorLoreProvider {
         cursor: cursor,
         limit: limit,
         maxCharsBudget: request.maxCharsBudget,
-        envelopeReserveChars: 1400 + jsonEncode(voiceLangs).length,
+        envelopeReserveChars:
+            1400 +
+            jsonEncode(voiceLangs).length +
+            jsonEncode(voiceLangsByForm).length,
       );
       voices.addAll(page.items);
       nextCursor = page.nextCursor;
@@ -1326,7 +1410,10 @@ class AppLoreProvider implements EditorLoreProvider {
           if (s.isSkin &&
               (formFilter.isEmpty ||
                   s.formId.isEmpty ||
-                  s.formId == formFilter))
+                  s.formId == formFilter) &&
+              (entryFilter.isEmpty ||
+                  s.skinId == entryFilter ||
+                  (s.skinId.isEmpty && s.title == entryFilter)))
             <String, Object?>{
               'skinId': s.skinId,
               'formId': s.formId,
@@ -1378,6 +1465,7 @@ class AppLoreProvider implements EditorLoreProvider {
       appearances: appearances,
       modules: modules,
       voiceLangs: voiceLangs,
+      voiceLangsByForm: voiceLangsByForm,
       voices: voices,
       skins: skins,
       extraCounts: extraCounts.isEmpty ? null : extraCounts,
@@ -2087,6 +2175,7 @@ class AppLoreProvider implements EditorLoreProvider {
           'personId': doc.personId,
           'section': 'modules',
           if (doc.formId.isNotEmpty) 'formId': doc.formId,
+          if (doc.entryId.isNotEmpty) 'entryId': doc.entryId,
         };
       case LoreExtraSourceType.voice:
         if (doc.personId.isEmpty) return null;
@@ -2095,6 +2184,7 @@ class AppLoreProvider implements EditorLoreProvider {
           'personId': doc.personId,
           'section': 'voices',
           if (doc.formId.isNotEmpty) 'formId': doc.formId,
+          if (doc.entryId.isNotEmpty) 'entryId': doc.entryId,
         };
       case LoreExtraSourceType.skin:
         if (doc.personId.isEmpty) return null;
@@ -2103,6 +2193,7 @@ class AppLoreProvider implements EditorLoreProvider {
           'personId': doc.personId,
           'section': 'skins',
           if (doc.formId.isNotEmpty) 'formId': doc.formId,
+          if (doc.entryId.isNotEmpty) 'entryId': doc.entryId,
         };
       case LoreExtraSourceType.roguelike:
         if (doc.topicId.isEmpty) return null;

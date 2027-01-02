@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -248,6 +249,52 @@ void main() {
       failRemote = true;
       final offlineFallback = await repo.loadComicDetail('3114');
       expect(offlineFallback.episodes, hasLength(3));
+    });
+
+    test('漫画单页持续 503 下载失败不会产生未捕获异步异常且允许后续重试', () async {
+      final cache = MemoryCache();
+      var shouldFail = true;
+      final client = MockClient((request) async {
+        if (shouldFail) {
+          return http.Response('unavailable', 503);
+        }
+        final url = request.url.toString();
+        if (url.contains('/page?pageNum=1')) {
+          return _jsonResp({
+            'code': 0,
+            'data': {
+              'pageNum': 1,
+              'url': 'https://res01.hycdn.cn/ok/retry/p1.png',
+            },
+          });
+        }
+        if (url == 'https://res01.hycdn.cn/ok/retry/p1.png') {
+          return http.Response.bytes(_tinyPng, 200);
+        }
+        return http.Response('not found', 404);
+      });
+
+      final store = AssetStore(client: client, cache: cache);
+      addTearDown(store.close);
+      final repo = TerraComicRepository(store);
+
+      final uncaught = <Object>[];
+      await runZonedGuarded(
+        () async {
+          await expectLater(
+            repo.loadPageBytes('3114', '6303', 1),
+            throwsA(isA<Object>()),
+          );
+          await Future<void>.delayed(Duration.zero);
+        },
+        (error, _) => uncaught.add(error),
+      );
+      expect(uncaught, isEmpty);
+
+      // in-flight 已清理，恢复网络后重试成功。
+      shouldFail = false;
+      final bytes = await repo.loadPageBytes('3114', '6303', 1);
+      expect(bytes, _tinyPng);
     });
   });
 
