@@ -162,12 +162,13 @@ abstract final class StoryEditorToolRegistry {
       specs.addAll([
         _spec(
           'lore_search',
-          '检索明日方舟原作剧情、人物档案、模组故事、干员语音、时装文案、集成战略档案，以及塞壬唱片（music）与《泰拉记事社》官方漫画（comic）（只读）。用于查证原作剧情、人物设定、台词口吻、歌曲歌词或官方漫画编目；不读取当前作品（用 story_read），也不查素材键（用 asset_search）。query 与 chapter/groupType/speaker/personId/sourceTypes 至少填一项。',
+          '检索明日方舟原作剧情、人物档案、模组故事、干员语音、时装文案、集成战略档案，以及塞壬唱片（music）与《泰拉记事社》官方漫画（comic）（只读）。用于查证原作剧情、人物设定、台词口吻、歌曲或官方漫画编目；不读取当前作品（用 story_read），也不查素材键（用 asset_search）。query 与 chapter/groupType/speaker/personId/formId/sourceTypes 至少填一项。注意：chapter/groupType/speaker/lineTypes 仅适用于 AVG 剧情（story），scope="dialogue" 或传入剧情专属过滤时默认不混入扩展档案；music 与 comic 仅做目录元数据检索（歌词与漫画正文需通过 lore_read 展开），且冷启动默认全局检索会跳过未预热的远程目录（需查音乐/漫画请显式传 sourceTypes=["music"] 或 ["comic"]）。返回结果中的 extraHits 已附带可直接传给 lore_read 的 readArgs，searchedSources/skippedSources 说明本次实际覆盖来源。',
           properties: const {
             'scope': {
               'type': 'string',
               'enum': ['all', 'dialogue', 'story', 'character'],
-              'description': '检索范围，默认 all',
+              'description':
+                  '检索范围，默认 all；dialogue 仅查剧情对白（除非显式传 sourceTypes）',
             },
             'sourceTypes': {
               'type': 'array',
@@ -184,17 +185,21 @@ abstract final class StoryEditorToolRegistry {
                 ],
               },
               'description':
-                  '可选来源过滤：story（AVG剧情）/ module（干员模组）/ voice（干员语音）/ skin（时装文案）/ roguelike（集成战略）/ music（塞壬唱片专辑与曲目）/ comic（泰拉记事社官方漫画）',
+                  '可选来源过滤：story（AVG剧情）/ module（干员模组）/ voice（干员语音）/ skin（时装文案）/ roguelike（集成战略）/ music（塞壬唱片专辑与曲目元数据）/ comic（泰拉记事社官方漫画编目）',
             },
-            'query': {'type': 'string', 'description': '关键词'},
-            'chapter': {'type': 'string', 'description': '章节过滤'},
-            'groupType': {'type': 'string', 'description': '剧情分组类型过滤'},
-            'speaker': {'type': 'string', 'description': '说话人过滤'},
+            'query': {'type': 'string', 'description': '关键词（支持异格/形态名检索扩展档案）'},
+            'chapter': {'type': 'string', 'description': '章节过滤（仅适用于 story）'},
+            'groupType': {'type': 'string', 'description': '剧情分组类型过滤（仅适用于 story）'},
+            'speaker': {'type': 'string', 'description': '说话人过滤（仅适用于 story）'},
             'personId': {'type': 'string', 'description': '人物 ID 过滤'},
+            'formId': {
+              'type': 'string',
+              'description': '可选干员形态/异格 ID 过滤（适用于 module/voice/skin）',
+            },
             'lineTypes': {
               'type': 'array',
               'items': {'type': 'string'},
-              'description': '台词/行类型过滤列表',
+              'description': '台词/行类型过滤列表（仅适用于 story）',
             },
             'sort': {
               'type': 'string',
@@ -270,7 +275,8 @@ abstract final class StoryEditorToolRegistry {
             },
             'entryId': {
               'type': 'string',
-              'description': 'target=roguelike 时可选条目 ID 精准读取',
+              'description':
+                  'target=roguelike 时可选条目 ID 精准读取；与 topicId 联用时若省略 section 会自动跨收藏品/小队/结局定位',
             },
             'albumCid': {
               'type': 'string',

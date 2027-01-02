@@ -1510,15 +1510,17 @@ class StoryEditorToolExecutor {
     final groupType = _str(args['groupType']);
     final speaker = _str(args['speaker']);
     final personId = _str(args['personId']);
+    final formId = _str(args['formId']);
     if (query.isEmpty &&
         chapter == null &&
         groupType == null &&
         speaker == null &&
         personId == null &&
+        formId == null &&
         sourceTypes.isEmpty) {
       return _toolError(
         'INVALID_OPERATION',
-        'lore_search 至少需要 query、chapter、groupType、speaker、personId 或 sourceTypes 之一。',
+        'lore_search 至少需要 query、chapter、groupType、speaker、personId、formId 或 sourceTypes 之一。',
       );
     }
     final limit = math.min(20, math.max(1, _int(args['limit']) ?? 8));
@@ -1533,6 +1535,7 @@ class StoryEditorToolExecutor {
       groupType: groupType,
       speaker: speaker,
       personId: personId,
+      formId: formId,
       lineTypes: lineTypes,
       sourceTypes: sourceTypes,
       sort: sort!,
@@ -1661,9 +1664,9 @@ class StoryEditorToolExecutor {
           ? LoreRoguelikeSection.summary
           : switch (_str(args['section'])) {
               'summary' => LoreRoguelikeSection.summary,
-              'relics' => LoreRoguelikeSection.relics,
-              'squads' => LoreRoguelikeSection.squads,
-              'endings' => LoreRoguelikeSection.endings,
+              'relics' || 'relic' => LoreRoguelikeSection.relics,
+              'squads' || 'squad' => LoreRoguelikeSection.squads,
+              'endings' || 'ending' => LoreRoguelikeSection.endings,
               _ => null,
             };
       if (section == null) {
@@ -1680,6 +1683,7 @@ class StoryEditorToolExecutor {
         entryId: entryId,
         cursor: cursor,
         limit: limit,
+        maxCharsBudget: _loreResultBudget,
       );
       final dedupeKey = _loreDedupeKey('lore_read', args);
       final duplicate = _duplicateLoreNotice(
@@ -1694,6 +1698,8 @@ class StoryEditorToolExecutor {
         isActive: isActive,
         addCancelListener: addCancelListener,
         removeCancelListener: removeCancelListener,
+        pageCursor: cursor,
+        pagedListKey: 'items',
         invoke: (token) async {
           final result = await provider.readRoguelike(
             request,
@@ -1713,6 +1719,7 @@ class StoryEditorToolExecutor {
         songCid: songCid,
         cursor: cursor,
         limit: limit,
+        maxCharsBudget: _loreResultBudget,
       );
       final dedupeKey = _loreDedupeKey('lore_read', args);
       final duplicate = _duplicateLoreNotice(
@@ -1727,6 +1734,10 @@ class StoryEditorToolExecutor {
         isActive: isActive,
         addCancelListener: addCancelListener,
         removeCancelListener: removeCancelListener,
+        pageCursor: cursor,
+        pagedListKey: (songCid == null || songCid.isEmpty)
+            ? ((albumCid == null || albumCid.isEmpty) ? 'albums' : 'songs')
+            : null,
         invoke: (token) async {
           final result = await provider.readMusic(request, cancelToken: token);
           return result.toJson();
@@ -1783,6 +1794,7 @@ class StoryEditorToolExecutor {
         detailMode: detailMode,
         cursor: cursor,
         limit: limit,
+        maxCharsBudget: _loreResultBudget,
       );
       final dedupeKey = _loreDedupeKey('lore_read', args);
       final duplicate = _duplicateLoreNotice(
@@ -1900,7 +1912,13 @@ class StoryEditorToolExecutor {
         }
         if (notices.isNotEmpty) payload['notices'] = notices;
 
-        final bounded = _boundLorePayload(payload);
+        final bounded = _boundLorePayload(
+          payload,
+          pageCursor: cursor,
+          pagedListKey: episodeCid == null
+              ? ((comicCid == null || comicCid.isEmpty) ? 'comics' : 'episodes')
+              : null,
+        );
         if (bounded == null) {
           return _toolError(
             'RESULT_TOO_LARGE',
@@ -1951,6 +1969,7 @@ class StoryEditorToolExecutor {
       formId: formId,
       cursor: cursor,
       limit: limit,
+      maxCharsBudget: _loreResultBudget,
     );
     final dedupeKey = _loreDedupeKey('lore_read', args);
     final duplicate = _duplicateLoreNotice(
@@ -1959,12 +1978,22 @@ class StoryEditorToolExecutor {
       dedupeCounts,
     );
     if (duplicate != null) return duplicate;
+    final pagedListKey = switch (section) {
+      LoreCharacterSection.all || LoreCharacterSection.appearances =>
+        'appearances',
+      LoreCharacterSection.modules => 'modules',
+      LoreCharacterSection.voices => 'voices',
+      LoreCharacterSection.skins => 'skins',
+      LoreCharacterSection.profile => null,
+    };
     return _executeLoreCall(
       dedupeKey,
       dedupeCounts: dedupeCounts,
       isActive: isActive,
       addCancelListener: addCancelListener,
       removeCancelListener: removeCancelListener,
+      pageCursor: cursor,
+      pagedListKey: pagedListKey,
       invoke: (token) async {
         final result = await provider.readCharacter(
           request,
@@ -2218,6 +2247,8 @@ class StoryEditorToolExecutor {
     Map<String, int>? dedupeCounts,
     void Function(void Function() listener)? addCancelListener,
     void Function(void Function() listener)? removeCancelListener,
+    int? pageCursor,
+    String? pagedListKey,
   }) async {
     final token = LoreCancelToken();
     void onCancel() => token.cancel();
@@ -2230,7 +2261,11 @@ class StoryEditorToolExecutor {
       if (token.isCancelled || !isActive()) {
         return _toolError('CANCELLED', '运行已停止，已取消档案读取。');
       }
-      final bounded = _boundLorePayload(payload);
+      final bounded = _boundLorePayload(
+        payload,
+        pageCursor: pageCursor,
+        pagedListKey: pagedListKey,
+      );
       if (bounded == null) {
         return _toolError(
           'RESULT_TOO_LARGE',
@@ -2250,10 +2285,12 @@ class StoryEditorToolExecutor {
     }
   }
 
-  /// 将档案结果控制在字符预算内，超出时按列表尾部批量裁剪并保持 JSON 合法。
+  /// 将档案结果控制在字符预算内，超出时按列表尾部批量裁剪并同步修正分页游标。
   static (Map<String, Object?>, String)? _boundLorePayload(
-    Map<String, Object?> payload,
-  ) {
+    Map<String, Object?> payload, {
+    int? pageCursor,
+    String? pagedListKey,
+  }) {
     var encoded = jsonEncode(payload);
     if (encoded.length <= _loreResultBudget) {
       return (payload, encoded);
@@ -2262,6 +2299,9 @@ class StoryEditorToolExecutor {
     final mutable = <String, Object?>{
       for (final entry in decoded.entries) entry.key.toString(): entry.value,
     };
+    final initialPagedCount = pagedListKey != null && mutable[pagedListKey] is List
+        ? (mutable[pagedListKey] as List).length
+        : null;
     mutable['truncated'] = true;
     final notices = <String>[
       for (final item in (mutable['notices'] as List?) ?? const []) '$item',
@@ -2273,6 +2313,15 @@ class StoryEditorToolExecutor {
     while (encoded.length > _loreResultBudget) {
       if (!_trimLargestLoreList(mutable, encoded.length)) {
         return null;
+      }
+      if (pageCursor != null &&
+          pagedListKey != null &&
+          initialPagedCount != null &&
+          mutable[pagedListKey] is List) {
+        final kept = (mutable[pagedListKey] as List).length;
+        if (kept < initialPagedCount && kept > 0) {
+          mutable['nextCursor'] = pageCursor + kept;
+        }
       }
       encoded = jsonEncode(mutable);
     }

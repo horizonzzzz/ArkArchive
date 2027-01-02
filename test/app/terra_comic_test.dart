@@ -155,6 +155,100 @@ void main() {
       expect(reloadedProgress.progressOf('3114')?.pageNum, 2);
       expect(reloadedProgress.progressOf('3114')?.readEpisodeCids, {'6303'});
     });
+
+    test('漫画详情支持 TTL 自动刷新、列表刷新失效与离线缓存回退', () async {
+      final cache = MemoryCache();
+      var now = DateTime.utc(2027, 1, 2, 10, 0, 0);
+      var detailCalls = 0;
+      var failRemote = false;
+
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        if (url == TerraComicRepository.comicsUri.toString()) {
+          return _jsonResp({
+            'code': 0,
+            'data': [
+              {
+                'cid': '3114',
+                'type': 1,
+                'cover': '',
+                'title': '序言组曲：火与路',
+                'subtitle': '',
+                'authors': ['鹰角网络'],
+              },
+            ],
+          });
+        }
+        if (url == TerraComicRepository.comicDetailUri('3114').toString()) {
+          if (failRemote) {
+            return http.Response('offline', 503);
+          }
+          detailCalls++;
+          return _jsonResp({
+            'code': 0,
+            'data': {
+              'cid': '3114',
+              'type': 1,
+              'cover': '',
+              'title': '序言组曲：火与路',
+              'subtitle': '',
+              'authors': ['鹰角网络'],
+              'keywords': [],
+              'introduction': '简介',
+              'direction': 'left',
+              'episodes': [
+                for (var i = detailCalls; i >= 1; i--)
+                  {
+                    'cid': 'ep_$i',
+                    'type': 1,
+                    'shortTitle': '0$i',
+                    'title': '第$i话',
+                    'displayTime': 1793289600 + i,
+                  },
+              ],
+              'updateTime': 1793289600 + detailCalls,
+            },
+          });
+        }
+        return http.Response('not found', 404);
+      });
+
+      final store = AssetStore(client: client, cache: cache);
+      addTearDown(store.close);
+      final repo = TerraComicRepository(
+        store,
+        detailCacheTtl: const Duration(minutes: 30),
+        clock: () => now,
+      );
+
+      final first = await repo.loadComicDetail('3114');
+      expect(first.episodes, hasLength(1));
+      expect(detailCalls, 1);
+
+      // TTL 内命中缓存不重复请求。
+      now = now.add(const Duration(minutes: 10));
+      final cached = await repo.loadComicDetail('3114');
+      expect(cached.episodes, hasLength(1));
+      expect(detailCalls, 1);
+
+      // 超过 TTL 后自动联网拉取新话数。
+      now = now.add(const Duration(minutes: 25));
+      final refreshed = await repo.loadComicDetail('3114');
+      expect(refreshed.episodes, hasLength(2));
+      expect(detailCalls, 2);
+
+      // 主动刷新列表后，详情时间戳失效，再次读取会拉取最新话数。
+      await repo.refreshComics();
+      final afterListRefresh = await repo.loadComicDetail('3114');
+      expect(afterListRefresh.episodes, hasLength(3));
+      expect(detailCalls, 3);
+
+      // 过期且远端不可用时平滑回退本地缓存。
+      now = now.add(const Duration(hours: 2));
+      failRemote = true;
+      final offlineFallback = await repo.loadComicDetail('3114');
+      expect(offlineFallback.episodes, hasLength(3));
+    });
   });
 
   group('泰拉记事社列表、详情与双模式阅读器交互', () {

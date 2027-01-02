@@ -63,14 +63,21 @@ Future<String> bundleArchive(
   final indexText = jsonEncode(index);
   final loreExtraSource = Directory('${source.path}/lore_extra');
   final loreManifestFile = File('${loreExtraSource.path}/manifest.json');
+  final expectsLoreExtra = statistics['loreExtra'] != null;
+  if (expectsLoreExtra && !await loreManifestFile.exists()) {
+    throw StateError('完整构建声明包含扩展档案，但缺失 lore_extra/manifest.json');
+  }
   Map<String, List<int>>? loreExtraBytes;
   String? loreExtraManifestText;
   if (await loreManifestFile.exists()) {
-    loreExtraManifestText = await loreManifestFile.readAsString();
+    final rawLoreManifestText = await loreManifestFile.readAsString();
     final loreManifest = object(
-      jsonDecode(loreExtraManifestText),
+      jsonDecode(rawLoreManifestText),
       'lore_extra/manifest.json',
     );
+    if (loreManifest['generatedAt'] != index['generatedAt']) {
+      throw StateError('扩展档案与人物档案生成批次不一致，拒绝打包');
+    }
     final files = object(loreManifest['files'], 'lore_extra manifest files');
     loreExtraBytes = <String, List<int>>{};
     for (final entry in files.entries) {
@@ -92,6 +99,8 @@ Future<String> bundleArchive(
       }
       loreExtraBytes[rel] = bytes;
     }
+    loreManifest['characterArchiveVersion'] = version;
+    loreExtraManifestText = jsonEncode(loreManifest);
   }
   await writeOutput(destination, (directory) async {
     await Directory('${directory.path}/details').create();

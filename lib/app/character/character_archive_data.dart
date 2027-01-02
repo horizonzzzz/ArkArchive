@@ -236,22 +236,27 @@ class CharacterVoiceLang {
       label = _text(json, 'label'),
       group = _text(json, 'group'),
       wordKey = _text(json, 'wordKey'),
+      audioDir = _text(json, 'audioDir').trim().toLowerCase(),
       cv = _strings(json['cv']);
 
-  final String lang, label, group, wordKey;
+  static final _safeAudioDirPattern = RegExp(r'^[a-z0-9_]+$');
+
+  final String lang, label, group, wordKey, audioDir;
   final List<String> cv;
 
   String get displayLabel => label.isNotEmpty ? label : lang;
 
-  /// 根据语种与 voiceId 生成候选音频 URL（优先 `.mp3`，回退 `.wav`）。
+  /// 根据上游 `audioDir`（优先）或语种枚举与 voiceId 生成候选音频 URL（优先 `.mp3`，回退 `.wav`）。
   List<Uri> audioCandidates(String voiceId) {
-    final dir = switch (lang) {
-      'CN_MANDARIN' => 'voice_cn',
-      'JP' => 'voice',
-      'EN' => 'voice_en',
-      'KR' => 'voice_kr',
-      _ => 'voice_custom',
-    };
+    final dir = audioDir.isNotEmpty && _safeAudioDirPattern.hasMatch(audioDir)
+        ? audioDir
+        : switch (lang) {
+            'CN_MANDARIN' => 'voice_cn',
+            'JP' => 'voice',
+            'EN' => 'voice_en',
+            'KR' => 'voice_kr',
+            _ => 'voice_custom',
+          };
     final key = wordKey.toLowerCase();
     final id = voiceId.toLowerCase();
     return [

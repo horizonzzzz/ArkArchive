@@ -57,7 +57,7 @@ class _TerraComicDetailPageState extends State<TerraComicDetailPage> {
 
   Future<void> _load({bool forceRefresh = false}) async {
     setState(() {
-      _loading = true;
+      if (_detail == null) _loading = true;
       _error = null;
     });
     try {
@@ -113,6 +113,13 @@ class _TerraComicDetailPageState extends State<TerraComicDetailPage> {
           appBar: AkAppBar(
             title: widget.comic.title,
             actions: [
+              AkIconButton(
+                key: const Key('terra-detail-refresh-btn'),
+                size: AkControlSize.sm,
+                tooltip: '刷新话数列表',
+                icon: Icons.refresh,
+                onPressed: _loading ? null : () => unawaited(_load(forceRefresh: true)),
+              ),
               AkIconButton(
                 key: const Key('terra-detail-fav-btn'),
                 size: AkControlSize.sm,

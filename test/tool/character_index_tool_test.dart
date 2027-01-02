@@ -12,7 +12,9 @@ import '../../tool/character_index/build.dart';
 import '../../tool/character_index/bundle.dart';
 import '../../tool/character_index/catalog.dart';
 import '../../tool/character_index/lore_extra.dart';
+import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/app/lore_extra/lore_extra_format.dart';
+import 'package:arknights_story_player/app/lore_extra/lore_extra_search.dart';
 
 Map<String, dynamic> unit(
   String name, {
@@ -1123,8 +1125,15 @@ void _assetTests() {
     );
     final outDir = Directory('${root.path}/bundle/characters');
     final loreOutDir = Directory('${root.path}/bundle/lore_extra');
-    await bundleArchive(Directory('${root.path}/source'), outDir);
+    final bundledVersion = await bundleArchive(
+      Directory('${root.path}/source'),
+      outDir,
+    );
     expect(await File('${loreOutDir.path}/manifest.json').exists(), isTrue);
+    final bundledLoreManifest =
+        jsonDecode(await File('${loreOutDir.path}/manifest.json').readAsString())
+            as Map<String, dynamic>;
+    expect(bundledLoreManifest['characterArchiveVersion'], bundledVersion);
     expect(
       await File('${loreOutDir.path}/search_index.bin.gz').exists(),
       isTrue,
@@ -1132,6 +1141,246 @@ void _assetTests() {
     expect(
       await File('${loreOutDir.path}/roguelike/rogue_1.json.gz').exists(),
       isTrue,
+    );
+
+    // 扩展档案与人物档案批次不一致时拒绝打包。
+    await writeLoreExtraFiles(
+      Directory('${root.path}/source/lore_extra'),
+      extra,
+      generatedAt: 'mismatched',
+    );
+    await expectLater(
+      bundleArchive(Directory('${root.path}/source'), outDir),
+      throwsStateError,
+    );
+  });
+
+  test('联动语音保留上游 voicePath 目录，且小队多成员与异格名均纳入扩展索引', () async {
+    final value = catalog(
+      merges: [
+        {'base': 'char_001_base', 'alt': 'char_002_alt'},
+      ],
+    );
+    value.loadVoices({
+      'voiceLangTypeDict': {
+        'LINKAGE': {'name': '联动', 'groupType': 'LINKAGE'},
+        'JP': {'name': '日文', 'groupType': 'JP'},
+      },
+      'voiceLangDict': {
+        'char_001_base': {
+          'dict': {
+            'LINKAGE': {
+              'wordkey': 'char_001_base',
+              'voiceLangType': 'LINKAGE',
+              'voicePath': 'Audio/Sound_Beta_2/Voice/',
+              'cvName': ['CV-A'],
+            },
+          },
+        },
+        'char_002_alt': {
+          'dict': {
+            'LINKAGE': {
+              'wordkey': 'char_002_alt',
+              'voiceLangType': 'LINKAGE',
+              'voicePath': 'Audio/Sound_Beta_2/Voice_CN/',
+              'cvName': ['CV-B'],
+            },
+          },
+        },
+        'char_003_other': {
+          'dict': {
+            'JP': {
+              'wordkey': 'char_003_other',
+              'voiceLangType': 'JP',
+              'voicePath': null,
+              'cvName': ['CV-C'],
+            },
+          },
+        },
+      },
+      'charWords': {
+        'w1': {
+          'wordKey': 'char_001_base',
+          'voiceId': 'CN_001',
+          'voiceTitle': '报到',
+          'voiceText': '标准形态语音',
+          'placeType': 'HOME_PLACE',
+          'voiceIndex': 1,
+        },
+        'w2': {
+          'wordKey': 'char_002_alt',
+          'voiceId': 'CN_001',
+          'voiceTitle': '报到',
+          'voiceText': '异格形态专属台词',
+          'placeType': 'HOME_PLACE',
+          'voiceIndex': 1,
+        },
+      },
+    });
+
+    final op = value.people['op:char_001_base']!;
+    final baseLang = CharacterVoiceLang.fromJson(
+      op.voiceLangs['char_001_base']!.single,
+    );
+    expect(baseLang.audioDir, 'voice');
+    expect(
+      baseLang.audioCandidates('CN_001').first.toString(),
+      'https://torappu.prts.wiki/assets/audio/voice/char_001_base/cn_001.mp3',
+    );
+    final altLang = CharacterVoiceLang.fromJson(
+      op.voiceLangs['char_002_alt']!.single,
+    );
+    expect(altLang.audioDir, 'voice_cn');
+    expect(
+      altLang.audioCandidates('CN_001').first.toString(),
+      'https://torappu.prts.wiki/assets/audio/voice_cn/char_002_alt/cn_001.mp3',
+    );
+    // 无 voicePath 时不写 audioDir，客户端按旧语种回退。
+    final otherRaw = value.people['op:char_003_other']!
+        .voiceLangs['char_003_other']!
+        .single;
+    expect(otherRaw.containsKey('audioDir'), isFalse);
+    final legacyCustom = CharacterVoiceLang.fromJson(const {
+      'lang': 'CN_TOPOLECT',
+      'label': '方言',
+      'group': 'CUSTOM',
+      'wordKey': 'char_003_other',
+      'cv': ['CV-C'],
+    });
+    expect(
+      legacyCustom.audioCandidates('CN_001').first.toString(),
+      contains('/voice_custom/'),
+    );
+
+    final extra = await buildLoreExtra(
+      catalog: value,
+      roguelikeTable: {
+        'topics': {
+          'rogue_1': {'id': 'rogue_1', 'name': '测试主题'},
+        },
+        'details': {
+          'rogue_1': {
+            'items': <String, dynamic>{},
+            'archiveComp': {
+              'relic': {'relic': <String, dynamic>{}},
+              'chat': {
+                'chat': {
+                  'chat_1': {
+                    'chatItemList': [
+                      {
+                        'floor': 1,
+                        'chatDesc': '起点',
+                        'chatStoryId': 'obt/rogue/missing_script',
+                      },
+                    ],
+                  },
+                },
+              },
+              'endbook': {'endbook': <String, dynamic>{}},
+            },
+            'monthSquad': {
+              'sq_1': {
+                'id': 'sq_1',
+                'teamName': '双人小队',
+                'teamYear': '2024',
+                'teamMonth': '01',
+                'teamDes': '两人同行。',
+                'chatId': 'chat_1',
+                'teamChars': [
+                  {'teamCharId': 'char_001_base', 'teamTmplId': null},
+                  {'teamCharId': 'char_003_other', 'teamTmplId': null},
+                ],
+              },
+            },
+            'endings': <String, dynamic>{},
+          },
+        },
+      },
+      loadStoryOptional: (_) async => null,
+    );
+    expect(extra.statistics['roguelikeMissingScriptCount'], 1);
+    expect(
+      extra.statistics['roguelikeMissingScripts'],
+      ['obt/rogue/missing_script'],
+    );
+
+    final engine = LoreExtraSearchEngine(
+      LoreExtraSearchIndex.decodeCompressed(extra.searchIndexBytes),
+    );
+    // 异格名称可检索到异格语音。
+    final altVoice = engine.search(
+      const LoreExtraSearchQuery(
+        rawQuery: '异格甲',
+        sourceTypes: {LoreExtraSourceType.voice},
+      ),
+    );
+    expect(altVoice.hits.single.doc.formId, 'char_002_alt');
+    expect(altVoice.hits.single.doc.formName, '异格甲');
+
+    // 小队第二位成员也能按 personId 命中该小队，且保留完整成员名。
+    final secondMember = engine.search(
+      const LoreExtraSearchQuery(
+        personId: 'op:char_003_other',
+        sourceTypes: {LoreExtraSourceType.roguelike},
+      ),
+    );
+    expect(secondMember.hits.single.doc.entryId, 'sq_1');
+    expect(secondMember.hits.single.doc.personName, '甲 / 乙');
+    expect(secondMember.hits.single.doc.personIds, [
+      'op:char_001_base',
+      'op:char_003_other',
+    ]);
+  });
+
+  test('随包人物、扩展与剧情全文索引版本对齐，且联动语音具备有效音频目录', () async {
+    final charManifest =
+        jsonDecode(await File('assets/characters/manifest.json').readAsString())
+            as Map<String, dynamic>;
+    final loreManifest =
+        jsonDecode(await File('assets/lore_extra/manifest.json').readAsString())
+            as Map<String, dynamic>;
+    final storyManifest =
+        jsonDecode(
+              await File('assets/story_index/manifest.json').readAsString(),
+            )
+            as Map<String, dynamic>;
+    final charVersion = charManifest['version'] as String;
+    expect(charVersion, isNotEmpty);
+    expect(loreManifest['characterArchiveVersion'], charVersion);
+    expect(storyManifest['characterArchiveVersion'], charVersion);
+
+    final tachakDetail =
+        jsonDecode(
+              await File(
+                'assets/characters/details/op_char_459_tachak.json',
+              ).readAsString(),
+            )
+            as Map<String, dynamic>;
+    final tachakLang = CharacterVoiceLang.fromJson(
+      ((tachakDetail['voiceLangs'] as Map)['char_459_tachak'] as List).single
+          as Map<String, dynamic>,
+    );
+    expect(tachakLang.audioDir, 'voice');
+    expect(
+      tachakLang.audioCandidates('CN_001').first.toString(),
+      'https://torappu.prts.wiki/assets/audio/voice/char_459_tachak/cn_001.mp3',
+    );
+
+    final ncdeerDetail =
+        jsonDecode(
+              await File(
+                'assets/characters/details/op_char_4019_ncdeer.json',
+              ).readAsString(),
+            )
+            as Map<String, dynamic>;
+    final ncdeerLang = CharacterVoiceLang.fromJson(
+      ((ncdeerDetail['voiceLangs'] as Map)['char_4019_ncdeer'] as List).single
+          as Map<String, dynamic>,
+    );
+    expect(ncdeerLang.audioDir, 'voice_cn');
+    expect(
+      ncdeerLang.audioCandidates('CN_001').first.toString(),
+      'https://torappu.prts.wiki/assets/audio/voice_cn/char_4019_ncdeer/cn_001.mp3',
     );
   });
 }

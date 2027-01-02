@@ -11,6 +11,7 @@ class LoreExtraSearchQuery {
     this.rawQuery = '',
     this.sourceTypes = const <LoreExtraSourceType>{},
     this.personId,
+    this.formId,
     this.topicId,
     this.subType,
     this.limit = 40,
@@ -21,6 +22,7 @@ class LoreExtraSearchQuery {
   /// 为空表示检索全部扩展来源（模组、语音、时装、集成战略）。
   final Set<LoreExtraSourceType> sourceTypes;
   final String? personId;
+  final String? formId;
   final String? topicId;
   final String? subType;
   final int limit;
@@ -144,11 +146,13 @@ class LoreExtraSearchEngine {
   LoreExtraSearchResult search(LoreExtraSearchQuery query) {
     final parsed = _parseQuery(query.rawQuery);
     final personId = query.personId?.trim() ?? '';
+    final formId = query.formId?.trim() ?? '';
     final topicId = query.topicId?.trim() ?? '';
     final subType = query.subType?.trim() ?? '';
 
     if (parsed.includeTerms.isEmpty &&
         personId.isEmpty &&
+        formId.isEmpty &&
         topicId.isEmpty &&
         query.sourceTypes.isEmpty) {
       return const LoreExtraSearchResult(
@@ -211,12 +215,13 @@ class LoreExtraSearchEngine {
           !query.sourceTypes.contains(doc.source)) {
         continue;
       }
-      if (personId.isNotEmpty && doc.personId != personId) continue;
+      if (personId.isNotEmpty && !doc.matchesPerson(personId)) continue;
+      if (formId.isNotEmpty && doc.formId != formId) continue;
       if (topicId.isNotEmpty && doc.topicId != topicId) continue;
       if (subType.isNotEmpty && doc.subType != subType) continue;
 
       final normTitle = normalizeForSearch(
-        '${doc.personName} ${doc.topicName} ${doc.title} ${doc.subtitle}',
+        '${doc.personName} ${doc.formName} ${doc.topicName} ${doc.title} ${doc.subtitle}',
       );
       final normText = normalizeForSearch(doc.text);
       final normAll = '$normTitle $normText';

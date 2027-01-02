@@ -21,14 +21,20 @@ class TerraComicRepository extends ChangeNotifier {
   TerraComicRepository(
     this.store, {
     this.pageCacheLimitBytes = defaultPageCacheLimitBytes,
-  });
+    this.detailCacheTtl = defaultDetailCacheTtl,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
 
   static const officialSiteUrl = 'https://terra-historicus.hypergryph.com/';
   static const defaultPageCacheLimitBytes = 200 * 1024 * 1024;
+  static const defaultDetailCacheTtl = Duration(minutes: 30);
   static const _maxMemoryPages = 24;
 
   static final comicsUri = Uri.parse(
     'https://terra-historicus.hypergryph.com/api/comic',
+  );
+  static final _detailMetaUri = Uri.parse(
+    'https://local.invalid/terra/detail-meta-v1.json',
   );
 
   static Uri comicDetailUri(String comicCid) =>
@@ -53,15 +59,57 @@ class TerraComicRepository extends ChangeNotifier {
 
   final AssetStore store;
   final int pageCacheLimitBytes;
+  final Duration detailCacheTtl;
+  final DateTime Function() _clock;
 
   List<TerraComicSummary>? _comics;
   final Map<String, TerraComicDetail> _comicDetails = {};
+  final Map<String, DateTime> _comicDetailFetchedAt = {};
+  bool _detailMetaLoaded = false;
   final Map<String, TerraEpisodeDetail> _episodeDetails = {};
   final LinkedHashMap<String, Uint8List> _memoryPages =
       LinkedHashMap<String, Uint8List>();
   final Map<String, Future<Uint8List>> _inflightPages = {};
 
   List<TerraComicSummary>? get cachedComics => _comics;
+
+  bool _isComicDetailFresh(String comicCid) {
+    final fetchedAt = _comicDetailFetchedAt[comicCid];
+    if (fetchedAt == null) return false;
+    final age = _clock().difference(fetchedAt);
+    return !age.isNegative && age < detailCacheTtl;
+  }
+
+  Future<void> _loadDetailMeta() async {
+    if (_detailMetaLoaded) return;
+    _detailMetaLoaded = true;
+    try {
+      final raw = await store.readCache(_detailMetaUri);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(utf8.decode(raw));
+      if (decoded is! Map<String, dynamic>) return;
+      for (final entry in decoded.entries) {
+        final ms = (entry.value as num?)?.toInt();
+        if (ms == null) continue;
+        _comicDetailFetchedAt.putIfAbsent(
+          entry.key,
+          () => DateTime.fromMillisecondsSinceEpoch(ms),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveDetailMeta() async {
+    try {
+      final encoded = utf8.encode(
+        jsonEncode({
+          for (final entry in _comicDetailFetchedAt.entries)
+            entry.key: entry.value.millisecondsSinceEpoch,
+        }),
+      );
+      await store.writeSharedCache(_detailMetaUri, Uint8List.fromList(encoded));
+    } catch (_) {}
+  }
 
   /// 加载漫画列表：优先命中共享层本地缓存秒开，再按需远端刷新。
   Future<List<TerraComicSummary>> loadComics({bool forceRefresh = false}) async {
@@ -82,40 +130,58 @@ class TerraComicRepository extends ChangeNotifier {
     return refreshComics();
   }
 
-  /// 强制刷新官方漫画列表并回写共享缓存。
+  /// 强制刷新官方漫画列表并回写共享缓存；同时标记已有详情缓存待下次访问重新校验。
   Future<List<TerraComicSummary>> refreshComics() async {
     final bytes = await store.fetchRemote(comicsUri);
     final parsed = _parseComics(bytes);
     await store.writeSharedCache(comicsUri, bytes);
     _comics = List.unmodifiable(parsed);
+    _comicDetailFetchedAt.clear();
+    _detailMetaLoaded = true;
+    unawaited(_saveDetailMeta());
     notifyListeners();
     return _comics!;
   }
 
-  /// 加载单部漫画详情与话数列表（共享层缓存 + 可强制刷新）。
+  /// 加载单部漫画详情与话数列表（TTL 有效期内命中缓存，超时联网刷新并保留离线回退）。
   Future<TerraComicDetail> loadComicDetail(
     String comicCid, {
     bool forceRefresh = false,
   }) async {
-    if (!forceRefresh && _comicDetails.containsKey(comicCid)) {
-      return _comicDetails[comicCid]!;
+    await _loadDetailMeta();
+    final memHit = _comicDetails[comicCid];
+    if (!forceRefresh && memHit != null && _isComicDetailFresh(comicCid)) {
+      return memHit;
     }
     final uri = comicDetailUri(comicCid);
-    if (!forceRefresh) {
+    TerraComicDetail? cachedDetail = memHit;
+    if (cachedDetail == null) {
       try {
         final cached = await store.readCache(uri);
         if (cached != null && cached.isNotEmpty) {
-          final parsed = _parseComicDetail(cached);
-          _comicDetails[comicCid] = parsed;
-          return parsed;
+          cachedDetail = _parseComicDetail(cached);
         }
       } catch (_) {}
     }
-    final bytes = await store.fetchRemote(uri);
-    final parsed = _parseComicDetail(bytes);
-    await store.writeSharedCache(uri, bytes);
-    _comicDetails[comicCid] = parsed;
-    return parsed;
+    if (!forceRefresh && cachedDetail != null && _isComicDetailFresh(comicCid)) {
+      _comicDetails[comicCid] = cachedDetail;
+      return cachedDetail;
+    }
+    try {
+      final bytes = await store.fetchRemote(uri);
+      final parsed = _parseComicDetail(bytes);
+      await store.writeSharedCache(uri, bytes);
+      _comicDetails[comicCid] = parsed;
+      _comicDetailFetchedAt[comicCid] = _clock();
+      unawaited(_saveDetailMeta());
+      return parsed;
+    } catch (_) {
+      if (!forceRefresh && cachedDetail != null) {
+        _comicDetails[comicCid] = cachedDetail;
+        return cachedDetail;
+      }
+      rethrow;
+    }
   }
 
   /// 加载单话详情（含每页精确宽高与 `doublePage` 跨页标记）。

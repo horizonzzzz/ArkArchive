@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
@@ -155,6 +156,12 @@ class AppLoreProvider implements EditorLoreProvider {
   }) async {
     _throwIfCancelled(cancelToken, '检索已取消。');
     final scope = request.scope;
+    final formId = request.formId?.trim() ?? '';
+    final hasStorySpecificFilters =
+        (request.chapter?.trim().isNotEmpty ?? false) ||
+        (request.groupType?.trim().isNotEmpty ?? false) ||
+        (request.speaker?.trim().isNotEmpty ?? false) ||
+        request.lineTypes.isNotEmpty;
     final normalizedSourceTypes = <String>{
       for (final raw in request.sourceTypes)
         if (raw.trim().isNotEmpty) raw.trim().toLowerCase(),
@@ -185,6 +192,7 @@ class AppLoreProvider implements EditorLoreProvider {
     final needsEngine = scope != LoreSearchScope.character && includeStory;
     final needsCharacter =
         normalizedSourceTypes.isEmpty &&
+            !hasStorySpecificFilters &&
             (scope == LoreSearchScope.all || scope == LoreSearchScope.character) ||
         scope == LoreSearchScope.character;
 
@@ -195,7 +203,8 @@ class AppLoreProvider implements EditorLoreProvider {
     final shouldSearchExtra =
         requestedExtraTypes.isNotEmpty ||
         (normalizedSourceTypes.isEmpty &&
-            (scope == LoreSearchScope.all || scope == LoreSearchScope.dialogue));
+            ((scope == LoreSearchScope.all && !hasStorySpecificFilters) ||
+                formId.isNotEmpty));
     final extraEngine = shouldSearchExtra ? await _tryLoadExtraEngine() : null;
     _throwIfCancelled(cancelToken, '检索已取消。');
 
@@ -210,6 +219,20 @@ class AppLoreProvider implements EditorLoreProvider {
 
     var truncated = false;
     final notices = <String>[];
+    final searchedSources = <String>[];
+    final skippedSources = <String>[];
+    void markSearched(String source) {
+      if (!searchedSources.contains(source)) searchedSources.add(source);
+    }
+
+    void markSkipped(String source) {
+      if (!skippedSources.contains(source) && !searchedSources.contains(source)) {
+        skippedSources.add(source);
+      }
+    }
+
+    var usedLocal = false;
+    var usedRemote = false;
 
     final characters = <LoreCharacterHit>[];
     if (needsCharacter) {
@@ -223,6 +246,8 @@ class AppLoreProvider implements EditorLoreProvider {
             personId.isNotEmpty ||
             charQuery.isNotEmpty;
         if (shouldSearchCharacters) {
+          markSearched('character');
+          usedLocal = true;
           final matched = personId.isNotEmpty
               ? charIndex.people
                     .where((person) => person.id == personId)
@@ -239,6 +264,8 @@ class AppLoreProvider implements EditorLoreProvider {
     if (includeStory &&
         (scope == LoreSearchScope.all || scope == LoreSearchScope.story) &&
         engine != null) {
+      markSearched('story');
+      usedLocal = true;
       final matched = _matchStories(engine, request);
       final limit = math.max(0, request.limit);
       if (matched.length > limit) truncated = true;
@@ -249,6 +276,8 @@ class AppLoreProvider implements EditorLoreProvider {
     if (includeStory &&
         (scope == LoreSearchScope.all || scope == LoreSearchScope.dialogue) &&
         engine != null) {
+      markSearched('story');
+      usedLocal = true;
       final lineTypes = _parseLineTypes(request.lineTypes);
       final searchToken = StorySearchCancelToken();
       void onCancel() => searchToken.cancel();
@@ -295,11 +324,24 @@ class AppLoreProvider implements EditorLoreProvider {
 
     final extraHits = <LoreExtraHitItem>[];
     if (shouldSearchExtra && extraEngine != null) {
+      if (requestedExtraTypes.isNotEmpty && hasStorySpecificFilters) {
+        notices.add(
+          '扩展档案不支持 chapter/groupType/speaker/lineTypes 剧情过滤条件，已仅按 query/personId/formId 检索扩展来源。',
+        );
+      }
+      final activeExtraTypes = requestedExtraTypes.isNotEmpty
+          ? requestedExtraTypes
+          : LoreExtraSourceType.values.toSet();
+      for (final t in activeExtraTypes) {
+        markSearched(t.code);
+      }
+      usedLocal = true;
       final extraResult = extraEngine.search(
         LoreExtraSearchQuery(
           rawQuery: request.query,
           sourceTypes: requestedExtraTypes,
           personId: request.personId,
+          formId: formId.isEmpty ? null : formId,
           limit: math.max(0, request.limit),
         ),
       );
@@ -314,28 +356,37 @@ class AppLoreProvider implements EditorLoreProvider {
             subType: hit.doc.subType,
             personId: hit.doc.personId,
             personName: hit.doc.personName,
+            personIds: hit.doc.effectivePersonIds,
             formId: hit.doc.formId,
+            formName: hit.doc.formName,
             topicId: hit.doc.topicId,
             topicName: hit.doc.topicName,
             excerpt: _truncate(hit.excerpt, 240),
+            readArgs: _buildExtraReadArgs(hit.doc),
           ),
         );
       }
     } else if (requestedExtraTypes.isNotEmpty && extraEngine == null) {
+      for (final t in requestedExtraTypes) {
+        markSkipped(t.code);
+      }
       notices.add('扩展档案索引未就绪，暂时无法检索模组/语音/时装/集成战略文本。');
     }
 
     // 塞壬唱片检索：显式指定 sourceTypes=["music"] 时按需拉取目录，默认全局检索仅复用内存已热目录以免阻塞离线查询。
+    final defaultAllowsRemote =
+        normalizedSourceTypes.isEmpty &&
+        scope == LoreSearchScope.all &&
+        !hasStorySpecificFilters &&
+        request.query.trim().isNotEmpty;
     final shouldSearchMusic =
         explicitMusic ||
-        (normalizedSourceTypes.isEmpty &&
-            scope == LoreSearchScope.all &&
-            request.query.trim().isNotEmpty &&
-            msrRepository?.cachedCatalog != null);
+        (defaultAllowsRemote && msrRepository?.cachedCatalog != null);
     if (shouldSearchMusic) {
       final repo = msrRepository;
       if (repo == null) {
         if (explicitMusic) {
+          markSkipped('music');
           notices.add('塞壬唱片档案未配置，暂时无法检索音乐目录。');
         }
       } else {
@@ -344,6 +395,8 @@ class AppLoreProvider implements EditorLoreProvider {
               ? await repo.loadCatalog()
               : repo.cachedCatalog!;
           _throwIfCancelled(cancelToken, '检索已取消。');
+          markSearched('music');
+          usedRemote = true;
           final musicHits = _searchMusicCatalog(
             catalog,
             request.query,
@@ -353,22 +406,23 @@ class AppLoreProvider implements EditorLoreProvider {
           extraHits.addAll(musicHits.items);
         } catch (error) {
           if (error is LoreProviderException) rethrow;
+          markSkipped('music');
           notices.add('塞壬唱片目录暂时不可用：$error');
         }
       }
+    } else if (defaultAllowsRemote && msrRepository != null) {
+      markSkipped('music');
     }
 
     // 泰拉记事社检索：显式指定 sourceTypes=["comic"] 时按需拉取目录，默认全局检索仅复用内存已热目录。
     final shouldSearchComic =
         explicitComic ||
-        (normalizedSourceTypes.isEmpty &&
-            scope == LoreSearchScope.all &&
-            request.query.trim().isNotEmpty &&
-            terraComicRepository?.cachedComics != null);
+        (defaultAllowsRemote && terraComicRepository?.cachedComics != null);
     if (shouldSearchComic) {
       final repo = terraComicRepository;
       if (repo == null) {
         if (explicitComic) {
+          markSkipped('comic');
           notices.add('泰拉记事社档案未配置，暂时无法检索漫画目录。');
         }
       } else {
@@ -377,6 +431,8 @@ class AppLoreProvider implements EditorLoreProvider {
               ? await repo.loadComics()
               : repo.cachedComics!;
           _throwIfCancelled(cancelToken, '检索已取消。');
+          markSearched('comic');
+          usedRemote = true;
           final comicHits = _searchComicCatalog(
             comics,
             request.query,
@@ -386,15 +442,24 @@ class AppLoreProvider implements EditorLoreProvider {
           extraHits.addAll(comicHits.items);
         } catch (error) {
           if (error is LoreProviderException) rethrow;
+          markSkipped('comic');
           notices.add('泰拉记事社目录暂时不可用：$error');
         }
       }
+    } else if (defaultAllowsRemote && terraComicRepository != null) {
+      markSkipped('comic');
     }
+
+    final resultSource = (usedLocal && usedRemote)
+        ? 'mixed'
+        : (usedRemote ? 'remote_cache' : 'local_bundle');
 
     return LoreSearchResult(
       scope: scope,
-      source: 'local_bundle',
+      source: resultSource,
       snapshot: snapshot,
+      searchedSources: searchedSources,
+      skippedSources: skippedSources,
       characters: characters,
       stories: stories,
       dialogues: dialogues,
@@ -1133,26 +1198,27 @@ class AppLoreProvider implements EditorLoreProvider {
     final voiceLangs = <Map<String, Object?>>[];
     final voices = <Map<String, Object?>>[];
     final skins = <Map<String, Object?>>[];
+    final notices = <String>[];
     int? nextCursor;
     var truncated = false;
     final cursor = math.max(0, request.cursor);
     final limit = math.max(0, request.limit);
+    final baseEnvelopeReserve =
+        1200 +
+        (profile.isEmpty
+            ? 0
+            : jsonEncode([for (final p in profile) p.toJson()]).length);
 
     if (section == LoreCharacterSection.all ||
         section == LoreCharacterSection.appearances) {
-      final total = detail.appearances.length;
-      final start = math.min(cursor, total);
-      final end = math.min(total, start + limit);
-      for (var i = start; i < end; i++) {
-        final item = detail.appearances[i];
-        final story = index.stories[item.story];
-        appearances.add(
-          LoreCharacterAppearanceItem(
-            storyPath: item.story,
-            chapter: story?.chapter ?? '',
-            title: story?.title ?? item.story,
-            lineCount: item.lineCount,
-            snippets: [
+      final allAppearances = <Map<String, Object?>>[
+        for (final item in detail.appearances)
+          <String, Object?>{
+            'storyPath': item.story,
+            'chapter': index.stories[item.story]?.chapter ?? '',
+            'title': index.stories[item.story]?.title ?? item.story,
+            'lineCount': item.lineCount,
+            'snippets': [
               for (final snippet in item.snippets)
                 <String, Object?>{
                   'commandIndex': snippet.commandIndex,
@@ -1161,38 +1227,61 @@ class AppLoreProvider implements EditorLoreProvider {
                   'text': snippet.text,
                 },
             ],
+          },
+      ];
+      final page = _paginateMapItems(
+        allAppearances,
+        cursor: cursor,
+        limit: limit,
+        maxCharsBudget: request.maxCharsBudget,
+        envelopeReserveChars: baseEnvelopeReserve,
+      );
+      for (final raw in page.items) {
+        appearances.add(
+          LoreCharacterAppearanceItem(
+            storyPath: raw['storyPath'] as String? ?? '',
+            chapter: raw['chapter'] as String? ?? '',
+            title: raw['title'] as String? ?? '',
+            lineCount: (raw['lineCount'] as num?)?.toInt() ?? 0,
+            snippets: [
+              for (final s in (raw['snippets'] as List? ?? const []))
+                Map<String, Object?>.of((s as Map).cast<String, Object?>()),
+            ],
           ),
         );
       }
-      if (end < total) {
-        nextCursor = end;
-        truncated = true;
-      }
+      nextCursor = page.nextCursor;
+      truncated = page.truncated;
+      notices.addAll(page.notices);
     }
 
     if (section == LoreCharacterSection.modules) {
-      final filtered = detail.modules
-          .where((m) => formFilter.isEmpty || m.appliesTo(formFilter))
-          .toList();
-      final start = math.min(cursor, filtered.length);
-      final end = math.min(filtered.length, start + limit);
-      for (var i = start; i < end; i++) {
-        final m = filtered[i];
-        modules.add(<String, Object?>{
-          'id': m.id,
-          'formId': m.formId,
-          'name': m.name,
-          'type': m.type,
-          if (m.code.isNotEmpty) 'code': m.code,
-          if (m.unlock.isNotEmpty) 'unlock': m.unlock,
-          if (m.missions.isNotEmpty) 'missions': List<String>.of(m.missions),
-          'desc': m.desc,
-        });
-      }
-      if (end < filtered.length) {
-        nextCursor = end;
-        truncated = true;
-      }
+      final allModules = <Map<String, Object?>>[
+        for (final m in detail.modules)
+          if (formFilter.isEmpty || m.appliesTo(formFilter))
+            <String, Object?>{
+              'id': m.id,
+              'formId': m.formId,
+              'name': m.name,
+              'type': m.type,
+              if (m.code.isNotEmpty) 'code': m.code,
+              if (m.unlock.isNotEmpty) 'unlock': m.unlock,
+              if (m.missions.isNotEmpty)
+                'missions': List<String>.of(m.missions),
+              'desc': m.desc,
+            },
+      ];
+      final page = _paginateMapItems(
+        allModules,
+        cursor: cursor,
+        limit: limit,
+        maxCharsBudget: request.maxCharsBudget,
+        envelopeReserveChars: 1400,
+      );
+      modules.addAll(page.items);
+      nextCursor = page.nextCursor;
+      truncated = page.truncated;
+      notices.addAll(page.notices);
     }
 
     if (section == LoreCharacterSection.voices) {
@@ -1206,58 +1295,61 @@ class AppLoreProvider implements EditorLoreProvider {
           if (lang.cv.isNotEmpty) 'cv': List<String>.of(lang.cv),
         });
       }
-      final filtered = detail.voices
-          .where((v) => formFilter.isEmpty || v.appliesTo(formFilter))
-          .toList();
-      final start = math.min(cursor, filtered.length);
-      final end = math.min(filtered.length, start + limit);
-      for (var i = start; i < end; i++) {
-        final v = filtered[i];
-        voices.add(<String, Object?>{
-          'id': v.id,
-          'formId': v.formId,
-          'title': v.title,
-          'category': v.category,
-          if (v.unlock.isNotEmpty) 'unlock': v.unlock,
-          'text': v.text,
-        });
-      }
-      if (end < filtered.length) {
-        nextCursor = end;
-        truncated = true;
-      }
+      final allVoices = <Map<String, Object?>>[
+        for (final v in detail.voices)
+          if (formFilter.isEmpty || v.appliesTo(formFilter))
+            <String, Object?>{
+              'id': v.id,
+              'formId': v.formId,
+              'title': v.title,
+              'category': v.category,
+              if (v.unlock.isNotEmpty) 'unlock': v.unlock,
+              'text': v.text,
+            },
+      ];
+      final page = _paginateMapItems(
+        allVoices,
+        cursor: cursor,
+        limit: limit,
+        maxCharsBudget: request.maxCharsBudget,
+        envelopeReserveChars: 1400 + jsonEncode(voiceLangs).length,
+      );
+      voices.addAll(page.items);
+      nextCursor = page.nextCursor;
+      truncated = page.truncated;
+      notices.addAll(page.notices);
     }
 
     if (section == LoreCharacterSection.skins) {
-      final filtered = detail.artwork
-          .where(
-            (a) =>
-                a.isSkin &&
-                (formFilter.isEmpty ||
-                    a.formId.isEmpty ||
-                    a.formId == formFilter),
-          )
-          .toList();
-      final start = math.min(cursor, filtered.length);
-      final end = math.min(filtered.length, start + limit);
-      for (var i = start; i < end; i++) {
-        final s = filtered[i];
-        skins.add(<String, Object?>{
-          'skinId': s.skinId,
-          'formId': s.formId,
-          'title': s.title,
-          if (s.brand.isNotEmpty) 'brand': s.brand,
-          if (s.drawer.isNotEmpty) 'drawer': s.drawer,
-          if (s.obtain.isNotEmpty) 'obtain': s.obtain,
-          if (s.description.isNotEmpty) 'description': s.description,
-          if (s.dialog.isNotEmpty) 'dialog': s.dialog,
-          if (s.usage.isNotEmpty) 'usage': s.usage,
-        });
-      }
-      if (end < filtered.length) {
-        nextCursor = end;
-        truncated = true;
-      }
+      final allSkins = <Map<String, Object?>>[
+        for (final s in detail.artwork)
+          if (s.isSkin &&
+              (formFilter.isEmpty ||
+                  s.formId.isEmpty ||
+                  s.formId == formFilter))
+            <String, Object?>{
+              'skinId': s.skinId,
+              'formId': s.formId,
+              'title': s.title,
+              if (s.brand.isNotEmpty) 'brand': s.brand,
+              if (s.drawer.isNotEmpty) 'drawer': s.drawer,
+              if (s.obtain.isNotEmpty) 'obtain': s.obtain,
+              if (s.description.isNotEmpty) 'description': s.description,
+              if (s.dialog.isNotEmpty) 'dialog': s.dialog,
+              if (s.usage.isNotEmpty) 'usage': s.usage,
+            },
+      ];
+      final page = _paginateMapItems(
+        allSkins,
+        cursor: cursor,
+        limit: limit,
+        maxCharsBudget: request.maxCharsBudget,
+        envelopeReserveChars: 1400,
+      );
+      skins.addAll(page.items);
+      nextCursor = page.nextCursor;
+      truncated = page.truncated;
+      notices.addAll(page.notices);
     }
 
     final skinTotal = detail.artwork.where((a) => a.isSkin).length;
@@ -1291,6 +1383,7 @@ class AppLoreProvider implements EditorLoreProvider {
       extraCounts: extraCounts.isEmpty ? null : extraCounts,
       nextCursor: nextCursor,
       truncated: truncated,
+      notices: notices,
     );
   }
 
@@ -1341,7 +1434,25 @@ class AppLoreProvider implements EditorLoreProvider {
     final detail = await roguelikeRepository.loadTopic(topicId);
     _throwIfCancelled(cancelToken, '集成战略档案读取已取消。');
 
-    if (request.section == LoreRoguelikeSection.summary) {
+    final entryFilter = request.entryId?.trim() ?? '';
+    var effectiveSection = request.section;
+    if (effectiveSection == LoreRoguelikeSection.summary &&
+        entryFilter.isNotEmpty) {
+      if (detail.relics.any((r) => r.id == entryFilter)) {
+        effectiveSection = LoreRoguelikeSection.relics;
+      } else if (detail.squads.any((s) => s.id == entryFilter)) {
+        effectiveSection = LoreRoguelikeSection.squads;
+      } else if (detail.endings.any((e) => e.id == entryFilter)) {
+        effectiveSection = LoreRoguelikeSection.endings;
+      } else {
+        throw LoreProviderException(
+          'ROGUELIKE_ENTRY_NOT_FOUND',
+          '在主题 ${detail.id} 中未找到条目：$entryFilter',
+        );
+      }
+    }
+
+    if (effectiveSection == LoreRoguelikeSection.summary) {
       return LoreRoguelikeReadResult(
         topicId: detail.id,
         topicName: detail.name,
@@ -1359,12 +1470,11 @@ class AppLoreProvider implements EditorLoreProvider {
       );
     }
 
-    final entryFilter = request.entryId?.trim() ?? '';
     final cursor = math.max(0, request.cursor);
     final limit = math.max(0, request.limit);
     final allItems = <Map<String, Object?>>[];
 
-    switch (request.section) {
+    switch (effectiveSection) {
       case LoreRoguelikeSection.relics:
         for (final r in detail.relics) {
           if (entryFilter.isNotEmpty && r.id != entryFilter) continue;
@@ -1427,16 +1537,22 @@ class AppLoreProvider implements EditorLoreProvider {
         break;
     }
 
-    final start = math.min(cursor, allItems.length);
-    final end = math.min(allItems.length, start + limit);
+    final page = _paginateMapItems(
+      allItems,
+      cursor: cursor,
+      limit: limit,
+      maxCharsBudget: request.maxCharsBudget,
+      envelopeReserveChars: 1200 + detail.lineText.length,
+    );
     return LoreRoguelikeReadResult(
       topicId: detail.id,
       topicName: detail.name,
       lineText: detail.lineText,
-      section: request.section,
-      items: allItems.sublist(start, end),
-      nextCursor: end < allItems.length ? end : null,
-      truncated: end < allItems.length,
+      section: effectiveSection,
+      items: page.items,
+      nextCursor: page.nextCursor,
+      truncated: page.truncated,
+      notices: page.notices,
     );
   }
 
@@ -1471,6 +1587,10 @@ class AppLoreProvider implements EditorLoreProvider {
           title: album.name,
           subtitle: album.artistLabel,
           excerpt: '塞壬唱片专辑（albumCid=${album.cid}）· ${album.artistLabel}',
+          readArgs: <String, Object?>{
+            'target': 'music',
+            'albumCid': album.cid,
+          },
         ),
       );
     }
@@ -1491,6 +1611,10 @@ class AppLoreProvider implements EditorLoreProvider {
               : '${song.artistLabel} · $albumName',
           excerpt:
               '塞壬唱片单曲（songCid=${song.cid}，albumCid=${song.albumCid}）',
+          readArgs: <String, Object?>{
+            'target': 'music',
+            'songCid': song.cid,
+          },
         ),
       );
     }
@@ -1533,6 +1657,10 @@ class AppLoreProvider implements EditorLoreProvider {
               : '${comic.typeLabel} · ${comic.subtitle}',
           excerpt:
               '《泰拉记事社》${comic.typeLabel}（comicCid=${comic.cid}）· ${comic.authorLabel}',
+          readArgs: <String, Object?>{
+            'target': 'comic',
+            'comicCid': comic.cid,
+          },
         ),
       );
     }
@@ -1627,23 +1755,30 @@ class AppLoreProvider implements EditorLoreProvider {
         );
       }
       _throwIfCancelled(cancelToken, '塞壬唱片档案读取已取消。');
-      final start = math.min(cursor, detail.songs.length);
-      final end = math.min(detail.songs.length, start + limit);
+      final allSongs = <Map<String, Object?>>[
+        for (final s in detail.songs)
+          <String, Object?>{
+            'songCid': s.cid,
+            'name': s.name,
+            'artists': s.artists,
+          },
+      ];
+      final page = _paginateMapItems(
+        allSongs,
+        cursor: cursor,
+        limit: limit,
+        maxCharsBudget: request.maxCharsBudget,
+        envelopeReserveChars: 1200 + detail.intro.length,
+      );
       return LoreMusicReadResult(
         albumCid: detail.cid,
         albumName: detail.name,
         albumIntro: detail.intro,
         officialUrl: MsrRepository.albumOfficialUri(detail.cid).toString(),
-        songs: [
-          for (final s in detail.songs.sublist(start, end))
-            <String, Object?>{
-              'songCid': s.cid,
-              'name': s.name,
-              'artists': s.artists,
-            },
-        ],
-        nextCursor: end < detail.songs.length ? end : null,
-        truncated: end < detail.songs.length,
+        songs: page.items,
+        nextCursor: page.nextCursor,
+        truncated: page.truncated,
+        notices: page.notices,
       );
     }
 
@@ -1654,20 +1789,27 @@ class AppLoreProvider implements EditorLoreProvider {
       throw LoreProviderException('MEDIA_FETCH_FAILED', '塞壬唱片目录加载失败：$error');
     }
     _throwIfCancelled(cancelToken, '塞壬唱片档案读取已取消。');
-    final start = math.min(cursor, catalog.albums.length);
-    final end = math.min(catalog.albums.length, start + limit);
+    final allAlbums = <Map<String, Object?>>[
+      for (final a in catalog.albums)
+        <String, Object?>{
+          'albumCid': a.cid,
+          'name': a.name,
+          'artistes': a.artistes,
+        },
+    ];
+    final page = _paginateMapItems(
+      allAlbums,
+      cursor: cursor,
+      limit: limit,
+      maxCharsBudget: request.maxCharsBudget,
+      envelopeReserveChars: 1000,
+    );
     return LoreMusicReadResult(
       officialUrl: MsrRepository.officialSiteUrl,
-      albums: [
-        for (final a in catalog.albums.sublist(start, end))
-          <String, Object?>{
-            'albumCid': a.cid,
-            'name': a.name,
-            'artistes': a.artistes,
-          },
-      ],
-      nextCursor: end < catalog.albums.length ? end : null,
-      truncated: end < catalog.albums.length,
+      albums: page.items,
+      nextCursor: page.nextCursor,
+      truncated: page.truncated,
+      notices: page.notices,
     );
   }
 
@@ -1697,23 +1839,30 @@ class AppLoreProvider implements EditorLoreProvider {
         throw LoreProviderException('MEDIA_FETCH_FAILED', '泰拉记事社目录加载失败：$error');
       }
       _throwIfCancelled(cancelToken, '泰拉记事社档案读取已取消。');
-      final start = math.min(cursor, comics.length);
-      final end = math.min(comics.length, start + limit);
+      final allComics = <Map<String, Object?>>[
+        for (final c in comics)
+          <String, Object?>{
+            'comicCid': c.cid,
+            'title': c.title,
+            if (c.subtitle.isNotEmpty) 'subtitle': c.subtitle,
+            'type': c.type,
+            'typeLabel': c.typeLabel,
+            'authors': c.authors,
+          },
+      ];
+      final page = _paginateMapItems(
+        allComics,
+        cursor: cursor,
+        limit: limit,
+        maxCharsBudget: request.maxCharsBudget,
+        envelopeReserveChars: 1000,
+      );
       return LoreComicReadResult(
         officialUrl: TerraComicRepository.officialSiteUrl,
-        comics: [
-          for (final c in comics.sublist(start, end))
-            <String, Object?>{
-              'comicCid': c.cid,
-              'title': c.title,
-              if (c.subtitle.isNotEmpty) 'subtitle': c.subtitle,
-              'type': c.type,
-              'typeLabel': c.typeLabel,
-              'authors': c.authors,
-            },
-        ],
-        nextCursor: end < comics.length ? end : null,
-        truncated: end < comics.length,
+        comics: page.items,
+        nextCursor: page.nextCursor,
+        truncated: page.truncated,
+        notices: page.notices,
       );
     }
 
@@ -1730,8 +1879,22 @@ class AppLoreProvider implements EditorLoreProvider {
 
     if (episodeCid.isEmpty) {
       final chrono = detail.chronologicalEpisodes;
-      final start = math.min(cursor, chrono.length);
-      final end = math.min(chrono.length, start + limit);
+      final allEpisodes = <Map<String, Object?>>[
+        for (final ep in chrono)
+          <String, Object?>{
+            'episodeCid': ep.cid,
+            'shortTitle': ep.shortTitle,
+            'title': ep.title,
+            'displayLabel': ep.displayLabel,
+          },
+      ];
+      final page = _paginateMapItems(
+        allEpisodes,
+        cursor: cursor,
+        limit: limit,
+        maxCharsBudget: request.maxCharsBudget,
+        envelopeReserveChars: 1200 + detail.introduction.length,
+      );
       return LoreComicReadResult(
         comicCid: detail.cid,
         comicTitle: detail.title,
@@ -1744,17 +1907,10 @@ class AppLoreProvider implements EditorLoreProvider {
         direction: detail.direction,
         officialUrl: TerraComicRepository.comicOfficialUri(detail.cid)
             .toString(),
-        episodes: [
-          for (final ep in chrono.sublist(start, end))
-            <String, Object?>{
-              'episodeCid': ep.cid,
-              'shortTitle': ep.shortTitle,
-              'title': ep.title,
-              'displayLabel': ep.displayLabel,
-            },
-        ],
-        nextCursor: end < chrono.length ? end : null,
-        truncated: end < chrono.length,
+        episodes: page.items,
+        nextCursor: page.nextCursor,
+        truncated: page.truncated,
+        notices: page.notices,
       );
     }
 
@@ -1795,19 +1951,46 @@ class AppLoreProvider implements EditorLoreProvider {
 
     final maxPerCall = request.detailMode == LoreComicDetailMode.single ? 1 : 6;
     final selectedPages = <int>[];
+    final notices = <String>[];
     var usedExplicitPages = false;
+    var truncatedByPageLimit = false;
     if (request.pageNumbers.isNotEmpty) {
       usedExplicitPages = true;
+      final invalidPages = <int>[];
+      final validUnique = <int>[];
       final seen = <int>{};
       for (final p in request.pageNumbers) {
-        if (p >= 1 && p <= totalPages && seen.add(p)) {
-          selectedPages.add(p);
-          if (selectedPages.length >= maxPerCall) break;
+        if (p < 1 || p > totalPages) {
+          if (!invalidPages.contains(p)) invalidPages.add(p);
+        } else if (seen.add(p)) {
+          validUnique.add(p);
         }
       }
-    }
-    if (selectedPages.isEmpty) {
-      final startPage = request.startPage.clamp(1, totalPages);
+      if (validUnique.isEmpty) {
+        throw LoreProviderException(
+          'INVALID_OPERATION',
+          '请求的页码均超出本话范围（共 $totalPages 页）：${invalidPages.join("、")}。',
+        );
+      }
+      if (invalidPages.isNotEmpty) {
+        notices.add('已忽略超出本话范围（共 $totalPages 页）的页码：${invalidPages.join("、")}。');
+      }
+      if (validUnique.length > maxPerCall) {
+        final dropped = validUnique.sublist(maxPerCall);
+        truncatedByPageLimit = true;
+        notices.add(
+          '单次最多读取 $maxPerCall 页，已忽略超出上限的页码：${dropped.join("、")}；请分批请求。',
+        );
+      }
+      selectedPages.addAll(validUnique.take(maxPerCall));
+    } else {
+      if (request.startPage > totalPages) {
+        throw LoreProviderException(
+          'INVALID_OPERATION',
+          '请求的起始页码 startPage=${request.startPage} 超出本话总页数（共 $totalPages 页）。',
+        );
+      }
+      final startPage = math.max(1, request.startPage);
       final count = request.detailMode == LoreComicDetailMode.single
           ? 1
           : request.pageCount.clamp(1, maxPerCall);
@@ -1832,7 +2015,6 @@ class AppLoreProvider implements EditorLoreProvider {
 
     final rawPages = <LoreComicRawPage>[];
     final failedPages = <int>[];
-    final notices = <String>[];
 
     if (request.includeImages) {
       // 有界并发 4 路拉取所选漫画页（复用 200 MB LRU 逻辑键缓存）。
@@ -1891,9 +2073,230 @@ class AppLoreProvider implements EditorLoreProvider {
       pageInfos: selectedPageInfos,
       rawPages: rawPages,
       failedPages: failedPages,
-      truncated: nextStartPage != null,
+      truncated: nextStartPage != null || truncatedByPageLimit,
       notices: notices,
     );
+  }
+
+  static Map<String, Object?>? _buildExtraReadArgs(LoreExtraDoc doc) {
+    switch (doc.source) {
+      case LoreExtraSourceType.module:
+        if (doc.personId.isEmpty) return null;
+        return <String, Object?>{
+          'target': 'character',
+          'personId': doc.personId,
+          'section': 'modules',
+          if (doc.formId.isNotEmpty) 'formId': doc.formId,
+        };
+      case LoreExtraSourceType.voice:
+        if (doc.personId.isEmpty) return null;
+        return <String, Object?>{
+          'target': 'character',
+          'personId': doc.personId,
+          'section': 'voices',
+          if (doc.formId.isNotEmpty) 'formId': doc.formId,
+        };
+      case LoreExtraSourceType.skin:
+        if (doc.personId.isEmpty) return null;
+        return <String, Object?>{
+          'target': 'character',
+          'personId': doc.personId,
+          'section': 'skins',
+          if (doc.formId.isNotEmpty) 'formId': doc.formId,
+        };
+      case LoreExtraSourceType.roguelike:
+        if (doc.topicId.isEmpty) return null;
+        final section = switch (doc.subType) {
+          'relic' => 'relics',
+          'squad' => 'squads',
+          'ending' => 'endings',
+          _ => 'summary',
+        };
+        return <String, Object?>{
+          'target': 'roguelike',
+          'topicId': doc.topicId,
+          'section': section,
+          if (doc.entryId.isNotEmpty && section != 'summary')
+            'entryId': doc.entryId,
+        };
+    }
+  }
+
+  static ({
+    List<Map<String, Object?>> items,
+    int? nextCursor,
+    bool truncated,
+    List<String> notices,
+  })
+  _paginateMapItems(
+    List<Map<String, Object?>> allItems, {
+    required int cursor,
+    required int limit,
+    int? maxCharsBudget,
+    int envelopeReserveChars = 1200,
+  }) {
+    final start = math.min(cursor, allItems.length);
+    final maxEnd = math.min(allItems.length, start + limit);
+    if (maxCharsBudget == null || start >= maxEnd) {
+      final slice = allItems.sublist(start, maxEnd);
+      final hasMore = maxEnd < allItems.length;
+      return (
+        items: slice,
+        nextCursor: hasMore ? maxEnd : null,
+        truncated: hasMore,
+        notices: const <String>[],
+      );
+    }
+
+    final available = math.max(1200, maxCharsBudget - envelopeReserveChars);
+    final kept = <Map<String, Object?>>[];
+    final notices = <String>[];
+    var used = 2; // []
+    var singleTrimmed = false;
+
+    for (var i = start; i < maxEnd; i++) {
+      final item = allItems[i];
+      final itemLen = jsonEncode(item).length + (kept.isEmpty ? 0 : 1);
+      if (kept.isNotEmpty && used + itemLen > available) {
+        break;
+      }
+      if (kept.isEmpty && itemLen > available) {
+        final trimmed = _trimSingleItemToBudget(item, available);
+        kept.add(trimmed);
+        singleTrimmed = true;
+        break;
+      }
+      kept.add(item);
+      used += itemLen;
+    }
+
+    final actualEnd = start + kept.length;
+    final nextCursor = actualEnd < allItems.length ? actualEnd : null;
+    if (singleTrimmed) {
+      notices.add('单条内容超出字符预算，已截断部分正文；可结合 entryId 或收窄范围读取。');
+    }
+    if (actualEnd < maxEnd && nextCursor != null) {
+      notices.add(
+        '单次返回受字符预算限制，已返回 ${kept.length} 条；请传入 cursor=$nextCursor 继续分页读取。',
+      );
+    }
+    return (
+      items: kept,
+      nextCursor: nextCursor,
+      truncated: nextCursor != null || singleTrimmed,
+      notices: notices,
+    );
+  }
+
+  static Map<String, Object?> _trimSingleItemToBudget(
+    Map<String, Object?> item,
+    int maxChars,
+  ) {
+    final decoded = jsonDecode(jsonEncode(item)) as Map;
+    final copy = <String, Object?>{
+      for (final entry in decoded.entries) entry.key.toString(): entry.value,
+    };
+    const suffix = '…（已按字符预算截断）';
+    var encoded = jsonEncode(copy);
+    for (var guard = 0; guard < 64 && encoded.length > maxChars; guard++) {
+      final excess = encoded.length - maxChars;
+      // 优先裁剪内部最长的列表（如 chats/lines/entries/snippets）但至少保留首项。
+      List<dynamic>? bestList;
+      var bestListLen = -1;
+      void findList(Object? node) {
+        if (node is Map) {
+          for (final v in node.values) {
+            findList(v);
+          }
+        } else if (node is List) {
+          if (node.length > 1) {
+            final len = jsonEncode(node).length;
+            if (len > bestListLen) {
+              bestList = node;
+              bestListLen = len;
+            }
+          }
+          for (final v in node) {
+            findList(v);
+          }
+        }
+      }
+
+      findList(copy);
+      if (bestList != null && bestListLen > 0) {
+        final count = bestList!.length;
+        final maxDrop = count - 1;
+        final drop = math.min(
+          maxDrop,
+          math.max(1, ((excess + 32) / bestListLen * count).ceil()),
+        );
+        bestList!.removeRange(count - drop, count);
+        encoded = jsonEncode(copy);
+        continue;
+      }
+
+      // 其次截断最长字符串字段。
+      Map<dynamic, dynamic>? strOwnerMap;
+      dynamic strOwnerKey;
+      List<dynamic>? strOwnerList;
+      int? strOwnerIndex;
+      var bestStrLen = 64;
+      void findStr(Object? node) {
+        if (node is Map) {
+          for (final entry in node.entries) {
+            final val = entry.value;
+            if (val is String && val.length > bestStrLen) {
+              bestStrLen = val.length;
+              strOwnerMap = node;
+              strOwnerKey = entry.key;
+              strOwnerList = null;
+              strOwnerIndex = null;
+            } else {
+              findStr(val);
+            }
+          }
+        } else if (node is List) {
+          for (var i = 0; i < node.length; i++) {
+            final val = node[i];
+            if (val is String && val.length > bestStrLen) {
+              bestStrLen = val.length;
+              strOwnerList = node;
+              strOwnerIndex = i;
+              strOwnerMap = null;
+              strOwnerKey = null;
+            } else {
+              findStr(val);
+            }
+          }
+        }
+      }
+
+      findStr(copy);
+      if (strOwnerMap != null) {
+        final current = strOwnerMap![strOwnerKey] as String;
+        final cut = math.max<int>(
+          excess + suffix.length + 16,
+          current.length ~/ 3,
+        );
+        final keep = math.max<int>(32, current.length - cut);
+        strOwnerMap![strOwnerKey] = '${current.substring(0, keep)}$suffix';
+        encoded = jsonEncode(copy);
+        continue;
+      }
+      if (strOwnerList != null && strOwnerIndex != null) {
+        final current = strOwnerList![strOwnerIndex!] as String;
+        final cut = math.max<int>(
+          excess + suffix.length + 16,
+          current.length ~/ 3,
+        );
+        final keep = math.max<int>(32, current.length - cut);
+        strOwnerList![strOwnerIndex!] = '${current.substring(0, keep)}$suffix';
+        encoded = jsonEncode(copy);
+        continue;
+      }
+      break;
+    }
+    return copy;
   }
 }
 

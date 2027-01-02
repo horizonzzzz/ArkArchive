@@ -73,6 +73,7 @@ class LoreSearchRequest {
     this.groupType,
     this.speaker,
     this.personId,
+    this.formId,
     this.lineTypes = const <String>[],
     this.sourceTypes = const <String>[],
     this.sort = 'relevance',
@@ -86,6 +87,7 @@ class LoreSearchRequest {
   final String? groupType;
   final String? speaker;
   final String? personId;
+  final String? formId;
   final List<String> lineTypes;
   final List<String> sourceTypes;
   final String sort;
@@ -124,6 +126,7 @@ class LoreCharacterReadRequest {
     this.formId,
     this.cursor = 0,
     this.limit = 20,
+    this.maxCharsBudget,
   });
 
   final String personId;
@@ -131,6 +134,7 @@ class LoreCharacterReadRequest {
   final String? formId;
   final int cursor;
   final int limit;
+  final int? maxCharsBudget;
 }
 
 class LoreRoguelikeReadRequest {
@@ -140,6 +144,7 @@ class LoreRoguelikeReadRequest {
     this.entryId,
     this.cursor = 0,
     this.limit = 20,
+    this.maxCharsBudget,
   });
 
   final String? topicId;
@@ -147,6 +152,7 @@ class LoreRoguelikeReadRequest {
   final String? entryId;
   final int cursor;
   final int limit;
+  final int? maxCharsBudget;
 }
 
 class LoreMusicReadRequest {
@@ -155,12 +161,14 @@ class LoreMusicReadRequest {
     this.songCid,
     this.cursor = 0,
     this.limit = 20,
+    this.maxCharsBudget,
   });
 
   final String? albumCid;
   final String? songCid;
   final int cursor;
   final int limit;
+  final int? maxCharsBudget;
 }
 
 class LoreComicReadRequest {
@@ -174,6 +182,7 @@ class LoreComicReadRequest {
     this.detailMode = LoreComicDetailMode.sheet,
     this.cursor = 0,
     this.limit = 20,
+    this.maxCharsBudget,
   });
 
   final String? comicCid;
@@ -185,6 +194,7 @@ class LoreComicReadRequest {
   final LoreComicDetailMode detailMode;
   final int cursor;
   final int limit;
+  final int? maxCharsBudget;
 }
 
 class LoreSnapshotMeta {
@@ -355,9 +365,12 @@ class LoreExtraHitItem {
     this.subType = '',
     this.personId = '',
     this.personName = '',
+    this.personIds = const <String>[],
     this.formId = '',
+    this.formName = '',
     this.topicId = '',
     this.topicName = '',
+    this.readArgs,
   });
 
   final String sourceType;
@@ -368,9 +381,12 @@ class LoreExtraHitItem {
   final String subType;
   final String personId;
   final String personName;
+  final List<String> personIds;
   final String formId;
+  final String formName;
   final String topicId;
   final String topicName;
+  final Map<String, Object?>? readArgs;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'sourceType': sourceType,
@@ -380,10 +396,14 @@ class LoreExtraHitItem {
     if (subType.isNotEmpty) 'subType': subType,
     if (personId.isNotEmpty) 'personId': personId,
     if (personName.isNotEmpty) 'personName': personName,
+    if (personIds.length > 1) 'personIds': List<String>.of(personIds),
     if (formId.isNotEmpty) 'formId': formId,
+    if (formName.isNotEmpty) 'formName': formName,
     if (topicId.isNotEmpty) 'topicId': topicId,
     if (topicName.isNotEmpty) 'topicName': topicName,
     'excerpt': excerpt,
+    if (readArgs != null && readArgs!.isNotEmpty)
+      'readArgs': Map<String, Object?>.of(readArgs!),
   };
 }
 
@@ -392,6 +412,8 @@ class LoreSearchResult {
     required this.scope,
     this.source = 'local_bundle',
     required this.snapshot,
+    this.searchedSources = const <String>[],
+    this.skippedSources = const <String>[],
     this.characters = const <LoreCharacterHit>[],
     this.stories = const <LoreStoryHit>[],
     this.dialogues = const <LoreDialogueStoryGroup>[],
@@ -403,6 +425,8 @@ class LoreSearchResult {
   final LoreSearchScope scope;
   final String source;
   final LoreSnapshotMeta snapshot;
+  final List<String> searchedSources;
+  final List<String> skippedSources;
   final List<LoreCharacterHit> characters;
   final List<LoreStoryHit> stories;
   final List<LoreDialogueStoryGroup> dialogues;
@@ -414,6 +438,10 @@ class LoreSearchResult {
     'scope': scope.name,
     'source': source,
     'snapshot': snapshot.toJson(),
+    if (searchedSources.isNotEmpty)
+      'searchedSources': List<String>.of(searchedSources),
+    if (skippedSources.isNotEmpty)
+      'skippedSources': List<String>.of(skippedSources),
     if (characters.isNotEmpty)
       'characters': [for (final item in characters) item.toJson()],
     if (stories.isNotEmpty)

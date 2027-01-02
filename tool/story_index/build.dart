@@ -414,6 +414,29 @@ Future<void> _copyDirectory(Directory source, Directory target) async {
   }
 }
 
+Future<String?> _readCharacterArchiveVersion(File charactersIndexFile) async {
+  if (await charactersIndexFile.exists()) {
+    try {
+      final decoded = jsonDecode(await charactersIndexFile.readAsString());
+      if (decoded is Map<String, dynamic>) {
+        final version = (decoded['version'] as String? ?? '').trim();
+        if (version.isNotEmpty) return version;
+      }
+    } catch (_) {}
+  }
+  final manifestFile = File('${charactersIndexFile.parent.path}/manifest.json');
+  if (await manifestFile.exists()) {
+    try {
+      final decoded = jsonDecode(await manifestFile.readAsString());
+      if (decoded is Map<String, dynamic>) {
+        final version = (decoded['version'] as String? ?? '').trim();
+        if (version.isNotEmpty) return version;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
 Future<int> runBuild(StoryIndexBuildOptions options) async {
   final watch = Stopwatch()..start();
   final tableFile = File('${options.cache}/story_review_table.json');
@@ -432,8 +455,12 @@ Future<int> runBuild(StoryIndexBuildOptions options) async {
     catalogEntries = catalogEntries.sublist(0, options.limit!);
   }
 
+  final charactersIndexFile = File(options.charactersIndex);
+  final characterArchiveVersion = await _readCharacterArchiveVersion(
+    charactersIndexFile,
+  );
   final speakerPersonMap = await loadSpeakerPersonMap(
-    File(options.charactersIndex),
+    charactersIndexFile,
     File(options.npcExtra),
   );
 
@@ -636,6 +663,7 @@ Future<int> runBuild(StoryIndexBuildOptions options) async {
   final manifest = {
     'formatVersion': storyIndexFormatVersion,
     'generatedAt': DateTime.now().toUtc().toIso8601String(),
+    'characterArchiveVersion': ?characterArchiveVersion,
     'buildElapsedMs': watch.elapsedMilliseconds,
     'coverage': {
       'catalogStories': catalogEntries.length,

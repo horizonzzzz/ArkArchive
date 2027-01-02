@@ -139,6 +139,8 @@ Future<LoreExtraBuildResult> buildLoreExtra({
   }
 
   final loadedStories = <String, String>{};
+  final missingStories = <String>[];
+  final emptyParsedStories = <String>[];
   final storyPathList = storyPathsToLoad.toList()..sort();
   var nextIdx = 0;
   await Future.wait([
@@ -148,11 +150,19 @@ Future<LoreExtraBuildResult> buildLoreExtra({
           final path = storyPathList[nextIdx++];
           final bytes = await loadStoryOptional(path);
           if (bytes != null && bytes.isNotEmpty) {
-            loadedStories[path] = utf8.decode(bytes, allowMalformed: true);
+            final decoded = utf8.decode(bytes, allowMalformed: true);
+            loadedStories[path] = decoded;
+            if (parseRoguelikeTextScript(decoded, catalog: catalog).isEmpty) {
+              emptyParsedStories.add(path);
+            }
+          } else {
+            missingStories.add(path);
           }
         }
       }(),
   ]);
+  missingStories.sort();
+  emptyParsedStories.sort();
 
   var totalRelics = 0;
   var totalSquads = 0;
@@ -418,14 +428,26 @@ Future<LoreExtraBuildResult> buildLoreExtra({
   var indexedRoguelike = 0;
 
   for (final person in sortedPeople) {
+    final formNames = <String, String>{
+      for (final form in person.forms)
+        if ((form['id'] as String? ?? '').isNotEmpty)
+          form['id'] as String: (form['label'] as String? ?? '').trim(),
+    };
+    String resolveFormName(String formId) {
+      final label = formNames[formId] ?? '';
+      return label.isNotEmpty && label != person.name ? label : '';
+    }
+
     for (final module in person.modules) {
+      final formId = module['formId'] as String? ?? '';
       docs.add(
         LoreExtraDoc(
           docId: docs.length,
           source: LoreExtraSourceType.module,
           personId: person.id,
           personName: person.name,
-          formId: module['formId'] as String? ?? '',
+          formId: formId,
+          formName: resolveFormName(formId),
           subType: module['type'] as String? ?? '',
           entryId: module['id'] as String? ?? '',
           title: module['name'] as String? ?? '',
@@ -436,13 +458,15 @@ Future<LoreExtraBuildResult> buildLoreExtra({
       indexedModules++;
     }
     for (final voice in person.voices) {
+      final formId = voice['formId'] as String? ?? '';
       docs.add(
         LoreExtraDoc(
           docId: docs.length,
           source: LoreExtraSourceType.voice,
           personId: person.id,
           personName: person.name,
-          formId: voice['formId'] as String? ?? '',
+          formId: formId,
+          formName: resolveFormName(formId),
           subType: voice['category'] as String? ?? '',
           entryId: voice['id'] as String? ?? '',
           title: voice['title'] as String? ?? '',
@@ -459,13 +483,15 @@ Future<LoreExtraBuildResult> buildLoreExtra({
         art['usage'] as String? ?? '',
       ].where((s) => s.isNotEmpty).join('\n');
       if (text.isEmpty) continue;
+      final formId = art['formId'] as String? ?? '';
       docs.add(
         LoreExtraDoc(
           docId: docs.length,
           source: LoreExtraSourceType.skin,
           personId: person.id,
           personName: person.name,
-          formId: art['formId'] as String? ?? '',
+          formId: formId,
+          formName: resolveFormName(formId),
           subType: 'skin',
           entryId: art['skinId'] as String? ?? art['title'] as String? ?? '',
           title: art['title'] as String? ?? '',
@@ -527,11 +553,16 @@ Future<LoreExtraBuildResult> buildLoreExtra({
       if (text.isEmpty) continue;
       final members =
           (squad['members'] as List? ?? const []).cast<Map<String, dynamic>>();
-      final firstPid = members
-          .map((m) => m['personId'] as String? ?? '')
-          .where((id) => id.isNotEmpty)
-          .firstOrNull ?? '';
-      final firstName = members
+      final memberPersonIds = <String>[];
+      final seenMemberPids = <String>{};
+      for (final m in members) {
+        final pid = m['personId'] as String? ?? '';
+        if (pid.isNotEmpty && seenMemberPids.add(pid)) {
+          memberPersonIds.add(pid);
+        }
+      }
+      final firstPid = memberPersonIds.firstOrNull ?? '';
+      final memberNames = members
           .map((m) => m['name'] as String? ?? '')
           .where((n) => n.isNotEmpty)
           .join(' / ');
@@ -544,7 +575,8 @@ Future<LoreExtraBuildResult> buildLoreExtra({
           docId: docs.length,
           source: LoreExtraSourceType.roguelike,
           personId: firstPid,
-          personName: firstName,
+          personName: memberNames,
+          personIds: memberPersonIds,
           topicId: topicId,
           topicName: topicName,
           subType: 'squad',
@@ -604,6 +636,11 @@ Future<LoreExtraBuildResult> buildLoreExtra({
       'roguelikeEndings': totalEndings,
       'roguelikeScriptsLoaded': loadedStories.length,
       'roguelikeScriptsRequested': storyPathList.length,
+      'roguelikeMissingScriptCount': missingStories.length,
+      if (missingStories.isNotEmpty) 'roguelikeMissingScripts': missingStories,
+      'roguelikeEmptyScriptCount': emptyParsedStories.length,
+      if (emptyParsedStories.isNotEmpty)
+        'roguelikeEmptyScripts': emptyParsedStories,
       'roguelikeVerifiedIcons': verifiedIcons,
       'indexedDocs': docs.length,
       'indexedModules': indexedModules,

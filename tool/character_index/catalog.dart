@@ -453,6 +453,18 @@ class CharacterCatalog {
     return 'daily';
   }
 
+  static String parseVoiceAudioDir(Object? rawVoicePath) {
+    if (rawVoicePath is! String) return '';
+    final segments = rawVoicePath
+        .trim()
+        .split(RegExp(r'[/\\]+'))
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (segments.isEmpty) return '';
+    final dir = segments.last.toLowerCase();
+    return RegExp(r'^[a-z0-9_]+$').hasMatch(dir) ? dir : '';
+  }
+
   /// 加载干员语音台词与多语种 CV（`charword_table.json`）。仅存单份中文台词文本。
   int loadVoices(Map<String, dynamic> source) {
     final charWords = object(source['charWords'], 'charWords');
@@ -489,6 +501,7 @@ class CharacterCatalog {
               if (info is! Map<String, dynamic>) continue;
               final langCode = info['voiceLangType'] as String? ?? item.key;
               final wordKey = info['wordkey'] as String? ?? formId;
+              final audioDir = parseVoiceAudioDir(info['voicePath']);
               final cvs = (info['cvName'] as List? ?? const [])
                   .whereType<String>()
                   .map((s) => s.trim())
@@ -506,6 +519,7 @@ class CharacterCatalog {
                 'label': label,
                 'group': group,
                 'wordKey': wordKey,
+                if (audioDir.isNotEmpty) 'audioDir': audioDir,
                 'cv': cvs,
               });
             }

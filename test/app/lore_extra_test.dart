@@ -255,6 +255,85 @@ void main() {
       );
       expect(onlyModule.hits.single.doc.entryId, 'uniequip_002_kalts');
     });
+
+    test('支持小队多成员 personId 倒排、异格形态名检索与 formId 过滤', () {
+      final index = LoreExtraSearchIndex.build(const [
+        LoreExtraDoc(
+          docId: 0,
+          source: LoreExtraSourceType.voice,
+          personId: 'op:char_010_chen',
+          personName: '陈',
+          formId: 'char_010_chen',
+          subType: 'daily',
+          entryId: 'CN_001',
+          title: '任命助理',
+          text: '龙门近卫局的常规汇报。',
+        ),
+        LoreExtraDoc(
+          docId: 1,
+          source: LoreExtraSourceType.voice,
+          personId: 'op:char_010_chen',
+          personName: '陈',
+          formId: 'char_1013_chen2',
+          formName: '假日威龙陈',
+          subType: 'daily',
+          entryId: 'CN_001',
+          title: '任命助理',
+          text: '多索雷斯的阳光很耀眼。',
+        ),
+        LoreExtraDoc(
+          docId: 2,
+          source: LoreExtraSourceType.roguelike,
+          personId: 'op:char_311_mudrok',
+          personName: '泥岩 / 华法琳 / 红豆',
+          personIds: [
+            'op:char_311_mudrok',
+            'op:char_171_bldsk',
+            'op:char_220_grani',
+          ],
+          topicId: 'rogue_1',
+          topicName: '傀影与猩红孤钻',
+          subType: 'squad',
+          entryId: 'month_team_1',
+          title: '卡兹戴尔联谊会',
+          text: '泥岩：我了解了。',
+        ),
+      ]);
+      final engine = LoreExtraSearchEngine(
+        LoreExtraSearchIndex.decodeCompressed(index.encodeCompressed()),
+      );
+
+      final alterHits = engine.search(
+        const LoreExtraSearchQuery(
+          rawQuery: '假日威龙陈',
+          sourceTypes: {LoreExtraSourceType.voice},
+        ),
+      );
+      expect(alterHits.hits.single.doc.formId, 'char_1013_chen2');
+
+      final byForm = engine.search(
+        const LoreExtraSearchQuery(
+          personId: 'op:char_010_chen',
+          formId: 'char_1013_chen2',
+        ),
+      );
+      expect(byForm.hits.single.doc.text, contains('多索雷斯'));
+
+      for (final pid in [
+        'op:char_311_mudrok',
+        'op:char_171_bldsk',
+        'op:char_220_grani',
+      ]) {
+        final squadHits = engine.search(
+          LoreExtraSearchQuery(
+            personId: pid,
+            sourceTypes: const {LoreExtraSourceType.roguelike},
+          ),
+        );
+        expect(squadHits.hits.single.doc.entryId, 'month_team_1');
+        expect(squadHits.hits.single.doc.personName, '泥岩 / 华法琳 / 红豆');
+      }
+    });
   });
 
   group('RoguelikeArchivePage', () {
@@ -673,6 +752,162 @@ void main() {
         },
       );
       expect((rlRelicRes.payload['items'] as List).single['name'], '热水壶');
+
+      // 5. 搜索结果自带 readArgs；roguelike 仅传 topicId + entryId（省略 section）可自动定位条目；支持单数 section 别名
+      expect(extraHits.single['readArgs'], {
+        'target': 'roguelike',
+        'topicId': 'rogue_1',
+        'section': 'relics',
+        'entryId': 'rogue_1_relic_r01',
+      });
+      final autoSectionRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'roguelike',
+          'topicId': 'rogue_1',
+          'entryId': 'month_team_1',
+        },
+      );
+      expect(autoSectionRes.isError, isFalse);
+      expect(autoSectionRes.payload['section'], 'squads');
+      expect((autoSectionRes.payload['items'] as List).single['id'], 'month_team_1');
+
+      final singularSectionRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'roguelike',
+          'topicId': 'rogue_1',
+          'section': 'squad',
+          'entryId': 'month_team_1',
+        },
+      );
+      expect(singularSectionRes.isError, isFalse);
+      expect((singularSectionRes.payload['items'] as List).single['id'], 'month_team_1');
+
+      // 6. scope=dialogue 或指定 speaker 时，不混入无关扩展档案
+      final dialogueOnly = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {
+          'scope': 'dialogue',
+          'speaker': '不存在的角色',
+          'query': '博士',
+        },
+      );
+      expect(dialogueOnly.isError, isFalse);
+      expect(dialogueOnly.payload['extraHits'], isNull);
+      expect(dialogueOnly.payload['searchedSources'], ['story']);
+    });
+
+    test('长内容分页按字符预算精确计算 nextCursor 不跳条目，单条超长安全截断', () async {
+      final longEndingsGz = Uint8List.fromList(
+        gzip.encode(
+          utf8.encode(
+            jsonEncode({
+              'id': 'rogue_long',
+              'name': '长文本测试主题',
+              'relics': [],
+              'squads': [],
+              'endings': [
+                for (var i = 0; i < 4; i++)
+                  {
+                    'id': 'end_$i',
+                    'name': '结局$i',
+                    'description': '概述$i',
+                    'entries': [
+                      {
+                        'id': 'eb_${i}_1',
+                        'title': '记录$i',
+                        'text': '甲' * (i == 3 ? 20000 : 7500),
+                      },
+                    ],
+                  },
+              ],
+            }),
+          ),
+        ),
+      );
+      final longBundle = _MemoryBundle(
+        {
+          'assets/lore_extra/roguelike/index.json': jsonEncode({
+            'schema': 1,
+            'topics': [
+              {
+                'id': 'rogue_long',
+                'name': '长文本测试主题',
+                'relicCount': 0,
+                'squadCount': 0,
+                'endingCount': 4,
+                'file': 'rogue_long.json.gz',
+              },
+            ],
+          }),
+        },
+        {'assets/lore_extra/roguelike/rogue_long.json.gz': longEndingsGz},
+      );
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      final storyEngine = await openTestStorySearchEngine(
+        meta: const StoryIndexMeta(
+          version: storyIndexFormatVersion,
+          bucketCount: 4,
+          storiesPerChunk: 24,
+          stories: [],
+          speakers: [],
+        ),
+        blocks: const [],
+      );
+      final provider = AppLoreProvider(
+        storyEngineLoader: () async => storyEngine,
+        characterRepository: CharacterRepository(
+          bundle: _MemoryBundle({
+            'assets/characters/index.json': jsonEncode({
+              'schema': 1,
+              'version': 'v1',
+              'generatedAt': '2026-12-01T00:00:00Z',
+              'coverage': {'complete': true},
+              'people': [],
+              'stories': {},
+            }),
+          }, const {}),
+        ),
+        storyRepository: StoryRepository(store),
+        roguelikeRepository: RoguelikeRepository(bundle: longBundle),
+      );
+
+      final seenIds = <String>[];
+      int? cursor = 0;
+      var steps = 0;
+      while (cursor != null) {
+        steps++;
+        expect(steps, lessThanOrEqualTo(6));
+        final res = await StoryEditorToolExecutor.executeLoreTool(
+          loreProvider: provider,
+          toolName: 'lore_read',
+          arguments: {
+            'target': 'roguelike',
+            'topicId': 'rogue_long',
+            'section': 'endings',
+            'cursor': cursor,
+            'limit': 3,
+          },
+        );
+        expect(res.isError, isFalse);
+        expect(res.jsonText.length, lessThanOrEqualTo(16000));
+        final items = (res.payload['items'] as List).cast<Map>();
+        expect(items, isNotEmpty);
+        for (final item in items) {
+          seenIds.add(item['id'] as String);
+        }
+        final next = res.payload['nextCursor'] as int?;
+        if (next != null) {
+          expect(next, cursor + items.length);
+        }
+        cursor = next;
+      }
+      expect(seenIds, ['end_0', 'end_1', 'end_2', 'end_3']);
     });
 
     test('lore_search 与 lore_read 支持塞壬唱片歌词读取与泰拉记事社漫画拼图/单页查询', () async {
@@ -861,7 +1096,18 @@ void main() {
         terraComicRepository: TerraComicRepository(store),
       );
 
-      // 1. 检索塞壬唱片与泰拉记事社
+      // 1. 检索塞壬唱片与泰拉记事社（含 readArgs 与远程来源标记）
+      final coldGlobalSearch = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {'query': 'Pyrite'},
+      );
+      expect(coldGlobalSearch.isError, isFalse);
+      expect(
+        coldGlobalSearch.payload['skippedSources'],
+        containsAll(['music', 'comic']),
+      );
+
       final mediaSearch = await StoryEditorToolExecutor.executeLoreTool(
         loreProvider: provider,
         toolName: 'lore_search',
@@ -871,9 +1117,15 @@ void main() {
         },
       );
       expect(mediaSearch.isError, isFalse);
+      expect(mediaSearch.payload['source'], 'remote_cache');
+      expect(mediaSearch.payload['searchedSources'], ['music']);
       final musicHits = mediaSearch.payload['extraHits'] as List;
       expect(musicHits, isNotEmpty);
       expect(musicHits.first['sourceType'], 'music');
+      expect(musicHits.first['readArgs'], {
+        'target': 'music',
+        'albumCid': '6647',
+      });
 
       final comicSearch = await StoryEditorToolExecutor.executeLoreTool(
         loreProvider: provider,
@@ -884,7 +1136,12 @@ void main() {
         },
       );
       expect(comicSearch.isError, isFalse);
+      expect(comicSearch.payload['source'], 'remote_cache');
       expect((comicSearch.payload['extraHits'] as List).single['entryId'], '3114');
+      expect((comicSearch.payload['extraHits'] as List).single['readArgs'], {
+        'target': 'comic',
+        'comicCid': '3114',
+      });
 
       // 2. 读取塞壬唱片单曲与 LRC 歌词
       final songRead = await StoryEditorToolExecutor.executeLoreTool(
@@ -952,6 +1209,61 @@ void main() {
       expect(pageDownloadCalls, 3); // 复用逻辑键页面缓存，零新增下载
       expect(singleRead.payload['visualMode'], 'comic_single');
       expect(singleRead.images, hasLength(1));
+
+      // 6. 漫画越界页码严格报错，部分越界返回有效页并提示，startPage 越界也报错
+      final allOutOfRange = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        allowImages: false,
+        arguments: {
+          'target': 'comic',
+          'comicCid': '3114',
+          'episodeCid': '1565',
+          'pageNumbers': [999],
+          'includeImages': false,
+        },
+      );
+      expect(allOutOfRange.isError, isTrue);
+      expect(allOutOfRange.payload['code'], 'INVALID_OPERATION');
+
+      final partialOutOfRange = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        allowImages: false,
+        arguments: {
+          'target': 'comic',
+          'comicCid': '3114',
+          'episodeCid': '1565',
+          'pageNumbers': [2, 999],
+          'includeImages': false,
+        },
+      );
+      expect(partialOutOfRange.isError, isFalse);
+      expect(
+        (partialOutOfRange.payload['pageInfos'] as List)
+            .map((p) => p['pageNum'])
+            .toList(),
+        [2],
+      );
+      expect(
+        (partialOutOfRange.payload['notices'] as List).join(),
+        contains('999'),
+      );
+
+      final startOutOfRange = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        allowImages: false,
+        arguments: {
+          'target': 'comic',
+          'comicCid': '3114',
+          'episodeCid': '1565',
+          'startPage': 50,
+          'includeImages': false,
+        },
+      );
+      expect(startOutOfRange.isError, isTrue);
+      expect(startOutOfRange.payload['code'], 'INVALID_OPERATION');
     });
   });
 
@@ -985,6 +1297,30 @@ void main() {
       expect(detail.voices, isNotEmpty);
       expect(detail.langsForForm('char_002_amiya'), isNotEmpty);
       expect(detail.artwork.where((a) => a.isSkin), isNotEmpty);
+
+      // 异格名称检索与小队多成员检索均应命中真实随包索引。
+      final chenAltVoices = extraEngine.search(
+        const LoreExtraSearchQuery(
+          rawQuery: '假日威龙陈',
+          sourceTypes: {LoreExtraSourceType.voice},
+        ),
+      );
+      expect(chenAltVoices.hits, isNotEmpty);
+      expect(
+        chenAltVoices.hits.every((h) => h.doc.formId == 'char_1013_chen2'),
+        isTrue,
+      );
+
+      final warfarinSquads = extraEngine.search(
+        const LoreExtraSearchQuery(
+          personId: 'op:char_171_bldsk',
+          sourceTypes: {LoreExtraSourceType.roguelike},
+        ),
+      );
+      expect(
+        warfarinSquads.hits.any((h) => h.doc.title == '卡兹戴尔联谊会'),
+        isTrue,
+      );
     });
   });
 }

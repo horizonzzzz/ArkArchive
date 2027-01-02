@@ -464,6 +464,17 @@ Future<int> buildArchive(BuildOptions options, http.Client client) async {
         ((statistics['operatorsWithFallbackPortrait'] as int?) ?? 0) > 0)
       '存在靠异格立绘兜底的标准形态（见 report.statistics）',
     if (catalog.mergeCandidates.isNotEmpty) '仍有异格候选未人工复核',
+    if (!options.skipLoreExtra && loreExtra == null) '扩展档案构建结果缺失',
+    if (loreExtra != null &&
+        ((loreExtra.statistics['roguelikeMissingScriptCount'] as int?) ?? 0) >
+            0)
+      '集成战略扩展脚本存在缺失（${loreExtra.statistics['roguelikeMissingScriptCount']} 篇）',
+    if (loreExtra != null &&
+        ((loreExtra.statistics['roguelikeEmptyScriptCount'] as int?) ?? 0) > 0)
+      '集成战略扩展脚本存在空正文（${loreExtra.statistics['roguelikeEmptyScriptCount']} 篇）',
+    if (loreExtra != null &&
+        ((loreExtra.statistics['indexedDocs'] as int?) ?? 0) <= 0)
+      '扩展档案倒排索引为空',
   ];
   final report = {
     'schema': 1,
