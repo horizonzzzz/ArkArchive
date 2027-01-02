@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
+import 'package:arknights_story_player/app/media/media_audio_coordinator.dart';
+
 /// 试听后端抽象：生产使用 just_audio，测试注入假实现。
 abstract class AudioPreviewBackend {
   Future<void> setSource(Uri uri);
@@ -80,6 +82,7 @@ class AudioPreviewController extends ChangeNotifier {
   Future<void> replay(String itemId, Uri sourceUri) => _start(itemId, sourceUri);
 
   Future<void> _start(String itemId, Uri sourceUri) async {
+    MediaAudioCoordinator.instance.notifyExternalAudioStarted();
     _teardown(notify: false);
     if (_disposed) return;
     _playingId = itemId;

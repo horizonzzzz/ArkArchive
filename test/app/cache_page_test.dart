@@ -258,4 +258,40 @@ void main() {
     expect(toggleAllCalled, 1);
     expect(cancelAllCalled, 1);
   });
+
+  testWidgets('CachePage 展示衍生馆藏缓存占用并支持单项清理', (tester) async {
+    var clearedComic = 0;
+    var clearedMsr = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(light: false),
+        home: Scaffold(
+          body: CachePage(
+            cached: const [],
+            jobs: const {},
+            comicPagesBytes: 2 * 1024 * 1024,
+            msrCachedCount: 2,
+            msrCachedBytes: 120 * 1024 * 1024,
+            onClearComicPages: () => clearedComic++,
+            onClearMsrAudio: () => clearedMsr++,
+            onBrowse: () {},
+            onRetry: (_) {},
+            onOpen: (_) {},
+            onToggleJob: (_) {},
+            onRemoveJob: (_) {},
+            onDeleteCached: (_) {},
+            deleting: false,
+            caching: false,
+            done: 0,
+            total: 0,
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('cache-media-section')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('cache-clear-comic-btn')));
+    await tester.tap(find.byKey(const Key('cache-clear-msr-btn')));
+    expect(clearedComic, 1);
+    expect(clearedMsr, 1);
+  });
 }

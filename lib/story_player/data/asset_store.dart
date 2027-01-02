@@ -60,6 +60,16 @@ class AssetStore {
   static final collectionsUri = Uri.parse(
     'https://local.invalid/story-collections-v1',
   );
+
+  /// 泰拉记事社漫画阅读进度与阅读偏好，清空媒体缓存时保留。
+  static final terraProgressUri = Uri.parse(
+    'https://local.invalid/terra-comic-progress-v1',
+  );
+
+  /// 衍生馆藏收藏（漫画、塞壬唱片专辑与曲目），清空媒体缓存时保留。
+  static final mediaFavoritesUri = Uri.parse(
+    'https://local.invalid/media-favorites-v1',
+  );
   final Set<String> completedStories = {};
 
   /// 用户已批准在移动数据网络下缓存；为 true 时不再弹确认框。
@@ -130,6 +140,8 @@ class AssetStore {
           backupSecretFallbackUri,
           collectionsUri,
           aiSettingsRecordUri,
+          terraProgressUri,
+          mediaFavoritesUri,
           ...keep,
         },
       );
@@ -492,6 +504,46 @@ class AssetStore {
     await writeCache(uri, bytes);
     _memory[uri] = bytes;
     _writeErrors.remove((uri, null));
+  }
+
+  Future<Uint8List?> readBucket(String bucket, Uri logicalKey) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    return _cache.readBucket(bucket, logicalKey);
+  }
+
+  Future<void> writeBucket(
+    String bucket,
+    Uri logicalKey,
+    Uint8List bytes, {
+    int? maxBytes,
+  }) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    await _cache.writeBucket(bucket, logicalKey, bytes, maxBytes: maxBytes);
+  }
+
+  Future<void> deleteBucketEntry(String bucket, Uri logicalKey) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    await _cache.deleteBucketEntry(bucket, logicalKey);
+  }
+
+  Future<void> clearBucket(String bucket) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    await _cache.clearBucket(bucket);
+  }
+
+  Future<int> bucketSize(String bucket) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    return _cache.bucketSize(bucket);
+  }
+
+  Future<int?> bucketEntrySize(String bucket, Uri logicalKey) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    return _cache.bucketEntrySize(bucket, logicalKey);
+  }
+
+  Future<Uri?> bucketPlayableUri(String bucket, Uri logicalKey) async {
+    if (_movingCache) throw StateError('缓存目录迁移中');
+    return _cache.bucketPlayableUri(bucket, logicalKey);
   }
 
   void releaseMemory() {

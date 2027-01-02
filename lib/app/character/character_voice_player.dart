@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
+import 'package:arknights_story_player/app/media/media_audio_coordinator.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 
 /// 干员语音播放后端抽象：生产使用 just_audio，测试可注入假实现。
@@ -112,6 +113,7 @@ class CharacterVoicePlayer extends ChangeNotifier {
   }
 
   Future<void> play(String key, List<Uri> candidates) async {
+    MediaAudioCoordinator.instance.notifyExternalAudioStarted();
     _teardown(notify: false);
     if (_disposed || candidates.isEmpty) return;
     _activeKey = key;

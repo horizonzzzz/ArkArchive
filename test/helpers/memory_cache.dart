@@ -11,6 +11,9 @@ class MemoryCache extends FileCache {
   /// 每个剧情的独立层。
   final Map<String, Map<Uri, Uint8List>> stories = {};
 
+  /// 独立命名缓存分区（按插入/访问顺序维护 LRU）。
+  final Map<String, Map<Uri, Uint8List>> buckets = {};
+
   /// 供断言读取某剧情目录下的素材。
   Map<Uri, Uint8List> storyData(String story) => stories[story] ?? const {};
 
@@ -18,6 +21,7 @@ class MemoryCache extends FileCache {
   Future<void> clear({Set<Uri> keep = const {}}) async {
     data.removeWhere((uri, _) => !keep.contains(uri));
     stories.clear();
+    buckets.clear();
   }
 
   @override
@@ -37,7 +41,7 @@ class MemoryCache extends FileCache {
   @override
   Future<int> size() async {
     var bytes = 0;
-    for (final layer in [data, ...stories.values]) {
+    for (final layer in [data, ...stories.values, ...buckets.values]) {
       for (final chunk in layer.values) {
         bytes += chunk.length;
       }
@@ -67,6 +71,60 @@ class MemoryCache extends FileCache {
 
   @override
   Future<Uri> playableUri(Uri uri, {String? story}) async => uri;
+
+  @override
+  Future<Uint8List?> readBucket(String bucket, Uri logicalKey) async {
+    final map = buckets[bucket];
+    if (map == null || !map.containsKey(logicalKey)) return null;
+    final bytes = map.remove(logicalKey)!;
+    map[logicalKey] = bytes;
+    return bytes;
+  }
+
+  @override
+  Future<void> writeBucket(
+    String bucket,
+    Uri logicalKey,
+    Uint8List bytes, {
+    int? maxBytes,
+  }) async {
+    final map = buckets.putIfAbsent(bucket, () => <Uri, Uint8List>{});
+    map.remove(logicalKey);
+    map[logicalKey] = bytes;
+    if (maxBytes != null && maxBytes > 0) {
+      var total = map.values.fold<int>(0, (sum, item) => sum + item.length);
+      while (total > maxBytes && map.length > 1) {
+        final oldest = map.keys.first;
+        if (oldest == logicalKey) break;
+        total -= map.remove(oldest)!.length;
+      }
+    }
+  }
+
+  @override
+  Future<void> deleteBucketEntry(String bucket, Uri logicalKey) async {
+    buckets[bucket]?.remove(logicalKey);
+  }
+
+  @override
+  Future<void> clearBucket(String bucket) async {
+    buckets.remove(bucket);
+  }
+
+  @override
+  Future<int> bucketSize(String bucket) async {
+    final map = buckets[bucket];
+    if (map == null) return 0;
+    return map.values.fold<int>(0, (sum, item) => sum + item.length);
+  }
+
+  @override
+  Future<int?> bucketEntrySize(String bucket, Uri logicalKey) async =>
+      buckets[bucket]?[logicalKey]?.length;
+
+  @override
+  Future<Uri?> bucketPlayableUri(String bucket, Uri logicalKey) async =>
+      buckets[bucket]?.containsKey(logicalKey) == true ? logicalKey : null;
 }
 
 class AbortAwareClient extends http.BaseClient {

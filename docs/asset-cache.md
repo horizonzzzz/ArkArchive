@@ -42,7 +42,15 @@
 
 缓存页面不等待剧情目录请求；目录可用时，已缓存章节和幕次按目录顺序显示。目录中找不到的章节排在已匹配章节之后，找不到的幕次排在同章节已匹配幕次之后，两者均保留原记录顺序；目录刷新后同步更新显示顺序。离线章节分组、已缓存幕次行与下载队列任务均支持桌面右键与移动端长按菜单：分组支持一键删除整章缓存，幕次行支持整行点击打开（管理态点击勾选）、切换剧场/剧本打开模式、长按直入多选管理、派生、导出与单幕删除（行尾由单个「更多」菜单承载），下载任务支持暂停/恢复、重试、移除与批量队列控制。
 
-清空媒体缓存保留目录所需数据，以及缓存并发、播放偏好、观看进度和移动数据许可等本地记录。人物包内文本不属于媒体缓存；人物图片使用共享层，清空媒体缓存后可按需重新请求。
+清空媒体缓存保留目录所需数据，以及缓存并发、播放偏好、观看进度、移动数据许可、漫画阅读进度（`terraProgressUri`）和衍生馆藏收藏（`mediaFavoritesUri`）等本地记录。人物包内文本不属于媒体缓存；人物图片与 `web.hycdn.cn` 官方封面/LRC 歌词使用共享层，清空媒体缓存后可按需重新请求。
+
+## 衍生馆藏分区缓存（`_comic_pages` / `_msr_audio`）
+
+- 泰拉记事社与塞壬唱片的目录 JSON 在线直连官方公开 API 并缓存于共享层，启动先读本地缓存秒开，后台静默刷新。
+- 带短时效签名的 `res01.hycdn.cn` 链接**绝不作为磁盘缓存键**：
+  - 泰拉记事社单页漫画按稳定逻辑键（`terra/page/<comicCid>/<epCid>/<pageNum>.jpg`）写入 `story_assets/_comic_pages/`，默认 200 MB LRU 有界自动淘汰；单页加载遇 403/410 自动重换签名链重试一次。不提供整部漫画批量打包 ZIP 导出。
+  - 塞壬唱片音频（多为 50~70 MB 无损 WAV）默认实时换链交给 `just_audio` 流式起播、不静默落盘；仅用户主动确认离线缓存后按稳定逻辑键（`msr/song/<songCid>.<ext>`）写入 `story_assets/_msr_audio/`。
+- 两个分区均计入 `FileCache.size()`、随缓存目录迁移一并复制、支持在缓存页单独清理，并在全局「清空素材缓存」时统一清理。
 
 ## 任务与移动网络
 
@@ -61,7 +69,7 @@ macOS 沙盒模式下通过 `story_cache_directory` MethodChannel 保存和恢�
 ## 修改后的验证
 
 ```sh
-flutter test test/story_player/data/asset_store_test.dart test/story_player/data/cache_control_test.dart test/app/cache_page_test.dart test/app/cache_regression_test.dart test/story_player/data/file_cache_io_test.dart
+flutter test test/story_player/data/asset_store_test.dart test/story_player/data/cache_control_test.dart test/app/cache_page_test.dart test/app/cache_regression_test.dart test/story_player/data/file_cache_io_test.dart test/app/msr_music_test.dart test/app/terra_comic_test.dart
 ```
 
 涉及音频资源时可显式联网运行：

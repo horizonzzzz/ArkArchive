@@ -26,6 +26,15 @@ class FileCache {
            });
 
   static final _hashFileName = RegExp(r'^[a-f0-9]{64}\.[a-zA-Z0-9]{1,8}$');
+  static const comicPagesBucket = '_comic_pages';
+  static const msrAudioBucket = '_msr_audio';
+  static const _managedBuckets = <String>{comicPagesBucket, msrAudioBucket};
+
+  static void _validateBucket(String bucket) {
+    if (!_managedBuckets.contains(bucket)) {
+      throw ArgumentError.value(bucket, 'bucket', '不支持的缓存分区');
+    }
+  }
 
   /// 目录实体的 URI 带尾斜杠，末段为空；统一取真实的最后一段名字。
   static String _entryName(FileSystemEntity entity) =>
@@ -89,6 +98,18 @@ class FileCache {
     '${(await _folder()).path}'
     '${Platform.pathSeparator}stories'
     '${Platform.pathSeparator}${storyKey(story)}',
+  );
+
+  Future<Directory> _bucketFolder(String bucket) async {
+    _validateBucket(bucket);
+    return Directory(
+      '${(await _folder()).path}${Platform.pathSeparator}$bucket',
+    );
+  }
+
+  Future<File> _bucketFile(String bucket, Uri logicalKey) async => File(
+    '${(await _bucketFolder(bucket)).path}'
+    '${Platform.pathSeparator}${fileName(logicalKey)}',
   );
 
   Future<File> _file(Uri uri, String? story) async => File(
@@ -187,7 +208,9 @@ class FileCache {
       if (entity is File && _hashFileName.hasMatch(name)) {
         bytes += await entity.length();
       } else if (entity is Directory) {
-        if (name == '_shared' || name == 'stories') {
+        if (name == '_shared' ||
+            name == 'stories' ||
+            _managedBuckets.contains(name)) {
           bytes += await _directorySize(entity);
         }
       }
@@ -212,6 +235,10 @@ class FileCache {
     final folder = await _folder();
     final stories = Directory('${folder.path}${Platform.pathSeparator}stories');
     if (await stories.exists()) await stories.delete(recursive: true);
+    for (final bucket in _managedBuckets) {
+      final dir = Directory('${folder.path}${Platform.pathSeparator}$bucket');
+      if (await dir.exists()) await dir.delete(recursive: true);
+    }
     await for (final entity in folder.list(followLinks: false)) {
       final name = _entryName(entity);
       if (entity is File) {
@@ -307,6 +334,110 @@ class FileCache {
       }
       return uri;
     }
+    return file.uri;
+  }
+
+  /// 读取独立分区（如漫画页面、离线唱片音频）缓存，命中时刷新访问时间供 LRU 淘汰。
+  Future<Uint8List?> readBucket(String bucket, Uri logicalKey) async {
+    final file = await _bucketFile(bucket, logicalKey);
+    if (!await file.exists()) return null;
+    try {
+      await file.setLastModified(DateTime.now());
+    } catch (_) {
+      // 某些只读或精简文件系统不支持更新 mtime，不影响读取。
+    }
+    return file.readAsBytes();
+  }
+
+  /// 写入独立分区缓存；当 [maxBytes] 设定时按最久未访问顺序自动裁剪超出限额的旧文件。
+  Future<void> writeBucket(
+    String bucket,
+    Uri logicalKey,
+    Uint8List bytes, {
+    int? maxBytes,
+  }) async {
+    _validateBucket(bucket);
+    final key = (logicalKey, 'bucket:$bucket');
+    final previous = _writes[key] ?? Future<void>.value();
+    final write = previous.catchError((_) {}).then((_) async {
+      final file = await _bucketFile(bucket, logicalKey);
+      await file.parent.create(recursive: true);
+      final scratch = await file.parent.createTemp('.write-');
+      try {
+        final temporary = File('${scratch.path}/asset');
+        await temporary.writeAsBytes(bytes, flush: true);
+        await temporary.rename(file.path);
+      } finally {
+        await scratch.delete(recursive: true);
+      }
+      if (maxBytes != null && maxBytes > 0) {
+        await _evictBucketLru(bucket, maxBytes, preservePath: file.path);
+      }
+    });
+    _writes[key] = write;
+    try {
+      await write;
+    } finally {
+      if (identical(_writes[key], write)) _writes.remove(key);
+    }
+  }
+
+  Future<void> _evictBucketLru(
+    String bucket,
+    int maxBytes, {
+    String? preservePath,
+  }) async {
+    final dir = await _bucketFolder(bucket);
+    if (!await dir.exists()) return;
+    final entries = <({File file, int size, DateTime mtime})>[];
+    var total = 0;
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = _entryName(entity);
+      if (!_hashFileName.hasMatch(name)) continue;
+      try {
+        final stat = await entity.stat();
+        entries.add((file: entity, size: stat.size, mtime: stat.modified));
+        total += stat.size;
+      } catch (_) {}
+    }
+    if (total <= maxBytes) return;
+    entries.sort((a, b) => a.mtime.compareTo(b.mtime));
+    for (final entry in entries) {
+      if (total <= maxBytes) break;
+      if (preservePath != null && entry.file.path == preservePath) continue;
+      try {
+        await entry.file.delete();
+        total -= entry.size;
+      } catch (_) {}
+    }
+  }
+
+  Future<void> deleteBucketEntry(String bucket, Uri logicalKey) async {
+    final file = await _bucketFile(bucket, logicalKey);
+    if (await file.exists()) await file.delete();
+  }
+
+  Future<void> clearBucket(String bucket) async {
+    final dir = await _bucketFolder(bucket);
+    if (await dir.exists()) await dir.delete(recursive: true);
+  }
+
+  Future<int> bucketSize(String bucket) async {
+    final dir = await _bucketFolder(bucket);
+    if (!await dir.exists()) return 0;
+    return _directorySize(dir);
+  }
+
+  Future<int?> bucketEntrySize(String bucket, Uri logicalKey) async {
+    final file = await _bucketFile(bucket, logicalKey);
+    if (!await file.exists()) return null;
+    return file.length();
+  }
+
+  Future<Uri?> bucketPlayableUri(String bucket, Uri logicalKey) async {
+    final file = await _bucketFile(bucket, logicalKey);
+    if (!await file.exists()) return null;
     return file.uri;
   }
 }

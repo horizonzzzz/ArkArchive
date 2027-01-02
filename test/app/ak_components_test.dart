@@ -905,6 +905,12 @@ void main() {
       for (final path in const [
         'lib/app/home/settings_page.dart',
         'lib/app/home/story_launcher.dart',
+        'lib/app/music/msr_music_page.dart',
+        'lib/app/music/msr_mini_player.dart',
+        'lib/app/music/msr_now_playing_page.dart',
+        'lib/app/comic/terra_comic_page.dart',
+        'lib/app/comic/terra_comic_detail_page.dart',
+        'lib/app/comic/terra_comic_reader_page.dart',
       ]) {
         final source = File(path).readAsStringSync();
         final match = forbidden.firstMatch(source);

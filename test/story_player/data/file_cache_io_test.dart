@@ -158,4 +158,52 @@ void main() {
     expect(await cache.read(asset, story: 'main/0-2'), isNull);
     expect(await cache.read(shared), [9]);
   });
+
+  test('独立命名分区支持 LRU 容量裁剪、体积统计与统一清空', () async {
+    final root = await Directory.systemTemp.createTemp('story-cache-bucket-');
+    addTearDown(() => root.delete(recursive: true));
+    final cache = FileCache(supportDirectory: () async => root);
+    final k1 = Uri.parse('https://local.invalid/terra/page/1/1/1.jpg');
+    final k2 = Uri.parse('https://local.invalid/terra/page/1/1/2.jpg');
+    final k3 = Uri.parse('https://local.invalid/terra/page/1/1/3.jpg');
+    final audioKey = Uri.parse('https://local.invalid/msr/song/048752.wav');
+
+    await cache.writeBucket(
+      FileCache.comicPagesBucket,
+      k1,
+      Uint8List.fromList(List.filled(100, 1)),
+      maxBytes: 200,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await cache.writeBucket(
+      FileCache.comicPagesBucket,
+      k2,
+      Uint8List.fromList(List.filled(100, 2)),
+      maxBytes: 200,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await cache.writeBucket(
+      FileCache.comicPagesBucket,
+      k3,
+      Uint8List.fromList(List.filled(100, 3)),
+      maxBytes: 200,
+    );
+
+    expect(await cache.bucketSize(FileCache.comicPagesBucket), 200);
+    expect(await cache.readBucket(FileCache.comicPagesBucket, k1), isNull);
+    expect(await cache.readBucket(FileCache.comicPagesBucket, k3), hasLength(100));
+
+    await cache.writeBucket(
+      FileCache.msrAudioBucket,
+      audioKey,
+      Uint8List.fromList(List.filled(50, 9)),
+    );
+    expect(await cache.size(), 250);
+    expect(await cache.bucketPlayableUri(FileCache.msrAudioBucket, audioKey), isNotNull);
+
+    await cache.clear();
+    expect(await cache.bucketSize(FileCache.comicPagesBucket), 0);
+    expect(await cache.bucketSize(FileCache.msrAudioBucket), 0);
+    expect(await cache.size(), 0);
+  });
 }

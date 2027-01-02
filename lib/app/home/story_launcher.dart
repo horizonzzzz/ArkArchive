@@ -30,12 +30,22 @@ import 'package:arknights_story_player/app/character/character_detail_page.dart'
 import 'package:arknights_story_player/app/character/character_replay.dart';
 import 'package:arknights_story_player/app/collections/collections_page.dart';
 import 'package:arknights_story_player/app/collections/collections_store.dart';
+import 'package:arknights_story_player/app/comic/terra_comic_page.dart';
+import 'package:arknights_story_player/app/comic/terra_progress_store.dart';
+import 'package:arknights_story_player/app/comic/terra_repository.dart';
 import 'package:arknights_story_player/app/export/export_job.dart';
 import 'package:arknights_story_player/app/export/story_export_page.dart';
 import 'package:arknights_story_player/app/lore_extra/lore_extra_format.dart';
 import 'package:arknights_story_player/app/lore_extra/lore_extra_search.dart';
 import 'package:arknights_story_player/app/lore_extra/roguelike_archive_data.dart';
 import 'package:arknights_story_player/app/lore_extra/roguelike_archive_page.dart';
+import 'package:arknights_story_player/app/media/media_audio_coordinator.dart';
+import 'package:arknights_story_player/app/media/media_favorites_store.dart';
+import 'package:arknights_story_player/app/music/msr_audio_controller.dart';
+import 'package:arknights_story_player/app/music/msr_mini_player.dart';
+import 'package:arknights_story_player/app/music/msr_music_page.dart';
+import 'package:arknights_story_player/app/music/msr_now_playing_page.dart';
+import 'package:arknights_story_player/app/music/msr_repository.dart';
 import 'package:arknights_story_player/app/story_index/asset_bundle_reader.dart';
 import 'package:arknights_story_player/app/story_index/app_lore_provider.dart';
 import 'package:arknights_story_player/app/story_index/story_fulltext_panel.dart';
@@ -75,6 +85,7 @@ class StoryLauncher extends StatefulWidget {
     this.onThemeChanged,
     this.updateClient,
     this.androidAbi,
+    this.msrAudioBackend,
   });
   final StoryRepository? repository;
   final EditorStorage? editorStorage;
@@ -82,6 +93,7 @@ class StoryLauncher extends StatefulWidget {
   final ValueChanged<bool>? onThemeChanged;
   final AppUpdateClient? updateClient;
   final String? androidAbi;
+  final MsrAudioBackend? msrAudioBackend;
 
   @override
   State<StoryLauncher> createState() => _StoryLauncherState();
@@ -134,6 +146,23 @@ class _StoryLauncherState extends State<StoryLauncher> {
   int _category = 0;
   String _libraryChannel = 'stories';
   bool _roguelikeOpened = false;
+  bool _comicOpened = false;
+  bool _musicOpened = false;
+  late final MediaFavoritesStore _mediaFavorites = MediaFavoritesStore(
+    _repository.store,
+  );
+  late final TerraProgressStore _terraProgress = TerraProgressStore(
+    _repository.store,
+  );
+  late final TerraComicRepository _terraRepository = TerraComicRepository(
+    _repository.store,
+  );
+  late final MsrRepository _msrRepository = MsrRepository(_repository.store);
+  late final MsrAudioController _msrAudioController = MsrAudioController(
+    repository: _msrRepository,
+    initialBackend: widget.msrAudioBackend,
+  );
+  int _comicPagesBytes = 0;
   static const _catalogPageSize = 10;
   final Map<int, int> _catalogPages = {};
   int _page = 0;
@@ -280,6 +309,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
     super.initState();
     _collections.addListener(_onCollectionsChanged);
     _editorAgentHostHandle.addListener(_onEditorAgentHostChanged);
+    _msrAudioController.addListener(_onMsrPlayerChanged);
+    _msrRepository.addListener(_onMsrPlayerChanged);
     _searchFocus.addListener(_onSearchFocusChanged);
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     _initialize();
@@ -290,6 +321,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
   }
 
   void _onEditorAgentHostChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onMsrPlayerChanged() {
     if (mounted) setState(() {});
   }
 
@@ -635,6 +670,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
     unawaited(_checkAutoUpdateOnLaunch(versionLoad));
     unawaited(_initializeAi());
     await _collections.load();
+    unawaited(_mediaFavorites.load());
+    unawaited(_terraProgress.load());
+    unawaited(_msrRepository.loadOfflineManifest());
     _exportDirectory = await _repository.store.exportDirectory();
     if (mounted) {
       widget.onThemeChanged?.call(
@@ -729,12 +767,14 @@ class _StoryLauncherState extends State<StoryLauncher> {
   Future<void> _refreshCacheInfo() async {
     try {
       final size = await _repository.store.cacheSize();
+      final comicBytes = await _terraRepository.comicPagesCacheBytes();
       final location = _repository.store.isDesktop
           ? await _repository.store.cacheLocation()
           : null;
       if (mounted) {
         setState(() {
           _cacheBytes = size;
+          _comicPagesBytes = comicBytes;
           _cacheLocation = location;
         });
       }
@@ -742,6 +782,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
       if (mounted) {
         setState(() {
           _cacheBytes = null;
+          _comicPagesBytes = 0;
           _cacheLocation = null;
         });
       }
@@ -944,6 +985,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
   }
 
   Future<void> _playEditorProject(EditorProject project) async {
+    MediaAudioCoordinator.instance.notifyExternalAudioStarted();
     EditorAudioFiles? audioFiles;
     try {
       final prepared = await prepareEditorPlayback(project, _repository.store);
@@ -1877,6 +1919,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
     setState(() => _deletingCache = true);
     try {
       await _repository.clearCache();
+      await _msrRepository.loadOfflineManifest(reload: true);
       _cacheJobs.clear();
       if (mounted) {
         setState(() => _cacheMessage = null);
@@ -2596,6 +2639,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
         _total = 0;
       });
       final matchedGroup = _lookupGroup(entry.path);
+      MediaAudioCoordinator.instance.notifyExternalAudioStarted();
       Future<void> progressWrite = Future.value();
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -2711,7 +2755,9 @@ class _StoryLauncherState extends State<StoryLauncher> {
       final agentBar = _buildAgentBackgroundStatusBar(
         bottomSafeArea: glassNavigation && deriveBar == null,
       );
-      final hasBottomOverlayBar = deriveBar != null || agentBar != null;
+      final showMsrMiniPlayer = _msrAudioController.hasTrack;
+      final hasBottomOverlayBar =
+          deriveBar != null || agentBar != null || showMsrMiniPlayer;
       final navDestinations = [
         for (var i = 0; i < _navigation.length; i++)
           AkNavDestination(
@@ -2732,6 +2778,18 @@ class _StoryLauncherState extends State<StoryLauncher> {
                       id: 'roguelike',
                       label: '集成战略',
                       icon: Icons.explore_outlined,
+                    ),
+                    AkNavSubItem(
+                      key: Key('side-sub-comic'),
+                      id: 'comic',
+                      label: '泰拉记事社',
+                      icon: Icons.auto_stories_outlined,
+                    ),
+                    AkNavSubItem(
+                      key: Key('side-sub-music'),
+                      id: 'music',
+                      label: '塞壬唱片',
+                      icon: Icons.album_outlined,
                     ),
                   ]
                 : const [],
@@ -2847,6 +2905,18 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                             onDeleteCached: _deleteCached,
                                             deleting: _deletingCache,
                                             exporting: _hasActiveExports,
+                                            comicPagesBytes: _comicPagesBytes,
+                                            msrCachedCount: _msrRepository
+                                                .cachedTracks
+                                                .length,
+                                            msrCachedBytes: _msrRepository
+                                                .totalCachedBytes,
+                                            onClearComicPages: () => unawaited(
+                                              _clearComicPagesCache(),
+                                            ),
+                                            onClearMsrAudio: () => unawaited(
+                                              _clearMsrAudioCache(),
+                                            ),
                                             onBrowse: () => setState(() {
                                               _page = 0;
                                               _libraryChannel = 'stories';
@@ -2963,6 +3033,16 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                   ),
                             ),
                           ),
+                          if (showMsrMiniPlayer)
+                            MsrMiniPlayer(
+                              controller: _msrAudioController,
+                              store: _repository.store,
+                              onOpenPlayer: _openMsrNowPlaying,
+                              bottomSafeArea:
+                                  glassNavigation &&
+                                  deriveBar == null &&
+                                  agentBar == null,
+                            ),
                           ?agentBar,
                           ?deriveBar,
                         ],
@@ -3113,14 +3193,56 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _libraryChannel = channel;
     if (channel == 'roguelike') {
       _roguelikeOpened = true;
+    } else if (channel == 'comic') {
+      _comicOpened = true;
+    } else if (channel == 'music') {
+      _musicOpened = true;
+    }
+    if (channel != 'stories') {
       _activeGroup = null;
       _showSuggestions = false;
     }
   });
 
+  void _openMsrNowPlaying() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MsrNowPlayingPage(
+          controller: _msrAudioController,
+          repository: _msrRepository,
+          store: _repository.store,
+          favorites: _mediaFavorites,
+          collections: _collections,
+          onOpenExternalLink: _openExternalLink,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _clearComicPagesCache() async {
+    await _terraRepository.clearComicPagesCache();
+    await _refreshCacheInfo();
+    if (mounted) {
+      AkToast.show(context, '已清理泰拉记事社漫画页面缓存', tone: AkToastTone.success);
+    }
+  }
+
+  Future<void> _clearMsrAudioCache() async {
+    await _msrRepository.clearCachedSongs();
+    await _refreshCacheInfo();
+    if (mounted) {
+      AkToast.show(context, '已清理塞壬唱片离线音频', tone: AkToastTone.success);
+    }
+  }
+
   Widget _libraryChannelSwitcher(String currentChannel) {
     final c = AkControlTheme.colorsOf(context);
-    final label = currentChannel == 'roguelike' ? '集成战略' : '剧情馆';
+    final label = switch (currentChannel) {
+      'roguelike' => '集成战略',
+      'comic' => '泰拉记事社',
+      'music' => '塞壬唱片',
+      _ => '剧情馆',
+    };
     return Align(
       alignment: Alignment.centerLeft,
       child: AkMenuButton<String>(
@@ -3140,6 +3262,18 @@ class _StoryLauncherState extends State<StoryLauncher> {
             icon: Icons.explore_outlined,
             label: '集成战略',
             selected: currentChannel == 'roguelike',
+          ),
+          AkMenuEntry<String>(
+            value: 'comic',
+            icon: Icons.auto_stories_outlined,
+            label: '泰拉记事社',
+            selected: currentChannel == 'comic',
+          ),
+          AkMenuEntry<String>(
+            value: 'music',
+            icon: Icons.album_outlined,
+            label: '塞壬唱片',
+            selected: currentChannel == 'music',
           ),
         ],
         child: Padding(
@@ -3472,7 +3606,12 @@ class _StoryLauncherState extends State<StoryLauncher> {
           ),
         Expanded(
           child: IndexedStack(
-            index: _libraryChannel == 'roguelike' ? 1 : 0,
+            index: switch (_libraryChannel) {
+              'roguelike' => 1,
+              'comic' => 2,
+              'music' => 3,
+              _ => 0,
+            },
             children: [
               AkPageTransition(
                 transitionKey: (active?.name, active?.entryType),
@@ -3490,6 +3629,33 @@ class _StoryLauncherState extends State<StoryLauncher> {
                   headerTrailing: _headerShortcuts(),
                   onOpenCharacter: (personId) =>
                       unawaited(_openCharacterById(personId)),
+                )
+              else
+                const SizedBox.shrink(),
+              if (_comicOpened)
+                TerraComicPage(
+                  key: const Key('embedded-terra-comic'),
+                  repository: _terraRepository,
+                  progressStore: _terraProgress,
+                  store: _repository.store,
+                  favorites: _mediaFavorites,
+                  headerTitleWidget: _libraryChannelSwitcher('comic'),
+                  headerTrailing: _headerShortcuts(),
+                  onOpenExternalLink: _openExternalLink,
+                )
+              else
+                const SizedBox.shrink(),
+              if (_musicOpened)
+                MsrMusicPage(
+                  key: const Key('embedded-msr-music'),
+                  repository: _msrRepository,
+                  audioController: _msrAudioController,
+                  store: _repository.store,
+                  favorites: _mediaFavorites,
+                  collections: _collections,
+                  headerTitleWidget: _libraryChannelSwitcher('music'),
+                  headerTrailing: _headerShortcuts(),
+                  onOpenExternalLink: _openExternalLink,
                 )
               else
                 const SizedBox.shrink(),
@@ -4275,6 +4441,13 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _categoryPageController.dispose();
     _collections.removeListener(_onCollectionsChanged);
     _collections.dispose();
+    _msrAudioController.removeListener(_onMsrPlayerChanged);
+    _msrRepository.removeListener(_onMsrPlayerChanged);
+    _msrAudioController.dispose();
+    _msrRepository.dispose();
+    _terraRepository.dispose();
+    _terraProgress.dispose();
+    _mediaFavorites.dispose();
     _editorAgentHostHandle.removeListener(_onEditorAgentHostChanged);
     _editorAgentHostHandle.dispose();
     _mcpHostController?.dispose();

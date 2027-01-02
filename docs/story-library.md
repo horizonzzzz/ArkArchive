@@ -11,6 +11,9 @@
 | `lib/app/app.dart` | `MaterialApp`、应用标题和主题入口 |
 | `lib/app/home/story_launcher.dart` | `StoryLauncher`、主导航、剧情馆、整章缓存、播放准备与缓存/收藏内部页协调 |
 | `lib/app/collections/` | 个人收藏（章节/人物）、台词摘录本（单句与段落批注）、高还原舞台截图与分享长图渲染 |
+| `lib/app/comic/` | 《泰拉记事社》官方免费漫画目录、话数进度、有界逻辑键页面缓存与竖向条漫/横向翻页双模式阅读器 |
+| `lib/app/music/` | 塞壬唱片官方免费音乐馆、LRC 同步歌词解析、全局单例流式/离线音频播放器与全局迷你播放条 |
+| `lib/app/media/` | `HycdnImage`（`web.hycdn.cn` 共享缓存图）、衍生馆藏收藏持久化与全应用音频互斥协调器 |
 | `lib/app/story_index/` | 全量剧情全文检索格式、跨平台 GZip 解压、纯 Dart 检索引擎、台词定位与上下文面板 |
 | `tool/story_index/` | 全量剧情索引离线构建脚本（`build.dart`）与检索耗时基准测试（`benchmark.dart`） |
 | `lib/story_player/data/story_repository.dart` | `StoryRepository`、目录模型、脚本加载和预加载 |
@@ -39,7 +42,7 @@
 
 剧情馆每页显示 10 个章节，分别记录分类的页码。搜索、分类切换和数据更新后应保证当前页有效；空结果、末页和返回原分类都需回归。分页发生在章节层级，不应拆散同一章的剧情条目。
 
-主导航保持剧情馆、人物档案、剧情创作和系统设置四项，不额外增加移动端底栏标签。剧情馆采用二级频道菜单整合「剧情馆（剧情目录）」与「集成战略」：桌面端在左侧边栏「剧情馆」下直接展示二级子菜单一键切换，移动端与桌面端均可通过页头标题处的频道下拉切换器（`剧情馆 ▾` / `集成战略 ▾`）切换且页头始终保持单层 Tab；顶栏右侧仅保留「个人收藏与摘录」与「离线与缓存」两项工具按钮。剧情馆目录和章节页的「离线与缓存」按钮及设置页「缓存设置」打开同一个缓存内部页；剧情馆、章节页和人物档案页顶栏的「个人收藏与摘录」按钮打开同一个收藏内部页，返回时均回到来源页面。收藏页中台词摘录卡底部仅保留「回放」与「分享图」两项主操作，编辑、复制与删除收敛到卡片右上角菜单、整卡右键（保留正文 `SelectableText` 划词）及标题栏长按菜单；收藏章节与人物行同样提供右键/长按与更多菜单防误触取消收藏。章节卡片菜单与章节详情页支持「整章缓存」（自动跳过已缓存与导出中幕次，待入队 ≥ 5 幕时二次确认，移动网络仅提示一次）；缓存页待处理任务 ≥ 2 项时提供批量暂停/恢复与取消全部。
+主导航保持剧情馆、人物档案、剧情创作和系统设置四项，不额外增加移动端底栏标签。剧情馆采用二级频道菜单整合「剧情馆（剧情目录）」「集成战略」「泰拉记事社」与「塞壬唱片」四个频道：桌面端在左侧边栏「剧情馆」下直接展示二级子菜单一键切换，移动端与桌面端均可通过页头标题处的频道下拉切换器（`剧情馆 ▾` / `集成战略 ▾` / `泰拉记事社 ▾` / `塞壬唱片 ▾`）切换且页头始终保持单层 Tab；顶栏右侧仅保留「个人收藏与摘录」与「离线与缓存」两项工具按钮。塞壬唱片处于播放队列激活态时在内容区底缘挂载 44px 全局迷你播放条，点击进入同步 LRC 歌词完整播放页（支持点击歌词跳转与收藏至台词摘录本）；进入剧情演出、干员语音试听或导出素材试听时通过 `MediaAudioCoordinator` 自动暂停塞壬唱片以避免混音。剧情馆目录和章节页的「离线与缓存」按钮及设置页「缓存设置」打开同一个缓存内部页；剧情馆、章节页和人物档案页顶栏的「个人收藏与摘录」按钮打开同一个收藏内部页，返回时均回到来源页面。收藏页中台词摘录卡底部仅保留「回放」与「分享图」两项主操作，编辑、复制与删除收敛到卡片右上角菜单、整卡右键（保留正文 `SelectableText` 划词）及标题栏长按菜单；收藏章节与人物行同样提供右键/长按与更多菜单防误触取消收藏。章节卡片菜单与章节详情页支持「整章缓存」（自动跳过已缓存与导出中幕次，待入队 ≥ 5 幕时二次确认，移动网络仅提示一次）；缓存页待处理任务 ≥ 2 项时提供批量暂停/恢复与取消全部。
 
 宽度达到 1100 时使用桌面导航；移动端玻璃导航还受平台和高对比度设置约束。页面状态由 `IndexedStack` 保留；切换导航不应重置人物筛选、目录页码或正在执行的缓存任务。`AkMotion` 尊重系统减少动态效果设置，`AkPageTransition` 不额外保留旧页面的可操作副本，避免过渡期间重复语义节点和点击目标。
 
@@ -62,7 +65,7 @@
 目录、入口与页面状态改动优先运行：
 
 ```sh
-flutter test test/story_player/data/story_repository_test.dart test/app/product_ui_test.dart test/app/archive_motion_test.dart test/tool/story_index_tool_test.dart test/app/story_fulltext_search_test.dart
+flutter test test/story_player/data/story_repository_test.dart test/app/product_ui_test.dart test/app/archive_motion_test.dart test/tool/story_index_tool_test.dart test/app/story_fulltext_search_test.dart test/app/lore_extra_test.dart test/app/msr_music_test.dart test/app/terra_comic_test.dart
 ```
 
 涉及人物入口或续播时，还需运行 `test/app/character_replay_test.dart` 和 `test/story_player/ui/playback_progress_widget_test.dart`。在窄屏与桌面宽度分别检查搜索、分类分页、空结果、播放失败后重试，以及播放器返回后的页面状态；不把历史截图作为当前布局的验收结果。

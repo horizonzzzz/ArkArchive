@@ -35,6 +35,11 @@ class CachePage extends StatefulWidget {
     required this.total,
     this.exporting = false,
     this.message,
+    this.comicPagesBytes = 0,
+    this.msrCachedCount = 0,
+    this.msrCachedBytes = 0,
+    this.onClearComicPages,
+    this.onClearMsrAudio,
   });
   final List<StoryGroup> groups;
   final bool active;
@@ -67,6 +72,11 @@ class CachePage extends StatefulWidget {
   final int done;
   final int total;
   final String? message;
+  final int comicPagesBytes;
+  final int msrCachedCount;
+  final int msrCachedBytes;
+  final VoidCallback? onClearComicPages;
+  final VoidCallback? onClearMsrAudio;
 
   @override
   State<CachePage> createState() => _CachePageState();
@@ -279,6 +289,16 @@ class _CachePageState extends State<CachePage> {
                         ),
                       ),
                     ),
+                  if (_activity == null &&
+                      (widget.comicPagesBytes > 0 ||
+                          widget.msrCachedCount > 0 ||
+                          widget.msrCachedBytes > 0))
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                        child: _mediaCacheSection(context),
+                      ),
+                    ),
                   if (_activity == null && pending.isNotEmpty)
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
@@ -342,6 +362,89 @@ class _CachePageState extends State<CachePage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  String _formatMediaBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  Widget _mediaCacheSection(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    return AkPanel(
+      key: const Key('cache-media-section'),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '衍生馆藏缓存',
+            style: TextStyle(
+              fontSize: AkTypography.sm,
+              fontWeight: FontWeight.w700,
+              color: c.fg,
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (widget.comicPagesBytes > 0)
+            Row(
+              children: [
+                Icon(Icons.auto_stories_outlined, size: 16, color: c.fgMuted),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '泰拉记事社漫画页面缓存（${_formatMediaBytes(widget.comicPagesBytes)}）',
+                    style: TextStyle(
+                      fontSize: AkTypography.sm,
+                      color: c.fgSecondary,
+                    ),
+                  ),
+                ),
+                if (widget.onClearComicPages != null)
+                  AkButton(
+                    key: const Key('cache-clear-comic-btn'),
+                    variant: AkButtonVariant.ghost,
+                    size: AkControlSize.xs,
+                    label: '清理',
+                    onPressed: widget.deleting || widget.exporting
+                        ? null
+                        : widget.onClearComicPages,
+                  ),
+              ],
+            ),
+          if (widget.comicPagesBytes > 0 &&
+              (widget.msrCachedCount > 0 || widget.msrCachedBytes > 0))
+            const SizedBox(height: 6),
+          if (widget.msrCachedCount > 0 || widget.msrCachedBytes > 0)
+            Row(
+              children: [
+                Icon(Icons.album_outlined, size: 16, color: c.fgMuted),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '塞壬唱片离线曲目（${widget.msrCachedCount} 首 · ${_formatMediaBytes(widget.msrCachedBytes)}）',
+                    style: TextStyle(
+                      fontSize: AkTypography.sm,
+                      color: c.fgSecondary,
+                    ),
+                  ),
+                ),
+                if (widget.onClearMsrAudio != null)
+                  AkButton(
+                    key: const Key('cache-clear-msr-btn'),
+                    variant: AkButtonVariant.ghost,
+                    size: AkControlSize.xs,
+                    label: '清理',
+                    onPressed: widget.deleting || widget.exporting
+                        ? null
+                        : widget.onClearMsrAudio,
+                  ),
+              ],
+            ),
+        ],
       ),
     );
   }
