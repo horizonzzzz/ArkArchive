@@ -921,6 +921,147 @@ void main() {
       });
     });
 
+    test('OpenAI Completions 与 Responses 还原非 strict 工具 Schema，不把可选字段塞入 required', () async {
+      const sampleTools = <AgentToolSpec>[
+        AgentToolSpec(
+          name: 'lore_read',
+          description: '只读查询原作资料',
+          inputSchema: <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'target': <String, Object?>{'type': 'string'},
+              'comicCid': <String, Object?>{'type': 'string'},
+              'storyPath': <String, Object?>{'type': 'string'},
+            },
+            'required': <Object?>['target'],
+            'additionalProperties': true,
+          },
+        ),
+        AgentToolSpec(
+          name: 'story_validate',
+          description: '无参校验',
+          inputSchema: <String, Object?>{
+            'type': 'object',
+            'additionalProperties': true,
+          },
+        ),
+        AgentToolSpec(
+          name: 'story_patch',
+          description: '提交编辑批次',
+          inputSchema: <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'baseRevision': <String, Object?>{'type': 'integer'},
+              'dryRun': <String, Object?>{'type': 'boolean'},
+              'operations': <String, Object?>{
+                'type': 'array',
+                'items': <String, Object?>{
+                  'type': 'object',
+                  'properties': <String, Object?>{
+                    'op': <String, Object?>{'type': 'string'},
+                    'ref': <String, Object?>{'type': 'string'},
+                    'title': <String, Object?>{'type': 'string'},
+                  },
+                  'required': <Object?>['op'],
+                  'additionalProperties': false,
+                },
+              },
+            },
+            'required': <Object?>['operations', 'baseRevision'],
+          },
+        ),
+      ];
+
+      final completionsBodies = <Map<String, Object?>>[];
+      final completionsAdapter = MultiProtocolChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          completionsBodies.add(
+            (jsonDecode(request.body) as Map).cast<String, Object?>(),
+          );
+          return sseResponse(<Map<String, Object?>>[
+            openAiChunk(content: 'ok'),
+            openAiChunk(finishReason: 'stop'),
+          ]);
+        }),
+      );
+      await completionsAdapter.sendTurn(
+        ChatTurnRequest(
+          config: testChatConfig(testProvider()),
+          apiKey: _secret,
+          messages: <AgentChatMessage>[AgentChatMessage.user('测试')],
+          tools: sampleTools,
+        ),
+      );
+      final compTools = (completionsBodies.single['tools']! as List)
+          .cast<Map<String, Object?>>();
+      final compLoreRead = (compTools[0]['function']! as Map)['parameters']! as Map;
+      expect(compLoreRead['required'], <Object?>['target']);
+      expect(compLoreRead['additionalProperties'], isTrue);
+      final compValidate = (compTools[1]['function']! as Map)['parameters']! as Map;
+      expect(compValidate['properties'], isA<Map>());
+      expect(compValidate.containsKey('required'), isFalse);
+      final compPatch = (compTools[2]['function']! as Map)['parameters']! as Map;
+      expect(compPatch['required'], <Object?>['operations', 'baseRevision']);
+      final compOpItem =
+          ((compPatch['properties']! as Map)['operations']! as Map)['items']! as Map;
+      expect(compOpItem['required'], <Object?>['op']);
+
+      final responsesBodies = <Map<String, Object?>>[];
+      final responsesAdapter = MultiProtocolChatModelAdapter(
+        innerClientFactory: () => MockClient((request) async {
+          responsesBodies.add(
+            (jsonDecode(request.body) as Map).cast<String, Object?>(),
+          );
+          return sseResponse(<Map<String, Object?>>[
+            <String, Object?>{
+              'type': 'response.output_text.delta',
+              'item_id': 'item_1',
+              'output_index': 0,
+              'content_index': 0,
+              'delta': 'ok',
+            },
+            <String, Object?>{
+              'type': 'response.completed',
+              'response': _responseObject(),
+            },
+          ]);
+        }),
+      );
+      await responsesAdapter.sendTurn(
+        ChatTurnRequest(
+          config: testChatConfig(
+            testProvider(
+              protocol: ChatApiProtocol.openaiResponses,
+              baseUrl: 'https://api.openai.com/v1',
+              modelId: 'gpt-5',
+            ),
+          ),
+          apiKey: _secret,
+          messages: <AgentChatMessage>[AgentChatMessage.user('测试')],
+          tools: sampleTools,
+        ),
+      );
+      final respTools = (responsesBodies.single['tools']! as List)
+          .cast<Map<String, Object?>>();
+      expect(respTools[0]['strict'], isFalse);
+      expect(
+        (respTools[0]['parameters']! as Map)['required'],
+        <Object?>['target'],
+      );
+      expect(respTools[1]['strict'], isFalse);
+      expect((respTools[1]['parameters']! as Map)['properties'], isA<Map>());
+      expect(
+        (respTools[1]['parameters']! as Map).containsKey('required'),
+        isFalse,
+      );
+      expect(respTools[2]['strict'], isFalse);
+      final respPatch = respTools[2]['parameters']! as Map;
+      expect(respPatch['required'], <Object?>['operations', 'baseRevision']);
+      final respOpItem =
+          ((respPatch['properties']! as Map)['operations']! as Map)['items']! as Map;
+      expect(respOpItem['required'], <Object?>['op']);
+    });
+
     test('sendTurn 图片编码为 image_url data URI 并保留工具历史消息', () async {
       Map<String, Object?>? capturedBody;
       final server = await _startServer((request) async {

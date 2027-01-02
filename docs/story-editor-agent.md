@@ -70,8 +70,8 @@
   - **专业配置（`_ProviderEditorDialog`）**：保留全部 11 个预设、四协议、中转站与局域网 HTTP 能力，分为「基础连接（常显）」「模型与思考强度（折叠组）」「Token 与上下文（模型内折叠组）」与「高级兼容参数（默认收起）」；每个模型提供「拉取参数」按钮，通过 `ModelsDevCatalogService` 按需联网请求 `https://models.dev/api.json`（15s 超时、内存缓存、支持 `vendor/model` 前缀与标签后缀归一化，**不随包打包全量目录**），失败不阻塞手填且不覆盖用户手动修改过的字段。
 - **模型画像（`AiModelProfile`）**：`supportsVision` 默认 `true`，`supportsThinking` 默认 `false`，支持 `reasoningEfforts` / `reasoningEffort`、`thinkingBudgetTokens`、`maxOutputTokens` 与 `contextWindowTokens`（默认 `256000`，压缩比例 `0.85`）。
 - **协议驱动与 HTTP 防护**：基于 `dartantic_ai: ^3.4.2` 与 `GuardedAiHttpClient`，由 `ChatProtocolRegistry` 注册四套驱动：
-  - `openaiCompletions`：支持 `maxOutputTokensField` 重命名、`openaiEnableThinking`（发 `enable_thinking: true` 并移除 `reasoning_effort`）；启用 `normalizeOpenAiSse` 规范化流式工具调用中重复的 `id`/`type`/`function.name` 并将空字符串 `finish_reason` 转为 `null`。
-  - `openaiResponses`：发送 `store: false`，思考参数写入 `body['reasoning']['effort']`。
+  - `openaiCompletions`：支持 `maxOutputTokensField` 重命名、`openaiEnableThinking`（发 `enable_thinking: true` 并移除 `reasoning_effort`）；启用 `normalizeOpenAiSse` 规范化流式工具调用中重复的 `id`/`type`/`function.name` 并将空字符串 `finish_reason` 转为 `null`；通过 `restoreOpenAiToolSchemas` 还原非 strict 工具 Schema，避免 `dartantic_ai` 把全部可选参数强行塞入 `required`。
+  - `openaiResponses`：发送 `store: false`，思考参数写入 `body['reasoning']['effort']`，并通过 `restoreOpenAiToolSchemas(..., isResponses: true)` 还原非 strict 工具 Schema 并显式设置 `strict: false`。
   - `anthropicMessages`：自动剥离末尾 `/v1`，支持 `stripAnthropicDefaultBeta` 与 `anthropicVersion`（默认 `2023-06-01`）；思考启用时移除 `temperature`，支持 `anthropicAdaptiveEffort` 与 budget 模式（`max(1024, thinkingBudgetTokens ?? 4096)`，`maxTokens >= budget + 2048`）；仅在同协议且同模型时按 `tool_use.id` 回放带非空签名的思考块。
   - `googleGenerativeAi`：发现模型时读取 `inputTokenLimit` 并过滤含 `generateContent` 的模型；互斥发送 `thinkingLevel`（`xhigh`/`max` 映射 `high`，未知值默认 `medium`）与 `thinkingBudgetTokens`（默认 `-1`）。
 - **跨协议消息转换（`MessageTransformer`）**：合并多条 `system`；`supportsVision == false` 时移除图片并追加占位说明；按协议长度上限映射 `tool_call.id`（OpenAI/Responses `40`，Anthropic/Google `64`）并同步重映射 `_google_thought_signatures`；补齐非连续孤立工具响应为 `{"error":"CANCELLED_BY_USER"}`；跨协议或跨模型时剥离不兼容思考块与签名。

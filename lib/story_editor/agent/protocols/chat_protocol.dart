@@ -921,6 +921,106 @@ List<Tool<Map<String, dynamic>>> buildDartanticTools(
     )
     .toList(growable: false);
 
+Map<String, Object?> _asStringObjectMap(Map<dynamic, dynamic> raw) =>
+    <String, Object?>{for (final entry in raw.entries) '${entry.key}': entry.value};
+
+/// 以非 strict 模式规范化工具 JSON Schema：
+/// - 保留原有的 `required`、`additionalProperties` 与条件规则，不把可选字段塞进 `required`；
+/// - 保证 `type: "object"` 始终包含 `properties`（空对象补 `{}`，满足 OpenAI 协议要求）；
+/// - 递归移除 `format` 键并规范化可空 `type` 数组。
+Map<String, Object?> prepareNonStrictOpenAiToolSchema(
+  Map<String, Object?> schema,
+) {
+  final result = <String, Object?>{};
+  for (final entry in schema.entries) {
+    final key = entry.key;
+    final value = entry.value;
+    if (key == 'format') continue;
+    if (key == 'type' && value is List) {
+      final nonNullTypes = value.where((t) => t != 'null').toList();
+      result[key] = nonNullTypes.length == 1 ? nonNullTypes.first : value;
+      continue;
+    }
+    if (key == 'properties' && value is Map) {
+      result[key] = <String, Object?>{
+        for (final prop in value.entries)
+          '${prop.key}': prop.value is Map
+              ? prepareNonStrictOpenAiToolSchema(
+                  _asStringObjectMap(prop.value as Map),
+                )
+              : prop.value,
+      };
+      continue;
+    }
+    if (key == 'items' && value is Map) {
+      result[key] = prepareNonStrictOpenAiToolSchema(_asStringObjectMap(value));
+      continue;
+    }
+    if ((key == 'anyOf' || key == 'oneOf' || key == 'allOf') && value is List) {
+      result[key] = <Object?>[
+        for (final branch in value)
+          branch is Map
+              ? prepareNonStrictOpenAiToolSchema(_asStringObjectMap(branch))
+              : branch,
+      ];
+      continue;
+    }
+    if ((key == 'if' || key == 'then' || key == 'else') && value is Map) {
+      result[key] = prepareNonStrictOpenAiToolSchema(_asStringObjectMap(value));
+      continue;
+    }
+    if ((key == 'definitions' || key == r'$defs') && value is Map) {
+      result[key] = <String, Object?>{
+        for (final def in value.entries)
+          '${def.key}': def.value is Map
+              ? prepareNonStrictOpenAiToolSchema(
+                  _asStringObjectMap(def.value as Map),
+                )
+              : def.value,
+      };
+      continue;
+    }
+    result[key] = value;
+  }
+
+  if (result['type'] == 'object' && result['properties'] is! Map) {
+    result['properties'] = <String, Object?>{};
+  }
+  return result;
+}
+
+/// 修正 dartantic_ai 3.4.2 的 `OpenAIUtils.prepareSchemaForOpenAI` 默认 `strict: true`
+/// 把所有可选字段强行写入 `required` 的问题，还原各工具原始非 strict Schema。
+void restoreOpenAiToolSchemas(
+  Map<String, dynamic> body,
+  List<AgentToolSpec> specs, {
+  required bool isResponses,
+}) {
+  final rawTools = body['tools'];
+  if (rawTools is! List || specs.isEmpty) return;
+  final specByName = <String, AgentToolSpec>{
+    for (final spec in specs) spec.name: spec,
+  };
+  for (final item in rawTools) {
+    if (item is! Map || item['type'] != 'function') continue;
+    if (isResponses) {
+      final name = item['name'];
+      final spec = name is String ? specByName[name] : null;
+      if (spec == null) continue;
+      item['parameters'] = prepareNonStrictOpenAiToolSchema(spec.inputSchema);
+      // OpenAI Responses API 省略 strict 时服务端默认按 true 校验，非 strict Schema 必须显式设为 false。
+      item['strict'] = false;
+    } else {
+      final fn = item['function'];
+      if (fn is! Map) continue;
+      final name = fn['name'];
+      final spec = name is String ? specByName[name] : null;
+      if (spec == null) continue;
+      fn['parameters'] = prepareNonStrictOpenAiToolSchema(spec.inputSchema);
+    }
+  }
+}
+
 /// 把统一消息转换为 dartantic 消息；[message] 应已经过 [MessageTransformer]。
 ChatMessage toDartanticMessage(
   AgentChatMessage message, {

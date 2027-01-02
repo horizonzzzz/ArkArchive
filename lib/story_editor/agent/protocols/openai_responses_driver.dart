@@ -108,6 +108,7 @@ class OpenAIResponsesDriver extends BaseChatProtocolDriver {
           provider.compat.authHeaderMode,
         );
         return rewriteJsonRequest(outgoing, (body) {
+          restoreOpenAiToolSchemas(body, request.tools, isResponses: true);
           if (maxOutputTokensField.isNotEmpty &&
               maxOutputTokensField != 'max_output_tokens') {
             final existing = body.remove('max_output_tokens');
