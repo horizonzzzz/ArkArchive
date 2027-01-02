@@ -132,6 +132,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
   String? _speakerFilterOverride;
   int _speakerFilterEpoch = 0;
   int _category = 0;
+  String _libraryChannel = 'stories';
+  bool _roguelikeOpened = false;
   static const _catalogPageSize = 10;
   final Map<int, int> _catalogPages = {};
   int _page = 0;
@@ -581,6 +583,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
     if (_busy) return;
     setState(() {
       _page = 0;
+      _libraryChannel = 'stories';
       _activeGroup = null;
       _showSuggestions = true;
     });
@@ -1980,6 +1983,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
       _searchHubActivated = true;
       _showSuggestions = false;
       _page = 0;
+      _libraryChannel = 'stories';
     });
   }
 
@@ -2715,6 +2719,22 @@ class _StoryLauncherState extends State<StoryLauncher> {
             label: _navigation[i].$2,
             code: _navigation[i].$3,
             badgeCount: i == 2 ? _editorAgentHostHandle.navBadgeCount : 0,
+            subItems: i == 0
+                ? const [
+                    AkNavSubItem(
+                      key: Key('side-sub-stories'),
+                      id: 'stories',
+                      label: '剧情目录',
+                      icon: Icons.menu_book_outlined,
+                    ),
+                    AkNavSubItem(
+                      key: Key('side-sub-roguelike'),
+                      id: 'roguelike',
+                      label: '集成战略',
+                      icon: Icons.explore_outlined,
+                    ),
+                  ]
+                : const [],
           ),
       ];
       final navigationBar = AkBottomNav(
@@ -2727,12 +2747,17 @@ class _StoryLauncherState extends State<StoryLauncher> {
       );
       final canPopLibrary =
           _page != 0 ||
-          (_activeGroup == null && !_showSuggestions && !_isSearchResultActive);
+          (_libraryChannel == 'stories' &&
+              _activeGroup == null &&
+              !_showSuggestions &&
+              !_isSearchResultActive);
       return PopScope(
         canPop: !_busy && canPopLibrary,
         onPopInvokedWithResult: (didPop, result) {
           if (didPop || _busy || _page != 0) return;
-          if (_activeGroup != null) {
+          if (_libraryChannel != 'stories') {
+            _selectLibraryChannel('stories');
+          } else if (_activeGroup != null) {
             _leaveActivity();
           } else if (_showSuggestions) {
             _dismissSuggestions();
@@ -2773,7 +2798,10 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                             active: _page == 1,
                                             onReplay: _openCharacterReplay,
                                             onSearchAllLines: _openPersonFulltextSearch,
-                                            onBrowse: () => setState(() => _page = 0),
+                                            onBrowse: () => setState(() {
+                                              _page = 0;
+                                              _libraryChannel = 'stories';
+                                            }),
                                           ),
                                           CachePage(
                                             groups: _offlineGroups,
@@ -2821,6 +2849,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                             exporting: _hasActiveExports,
                                             onBrowse: () => setState(() {
                                               _page = 0;
+                                              _libraryChannel = 'stories';
                                               _activeGroup = null;
                                             }),
                                           ),
@@ -2922,6 +2951,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
                                             onOpenChapter: (group) => setState(() {
                                               _activeGroup = group;
                                               _page = 0;
+                                              _libraryChannel = 'stories';
                                             }),
                                             onReplayQuote: _openLineReplay,
                                             onCharacterReplay: _openCharacterReplay,
@@ -3021,6 +3051,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
       destinations: destinations,
       selectedIndex: selectedIndex,
       onSelected: _selectDestination,
+      selectedSubId: _libraryChannel,
+      onSubSelected: _selectLibraryChannel,
       header: Container(
         padding: const EdgeInsets.fromLTRB(16, 20, 14, 18),
         decoration: BoxDecoration(
@@ -3075,6 +3107,79 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _page = index == 2 ? 4 : index;
     if (_page == 4) _editorOpened = true;
   });
+
+  void _selectLibraryChannel(String channel) => setState(() {
+    _page = 0;
+    _libraryChannel = channel;
+    if (channel == 'roguelike') {
+      _roguelikeOpened = true;
+      _activeGroup = null;
+      _showSuggestions = false;
+    }
+  });
+
+  Widget _libraryChannelSwitcher(String currentChannel) {
+    final c = AkControlTheme.colorsOf(context);
+    final label = currentChannel == 'roguelike' ? '集成战略' : '剧情馆';
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: AkMenuButton<String>(
+        key: Key('library-channel-switcher-$currentChannel'),
+        tooltip: '切换档案频道',
+        mobileSheetTitle: '切换档案频道',
+        onSelected: _selectLibraryChannel,
+        itemBuilder: (context) => [
+          AkMenuEntry<String>(
+            value: 'stories',
+            icon: Icons.menu_book_outlined,
+            label: '剧情馆',
+            selected: currentChannel == 'stories',
+          ),
+          AkMenuEntry<String>(
+            value: 'roguelike',
+            icon: Icons.explore_outlined,
+            label: '集成战略',
+            selected: currentChannel == 'roguelike',
+          ),
+        ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: AkSpacing.barW,
+                height: 20,
+                color: c.accent,
+              ),
+              const SizedBox(width: AkSpacing.s2 + 2),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AkTypography.sans,
+                    fontSize: AkTypography.title,
+                    fontWeight: FontWeight.w700,
+                    color: c.fg,
+                    height: AkTypography.lhHeading,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                Icons.keyboard_arrow_down,
+                size: 18,
+                color: c.accent,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _openCache() => setState(() {
     if (_page != 2 && _page != 5) _cacheReturnPage = _page;
     _page = 2;
@@ -3084,14 +3189,6 @@ class _StoryLauncherState extends State<StoryLauncher> {
     if (_page != 2 && _page != 5) _collectionsReturnPage = _page;
     _page = 5;
   });
-
-  Widget _roguelikeShortcut() => AkIconButton(
-    key: const Key('roguelike-shortcut-btn'),
-    size: AkControlSize.sm,
-    tooltip: '集成战略档案',
-    onPressed: () => unawaited(_openRoguelikeArchive()),
-    icon: Icons.explore_outlined,
-  );
 
   Widget _collectionsShortcut() => AkIconButton(
     key: const Key('collections-shortcut-btn'),
@@ -3154,7 +3251,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
         AkPageHeader(
           key: const Key('catalog-header'),
           title: '剧情馆',
-          trailing: _headerShortcuts(extra: [_roguelikeShortcut()]),
+          titleWidget: _libraryChannelSwitcher('stories'),
+          trailing: _headerShortcuts(),
           bottom: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -3373,10 +3471,29 @@ class _StoryLauncherState extends State<StoryLauncher> {
             ),
           ),
         Expanded(
-          child: AkPageTransition(
-            transitionKey: (active?.name, active?.entryType),
-            depth: active == null ? 0 : 1,
-            child: active == null ? catalog : _chapterDetail(active),
+          child: IndexedStack(
+            index: _libraryChannel == 'roguelike' ? 1 : 0,
+            children: [
+              AkPageTransition(
+                transitionKey: (active?.name, active?.entryType),
+                depth: active == null ? 0 : 1,
+                child: active == null ? catalog : _chapterDetail(active),
+              ),
+              if (_roguelikeOpened)
+                RoguelikeArchivePage(
+                  key: const Key('embedded-roguelike-archive'),
+                  embedded: true,
+                  repository: _roguelikeRepository,
+                  store: _repository.store,
+                  collections: _collections,
+                  headerTitleWidget: _libraryChannelSwitcher('roguelike'),
+                  headerTrailing: _headerShortcuts(),
+                  onOpenCharacter: (personId) =>
+                      unawaited(_openCharacterById(personId)),
+                )
+              else
+                const SizedBox.shrink(),
+            ],
           ),
         ),
       ],

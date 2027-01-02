@@ -301,6 +301,70 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('深蓝之种'), findsOneWidget);
     });
+
+    testWidgets('嵌入式集成战略模式复用 AkPageHeader 单层 Tab 与侧栏二级子菜单', (tester) async {
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      final repo = RoguelikeRepository(bundle: _createRoguelikeBundle());
+      String selectedSub = 'stories';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: StatefulBuilder(
+            builder: (context, setState) => Scaffold(
+              body: Row(
+                children: [
+                  AkSideNav(
+                    destinations: const [
+                      AkNavDestination(
+                        icon: Icons.library_books_outlined,
+                        label: '剧情馆',
+                        subItems: [
+                          AkNavSubItem(
+                            key: Key('test-sub-stories'),
+                            id: 'stories',
+                            label: '剧情目录',
+                          ),
+                          AkNavSubItem(
+                            key: Key('test-sub-roguelike'),
+                            id: 'roguelike',
+                            label: '集成战略',
+                          ),
+                        ],
+                      ),
+                    ],
+                    selectedIndex: 0,
+                    selectedSubId: selectedSub,
+                    onSelected: (_) {},
+                    onSubSelected: (id) => setState(() => selectedSub = id),
+                  ),
+                  Expanded(
+                    child: selectedSub == 'roguelike'
+                        ? RoguelikeArchivePage(
+                            embedded: true,
+                            repository: repo,
+                            store: store,
+                            initialTopicId: 'rogue_1',
+                            headerTitleWidget: const Text('集成战略频道头'),
+                          )
+                        : const Center(child: Text('剧情目录区')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('剧情目录区'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('test-sub-roguelike')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('roguelike-header')), findsOneWidget);
+      expect(find.text('集成战略频道头'), findsOneWidget);
+      expect(find.text('热水壶'), findsOneWidget);
+    });
   });
 
   group('统一全文检索联邦查询', () {

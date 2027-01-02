@@ -194,6 +194,7 @@ class AkPageHeader extends StatelessWidget {
   const AkPageHeader({
     super.key,
     required this.title,
+    this.titleWidget,
     this.subtitle = '',
     this.leading,
     this.trailing,
@@ -202,6 +203,7 @@ class AkPageHeader extends StatelessWidget {
   });
 
   final String title;
+  final Widget? titleWidget;
   final String subtitle;
   final Widget? leading;
   final Widget? trailing;
@@ -225,12 +227,28 @@ class AkPageHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                AkHeading(
-                  title,
-                  subtitle: subtitle,
-                  leading: leading,
-                  trailing: trailing,
-                ),
+                if (titleWidget != null)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      if (leading != null) ...[
+                        leading!,
+                        const SizedBox(width: 8),
+                      ],
+                      Expanded(child: titleWidget!),
+                      if (trailing != null) ...[
+                        const SizedBox(width: 8),
+                        trailing!,
+                      ],
+                    ],
+                  )
+                else
+                  AkHeading(
+                    title,
+                    subtitle: subtitle,
+                    leading: leading,
+                    trailing: trailing,
+                  ),
                 if (!MediaQuery.disableAnimationsOf(context))
                   AnimatedSize(
                     duration: AkMotion.fast,

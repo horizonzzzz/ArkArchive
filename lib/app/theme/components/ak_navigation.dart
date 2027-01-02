@@ -4,6 +4,21 @@ import '../ak_control_theme.dart';
 import '../tokens/tokens.dart';
 import 'ak_decor.dart';
 
+/// 桌面端侧栏主导航下的二级子频道条目。
+class AkNavSubItem {
+  const AkNavSubItem({
+    this.key,
+    required this.id,
+    required this.label,
+    this.icon,
+  });
+
+  final Key? key;
+  final String id;
+  final String label;
+  final IconData? icon;
+}
+
 /// 主导航目的地定义，桌面端 [AkSideNav] 与移动端 [AkBottomNav] 共享。
 class AkNavDestination {
   const AkNavDestination({
@@ -12,6 +27,7 @@ class AkNavDestination {
     required this.label,
     this.code,
     this.badgeCount = 0,
+    this.subItems = const <AkNavSubItem>[],
   });
 
   final IconData icon;
@@ -19,15 +35,18 @@ class AkNavDestination {
   final String label;
   final String? code;
   final int badgeCount;
+  final List<AkNavSubItem> subItems;
 }
 
-/// 桌面端左侧固定边栏（216px 宽，左边线 + 右上角标三角选中）。
+/// 桌面端左侧固定边栏（216px 宽，左边线 + 右上角标三角选中，支持主项下二级子菜单）。
 class AkSideNav extends StatelessWidget {
   const AkSideNav({
     super.key,
     required this.destinations,
     required this.selectedIndex,
     required this.onSelected,
+    this.selectedSubId,
+    this.onSubSelected,
     this.header,
     this.footer,
     this.width = AkSizing.sideNavWidth,
@@ -36,6 +55,8 @@ class AkSideNav extends StatelessWidget {
   final List<AkNavDestination> destinations;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
+  final String? selectedSubId;
+  final ValueChanged<String>? onSubSelected;
   final Widget? header;
   final Widget? footer;
   final double width;
@@ -62,12 +83,43 @@ class AkSideNav extends StatelessWidget {
               itemCount: destinations.length,
               itemBuilder: (context, index) {
                 final item = destinations[index];
+                final isSelected = index == selectedIndex;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 2),
-                  child: _AkSideNavItem(
-                    destination: item,
-                    selected: index == selectedIndex,
-                    onTap: () => onSelected(index),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _AkSideNavItem(
+                        destination: item,
+                        selected: isSelected,
+                        onTap: () => onSelected(index),
+                      ),
+                      if (item.subItems.isNotEmpty)
+                        Container(
+                          margin: const EdgeInsets.fromLTRB(18, 2, 0, 4),
+                          padding: const EdgeInsets.only(left: 8),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              left: BorderSide(color: c.borderSubtle),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final sub in item.subItems)
+                                _AkSideNavSubItem(
+                                  key: sub.key,
+                                  item: sub,
+                                  selected:
+                                      isSelected && selectedSubId == sub.id,
+                                  onTap: () => onSubSelected?.call(sub.id),
+                                ),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
                 );
               },
@@ -78,6 +130,86 @@ class AkSideNav extends StatelessWidget {
             footer!,
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _AkSideNavSubItem extends StatefulWidget {
+  const _AkSideNavSubItem({
+    super.key,
+    required this.item,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final AkNavSubItem item;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_AkSideNavSubItem> createState() => _AkSideNavSubItemState();
+}
+
+class _AkSideNavSubItemState extends State<_AkSideNavSubItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    final selected = widget.selected;
+    final bg = selected
+        ? c.accentSubtle
+        : (_hovered ? c.bgHover : Colors.transparent);
+    final fg = selected ? c.accent : (_hovered ? c.fg : c.fgMuted);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: widget.item.label,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: AkMotion.duration(context, AkMotion.fast),
+            height: 32,
+            margin: const EdgeInsets.only(bottom: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: bg,
+              border: Border(
+                left: BorderSide(
+                  color: selected ? c.accent : Colors.transparent,
+                  width: 2,
+                ),
+              ),
+            ),
+            child: Row(
+              children: [
+                if (widget.item.icon != null) ...[
+                  Icon(widget.item.icon, size: 15, color: fg),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Text(
+                    widget.item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AkTypography.sans,
+                      fontSize: AkTypography.sm,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: fg,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

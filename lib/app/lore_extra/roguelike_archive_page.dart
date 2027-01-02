@@ -24,6 +24,9 @@ class RoguelikeArchivePage extends StatefulWidget {
     this.initialTopicId,
     this.initialTab = RoguelikeArchiveTab.relics,
     this.highlightEntryId,
+    this.embedded = false,
+    this.headerTitleWidget,
+    this.headerTrailing,
   });
 
   final RoguelikeRepository repository;
@@ -34,6 +37,9 @@ class RoguelikeArchivePage extends StatefulWidget {
   final String? initialTopicId;
   final RoguelikeArchiveTab initialTab;
   final String? highlightEntryId;
+  final bool embedded;
+  final Widget? headerTitleWidget;
+  final Widget? headerTrailing;
 
   @override
   State<RoguelikeArchivePage> createState() => _RoguelikeArchivePageState();
@@ -657,8 +663,205 @@ class _RoguelikeArchivePageState extends State<RoguelikeArchivePage> {
     );
   }
 
+  Widget _buildTabBar(RoguelikeTopicDetail? detail) => AkTabs(
+    selectedIndex: _tab.index,
+    onSelected: (i) => setState(() => _tab = RoguelikeArchiveTab.values[i]),
+    items: [
+      AkTabItem(
+        key: const Key('roguelike-tab-relics'),
+        label: '收藏品',
+        badge: detail == null || detail.relics.isEmpty
+            ? null
+            : '${detail.relics.length}',
+      ),
+      AkTabItem(
+        key: const Key('roguelike-tab-squads'),
+        label: '月度小队谈话',
+        badge: detail == null || detail.squads.isEmpty
+            ? null
+            : '${detail.squads.length}',
+      ),
+      AkTabItem(
+        key: const Key('roguelike-tab-endings'),
+        label: '结局记录',
+        badge: detail == null || detail.endings.isEmpty
+            ? null
+            : '${detail.endings.length}',
+      ),
+    ],
+  );
+
+  Widget _buildEmbedded(BuildContext context) {
+    final c = AkControlTheme.colorsOf(context);
+    return FutureBuilder<RoguelikeIndex>(
+      future: _indexFuture,
+      builder: (context, snapshot) {
+        final index = snapshot.data;
+        if (index != null && index.topics.isNotEmpty) {
+          _ensureTopicSelected(index);
+        }
+        return FutureBuilder<RoguelikeTopicDetail>(
+          future: _topicFuture,
+          builder: (context, detailSnap) {
+            final detail = detailSnap.data;
+            final currentSummary = index?.topics
+                .where((t) => t.id == _selectedTopicId)
+                .firstOrNull;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AkPageHeader(
+                  key: const Key('roguelike-header'),
+                  title: '集成战略',
+                  titleWidget: widget.headerTitleWidget,
+                  trailing: widget.headerTrailing,
+                  bottom: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AkInput(
+                        key: const Key('roguelike-search-input'),
+                        controller: _searchController,
+                        prefixIcon: Icons.search,
+                        hintText: '筛选收藏品、谈话或结局文案',
+                        onChanged: (value) => setState(() => _query = value),
+                      ),
+                      const SizedBox(height: 8),
+                      _buildTabBar(detail),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 1080),
+                      child: snapshot.hasError
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: AkEmpty(
+                                  icon: Icons.folder_off_outlined,
+                                  title: '集成战略档案暂时无法读取',
+                                  message: '请重试；若仍失败，请确认应用内置资源完整。',
+                                  action: AkButton(
+                                    variant: AkButtonVariant.primary,
+                                    size: AkControlSize.sm,
+                                    label: '重试',
+                                    onPressed: () => setState(() {
+                                      _indexFuture = widget.repository
+                                          .loadIndex(reload: true);
+                                    }),
+                                  ),
+                                ),
+                              ),
+                            )
+                          : index == null
+                          ? const Center(child: AkSpinner(size: 28))
+                          : index.topics.isEmpty
+                          ? const Center(
+                              child: AkEmpty(
+                                icon: Icons.explore_off_outlined,
+                                title: '暂无集成战略档案数据',
+                                message: '后续更新数据后将在此展示各期收藏品、月度小队谈话与结局记录。',
+                              ),
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    20,
+                                    12,
+                                    20,
+                                    6,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      AkSelect<String>(
+                                        key: const Key(
+                                          'roguelike-topic-select',
+                                        ),
+                                        value: _selectedTopicId,
+                                        expand: true,
+                                        mobileSheetTitle: '选择集成战略主题',
+                                        items: [
+                                          for (final t in index.topics)
+                                            AkMenuEntry(
+                                              value: t.id,
+                                              label: t.name,
+                                            ),
+                                        ],
+                                        onChanged: (id) {
+                                          if (id != null) _selectTopic(id);
+                                        },
+                                      ),
+                                      if (currentSummary != null &&
+                                          currentSummary
+                                              .lineText
+                                              .isNotEmpty) ...[
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          currentSummary.lineText,
+                                          style: TextStyle(
+                                            fontSize: AkTypography.sm,
+                                            color: c.fgMuted,
+                                            height: 1.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                Expanded(
+                                  child: detailSnap.hasError
+                                      ? Center(
+                                          child: AkEmpty(
+                                            icon: Icons.error_outline,
+                                            title: '主题档案读取失败',
+                                            message: '请重试加载当前主题。',
+                                            action: AkButton(
+                                              variant: AkButtonVariant.primary,
+                                              size: AkControlSize.sm,
+                                              label: '重试',
+                                              onPressed: () => setState(() {
+                                                _topicFuture = widget.repository
+                                                    .loadTopic(
+                                                      _selectedTopicId,
+                                                      reload: true,
+                                                    );
+                                              }),
+                                            ),
+                                          ),
+                                        )
+                                      : detail == null
+                                      ? const Center(child: AkSpinner(size: 28))
+                                      : switch (_tab) {
+                                          RoguelikeArchiveTab.relics =>
+                                            _relicsView(detail),
+                                          RoguelikeArchiveTab.squads =>
+                                            _squadsView(detail),
+                                          RoguelikeArchiveTab.endings =>
+                                            _endingsView(detail),
+                                        },
+                                ),
+                              ],
+                            ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.embedded) return _buildEmbedded(context);
     final c = AkControlTheme.colorsOf(context);
     return Scaffold(
       appBar: AkAppBar(
