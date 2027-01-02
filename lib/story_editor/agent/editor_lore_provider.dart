@@ -3,6 +3,7 @@
 /// 本文件只描述请求、响应和异常，不依赖具体索引实现，便于测试注入与模块解耦。
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
 /// 可取消的同步令牌，语义与对话模型的取消令牌一致。
@@ -49,6 +50,338 @@ class LoreProviderException implements Exception {
 
   @override
   String toString() => 'LoreProviderException($code): $message';
+}
+
+/// 档案检索与读取工具统一使用的结构化错误码常量。
+///
+/// 保留既有细分错误码（如 `STORY_NOT_FOUND`、`CHARACTER_NOT_FOUND`、
+/// `ROGUELIKE_NOT_FOUND`、`ROGUELIKE_ENTRY_NOT_FOUND`、`MUSIC_NOT_FOUND`、
+/// `COMIC_NOT_FOUND`、`COMIC_EPISODE_NOT_FOUND`）以维持向后兼容，
+/// 新增错误码覆盖形态归属、条目歧义与未命中场景。
+abstract final class LoreErrorCode {
+  static const String invalidOperation = 'INVALID_OPERATION';
+  static const String cancelled = 'CANCELLED';
+  static const String loreIndexUnavailable = 'LORE_INDEX_UNAVAILABLE';
+  static const String storyNotFound = 'STORY_NOT_FOUND';
+  static const String characterNotFound = 'CHARACTER_NOT_FOUND';
+  static const String formMismatch = 'FORM_MISMATCH';
+  static const String ambiguousEntry = 'AMBIGUOUS_ENTRY';
+  static const String resourceNotFound = 'RESOURCE_NOT_FOUND';
+  static const String roguelikeNotFound = 'ROGUELIKE_NOT_FOUND';
+  static const String roguelikeEntryNotFound = 'ROGUELIKE_ENTRY_NOT_FOUND';
+  static const String mediaLoreUnavailable = 'MEDIA_LORE_UNAVAILABLE';
+  static const String mediaFetchFailed = 'MEDIA_FETCH_FAILED';
+  static const String musicNotFound = 'MUSIC_NOT_FOUND';
+  static const String comicNotFound = 'COMIC_NOT_FOUND';
+  static const String comicEpisodeNotFound = 'COMIC_EPISODE_NOT_FOUND';
+  static const String resultTooLarge = 'RESULT_TOO_LARGE';
+}
+
+/// `lore_read` 定位参数的统一生成与校验入口。
+///
+/// 由 `AppLoreProvider`（生成 `readArgs` 与校验请求对象）和
+/// `StoryEditorToolExecutor`（校验原始工具参数）共享，确保生成端与读取端规则一致。
+abstract final class LoreReadLocator {
+  static const Map<String, Set<String>> _allowedKeysByTarget =
+      <String, Set<String>>{
+        'story': <String>{
+          'storyPath',
+          'view',
+          'anchorCommandIndex',
+          'anchorLineIndex',
+          'before',
+          'after',
+          'startIndex',
+          'startCommandIndex',
+        },
+        'character': <String>{
+          'personId',
+          'formId',
+          'entryId',
+          'section',
+          'cursor',
+        },
+        'roguelike': <String>{'topicId', 'entryId', 'section', 'cursor'},
+        'music': <String>{'albumCid', 'songCid', 'cursor'},
+        'comic': <String>{
+          'comicCid',
+          'episodeCid',
+          'startPage',
+          'pageCount',
+          'pageNumbers',
+          'includeImages',
+          'detailMode',
+          'cursor',
+        },
+      };
+
+  static const Set<LoreCharacterSection> characterEntrySections =
+      <LoreCharacterSection>{
+        LoreCharacterSection.modules,
+        LoreCharacterSection.voices,
+        LoreCharacterSection.skins,
+      };
+
+  static LoreStoryReadView? parseStoryView(String? raw) =>
+      switch (raw?.trim()) {
+        null || '' => null,
+        'text' => LoreStoryReadView.text,
+        'raw' => LoreStoryReadView.raw,
+        _ => null,
+      };
+
+  static LoreCharacterSection? parseCharacterSection(String? raw) =>
+      switch (raw?.trim()) {
+        null || '' => null,
+        'all' => LoreCharacterSection.all,
+        'profile' => LoreCharacterSection.profile,
+        'appearances' => LoreCharacterSection.appearances,
+        'modules' => LoreCharacterSection.modules,
+        'voices' => LoreCharacterSection.voices,
+        'skins' => LoreCharacterSection.skins,
+        _ => null,
+      };
+
+  static LoreRoguelikeSection? parseRoguelikeSection(String? raw) =>
+      switch (raw?.trim()) {
+        null || '' => null,
+        'summary' => LoreRoguelikeSection.summary,
+        'relics' || 'relic' => LoreRoguelikeSection.relics,
+        'squads' || 'squad' => LoreRoguelikeSection.squads,
+        'endings' || 'ending' => LoreRoguelikeSection.endings,
+        _ => null,
+      };
+
+  static LoreComicDetailMode? parseComicDetailMode(String? raw) =>
+      switch (raw?.trim()) {
+        null || '' => null,
+        'sheet' => LoreComicDetailMode.sheet,
+        'single' => LoreComicDetailMode.single,
+        _ => null,
+      };
+
+  /// 生成并校验 `target=character` 定位参数。
+  static Map<String, Object?> character({
+    required String personId,
+    LoreCharacterSection? section,
+    String? formId,
+    String? entryId,
+  }) {
+    final trimmedPersonId = personId.trim();
+    final trimmedFormId = formId?.trim() ?? '';
+    final trimmedEntryId = entryId?.trim() ?? '';
+    final args = <String, Object?>{
+      'target': 'character',
+      if (trimmedPersonId.isNotEmpty) 'personId': trimmedPersonId,
+      if (section != null) 'section': section.name,
+      if (trimmedFormId.isNotEmpty) 'formId': trimmedFormId,
+      if (trimmedEntryId.isNotEmpty) 'entryId': trimmedEntryId,
+    };
+    validateRawReadArgs(args);
+    return args;
+  }
+
+  /// 生成并校验 `target=roguelike` 定位参数。
+  static Map<String, Object?> roguelike({
+    String? topicId,
+    LoreRoguelikeSection? section,
+    String? entryId,
+  }) {
+    final trimmedTopicId = topicId?.trim() ?? '';
+    final trimmedEntryId = entryId?.trim() ?? '';
+    final args = <String, Object?>{
+      'target': 'roguelike',
+      if (trimmedTopicId.isNotEmpty) 'topicId': trimmedTopicId,
+      if (section != null) 'section': section.name,
+      if (trimmedEntryId.isNotEmpty) 'entryId': trimmedEntryId,
+    };
+    validateRawReadArgs(args);
+    return args;
+  }
+
+  /// 生成并校验 `target=music` 定位参数。
+  static Map<String, Object?> music({String? albumCid, String? songCid}) {
+    final trimmedAlbum = albumCid?.trim() ?? '';
+    final trimmedSong = songCid?.trim() ?? '';
+    final args = <String, Object?>{
+      'target': 'music',
+      if (trimmedAlbum.isNotEmpty) 'albumCid': trimmedAlbum,
+      if (trimmedSong.isNotEmpty) 'songCid': trimmedSong,
+    };
+    validateRawReadArgs(args);
+    return args;
+  }
+
+  /// 生成并校验 `target=comic` 定位参数。
+  static Map<String, Object?> comic({String? comicCid, String? episodeCid}) {
+    final trimmedComic = comicCid?.trim() ?? '';
+    final trimmedEpisode = episodeCid?.trim() ?? '';
+    final args = <String, Object?>{
+      'target': 'comic',
+      if (trimmedComic.isNotEmpty) 'comicCid': trimmedComic,
+      if (trimmedEpisode.isNotEmpty) 'episodeCid': trimmedEpisode,
+    };
+    validateRawReadArgs(args);
+    return args;
+  }
+
+  static Never _invalid(String message) =>
+      throw LoreProviderException(LoreErrorCode.invalidOperation, message);
+
+  /// 工具入参与搜索结果使用同一组规则。直接调用 Provider 也需要校验定位参数。
+  static void validateRawReadArgs(Map<String, Object?> args) {
+    final target = _str(args['target']);
+    final allowed = _allowedKeysByTarget[target];
+    if (allowed == null) {
+      _invalid('target 必填，可选值为 ${_allowedKeysByTarget.keys.join(" / ")}。');
+    }
+    for (final key in args.keys) {
+      if (args[key] == null || key == 'target' || key == 'limit') continue;
+      if (!allowed.contains(key)) _invalid('target=$target 不支持参数 $key。');
+      if ((key.endsWith('Id') || key.endsWith('Cid')) &&
+          _str(args[key]) == null) {
+        _invalid('$key 必须是非空字符串。');
+      }
+    }
+    final exact = _str(args['entryId']) != null;
+    if (exact && (_int(args['cursor']) ?? 0) > 0) {
+      _invalid('entryId 精准读取仅返回单条记录，不能与 cursor > 0 同用。');
+    }
+    switch (target) {
+      case 'story':
+        if (_str(args['storyPath']) == null) {
+          _invalid('target=story 时 storyPath 必填。');
+        }
+        final view = args['view'] == null
+            ? LoreStoryReadView.text
+            : parseStoryView(_str(args['view']));
+        if (view == null) _invalid('view 仅支持 text / raw。');
+        if (view == LoreStoryReadView.text &&
+            (args['anchorCommandIndex'] != null ||
+                args['startCommandIndex'] != null)) {
+          _invalid('指令定位需要 view="raw"，文本定位请使用 anchorLineIndex 或 startIndex。');
+        }
+        if (view == LoreStoryReadView.raw && args['startIndex'] != null) {
+          _invalid('view="raw" 请使用 startCommandIndex。');
+        }
+      case 'character':
+        if (_str(args['personId']) == null) {
+          _invalid('target=character 时 personId 必填。');
+        }
+        final section = args['section'] == null
+            ? LoreCharacterSection.all
+            : parseCharacterSection(_str(args['section']));
+        if (section == null) {
+          _invalid(
+            '人物 section 仅支持 all / profile / appearances / modules / voices / skins。',
+          );
+        }
+        if (exact && !characterEntrySections.contains(section)) {
+          _invalid(
+            '人物 entryId 必须配合 section="modules" / "voices" / "skins" 使用。',
+          );
+        }
+        if (args['formId'] != null &&
+            section == LoreCharacterSection.appearances) {
+          _invalid('人物出场记录不支持按 formId 过滤。');
+        }
+      case 'roguelike':
+        final section = args['section'] == null
+            ? LoreRoguelikeSection.summary
+            : parseRoguelikeSection(_str(args['section']));
+        if (section == null) {
+          _invalid('集成战略 section 仅支持 summary / relics / squads / endings。');
+        }
+        if (_str(args['topicId']) == null &&
+            (section != LoreRoguelikeSection.summary || exact)) {
+          _invalid('指定非 summary 分区或 entryId 时必须提供 topicId。');
+        }
+      case 'comic':
+        final episode = _str(args['episodeCid']);
+        if (episode != null && _str(args['comicCid']) == null) {
+          _invalid('传入 episodeCid 必须同时提供 comicCid。');
+        }
+        for (final key in [
+          'startPage',
+          'pageCount',
+          'pageNumbers',
+          'detailMode',
+          'includeImages',
+        ]) {
+          if (episode == null && args[key] != null) {
+            _invalid('$key 需要指定 episodeCid。');
+          }
+        }
+        final pages = args['pageNumbers'];
+        if (pages != null &&
+            (pages is! List || pages.any((item) => (_int(item) ?? 0) < 1))) {
+          _invalid('pageNumbers 必须是正整数数组。');
+        }
+        for (final key in ['startPage', 'pageCount']) {
+          if (args[key] != null && (_int(args[key]) ?? 0) < 1) {
+            _invalid('$key 必须为正整数。');
+          }
+        }
+        if (args['detailMode'] != null &&
+            parseComicDetailMode(_str(args['detailMode'])) == null) {
+          _invalid('detailMode 仅支持 sheet / single。');
+        }
+        if (args['includeImages'] != null && args['includeImages'] is! bool) {
+          _invalid('includeImages 必须为布尔值。');
+        }
+    }
+  }
+
+  static void validateStoryRequest(LoreStoryReadRequest request) =>
+      validateRawReadArgs({
+        'target': 'story',
+        'storyPath': request.storyPath,
+        'view': request.view.name,
+        'anchorCommandIndex': ?request.anchorCommandIndex,
+        if (request.startCommandIndex != 0)
+          'startCommandIndex': request.startCommandIndex,
+        if (request.startIndex != 0) 'startIndex': request.startIndex,
+      });
+
+  static void validateCharacterRequest(LoreCharacterReadRequest request) =>
+      validateRawReadArgs({
+        'target': 'character',
+        'personId': request.personId,
+        'section': request.section.name,
+        'formId': ?request.formId,
+        'entryId': ?request.entryId,
+        'cursor': request.cursor,
+      });
+
+  static void validateRoguelikeRequest(LoreRoguelikeReadRequest request) =>
+      validateRawReadArgs({
+        'target': 'roguelike',
+        'topicId': ?request.topicId,
+        'section': request.section.name,
+        'entryId': ?request.entryId,
+        'cursor': request.cursor,
+      });
+
+  static void validateComicRequest(LoreComicReadRequest request) =>
+      validateRawReadArgs({
+        'target': 'comic',
+        'comicCid': ?request.comicCid,
+        'episodeCid': ?request.episodeCid,
+        if (request.pageNumbers.isNotEmpty) 'pageNumbers': request.pageNumbers,
+        if (request.startPage != 1) 'startPage': request.startPage,
+        if (request.pageCount != 4) 'pageCount': request.pageCount,
+        if (request.includeImages) 'includeImages': true,
+        if (request.detailMode != LoreComicDetailMode.sheet)
+          'detailMode': request.detailMode.name,
+      });
+
+  static String? _str(Object? value) =>
+      value is String && value.trim().isNotEmpty ? value.trim() : null;
+
+  static int? _int(Object? value) =>
+      value is num && value.isFinite && value == value.truncate()
+      ? value.toInt()
+      : null;
 }
 
 enum LoreSearchScope { all, dialogue, story, character }
@@ -258,9 +591,7 @@ class LoreCharacterHit {
     'faction': faction,
     'profession': profession,
     'rarity': rarity,
-    'forms': [
-      for (final form in forms) Map<String, Object?>.of(form),
-    ],
+    'forms': [for (final form in forms) Map<String, Object?>.of(form)],
     'storyCount': storyCount,
     'lineCount': lineCount,
   };
@@ -538,6 +869,36 @@ class LoreStoryReadResult {
   final bool truncated;
   final List<String> notices;
 
+  /// 原始脚本与索引文本分别使用指令和行号。只保留能完整放入结果的前缀，
+  /// 同步调整窗口边界，避免调用方按裁剪前的游标跳过内容。
+  Map<String, Object?> toToolJson(int budget) {
+    final result = toJson();
+    if (jsonEncode(result).length <= budget) return result;
+    final raw = rawAvailable && view == LoreStoryReadView.raw;
+    final key = raw ? 'rawLines' : 'lines';
+    final items = result[key] as List? ?? const [];
+    result['truncated'] = true;
+    result['notices'] = [...notices, '本页受字符预算限制，请按返回的续读位置继续。'];
+    for (var count = items.length - 1; count > 0;) {
+      result[key] = items.take(count).toList();
+      if (raw) {
+        final next = (startCommandIndex ?? 0) + count;
+        result['endCommandIndex'] = next - 1;
+        result['nextCommandIndex'] = next;
+      } else {
+        result['nextStartIndex'] = startIndex + count;
+      }
+      final size = jsonEncode(result).length;
+      if (size <= budget) return result;
+      if (count == 1) break;
+      count = (count * budget ~/ size).clamp(1, count - 1);
+    }
+    throw const LoreProviderException(
+      LoreErrorCode.resultTooLarge,
+      '当前剧情窗口无法容纳一条完整记录，请缩小范围或切换读取视图。',
+    );
+  }
+
   Map<String, Object?> toJson() => <String, Object?>{
     'storyPath': storyPath,
     'chapter': chapter,
@@ -547,8 +908,7 @@ class LoreStoryReadResult {
     'startIndex': startIndex,
     if (view == LoreStoryReadView.text ||
         fallbackView == LoreStoryReadView.text) ...<String, Object?>{
-      if (lines.isNotEmpty)
-        'lines': [for (final line in lines) line.toJson()],
+      if (lines.isNotEmpty) 'lines': [for (final line in lines) line.toJson()],
       if (nextStartIndex != null) 'nextStartIndex': nextStartIndex,
     },
     if (view == LoreStoryReadView.raw) ...<String, Object?>{
@@ -680,9 +1040,7 @@ class LoreCharacterReadResult {
     'faction': faction,
     'profession': profession,
     'rarity': rarity,
-    'forms': [
-      for (final form in forms) Map<String, Object?>.of(form),
-    ],
+    'forms': [for (final form in forms) Map<String, Object?>.of(form)],
     'storyCount': storyCount,
     'lineCount': lineCount,
     if (extraCounts != null && extraCounts!.isNotEmpty)

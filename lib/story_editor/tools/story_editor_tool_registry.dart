@@ -216,7 +216,9 @@ abstract final class StoryEditorToolRegistry {
         ),
         _spec(
           'lore_read',
-          '展开读取原作剧情文本/原始脚本、人物档案（含模组/语音/时装）、集成战略档案、塞壬唱片（专辑简介与 LRC 歌词）或《泰拉记事社》官方漫画（目录、话数与多模态拼图页面）（只读）。target="story" 读取 storyPath 对应剧情；target="character" 读取人物档案（默认 section="all" 仅返回 profile 与 appearances，按需传 section="modules"/"voices"/"skins"）；target="roguelike" 读取集成战略主题清单或收藏品/月度小队/结局；target="music" 省略参数返专辑清单，传 albumCid 返专辑简介与曲目，传 songCid 返完整 LRC 歌词；target="comic" 省略参数返漫画清单，传 comicCid 返简介与话数，传 comicCid+episodeCid 在支持图片多模态时返回带页码编号的漫画对照拼图（detailMode="sheet" 每次 2~6 页，需放大读小字对白时传 detailMode="single" 看单页）。',
+          '只读查询原作资料。优先直接使用 lore_search 返回的 readArgs，混传其他 target 的参数会返回 INVALID_OPERATION。'
+          'story 读取剧情文本或原始脚本，character 默认读取人物档案与出场记录，roguelike 读取集成战略资料，music 读取专辑或歌词，comic 读取漫画目录、话数或页面。'
+          '人物条目重名时根据 AMBIGUOUS_ENTRY 提示补充 formId。列表按 nextCursor 继续，遇到 RESULT_TOO_LARGE 时减小 limit 或指定分区。',
           required: const ['target'],
           properties: const {
             'target': {
@@ -260,7 +262,7 @@ abstract final class StoryEditorToolRegistry {
             'limit': {
               'type': 'integer',
               'description':
-                  '返回上限：text 默认 40、上限 100；raw 默认 60、上限 120；character/roguelike 默认 20、上限 50',
+                  '返回上限：text 默认 40、上限 100；raw 默认 60、上限 120；character/roguelike/music/comic 默认 20、上限 50',
             },
             'personId': {
               'type': 'string',
@@ -268,16 +270,17 @@ abstract final class StoryEditorToolRegistry {
             },
             'formId': {
               'type': 'string',
-              'description': 'target=character 时可选形态 ID 过滤',
+              'description':
+                  'target=character 时可选形态 ID 过滤（须归属于该 personId，否则返回 FORM_MISMATCH；不可与 section="appearances" 同用）',
             },
             'topicId': {
               'type': 'string',
-              'description': 'target=roguelike 时的主题 ID（如 rogue_1）；省略返回主题清单',
+              'description': 'target=roguelike 时的主题 ID（如 rogue_1）；省略返回主题清单（此时不可传非 summary 的 section 或 entryId）',
             },
             'entryId': {
               'type': 'string',
               'description':
-                  '可选条目 ID 精准读取：target=roguelike 时可省略 section 自动跨收藏品/小队/结局定位；target=character 且 section 为 modules/voices/skins 时按模组 ID、语音 ID（如 CN_044）或时装 skinId 精准读取单条',
+                  '可选条目 ID 精准读取：target=roguelike 时须配合 topicId（可省略 section 自动跨收藏品/小队/结局定位）；target=character 时仅支持配合 section="modules"/"voices"/"skins" 按模组 ID、语音 ID（如 CN_044）或时装 skinId 精准读取单条（跨形态重名返 AMBIGUOUS_ENTRY，未命中返 RESOURCE_NOT_FOUND）',
             },
             'albumCid': {
               'type': 'string',
@@ -293,7 +296,7 @@ abstract final class StoryEditorToolRegistry {
             },
             'episodeCid': {
               'type': 'string',
-              'description': 'target=comic 时的话数 CID；省略返回简介与话数目录，传入时读取本话页面',
+              'description': 'target=comic 时的话数 CID（须同时提供 comicCid）；省略返回简介与话数目录，传入时读取本话页面',
             },
             'startPage': {
               'type': 'integer',
@@ -306,7 +309,7 @@ abstract final class StoryEditorToolRegistry {
             'pageNumbers': {
               'type': 'array',
               'items': {'type': 'integer'},
-              'description': 'target=comic 时可选精确 1 基页码列表（最多 6 页，优先于 startPage/pageCount）',
+              'description': 'target=comic 且传入 episodeCid 时可选精确 1 基页码列表（最多 6 页，优先于 startPage/pageCount）',
             },
             'includeImages': {
               'type': 'boolean',
@@ -317,7 +320,7 @@ abstract final class StoryEditorToolRegistry {
               'type': 'string',
               'enum': ['sheet', 'single'],
               'description':
-                  'target=comic 看页清晰度模式：sheet（默认，多页拼成 1 张带 P1..PN 角标对照图，省 token 高效速览）；single（单页高清图，用于细读小字对白）',
+                  'target=comic 且传入 episodeCid 时的看页清晰度模式：sheet（默认，多页拼成 1 张带 P1..PN 角标对照图，省 token 高效速览）；single（单页高清图，用于细读小字对白）',
             },
             'section': {
               'type': 'string',
@@ -336,7 +339,7 @@ abstract final class StoryEditorToolRegistry {
               'description':
                   '读取分区：character 支持 all/profile/appearances/modules/voices/skins；roguelike 支持 summary/relics/squads/endings',
             },
-            'cursor': {'type': 'integer', 'description': '分页游标，默认 0'},
+            'cursor': {'type': 'integer', 'description': '列表分页使用上次返回的 nextCursor，默认 0。按 entryId 读取单条时省略。'},
           },
         ),
       ]);

@@ -20,6 +20,7 @@ import 'package:arknights_story_player/app/story_index/app_lore_provider.dart';
 import 'package:arknights_story_player/app/story_index/story_fulltext_panel.dart';
 import 'package:arknights_story_player/app/story_index/story_index_format.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/story_editor/agent/editor_lore_provider.dart';
 import 'package:arknights_story_player/story_editor/tools/story_editor_tool_executor.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 import 'package:arknights_story_player/story_player/data/story_repository.dart';
@@ -531,6 +532,55 @@ void main() {
   });
 
   group('AppLoreProvider 与 Agent 工具扩展契约', () {
+    test('超长剧情窗口按实际返回行数更新文本、原始脚本和回退文本的续读位置', () {
+      for (final view in LoreStoryReadView.values) {
+        for (final fallback in [
+          false,
+          if (view == LoreStoryReadView.raw) true,
+        ]) {
+          final raw = view == LoreStoryReadView.raw && !fallback;
+          final result = LoreStoryReadResult(
+            storyPath: 'main/long',
+            chapter: '序章',
+            title: '长剧情',
+            view: view,
+            totalLines: 100,
+            startIndex: 7,
+            rawAvailable: raw,
+            fallbackView: fallback ? LoreStoryReadView.text : null,
+            startCommandIndex: raw ? 19 : null,
+            endCommandIndex: raw ? 38 : null,
+            nextCommandIndex: raw ? 39 : null,
+            nextStartIndex: raw ? null : 27,
+            rawLines: [
+              if (raw)
+                for (var i = 0; i < 20; i++) '指令$i${'甲' * 1000}',
+            ],
+            lines: [
+              if (!raw)
+                for (var i = 0; i < 20; i++)
+                  LoreStoryTextLine(
+                    lineIndex: 7 + i,
+                    commandIndex: 19 + i,
+                    line: 20 + i,
+                    type: 'dialogue',
+                    speaker: '陈',
+                    text: '乙' * 1000,
+                  ),
+            ],
+          ).toToolJson(16000);
+          final count = (result[raw ? 'rawLines' : 'lines'] as List).length;
+          expect(count, inInclusiveRange(1, 19));
+          expect(jsonEncode(result).length, lessThanOrEqualTo(16000));
+          expect(
+            result[raw ? 'nextCommandIndex' : 'nextStartIndex'],
+            (raw ? 19 : 7) + count,
+          );
+          if (raw) expect(result['endCommandIndex'], 18 + count);
+        }
+      }
+    });
+
     test('lore_search 支持 sourceTypes，lore_read 支持模组/语音/时装与肉鸽读取', () async {
       final storyEngine = await openTestStorySearchEngine(
         meta: const StoryIndexMeta(
@@ -1367,6 +1417,544 @@ void main() {
       expect(startOutOfRange.isError, isTrue);
       expect(startOutOfRange.payload['code'], 'INVALID_OPERATION');
     });
+
+    test('lore_read 人物形态归属校验、entryId 歧义/未命中与统一参数组合校验', () async {
+      final storyEngine = await openTestStorySearchEngine(
+        meta: const StoryIndexMeta(
+          version: storyIndexFormatVersion,
+          bucketCount: 4,
+          storiesPerChunk: 24,
+          stories: [],
+          speakers: [],
+        ),
+        blocks: const [],
+      );
+      const chen = 'op:char_010_chen';
+      const visitor = 'npc:guest';
+      const base = 'char_010_chen';
+      const holiday = 'char_1013_chen2';
+      final charBundle = _MemoryBundle({
+        'assets/characters/index.json': jsonEncode({
+          'schema': 1,
+          'coverage': {'complete': true},
+          'people': [
+            {
+              'id': chen,
+              'name': '陈',
+              'kind': 'operator',
+              'forms': [
+                {'id': base, 'label': '陈'},
+                {'id': holiday, 'label': '假日威龙陈'},
+              ],
+              'detailFile': characterDetailFilename(chen),
+            },
+            {
+              'id': visitor,
+              'kind': 'npc',
+              'detailFile': characterDetailFilename(visitor),
+            },
+          ],
+          'stories': {},
+        }),
+        'assets/characters/details/${characterDetailFilename(chen)}':
+            jsonEncode({
+              'id': chen,
+              'artCandidates': [
+                {
+                  'formId': base,
+                  'kind': 'skin',
+                  'skinId': 'char_010_chen@nian#1',
+                  'verified': true,
+                },
+              ],
+              'modules': [
+                {'id': 'uniequip_002_chen', 'formId': base},
+              ],
+              'voiceLangs': {
+                for (final id in [base, holiday])
+                  id: [
+                    {'lang': 'CN_MANDARIN', 'wordKey': id},
+                  ],
+              },
+              'voices': [
+                {'id': 'CN_001', 'formId': base, 'text': '龙门近卫局常规汇报。'},
+                {'id': 'CN_001', 'formId': holiday, 'text': '多索雷斯的阳光很耀眼。'},
+                {'id': 'CN_ALT_ONLY', 'formId': holiday, 'text': '休假语音'},
+              ],
+            }),
+        'assets/characters/details/${characterDetailFilename(visitor)}':
+            jsonEncode({'id': visitor}),
+      }, const {});
+
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      final provider = AppLoreProvider(
+        storyEngineLoader: () async => storyEngine,
+        characterRepository: CharacterRepository(bundle: charBundle),
+        storyRepository: StoryRepository(store),
+        roguelikeRepository: RoguelikeRepository(
+          bundle: _createRoguelikeBundle(),
+        ),
+      );
+
+      // 1. formId 不属于目标人物 -> FORM_MISMATCH（覆盖各支持 formId 的分区与无形态 NPC）
+      for (final section in ['all', 'profile', 'modules', 'voices', 'skins']) {
+        final mismatch = await StoryEditorToolExecutor.executeLoreTool(
+          loreProvider: provider,
+          toolName: 'lore_read',
+          arguments: {
+            'target': 'character',
+            'personId': chen,
+            'section': section,
+            'formId': 'char_003_kalts',
+          },
+        );
+        expect(mismatch.isError, isTrue, reason: section);
+        expect(
+          mismatch.payload['code'],
+          LoreErrorCode.formMismatch,
+          reason: section,
+        );
+        expect(mismatch.payload['message'], contains(base));
+        expect(mismatch.payload['message'], contains(holiday));
+      }
+
+      final npcFormMismatch = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': visitor,
+          'section': 'profile',
+          'formId': base,
+        },
+      );
+      expect(npcFormMismatch.isError, isTrue);
+      expect(npcFormMismatch.payload['code'], LoreErrorCode.formMismatch);
+
+      // 2. entryId 跨形态重名 -> AMBIGUOUS_ENTRY 并提示可用 formId；补充 formId 后精准返回
+      final ambiguous = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': chen,
+          'section': 'voices',
+          'entryId': 'CN_001',
+        },
+      );
+      expect(ambiguous.isError, isTrue);
+      expect(ambiguous.payload['code'], LoreErrorCode.ambiguousEntry);
+      expect(ambiguous.payload['message'], contains(base));
+      expect(ambiguous.payload['message'], contains(holiday));
+
+      final disambiguated = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: LoreReadLocator.character(
+          personId: chen,
+          section: LoreCharacterSection.voices,
+          formId: holiday,
+          entryId: 'CN_001',
+        ),
+      );
+      expect(disambiguated.isError, isFalse);
+      expect(
+        (disambiguated.payload['voices'] as List).single['text'],
+        contains('多索雷斯'),
+      );
+
+      final uniqueEntry = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': chen,
+          'section': 'voices',
+          'entryId': 'CN_ALT_ONLY',
+        },
+      );
+      expect(uniqueEntry.isError, isFalse);
+      expect(
+        (uniqueEntry.payload['voices'] as List).single['formId'],
+        holiday,
+      );
+
+      // 3. entryId 查不到 -> RESOURCE_NOT_FOUND（在另一形态存在时附形态提示）
+      for (final section in ['modules', 'voices', 'skins']) {
+        final missing = await StoryEditorToolExecutor.executeLoreTool(
+          loreProvider: provider,
+          toolName: 'lore_read',
+          arguments: {
+            'target': 'character',
+            'personId': chen,
+            'section': section,
+            'entryId': 'missing_entry_id',
+          },
+        );
+        expect(missing.isError, isTrue, reason: section);
+        expect(
+          missing.payload['code'],
+          LoreErrorCode.resourceNotFound,
+          reason: section,
+        );
+      }
+
+      final onOtherForm = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': chen,
+          'section': 'voices',
+          'formId': base,
+          'entryId': 'CN_ALT_ONLY',
+        },
+      );
+      expect(onOtherForm.isError, isTrue);
+      expect(onOtherForm.payload['code'], LoreErrorCode.resourceNotFound);
+      expect(onOtherForm.payload['message'], contains(holiday));
+
+      // 4. 保留既有错误码兼容（STORY_NOT_FOUND / CHARACTER_NOT_FOUND / ROGUELIKE_NOT_FOUND / ROGUELIKE_ENTRY_NOT_FOUND）
+      final compatCases = <({Map<String, Object?> args, String code})>[
+        (
+          args: {'target': 'story', 'storyPath': 'missing/story'},
+          code: LoreErrorCode.storyNotFound,
+        ),
+        (
+          args: {'target': 'character', 'personId': 'op:missing'},
+          code: LoreErrorCode.characterNotFound,
+        ),
+        (
+          args: {'target': 'roguelike', 'topicId': 'rogue_missing'},
+          code: LoreErrorCode.roguelikeNotFound,
+        ),
+        (
+          args: {
+            'target': 'roguelike',
+            'topicId': 'rogue_1',
+            'entryId': 'missing_entry',
+          },
+          code: LoreErrorCode.roguelikeEntryNotFound,
+        ),
+        (
+          args: {
+            'target': 'roguelike',
+            'topicId': 'rogue_1',
+            'section': 'relics',
+            'entryId': 'missing_entry',
+          },
+          code: LoreErrorCode.roguelikeEntryNotFound,
+        ),
+      ];
+      for (final c in compatCases) {
+        final res = await StoryEditorToolExecutor.executeLoreTool(
+          loreProvider: provider,
+          toolName: 'lore_read',
+          arguments: c.args,
+        );
+        expect(res.isError, isTrue, reason: '${c.args}');
+        expect(res.payload['code'], c.code, reason: '${c.args}');
+      }
+
+      // 5. 跨目标参数与非法参数组合 -> INVALID_OPERATION
+      final invalidCases = <Map<String, Object?>>[
+        {'target': 'character', 'personId': chen, 'topicId': 'rogue_1'},
+        {'target': 'character', 'personId': chen, 'storyPath': 'main/01'},
+        {'target': 'story', 'storyPath': 'main/01', 'personId': chen},
+        {'target': 'roguelike', 'topicId': 'rogue_1', 'albumCid': '6647'},
+        {'target': 'music', 'albumCid': '6647', 'comicCid': '3114'},
+        {'target': 'comic', 'comicCid': '3114', 'section': 'all'},
+        {
+          'target': 'character',
+          'personId': chen,
+          'section': 'all',
+          'entryId': 'CN_001',
+        },
+        {
+          'target': 'character',
+          'personId': chen,
+          'section': 'profile',
+          'entryId': 'CN_001',
+        },
+        {
+          'target': 'character',
+          'personId': chen,
+          'section': 'appearances',
+          'entryId': 'CN_001',
+        },
+        {
+          'target': 'character',
+          'personId': chen,
+          'section': 'appearances',
+          'formId': base,
+        },
+        {
+          'target': 'character',
+          'personId': chen,
+          'section': 'voices',
+          'entryId': 'CN_ALT_ONLY',
+          'cursor': 1,
+        },
+        {'target': 'roguelike', 'section': 'relics'},
+        {'target': 'roguelike', 'entryId': 'rogue_1_relic_r01'},
+        {'target': 'comic', 'episodeCid': '1565'},
+        {'target': 'comic', 'comicCid': '3114', 'startPage': 1},
+        {'target': 'comic', 'comicCid': '3114', 'pageCount': 2},
+        {'target': 'comic', 'comicCid': '3114', 'pageNumbers': [1]},
+        {'target': 'comic', 'comicCid': '3114', 'detailMode': 'single'},
+        {'target': 'comic', 'comicCid': '3114', 'includeImages': false},
+        {'target': 'story', 'storyPath': 'main/01', 'view': 'text', 'anchorCommandIndex': 1},
+        {'target': 'story', 'storyPath': 'main/01', 'view': 'text', 'startCommandIndex': 1},
+        {'target': 'story', 'storyPath': 'main/01', 'view': 'raw', 'startIndex': 1},
+      ];
+      for (final args in invalidCases) {
+        final res = await StoryEditorToolExecutor.executeLoreTool(
+          loreProvider: provider,
+          toolName: 'lore_read',
+          arguments: args,
+        );
+        expect(res.isError, isTrue, reason: '$args');
+        expect(
+          res.payload['code'],
+          LoreErrorCode.invalidOperation,
+          reason: '$args',
+        );
+      }
+
+      // 6. LoreReadLocator 生成器本身也遵守统一校验契约
+      expect(
+        () => LoreReadLocator.character(
+          personId: chen,
+          section: LoreCharacterSection.profile,
+          entryId: 'CN_001',
+        ),
+        throwsA(
+          isA<LoreProviderException>().having(
+            (e) => e.code,
+            'code',
+            LoreErrorCode.invalidOperation,
+          ),
+        ),
+      );
+      expect(
+        () => LoreReadLocator.roguelike(section: LoreRoguelikeSection.relics),
+        throwsA(
+          isA<LoreProviderException>().having(
+            (e) => e.code,
+            'code',
+            LoreErrorCode.invalidOperation,
+          ),
+        ),
+      );
+      expect(
+        () => LoreReadLocator.comic(episodeCid: '1565'),
+        throwsA(
+          isA<LoreProviderException>().having(
+            (e) => e.code,
+            'code',
+            LoreErrorCode.invalidOperation,
+          ),
+        ),
+      );
+    });
+
+    test('执行器拒绝裁剪已分页列表，非分页档案与歌词仍可按预算截断', () async {
+      final oversizedProvider = _OversizedLoreProvider();
+
+      // 1. Provider 已分页的角色/肉鸽/媒体列表超预算时，Executor 拒绝二次裁剪并直接报 RESULT_TOO_LARGE
+      final strictCases = <Map<String, Object?>>[
+        {'target': 'character', 'personId': 'op:big', 'section': 'all'},
+        {'target': 'character', 'personId': 'op:big', 'section': 'appearances'},
+        {'target': 'character', 'personId': 'op:big', 'section': 'modules'},
+        {'target': 'character', 'personId': 'op:big', 'section': 'voices'},
+        {'target': 'character', 'personId': 'op:big', 'section': 'skins'},
+        {'target': 'roguelike'},
+        {'target': 'roguelike', 'topicId': 'rogue_big', 'section': 'relics'},
+        {'target': 'music'},
+        {'target': 'music', 'albumCid': 'album_big'},
+        {'target': 'comic'},
+        {'target': 'comic', 'comicCid': 'comic_big'},
+      ];
+      for (final args in strictCases) {
+        final res = await StoryEditorToolExecutor.executeLoreTool(
+          loreProvider: oversizedProvider,
+          toolName: 'lore_read',
+          arguments: args,
+        );
+        expect(res.isError, isTrue, reason: '$args');
+        expect(
+          res.payload['code'],
+          LoreErrorCode.resultTooLarge,
+          reason: '$args',
+        );
+      }
+
+      // 2. 非分页的 profile 与单曲长歌词仍可安全裁剪，不会无故回归为 RESULT_TOO_LARGE
+      final longProfileRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: oversizedProvider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:big',
+          'section': 'profile',
+        },
+      );
+      expect(longProfileRes.isError, isFalse);
+      expect(longProfileRes.jsonText.length, lessThanOrEqualTo(16000));
+      expect(longProfileRes.payload['truncated'], isTrue);
+      expect(longProfileRes.payload['profile'], isNotEmpty);
+
+      final longLyricsRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: oversizedProvider,
+        toolName: 'lore_read',
+        arguments: {'target': 'music', 'songCid': 'song_big'},
+      );
+      expect(longLyricsRes.isError, isFalse);
+      expect(longLyricsRes.jsonText.length, lessThanOrEqualTo(16000));
+      expect(longLyricsRes.payload['truncated'], isTrue);
+      expect(longLyricsRes.payload['lyrics'], isNotEmpty);
+    });
+
+    test('长人物档案与出场记录共用预算时，游标持续推进且不跳过任何出场', () async {
+      final storyEngine = await openTestStorySearchEngine(
+        meta: const StoryIndexMeta(
+          version: storyIndexFormatVersion,
+          bucketCount: 4,
+          storiesPerChunk: 24,
+          stories: [],
+          speakers: [],
+        ),
+        blocks: const [],
+      );
+      final heavyBundle = _MemoryBundle({
+        'assets/characters/index.json': jsonEncode({
+          'schema': 1,
+          'version': 'v1',
+          'generatedAt': '2026-12-01T00:00:00Z',
+          'coverage': {'complete': true},
+          'people': [
+            {
+              'id': 'op:char_999_heavy',
+              'name': '长档案干员',
+              'kind': 'operator',
+              'appellation': 'Heavy',
+              'aliases': [for (var i = 0; i < 10; i++) '别名$i'],
+              'class': '术师',
+              'rarity': 6,
+              'faction': '罗德岛',
+              'forms': [
+                {'id': 'char_999_heavy', 'label': '长档案干员', 'class': '术师', 'rarity': 6},
+              ],
+              'storyCount': 10,
+              'lineCount': 100,
+              'detailFile': characterDetailFilename('op:char_999_heavy'),
+            },
+          ],
+          'stories': {
+            for (var i = 0; i < 10; i++)
+              'main/$i': {
+                'chapter': '第$i章',
+                'code': '$i-1',
+                'name': '关卡$i',
+                'tag': '',
+                'scriptHash': 'h$i',
+                'order': i,
+              },
+          },
+        }),
+        'assets/characters/details/${characterDetailFilename('op:char_999_heavy')}':
+            jsonEncode({
+              'id': 'op:char_999_heavy',
+              'profile': [
+                {
+                  'formId': 'char_999_heavy',
+                  'title': '超长档案一',
+                  'text': '乙' * 15500,
+                },
+                {
+                  'formId': 'char_999_heavy',
+                  'title': '超长档案二',
+                  'text': '丙' * 5000,
+                },
+              ],
+              'artCandidates': [],
+              'appearances': [
+                for (var i = 0; i < 10; i++)
+                  {
+                    'story': 'main/$i',
+                    'lineCount': 10,
+                    'snippets': [
+                      {
+                        'commandIndex': 1,
+                        'line': 2,
+                        'speaker': '长档案干员',
+                        'text': '出场片段$i',
+                      },
+                    ],
+                  },
+              ],
+              'modules': [],
+              'voiceLangs': {},
+              'voices': [],
+            }),
+      }, const {});
+
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      final heavyProvider = AppLoreProvider(
+        storyEngineLoader: () async => storyEngine,
+        characterRepository: CharacterRepository(bundle: heavyBundle),
+        storyRepository: StoryRepository(store),
+      );
+
+      final heavyAll = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: heavyProvider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:char_999_heavy',
+          'section': 'all', 'limit': 2,
+        },
+      );
+      expect(heavyAll.isError, isFalse);
+      expect(heavyAll.jsonText.length, lessThanOrEqualTo(16000));
+      expect(heavyAll.payload['profile'], isNotEmpty);
+      expect(heavyAll.payload['truncated'], isTrue);
+      expect(heavyAll.payload['appearances'], isNotEmpty);
+      final paths = <String>[];
+      var current = heavyAll;
+      while (true) {
+        final items = current.payload['appearances'] as List;
+        expect(items, isNotEmpty);
+        paths.addAll(items.map((item) => item['storyPath'] as String));
+        if (current.payload['nextCursor'] == null) break;
+        expect(current.payload['nextCursor'], paths.length);
+        expect(paths.length, lessThan(10));
+        current = await StoryEditorToolExecutor.executeLoreTool(
+          loreProvider: heavyProvider, toolName: 'lore_read',
+          arguments: {'target': 'character', 'personId': 'op:char_999_heavy',
+            'section': 'all', 'cursor': paths.length, 'limit': 2},
+        );
+        expect(current.isError, isFalse);
+        expect(current.jsonText.length, lessThanOrEqualTo(16000));
+      }
+      expect(paths, [for (var i=0;i<10;i++) 'main/$i']);
+
+      final heavyProfile = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: heavyProvider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:char_999_heavy',
+          'section': 'profile',
+        },
+      );
+      expect(heavyProfile.isError, isFalse);
+      expect(heavyProfile.jsonText.length, lessThanOrEqualTo(16000));
+      expect(heavyProfile.payload['truncated'], isTrue);
+      expect(heavyProfile.payload['profile'], isNotEmpty);
+    });
   });
 
   group('真实随包扩展资源校验', () {
@@ -1487,6 +2075,165 @@ void main() {
           .firstWhere((e) => e.key != 'char_278_orchid')
           .value as List;
       expect(altLangs.length, 2);
+
+      // 真实随包多形态干员（陈 / 假日威龙陈）：未传 formId 读取重名语音 CN_001 返回 AMBIGUOUS_ENTRY 并提示可用 formId，
+      // section="all"（含 12k+ 字符档案与大量出场记录）精确受控于 16000 字符预算内。
+      final chenAmbiguous = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: realProvider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:char_010_chen',
+          'section': 'voices',
+          'entryId': 'CN_001',
+        },
+      );
+      expect(chenAmbiguous.isError, isTrue);
+      expect(chenAmbiguous.payload['code'], LoreErrorCode.ambiguousEntry);
+      expect(chenAmbiguous.payload['message'], contains('char_010_chen'));
+      expect(chenAmbiguous.payload['message'], contains('char_1013_chen2'));
+
+      final chenAll = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: realProvider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:char_010_chen',
+          'section': 'all',
+        },
+      );
+      expect(chenAll.isError, isFalse);
+      expect(chenAll.jsonText.length, lessThanOrEqualTo(16000));
+      expect(chenAll.payload['profile'], isNotEmpty);
     });
   });
+}
+
+class _OversizedLoreProvider implements EditorLoreProvider {
+  static final String _chunk = '甲' * 1200;
+
+  @override
+  Future<LoreSearchResult> search(
+    LoreSearchRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async => const LoreSearchResult(
+    scope: LoreSearchScope.all,
+    snapshot: LoreSnapshotMeta(storyCount: 0, characterCount: 0),
+  );
+
+  @override
+  Future<LoreStoryReadResult> readStory(
+    LoreStoryReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async => LoreStoryReadResult(
+    storyPath: request.storyPath,
+    chapter: '',
+    title: '',
+    view: request.view,
+    totalLines: 0,
+    startIndex: 0,
+  );
+
+  @override
+  Future<LoreCharacterReadResult> readCharacter(
+    LoreCharacterReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    final bigMaps = [
+      for (var i = 0; i < 20; i++) <String, Object?>{'id': 'e_$i', 'text': _chunk},
+    ];
+    return LoreCharacterReadResult(
+      personId: request.personId,
+      name: '超限干员',
+      kind: 'operator',
+      appellation: 'Big',
+      aliases: const [],
+      faction: '罗德岛',
+      profession: '术师',
+      rarity: 6,
+      forms: const [],
+      storyCount: 20,
+      lineCount: 200,
+      profile: request.section == LoreCharacterSection.profile
+          ? [
+              for (var i = 0; i < 20; i++)
+                LoreCharacterProfileEntry(title: '档案$i', text: _chunk),
+            ]
+          : const [],
+      appearances:
+          request.section == LoreCharacterSection.all ||
+              request.section == LoreCharacterSection.appearances
+          ? [
+              for (var i = 0; i < 20; i++)
+                LoreCharacterAppearanceItem(
+                  storyPath: 'main/$i',
+                  chapter: '第$i章',
+                  title: _chunk,
+                  lineCount: 10,
+                ),
+            ]
+          : const [],
+      modules: request.section == LoreCharacterSection.modules
+          ? bigMaps
+          : const [],
+      voices: request.section == LoreCharacterSection.voices
+          ? bigMaps
+          : const [],
+      skins: request.section == LoreCharacterSection.skins ? bigMaps : const [],
+    );
+  }
+
+  @override
+  Future<LoreRoguelikeReadResult> readRoguelike(
+    LoreRoguelikeReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    final bigMaps = [
+      for (var i = 0; i < 20; i++) <String, Object?>{'id': 'r_$i', 'text': _chunk},
+    ];
+    return LoreRoguelikeReadResult(
+      topicId: request.topicId,
+      section: request.section,
+      topics: request.topicId == null ? bigMaps : const [],
+      items: request.topicId != null ? bigMaps : const [],
+    );
+  }
+
+  @override
+  Future<LoreMusicReadResult> readMusic(
+    LoreMusicReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    final bigMaps = [
+      for (var i = 0; i < 20; i++) <String, Object?>{'cid': 'm_$i', 'name': _chunk},
+    ];
+    if (request.songCid != null && request.songCid!.isNotEmpty) {
+      return LoreMusicReadResult(
+        songCid: request.songCid,
+        songName: '长歌词曲目',
+        hasLyrics: true,
+        lyrics: [for (var i = 0; i < 20; i++) '[00:${i.toString().padLeft(2, '0')}] $_chunk'],
+      );
+    }
+    return LoreMusicReadResult(
+      albumCid: request.albumCid,
+      albums: request.albumCid == null ? bigMaps : const [],
+      songs: request.albumCid != null ? bigMaps : const [],
+    );
+  }
+
+  @override
+  Future<LoreComicReadResult> readComic(
+    LoreComicReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    final bigMaps = [
+      for (var i = 0; i < 20; i++) <String, Object?>{'cid': 'c_$i', 'title': _chunk},
+    ];
+    return LoreComicReadResult(
+      comicCid: request.comicCid,
+      comics: request.comicCid == null ? bigMaps : const [],
+      episodes: request.comicCid != null ? bigMaps : const [],
+    );
+  }
 }

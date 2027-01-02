@@ -1,0 +1,36 @@
+name: Remote asset health
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: '检查全部已验证图片和联动语音，普通语音仍按语种抽样'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.47.9'
+          cache: true
+      - run: flutter pub get
+      - name: Check remote assets
+        run: dart tool/build_assets.dart --verify-remote ${{ inputs.full && '--full' || '' }}
+      - name: Upload health report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-health
+          path: build/assets/reports/remote.json
+          if-no-files-found: warn

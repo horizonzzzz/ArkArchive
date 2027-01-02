@@ -22,15 +22,16 @@
 | `lib/app/character/character_archive_data.dart` | 人物模型（含模组、多语种语音与时装立绘元数据）、包内数据读取、搜索筛选与排序 |
 | `lib/app/character/character_voice_player.dart` | 干员语音单实例试听控制器（共享缓存与 `.mp3`/`.wav` 回退） |
 | `lib/app/character/character_archive_page.dart`、`character_detail_page.dart`、`character_archive_widgets.dart` | 列表、详情（含模组/语音/立绘与时装画廊）和共享组件 |
-| `lib/app/character/character_archive_paths.dart` | 客户端与构建器共用的详情路径规则 |
+| `lib/app/character/character_archive_paths.dart` | 客户端与构建器共用的详情路径和语音候选地址规则 |
 | `lib/app/character/character_replay.dart` | 校验节选并定位剧情指令 |
 | `lib/app/lore_extra/` | 扩展档案索引格式（`lore_extra_format.dart`）、倒排检索引擎（`lore_extra_search.dart`）与集成战略档案模型/页面（`roguelike_archive_data.dart`、`roguelike_archive_page.dart`） |
 | `lib/app/home/story_launcher.dart`、`story_player.dart` | 导航集成、集成战略入口、回放入口与进度保护 |
-| `tool/character_index/` | `build.dart` 统一构建、`catalog.dart` 归属/模组/语音/时装与扫描、`artwork.dart` 图片验证、`lore_extra.dart` 集成战略与扩展倒排索引、`bundle.dart` 同步打包、`draft_npc.dart` 起草 NPC |
+| `tool/build_assets.dart`、`tool/asset_pipeline/` | 统一更新、验收、预览和发布四组随包产物 |
+| `tool/character_index/` | `build.dart` 构建人物与扩展档案、`catalog.dart` 归属/模组/语音/时装与扫描、`artwork.dart` 图片验证、`lore_extra.dart` 集成战略与扩展倒排索引、`bundle.dart` 同步打包、`draft_npc.dart` 起草 NPC |
 | `assets/characters/`、`assets/lore_extra/` | 已验收的包内人物档案与集成战略/扩展索引快照 |
 | `test/tool/character_index_tool_test.dart`、`test/app/character_*_test.dart`、`test/app/lore_extra_test.dart` | 构建、真实资源、界面、扩展档案与回放回归测试 |
 
-构建脚本已将第一期扩展档案合并至同一流程：一次 `build.dart --verify-art` 同时输出 `index.json`、`details/*.json`（含 `modules`、`voiceLangs`、`voices` 与 `kind: 'skin'` 时装立绘）、`lore_extra/`（`roguelike/index.json`、`<topicId>.json.gz`、`search_index.bin.gz`、`manifest.json`）、`report.json` 及人工复核 CSV；可用 `--skip-lore-extra` 仅调试基础人物表。`bundle.dart build/characters assets/characters` 打包人物档案时会自动校验并同步打包 `lore_extra/` 到同级 `assets/lore_extra/`（也可通过第 3 参数指定扩展档案目录）。manifest 记录索引及逐个文件的 SHA-256，版本由内容决定，与生成时间无关。报告和构建目录不是线上数据服务。
+构建脚本已将第一期扩展档案合并至同一流程：一次 `build.dart --verify-art` 同时输出 `index.json`、`details/*.json`（含 `modules`、`voiceLangs`、`voices` 与 `kind: 'skin'` 时装立绘）、`lore_extra/`（`roguelike/index.json`、`<topicId>.json.gz`、`search_index.bin.gz`、`manifest.json`）、`report.json` 及人工复核 CSV；可用 `--skip-lore-extra` 仅调试基础人物表。统一入口调用 `bundle.dart` 校验人物档案，并在暂存区生成同级的 `lore_extra/`。manifest 记录索引及逐个文件的 SHA-256，版本由内容决定，与生成时间无关。报告和构建目录不是线上数据服务。
 
 人物、形态和别名必须区分：一人一张卡，同体干员单位放入 `forms`，公开真名或称号用于搜索及台词归属。干员 ID 为 `op:char_...`，NPC ID 来自规范化名称的 URI 编码。NPC 详情文件名使用 ID 的完整 SHA-256（`npc_<hash>.json`），避免 Flutter 再次转义后超过 Windows 文件名限制；客户端必须读取索引的 `detailFile`，不能自行拼接路径。NPC 更名可能改变 ID，新增收藏或外部链接前须设计迁移映射。
 
@@ -66,7 +67,7 @@
 
 人工复核流程：
 
-1. 构建后运行 `dart run tool/character_index/draft_npc.dart`，检查 `build/characters/npc_extra.draft.json` 和 `npc_extra.candidates.csv`。默认收录阈值为 30 句或 3 篇；立绘共现建议要求占比至少 0.6、计数至少 5，且模型复用度不超过 2。草稿不直接参与构建，仍须逐条复核。
+1. 构建后运行 `dart tool/character_index/draft_npc.dart --report=build/assets/archive/report.json --out=build/assets/archive/npc_extra.draft.json --csv=build/assets/archive/npc_extra.candidates.csv`，检查 `build/assets/archive/npc_extra.draft.json` 和 `npc_extra.candidates.csv`。默认收录阈值为 30 句或 3 篇；立绘共现建议要求占比至少 0.6、计数至少 5，且模型复用度不超过 2。草稿不直接参与构建，仍须逐条复核。
 2. 在 `people_lookup.csv` 查询已有角色和完整 ID，在 `unmatched_speakers.csv` 查询未归属称呼；完整篇目和全部共现 key 见 `report.json` 的 `unmatchedSpeakers`。CSV 只提供样本及前三个共现 key；共现表示发言时立绘在场，不能证明是发言人。
 3. 核对相关剧情后，选择建卡、公开别名或 `mergeInto`，复制草稿前删除 `_evidence`。归属按称呼全局生效，当前不能按篇章区分同名人物；尤其应复核「主教」「班主任」「大审判官」「赦罪师」等职务称呼，无法确认则保留未归属。
 4. 补图时结合 `avg_keys.csv` 的 `useStories`、`coSpeakers`、`topCoSpeakers`、`boundTo` 与实际图片确认。普通 `avg` 会枚举同款 `_1` 至 `_4` 候选并验证；带 `#`/`$` 的复杂 key 缺少 `avg_character_table` 映射，当前不绑定。舞台统计近似播放器 `character`/`charslot` 语义，槽位别名存在差异。
@@ -76,38 +77,40 @@
 
 ## 构建、验收与打包
 
-在项目根目录使用现有 Flutter/Dart 环境，无需额外依赖：
+在仓库根目录执行一次 `flutter pub get`，之后使用 [统一资源入口](../tool/build_assets.dart)。构建会调用 Flutter 运行真实查询测试。仅验收随包文件时无需下载游戏数据或准备缓存。
 
-```sh
-# 小样本，仅供调试，不能打包发布
-dart run tool/character_index/build.dart --limit 8
+| 场景 | 命令 | 是否更新随包文件 |
+| --- | --- | --- |
+| 提交前离线验收（默认） | `dart tool/build_assets.dart --verify-only` | 否 |
+| 本地改映射表或生成器后重建 | `dart tool/build_assets.dart --offline` | 是 |
+| 游戏更新，重新拉取上游表并补齐新脚本 | `dart tool/build_assets.dart --sync` | 是 |
+| 定期检查同路径脚本修订或重新校验图片 | `dart tool/build_assets.dart --refresh` | 是 |
+| 只预览变化 | 在以上三种重建命令后加 `--dry-run`，单独使用时离线 | 否 |
+| 检查线上图片、语音和官方目录 | `dart tool/build_assets.dart --verify-remote`，可加 `--full` | 否 |
+| 恢复意外中断的发布 | `dart tool/build_assets.dart --recover` | 恢复上一批 |
 
-# 全量扫描并验证图片
-dart run tool/character_index/build.dart --verify-art
+### 输入与验收
 
-# 使用相同下载缓存和图片校验缓存离线复现
-dart run tool/character_index/build.dart --offline --verify-art --out build/characters-repro
+- 首次离线构建可导入旧的 `.cache/character-archive/` 和 `.cache/editor-materials/`。两份剧情目录以人物侧为准。缺少缓存时先运行 `--sync`。成功发布后使用 `.cache/assets/current/`，复用前逐文件核对摘要。每次构建都会重新复制当前 `tool/data/` 人工表。
+- `--sync` 复用已有剧情脚本和图片校验缓存。上游未提供每篇脚本的可靠版本号，同路径修订需用 `--refresh` 从空缓存重建。离线验收无法证明外链当前可用。
+- 在 `.cache/assets/work/` 使用同一份剧情目录和脚本，依次构建人物与扩展档案、严格模式剧情索引、编辑器素材，输出到 `build/assets/staging/`。校验四方人物版本、文件哈希、分片与倒排、剧情路径和脚本摘要、出场集合、逐篇台词数、形态归属、小队成员、语音目录、素材键及人物引用。再用 Agent 和 MCP 共享执行器逐条验证扩展搜索结果的 `readArgs`，按游标遍历藏品、小队和结局。
+- 联网构建对新增的图片、藏品图标和语音 URL 逐一检查，其余按图片类型、主题、语音目录和语种抽样。独立健康检查使用相同抽样规则。加 `--full` 覆盖全部已验证图片、缩略图、图标和联动语音，普通语音仍抽样。媒体文件通过 HEAD 检查状态、类型和声明的内容长度，MP3 缺失时尝试 WAV。音乐只查专辑与曲目目录，漫画抽查目录、章节和首图换链，不下载媒体正文或保存签名地址。
+- 联网检查区分有效、缺失、内容异常、临时失败和未检查。失败返回非零退出码，联网构建保留旧资源与快照。日常 PR 只跑离线检查，独立的 [远程健康工作流](../.github/workflows/asset-health.yml) 每周抽查，也可手动扩大范围。
 
-# 将通过验收的同一批次数据打包进应用
-dart run tool/character_index/bundle.dart build/characters assets/characters
+### 报告与发布
 
-# 查看构建参数
-dart run tool/character_index/build.dart --help
-```
+`build/assets/reports/` 中的 `snapshot.json` 保存输入来源与 SHA-256，`changes.json` 比较数量、体积、增删人物、剧情修订、身份映射和新增未归属项，`result.json` 标明构建步骤和结果。联网报告为 `remote.json`，独立检查状态为 `health.json`。检查数量下降与映射变化后再提交四组随包文件，`.cache/` 和 `build/` 不入库。
 
-默认输出为 `build/characters`（样本为 `build/characters-sample`），下载缓存为 `.cache/character-archive`。`--cache`、`--stories-cache` 可指定缓存，`--npc-page` 可指定本地 PRTS HTML 或 MediaWiki API JSON，`--concurrency` 为 1–16，默认 8。`.cache/` 和 `build/` 不提交；验收后的 `assets/characters/` 随功能提交。
+预览不会更新已验收快照。正式发布持有构建锁，仅替换生成器负责的文件，保留同目录人工文件。发布前检查正式文件是否被修改，发布后复验，失败时整批回滚。跨目录替换期间应避免同时打包应用。发现 `.cache/assets/pending.json` 时保留缓存，用 `--recover` 恢复，下一次正式重建也会先恢复。
 
-`--refresh` 刷新上游及图片验证，不能与 `--offline` 同用；不加 `--refresh` 的联网增量重跑可复用成功结果，重试临时网络失败。离线验证依赖先前联网结果，不代表图片当前仍可访问。只接受 PRTS 媒体站的 HTTPS 图片响应。
+单独调试仍可使用 `dart tool/character_index/build.dart --limit 8` 或 `--help`。样本模式和跳过扩展档案的参数不能用于统一入口。人物构建报告位于 `build/assets/archive/report.json`，扫描失败时查看 `build/assets/archive-failed/report.json`。
 
-发布前检查 `report.json`：
+发布前重点检查以下指标。
 
 - `coverage.complete` 为真且无失败脚本；它仅表示 `story_review_table` 目录内脚本全部扫描成功，不保证全部人物被识别，也不包括目录外脚本。
 - `namedLineCoverage` ≥70%，`top200NamedLineCoverage` ≥90%；前者分母为全部非空具名 dialogue，包含被排除称呼，后者先选台词量前 200 个称呼再计算匹配率。
 - 标准形态立绘覆盖率 `baseFormPortraitCoverage` ≥95%，无依赖异格图兜底的标准形态，无未复核异格候选，非 `--skip-lore-extra` 模式下扩展脚本无缺失/空正文且扩展倒排索引非空，`remainingGates` 为空。
-- 必须实际使用 `--verify-art`。当前不指定此参数会跳过图片门槛，单看 `releaseReady` 不能证明图片验收完成。卡片与候选图须按 `forms` 顺序取图，不能依赖上游 JSON 键序。
-- 人物档案更新并打包后须同步执行 `dart run tool/story_index/build.dart --strict --bundle assets/story_index` 与 `dart run tool/editor_materials/build.dart --offline` 重建剧情全文索引和编辑器素材索引，保持 `assets/story_index/manifest.json`、`assets/lore_extra/manifest.json`、`assets/editor/material_index.json` 中的 `characterArchiveVersion` 与 `assets/characters/manifest.json` 版本号一致。
-
-构建元数据异常会失败；部分脚本失败时写入 `<out>-failed`、返回退出码 1，并保留上次成功输出。生成器先写临时目录再替换，失败时恢复备份；这不是并发读取事务，同一缓存或输出目录不能同时构建。打包器只接受完整、通过验收、索引/报告/扩展档案属于同一批次的数据，并校验详情引用和人物 ID。
+- 统一入口固定启用 `--verify-art`，并检查图片与扩展档案的验收统计。卡片与候选图须按 `forms` 顺序取图，不能依赖上游 JSON 键序。
 
 当前随包数据版本为 `852380d7a3003112`：1,089 人（403 位干员、686 位 NPC），443 个干员形态，扫描 2,084 篇剧情；整体具名台词匹配率 75.33%，高频称呼匹配率 94.85%，标准形态立绘覆盖 403/403；同步内置 910 份干员模组故事、16,663 条干员语音台词（联动形态保留上游 `audioDir`）、539 套干员时装文案/立绘及 6 期集成战略档案（1,611 件收藏品及图标校验、47 支月度小队谈话含全成员人物关联、27 个结局记录，共 19,797 条含异格形态名的扩展文档倒排索引）。数量及覆盖率是该批次构建结果，上游更新后须重新验收；界面应使用「已识别出场」，不能宣称完整出场统计。
 

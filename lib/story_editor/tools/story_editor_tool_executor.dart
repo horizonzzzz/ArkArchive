@@ -1591,32 +1591,13 @@ class StoryEditorToolExecutor {
     if (provider == null) {
       return _toolError('NOT_AUTHORIZED', 'lore_read 未配置本地档案检索。');
     }
-    final target = _str(args['target']);
-    if (target != 'story' &&
-        target != 'character' &&
-        target != 'roguelike' &&
-        target != 'music' &&
-        target != 'comic') {
-      return _toolError(
-        'INVALID_OPERATION',
-        'target 必填，仅支持 story / character / roguelike / music / comic。',
-      );
-    }
+    LoreReadLocator.validateRawReadArgs(args);
+    final target = _str(args['target'])!;
     if (target == 'story') {
-      final storyPath = _str(args['storyPath']);
-      if (storyPath == null) {
-        return _toolError('INVALID_OPERATION', 'target=story 时 storyPath 必填。');
-      }
+      final storyPath = _str(args['storyPath'])!;
       final view = args['view'] == null
           ? LoreStoryReadView.text
-          : switch (_str(args['view'])) {
-              'text' => LoreStoryReadView.text,
-              'raw' => LoreStoryReadView.raw,
-              _ => null,
-            };
-      if (view == null) {
-        return _toolError('INVALID_OPERATION', 'view 仅支持 text / raw。');
-      }
+          : LoreReadLocator.parseStoryView(_str(args['view']))!;
       final limit = view == LoreStoryReadView.raw
           ? math.min(120, math.max(1, _int(args['limit']) ?? 60))
           : math.min(100, math.max(1, _int(args['limit']) ?? 40));
@@ -1651,9 +1632,10 @@ class StoryEditorToolExecutor {
         isActive: isActive,
         addCancelListener: addCancelListener,
         removeCancelListener: removeCancelListener,
+        allowPayloadTrimming: (_) => false,
         invoke: (token) async {
           final result = await provider.readStory(request, cancelToken: token);
-          return result.toJson();
+          return result.toToolJson(_loreResultBudget);
         },
       );
     }
@@ -1662,19 +1644,7 @@ class StoryEditorToolExecutor {
       final entryId = _str(args['entryId']);
       final section = args['section'] == null
           ? LoreRoguelikeSection.summary
-          : switch (_str(args['section'])) {
-              'summary' => LoreRoguelikeSection.summary,
-              'relics' || 'relic' => LoreRoguelikeSection.relics,
-              'squads' || 'squad' => LoreRoguelikeSection.squads,
-              'endings' || 'ending' => LoreRoguelikeSection.endings,
-              _ => null,
-            };
-      if (section == null) {
-        return _toolError(
-          'INVALID_OPERATION',
-          'target=roguelike 时 section 仅支持 summary / relics / squads / endings。',
-        );
-      }
+          : LoreReadLocator.parseRoguelikeSection(_str(args['section']))!;
       final cursor = math.max(0, _int(args['cursor']) ?? 0);
       final limit = math.min(50, math.max(1, _int(args['limit']) ?? 20));
       final request = LoreRoguelikeReadRequest(
@@ -1698,8 +1668,7 @@ class StoryEditorToolExecutor {
         isActive: isActive,
         addCancelListener: addCancelListener,
         removeCancelListener: removeCancelListener,
-        pageCursor: cursor,
-        pagedListKey: 'items',
+        allowPayloadTrimming: (_) => false,
         invoke: (token) async {
           final result = await provider.readRoguelike(
             request,
@@ -1728,16 +1697,16 @@ class StoryEditorToolExecutor {
         dedupeCounts,
       );
       if (duplicate != null) return duplicate;
+      // 专辑清单与曲目清单由 Provider 按预算分页，禁止执行器二次裁剪；
+      // 单曲 LRC 歌词为非分页长文本，允许在超预算时安全裁剪以避免长歌词回归。
+      final isSongLyricsRead = songCid != null && songCid.isNotEmpty;
       return _executeLoreCall(
         dedupeKey,
         dedupeCounts: dedupeCounts,
         isActive: isActive,
         addCancelListener: addCancelListener,
         removeCancelListener: removeCancelListener,
-        pageCursor: cursor,
-        pagedListKey: (songCid == null || songCid.isEmpty)
-            ? ((albumCid == null || albumCid.isEmpty) ? 'albums' : 'songs')
-            : null,
+        allowPayloadTrimming: (_) => isSongLyricsRead,
         invoke: (token) async {
           final result = await provider.readMusic(request, cancelToken: token);
           return result.toJson();
@@ -1750,33 +1719,13 @@ class StoryEditorToolExecutor {
       final startPage = math.max(1, _int(args['startPage']) ?? 1);
       final pageCount = math.min(6, math.max(1, _int(args['pageCount']) ?? 4));
       final rawPageNumbers = args['pageNumbers'];
-      if (rawPageNumbers != null && rawPageNumbers is! List) {
-        return _toolError('INVALID_OPERATION', 'pageNumbers 必须是正整数数组。');
-      }
-      final pageNumbers = <int>[];
-      if (rawPageNumbers is List) {
-        for (final item in rawPageNumbers) {
-          final parsed = _int(item);
-          if (parsed == null || parsed < 1) {
-            return _toolError('INVALID_OPERATION', 'pageNumbers 仅支持正整数页码。');
-          }
-          pageNumbers.add(parsed);
-        }
-      }
-      final rawDetailMode = args['detailMode'];
-      final detailMode = rawDetailMode == null
+      final pageNumbers = <int>[
+        if (rawPageNumbers is List)
+          for (final item in rawPageNumbers) _int(item)!,
+      ];
+      final detailMode = args['detailMode'] == null
           ? LoreComicDetailMode.sheet
-          : switch (_str(rawDetailMode)) {
-              'sheet' => LoreComicDetailMode.sheet,
-              'single' => LoreComicDetailMode.single,
-              _ => null,
-            };
-      if (detailMode == null) {
-        return _toolError(
-          'INVALID_OPERATION',
-          'detailMode 仅支持 sheet / single。',
-        );
-      }
+          : LoreReadLocator.parseComicDetailMode(_str(args['detailMode']))!;
       final requestedIncludeImages = args['includeImages'] is bool
           ? args['includeImages'] as bool
           : episodeCid != null;
@@ -1912,17 +1861,11 @@ class StoryEditorToolExecutor {
         }
         if (notices.isNotEmpty) payload['notices'] = notices;
 
-        final bounded = _boundLorePayload(
-          payload,
-          pageCursor: cursor,
-          pagedListKey: episodeCid == null
-              ? ((comicCid == null || comicCid.isEmpty) ? 'comics' : 'episodes')
-              : null,
-        );
+        final bounded = _boundLorePayload(payload, allowTrimming: false);
         if (bounded == null) {
           return _toolError(
-            'RESULT_TOO_LARGE',
-            '结果过大且无法安全裁剪，请收窄检索条件或分页读取。',
+            LoreErrorCode.resultTooLarge,
+            '返回结果超出 $_loreResultBudget 字符预算，请收窄检索条件、缩小 limit 或分页读取。',
           );
         }
         if (dedupeCounts != null) {
@@ -1939,27 +1882,10 @@ class StoryEditorToolExecutor {
         removeCancelListener?.call(onCancel);
       }
     }
-    final personId = _str(args['personId']);
-    if (personId == null) {
-      return _toolError('INVALID_OPERATION', 'target=character 时 personId 必填。');
-    }
+    final personId = _str(args['personId'])!;
     final section = args['section'] == null
         ? LoreCharacterSection.all
-        : switch (_str(args['section'])) {
-            'all' => LoreCharacterSection.all,
-            'profile' => LoreCharacterSection.profile,
-            'appearances' => LoreCharacterSection.appearances,
-            'modules' => LoreCharacterSection.modules,
-            'voices' => LoreCharacterSection.voices,
-            'skins' => LoreCharacterSection.skins,
-            _ => null,
-          };
-    if (section == null) {
-      return _toolError(
-        'INVALID_OPERATION',
-        'section 仅支持 all / profile / appearances / modules / voices / skins。',
-      );
-    }
+        : LoreReadLocator.parseCharacterSection(_str(args['section']))!;
     final formId = _str(args['formId']);
     final entryId = _str(args['entryId']);
     final cursor = math.max(0, _int(args['cursor']) ?? 0);
@@ -1980,22 +1906,25 @@ class StoryEditorToolExecutor {
       dedupeCounts,
     );
     if (duplicate != null) return duplicate;
-    final pagedListKey = switch (section) {
-      LoreCharacterSection.all || LoreCharacterSection.appearances =>
-        'appearances',
-      LoreCharacterSection.modules => 'modules',
-      LoreCharacterSection.voices => 'voices',
-      LoreCharacterSection.skins => 'skins',
-      LoreCharacterSection.profile => null,
-    };
     return _executeLoreCall(
       dedupeKey,
       dedupeCounts: dedupeCounts,
       isActive: isActive,
       addCancelListener: addCancelListener,
       removeCancelListener: removeCancelListener,
-      pageCursor: cursor,
-      pagedListKey: pagedListKey,
+      // Provider 已分页的 appearances/modules/voices/skins 禁止在执行器侧二次裁剪；
+      // 非分页的 profile（以及无 appearances 时的 all）保留安全裁剪，避免长档案正文回归。
+      allowPayloadTrimming: (payload) {
+        if (section == LoreCharacterSection.profile) return true;
+        if (section == LoreCharacterSection.all) {
+          final hasPagedAppearances =
+              (payload['appearances'] is List &&
+                  (payload['appearances'] as List).isNotEmpty) ||
+              payload['nextCursor'] != null;
+          return !hasPagedAppearances;
+        }
+        return false;
+      },
       invoke: (token) async {
         final result = await provider.readCharacter(
           request,
@@ -2249,8 +2178,7 @@ class StoryEditorToolExecutor {
     Map<String, int>? dedupeCounts,
     void Function(void Function() listener)? addCancelListener,
     void Function(void Function() listener)? removeCancelListener,
-    int? pageCursor,
-    String? pagedListKey,
+    bool Function(Map<String, Object?> payload)? allowPayloadTrimming,
   }) async {
     final token = LoreCancelToken();
     void onCancel() => token.cancel();
@@ -2263,15 +2191,17 @@ class StoryEditorToolExecutor {
       if (token.isCancelled || !isActive()) {
         return _toolError('CANCELLED', '运行已停止，已取消档案读取。');
       }
+      final allowTrimming = allowPayloadTrimming?.call(payload) ?? true;
       final bounded = _boundLorePayload(
         payload,
-        pageCursor: pageCursor,
-        pagedListKey: pagedListKey,
+        allowTrimming: allowTrimming,
       );
       if (bounded == null) {
         return _toolError(
-          'RESULT_TOO_LARGE',
-          '结果过大且无法安全裁剪，请收窄检索条件或分页读取。',
+          LoreErrorCode.resultTooLarge,
+          allowTrimming
+              ? '结果过大且无法安全裁剪，请收窄检索条件或分页读取。'
+              : '返回结果超出 $_loreResultBudget 字符预算，请收窄检索条件、缩小 limit 或分页读取。',
         );
       }
       // 仅在调用成功返回后记入本轮去重计数，避免失败或取消后阻塞同参重试。
@@ -2287,23 +2217,22 @@ class StoryEditorToolExecutor {
     }
   }
 
-  /// 将档案结果控制在字符预算内，超出时按列表尾部批量裁剪并同步修正分页游标。
+  /// 将档案结果控制在字符预算内；非分页结果超出时按列表尾部裁剪，Provider 已分页结果禁止二次裁剪直接返回 null 触发 `RESULT_TOO_LARGE`。
   static (Map<String, Object?>, String)? _boundLorePayload(
     Map<String, Object?> payload, {
-    int? pageCursor,
-    String? pagedListKey,
+    bool allowTrimming = true,
   }) {
     var encoded = jsonEncode(payload);
     if (encoded.length <= _loreResultBudget) {
       return (payload, encoded);
     }
+    if (!allowTrimming) {
+      return null;
+    }
     final decoded = jsonDecode(encoded) as Map;
     final mutable = <String, Object?>{
       for (final entry in decoded.entries) entry.key.toString(): entry.value,
     };
-    final initialPagedCount = pagedListKey != null && mutable[pagedListKey] is List
-        ? (mutable[pagedListKey] as List).length
-        : null;
     mutable['truncated'] = true;
     final notices = <String>[
       for (final item in (mutable['notices'] as List?) ?? const []) '$item',
@@ -2315,15 +2244,6 @@ class StoryEditorToolExecutor {
     while (encoded.length > _loreResultBudget) {
       if (!_trimLargestLoreList(mutable, encoded.length)) {
         return null;
-      }
-      if (pageCursor != null &&
-          pagedListKey != null &&
-          initialPagedCount != null &&
-          mutable[pagedListKey] is List) {
-        final kept = (mutable[pagedListKey] as List).length;
-        if (kept < initialPagedCount && kept > 0) {
-          mutable['nextCursor'] = pageCursor + kept;
-        }
       }
       encoded = jsonEncode(mutable);
     }

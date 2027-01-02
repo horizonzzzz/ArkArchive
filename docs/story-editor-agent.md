@@ -108,7 +108,7 @@
 | 共享 | `story_preview` | `route`（可选，键为 `decision` 引用） | 执行离屏虚拟时钟试播，返回轨迹、检查项、时长口径与画面摘要 |
 | 共享 | `evidence_read` | `reportId`、`fromMs`、`toMs`、`frameId`、`commandRef`、`beatRef`、`includeImage` | 按引用或时间窗调取试播证据；`includeImage` 仅在 `includeEvidenceImage: true` 时暴露 |
 | 共享（条件） | `lore_search` | `scope`、`sourceTypes`（`story`/`module`/`voice`/`skin`/`roguelike`/`music`/`comic`）、`query`、`chapter`、`groupType`、`speaker`、`personId`、`formId`、`lineTypes`、`sort`、`limit`、`maxHitsPerStory` | 仅注入 `EditorLoreProvider` 时暴露；`query`/`chapter`/`groupType`/`speaker`/`personId`/`formId`/`sourceTypes` 至少填一项；只读检索随包剧情、人物档案、模组、语音、时装、集成战略，以及塞壬唱片与《泰拉记事社》官方漫画目录元数据。`scope=dialogue` 或传剧情专属过滤时默认不混入扩展档案；`formId` 仅适用于 `module`/`voice`/`skin`（省略 `sourceTypes` 时自动收敛至这三类）或 `scope=character`，与剧情范围/过滤冲突时报错。返回结果包含 `searchedSources`/`skippedSources`、真实 `source`（`local_bundle`/`remote_cache`/`mixed`），每条 `extraHits` 附带可直接传给 `lore_read` 的精准 `readArgs`（含 `entryId`） |
-| 共享（条件） | `lore_read` | `target`（`story`/`character`/`roguelike`/`music`/`comic`）、`storyPath`/`personId`/`formId`/`topicId`/`entryId`/`albumCid`/`songCid`/`comicCid`/`episodeCid`、`section`、`view`（`text`/`raw`）、`startPage`/`pageCount`/`pageNumbers`/`includeImages`/`detailMode`（`sheet`/`single`）与分页参数 | 仅注入 `EditorLoreProvider` 时暴露；长列表分页统一按 16,000 字符预算实时切片并精确生成 `nextCursor`（不跳条目，单条超长安全截断）；`target=character` 默认 `section=all` 仅返 `profile`+`appearances` 并附 `extraCounts`，按需指定 `modules`/`voices`/`skins` 并支持 `entryId` 精准读取单条，多形态干员未指定 `formId` 时按 `voiceLangsByForm` 分形态返回语种与声优；`target=roguelike` 支持读取主题清单与分节明细（传 `topicId+entryId` 省略 `section` 时自动跨分节定位）；`target=music` 读取专辑简介与 LRC 歌词；`target=comic` 读取漫画简介/话数（详情缓存带 30 分钟 TTL 与离线回退），显式越界页码严格返回 `INVALID_OPERATION`，支持视觉时按 `detailMode=sheet` 返回 2~6 页对照拼图或 `detailMode=single` 单页高清图；`view=raw` 走内存 LRU（默认 `8`）与瞬态下载（`15s` 超时），失败自动回退 `view=text` |
+| 共享（条件） | `lore_read` | `target`（`story`/`character`/`roguelike`/`music`/`comic`）、`storyPath`/`personId`/`formId`/`topicId`/`entryId`/`albumCid`/`songCid`/`comicCid`/`episodeCid`、`section`、`view`（`text`/`raw`）、`startPage`/`pageCount`/`pageNumbers`/`includeImages`/`detailMode`（`sheet`/`single`）与分页参数 | 注入 `EditorLoreProvider` 后可用。优先使用搜索结果中的 `readArgs`，详见下方档案查询与分页约定。 |
 | 共享（写权限） | `asset_import` | 内置：`attachmentRef`；MCP：`filePath`（必填）、`name`（可选） | 校验魔数、图片尺寸与配额后暂存并返回 `assetRef`；MCP 端须处于活跃编辑回合，否则返回 `EDIT_SESSION_REQUIRED`（打断返 `EDIT_INTERRUPTED`，超时返 `EDIT_SESSION_TIMEOUT`） |
 | 共享（写权限） | `story_patch` | `operations`（必填）、`baseRevision`（必填）、`requestId`、`dryRun` | 预演或提交批量事务，支持 `requestId` 幂等校验（内容不同抛 `REQUEST_ID_CONFLICT`）；MCP 端（含 `dryRun`）须处于活跃编辑回合，未开启返 `EDIT_SESSION_REQUIRED`，被「停止并接管」打断返 `EDIT_INTERRUPTED`，空闲超时返 `EDIT_SESSION_TIMEOUT` |
 | 内置专用 | `attachment_usage_propose` | `attachmentRef`（必填）、`targetBeatRef`、`assetCategory`、`reason` | 仅 `canWrite` 时暴露；固定请求将附件用途升级为作品素材并暂停等待用户确认 |
@@ -120,6 +120,22 @@
 | MCP 专用 | `story_undo` | `projectId`、`expectedBaseRevision` | 仅处于活跃编辑回合时可用，未开启时返回 `EDIT_SESSION_REQUIRED`；撤销当前 MCP 会话在绑定作品上的最近一次批次（中间有其他编辑则拒绝） |
 
 `kMcpForbiddenTools = {'image_propose', 'attachment_usage_propose'}` 在 MCP 工具列表与调用分发层双重拦截。
+
+### 档案查询与分页
+
+Agent 与 MCP 共用 `LoreReadLocator` 和 `StoryEditorToolExecutor`。读取搜索命中时优先原样传入 `readArgs`。混用其他目标的字段、精确读取时同时传正数游标、视图与锚点冲突等情况会返回 `INVALID_OPERATION`。已有的剧情、人物、集成战略和媒体未找到错误码保持兼容。
+
+| 目标 | 定位与边界 |
+| --- | --- |
+| `story` | `storyPath` 必填。文本用 `anchorLineIndex`，原始脚本可用 `anchorCommandIndex`。原始脚本只在内存中缓存最近 8 篇，瞬态下载超时 15 秒，失败时回退随包文本。 |
+| `character` | `personId` 必填。默认 `all` 返回档案、出场及 `extraCounts`。出场按人物合并，单独请求 `appearances` 不接受 `formId`。形态归属错误返回 `FORM_MISMATCH`。 |
+| 人物扩展 | `modules`、`voices`、`skins` 可按 `entryId` 精确读取。跨形态重名时返回 `AMBIGUOUS_ENTRY` 与可用形态，补充 `formId` 后重试。未命中返回 `RESOURCE_NOT_FOUND`。多形态语种按 `voiceLangsByForm` 分组。 |
+| `roguelike` | 不传 `topicId` 返回主题列表。指定条目或非摘要分区时须传主题。传入 `topicId` 与 `entryId` 可省略分区，自动在藏品、小队和结局中查找。 |
+| `music` | `albumCid` 读取专辑简介与曲目，`songCid` 读取单曲及 LRC 歌词。同时指定时校验归属。 |
+| `comic` | 通过 `comicCid` 获取简介和话数。详情缓存 30 分钟，支持离线回退。读页须同时传 `episodeCid`，越界返回 `INVALID_OPERATION`。支持视觉时，`sheet` 返回最多 6 页的对照拼图，`single` 返回单页图。 |
+
+人物、集成战略和媒体列表由 Provider 根据最终 JSON 的 16,000 字符预算决定页长。沿用相同查询条件，把 `nextCursor` 作为下一页的 `cursor`，省略 `nextCursor` 表示结束。单条超长时优先保留定位字段并标记 `truncated`。执行器不会删除已分页的条目，无法在预算内返回时报告 `RESULT_TOO_LARGE`。剧情文本按实际返回的完整行更新 `nextStartIndex`，原始脚本按指令更新 `nextCommandIndex` 和 `endCommandIndex`。检索结果、非分页档案和歌词仍支持裁剪。
+
 
 ### `story_patch` 操作集与稳定引用
 

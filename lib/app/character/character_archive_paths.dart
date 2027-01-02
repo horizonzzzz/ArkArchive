@@ -12,3 +12,47 @@ String characterDetailFilename(String id) {
       : id.replaceFirst(':', '_');
   return '$stem.json';
 }
+
+final _safeVoiceAudioDirPattern = RegExp(r'^[a-z0-9_]+$');
+
+/// 解析语种实际使用的音频目录名（优先采用安全的上游 `audioDir`）。
+String resolveVoiceAudioDir({
+  required String lang,
+  String audioDir = '',
+}) {
+  final normalized = audioDir.trim().toLowerCase();
+  if (normalized.isNotEmpty && _safeVoiceAudioDirPattern.hasMatch(normalized)) {
+    return normalized;
+  }
+  return switch (lang) {
+    'CN_MANDARIN' => 'voice_cn',
+    'JP' => 'voice',
+    'EN' => 'voice_en',
+    'KR' => 'voice_kr',
+    _ => 'voice_custom',
+  };
+}
+
+/// 根据上游 `audioDir`（优先）或语种枚举与 voiceId 生成候选音频 URL（优先 `.mp3`，回退 `.wav`）。
+List<Uri> characterVoiceAudioCandidates({
+  required String lang,
+  required String wordKey,
+  required String voiceId,
+  String audioDir = '',
+}) {
+  final dir = resolveVoiceAudioDir(lang: lang, audioDir: audioDir);
+  final key = wordKey.toLowerCase();
+  final id = voiceId.toLowerCase();
+  return [
+    Uri(
+      scheme: 'https',
+      host: 'torappu.prts.wiki',
+      pathSegments: ['assets', 'audio', dir, key, '$id.mp3'],
+    ),
+    Uri(
+      scheme: 'https',
+      host: 'torappu.prts.wiki',
+      pathSegments: ['assets', 'audio', dir, key, '$id.wav'],
+    ),
+  ];
+}

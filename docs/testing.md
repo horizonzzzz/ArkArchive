@@ -1,6 +1,8 @@
 # 测试编写规范
 
-本文规定本仓库后续新增、修改与清理测试用例时的组织方式、反冗余约束、公共 helper 复用规则及回归红线，适用于所有 Dart/Flutter 测试与相关维护脚本测试。`.github/workflows/build.yml` 中的 `check` job 会在推送与 PR 时运行 `flutter analyze` 和 `flutter test`，所有平台构建与发布任务都依赖该门禁通过。
+本文规定本仓库后续新增、修改与清理测试用例时的组织方式、反冗余约束、公共 helper 复用规则及回归红线，适用于所有 Dart/Flutter 测试与相关维护脚本测试。`.github/workflows/build.yml` 中的 `check` job 会在推送与 PR 时依次运行 `dart tool/build_assets.dart --verify-only`、`flutter analyze` 和 `flutter test`，所有平台构建与发布任务都依赖该门禁通过。
+
+资源变更可先运行 `flutter test --no-pub test/tool/asset_pipeline_test.dart test/tool/asset_remote_verify_test.dart test/tool/asset_query_contract_test.dart`，覆盖快照和回滚、模拟网络响应、真实随包索引到共享工具的逐条读回。统一构建通过 `ARK_ASSET_STAGE` 指向暂存目录。实网探测使用[独立工作流](../.github/workflows/asset-health.yml)，不依赖普通测试开启联网开关。
 
 ## 1. 文件组织与新增约束
 

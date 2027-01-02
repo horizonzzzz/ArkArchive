@@ -38,7 +38,7 @@
 3. **多角色共用立绘检索（`sharedPersonIds` 与 `tool/data/editor_art_shared.json`）**：
    - `characterArt[baseKey].sharedPersonIds`（可选数组，保持 `schema: 1` 向后兼容）仅补充检索关联人物 ID，不改变 `personId` 主归属与卡片标题。
    - 构建器自动汇总两类共用关系：`artCandidates` 冲突键（`ambiguousArtKeys`）和显式 `null` 忽略键下仍出现的 `artCandidates`（如通用干员剪影 `char_013_riop`、`char_016_medic`），再合并可选人工表 `tool/data/editor_art_shared.json` 中的补充关联（自动剔除与 `personId` 重复的 ID）。
-   - 构建报告 `build/editor_materials/report.json` 同时输出 `unboundOperatorAvgCandidates`，提示尚未绑定到干员、但在单人站台时说话人高比例命中干员的 `avg_npc_*` / `avgnew_npc_*` 键，供人工复核录入 `tool/data/editor_art_overrides.json`。
+   - 构建报告 `build/assets/reports/editor/report.json` 同时输出 `unboundOperatorAvgCandidates`，提示尚未绑定到干员、但在单人站台时说话人高比例命中干员的 `avg_npc_*` / `avgnew_npc_*` 键，供人工复核录入 `tool/data/editor_art_overrides.json`。
 
 ### 离线视觉打标与增量补标流程
 
@@ -61,12 +61,10 @@
 1. 离线重建索引：
 
    ```bash
-   dart run tool/editor_materials/build.dart --offline \
-     --cache .cache/editor-materials \
-     --stories-cache .cache/character-archive/stories
+   dart tool/build_assets.dart --offline
    ```
 
-   `--cache` 与 `--stories-cache` 指向本地已有缓存，离线模式不会访问网络，也不会调用大模型。
+   [统一入口](character-archive.md#构建验收与打包)从缓存和最新人工表重建四组产物，不会访问网络或调用大模型。只预览差异可加 `--dry-run`。上游变量表缺少的历史键 `$p_atk_smg_n`、`$sys_friend_intro` 和 `$sys_friend_loop` 保留告警，新增缺口会阻止发布。
 
 2. 运行测试校验：
 

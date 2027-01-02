@@ -301,11 +301,16 @@ Future<void> writeOutput(
   }
 }
 
-Future<int> buildArchive(BuildOptions options, http.Client client) async {
+Future<int> buildArchive(
+  BuildOptions options,
+  http.Client client, {
+  Directory? dataDir,
+}) async {
   final loader = SourceLoader(options, client);
   final catalog = CharacterCatalog();
-  final dataDirectory = File.fromUri(Platform.script).parent.parent.uri
-      .resolve('data/');
+  final dataDirectory =
+      dataDir?.uri ??
+      File.fromUri(Platform.script).parent.parent.uri.resolve('data/');
   Future<dynamic> config(String name) async => jsonDecode(
     await File.fromUri(dataDirectory.resolve(name)).readAsString(),
   );

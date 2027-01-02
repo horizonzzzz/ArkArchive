@@ -239,39 +239,18 @@ class CharacterVoiceLang {
       audioDir = _text(json, 'audioDir').trim().toLowerCase(),
       cv = _strings(json['cv']);
 
-  static final _safeAudioDirPattern = RegExp(r'^[a-z0-9_]+$');
-
   final String lang, label, group, wordKey, audioDir;
   final List<String> cv;
 
   String get displayLabel => label.isNotEmpty ? label : lang;
 
   /// 根据上游 `audioDir`（优先）或语种枚举与 voiceId 生成候选音频 URL（优先 `.mp3`，回退 `.wav`）。
-  List<Uri> audioCandidates(String voiceId) {
-    final dir = audioDir.isNotEmpty && _safeAudioDirPattern.hasMatch(audioDir)
-        ? audioDir
-        : switch (lang) {
-            'CN_MANDARIN' => 'voice_cn',
-            'JP' => 'voice',
-            'EN' => 'voice_en',
-            'KR' => 'voice_kr',
-            _ => 'voice_custom',
-          };
-    final key = wordKey.toLowerCase();
-    final id = voiceId.toLowerCase();
-    return [
-      Uri(
-        scheme: 'https',
-        host: 'torappu.prts.wiki',
-        pathSegments: ['assets', 'audio', dir, key, '$id.mp3'],
-      ),
-      Uri(
-        scheme: 'https',
-        host: 'torappu.prts.wiki',
-        pathSegments: ['assets', 'audio', dir, key, '$id.wav'],
-      ),
-    ];
-  }
+  List<Uri> audioCandidates(String voiceId) => characterVoiceAudioCandidates(
+    lang: lang,
+    wordKey: wordKey,
+    voiceId: voiceId,
+    audioDir: audioDir,
+  );
 }
 
 class CharacterVoiceLine {
