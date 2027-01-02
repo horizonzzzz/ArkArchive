@@ -26,11 +26,16 @@ import 'package:arknights_story_player/app/cache/cache_job.dart';
 import 'package:arknights_story_player/app/cache/cache_page.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/app/character/character_archive_page.dart';
+import 'package:arknights_story_player/app/character/character_detail_page.dart';
 import 'package:arknights_story_player/app/character/character_replay.dart';
 import 'package:arknights_story_player/app/collections/collections_page.dart';
 import 'package:arknights_story_player/app/collections/collections_store.dart';
 import 'package:arknights_story_player/app/export/export_job.dart';
 import 'package:arknights_story_player/app/export/story_export_page.dart';
+import 'package:arknights_story_player/app/lore_extra/lore_extra_format.dart';
+import 'package:arknights_story_player/app/lore_extra/lore_extra_search.dart';
+import 'package:arknights_story_player/app/lore_extra/roguelike_archive_data.dart';
+import 'package:arknights_story_player/app/lore_extra/roguelike_archive_page.dart';
 import 'package:arknights_story_player/app/story_index/asset_bundle_reader.dart';
 import 'package:arknights_story_player/app/story_index/app_lore_provider.dart';
 import 'package:arknights_story_player/app/story_index/story_fulltext_panel.dart';
@@ -89,10 +94,13 @@ class _StoryLauncherState extends State<StoryLauncher> {
   late final StoryRepository _repository =
       widget.repository ?? StoryRepository(_ownedAssets!);
   late final CharacterRepository _characterRepository = CharacterRepository();
+  late final RoguelikeRepository _roguelikeRepository = RoguelikeRepository();
   late final AppLoreProvider _loreProvider = AppLoreProvider(
     storyEngineLoader: _loadStorySearchEngine,
     characterRepository: _characterRepository,
     storyRepository: _repository,
+    extraSearchEngineLoader: _loadLoreExtraSearchEngine,
+    roguelikeRepository: _roguelikeRepository,
   );
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
@@ -116,6 +124,8 @@ class _StoryLauncherState extends State<StoryLauncher> {
   StoryFulltextStatus _fulltextStatus = const StoryFulltextStatus();
   StorySearchEngine? _storySearchEngine;
   Future<StorySearchEngine>? _storySearchEngineFuture;
+  LoreExtraSearchEngine? _loreExtraSearchEngine;
+  Future<LoreExtraSearchEngine?>? _loreExtraSearchEngineFuture;
   bool _searchHubActivated = false;
   String? _fulltextPersonId;
   String? _fulltextPersonName;
@@ -352,6 +362,139 @@ class _StoryLauncherState extends State<StoryLauncher> {
       Error.throwWithStackTrace(error, st);
     });
     return _storySearchEngineFuture!;
+  }
+
+  Future<LoreExtraSearchEngine?> _loadLoreExtraSearchEngine() {
+    if (_loreExtraSearchEngine != null) {
+      return Future<LoreExtraSearchEngine?>.value(_loreExtraSearchEngine);
+    }
+    final existing = _loreExtraSearchEngineFuture;
+    if (existing != null) return existing;
+    final future = LoreExtraSearchEngine.open()
+        .then<LoreExtraSearchEngine?>((engine) {
+          if (mounted) {
+            setState(() => _loreExtraSearchEngine = engine);
+          } else {
+            _loreExtraSearchEngine = engine;
+          }
+          return engine;
+        })
+        .catchError((Object _) {
+          _loreExtraSearchEngineFuture = null;
+          return null;
+        });
+    _loreExtraSearchEngineFuture = future;
+    return future;
+  }
+
+  Future<void> _openCharacterById(
+    String personId, {
+    CharacterDetailTab initialTab = CharacterDetailTab.profile,
+    String? initialFormId,
+    String? highlightModuleId,
+    String? highlightVoiceId,
+    String? highlightSkinId,
+  }) async {
+    try {
+      final index = await _characterRepository.loadIndex();
+      final person = index.people.where((p) => p.id == personId).firstOrNull;
+      if (person == null || !mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => CharacterDetailPage(
+            person: person,
+            index: index,
+            repository: _characterRepository,
+            store: _repository.store,
+            collections: _collections,
+            onReplay: _openCharacterReplay,
+            onSearchAllLines: _openPersonFulltextSearch,
+            initialTab: initialTab,
+            initialFormId: initialFormId,
+            highlightModuleId: highlightModuleId,
+            highlightVoiceId: highlightVoiceId,
+            highlightSkinId: highlightSkinId,
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        AkToast.show(context, '无法打开对应人物档案', tone: AkToastTone.danger);
+      }
+    }
+  }
+
+  Future<void> _openRoguelikeArchive({
+    String? initialTopicId,
+    RoguelikeArchiveTab initialTab = RoguelikeArchiveTab.relics,
+    String? highlightEntryId,
+  }) async {
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => RoguelikeArchivePage(
+          repository: _roguelikeRepository,
+          store: _repository.store,
+          collections: _collections,
+          initialTopicId: initialTopicId,
+          initialTab: initialTab,
+          highlightEntryId: highlightEntryId,
+          onOpenCharacter: (personId) => unawaited(_openCharacterById(personId)),
+        ),
+      ),
+    );
+  }
+
+  void _openExtraSearchHit(LoreExtraHit hit) {
+    final doc = hit.doc;
+    switch (doc.source) {
+      case LoreExtraSourceType.module:
+        if (doc.personId.isNotEmpty) {
+          unawaited(
+            _openCharacterById(
+              doc.personId,
+              initialTab: CharacterDetailTab.modules,
+              initialFormId: doc.formId.isEmpty ? null : doc.formId,
+              highlightModuleId: doc.entryId,
+            ),
+          );
+        }
+      case LoreExtraSourceType.voice:
+        if (doc.personId.isNotEmpty) {
+          unawaited(
+            _openCharacterById(
+              doc.personId,
+              initialTab: CharacterDetailTab.voices,
+              initialFormId: doc.formId.isEmpty ? null : doc.formId,
+              highlightVoiceId: doc.entryId,
+            ),
+          );
+        }
+      case LoreExtraSourceType.skin:
+        if (doc.personId.isNotEmpty) {
+          unawaited(
+            _openCharacterById(
+              doc.personId,
+              initialTab: CharacterDetailTab.gallery,
+              initialFormId: doc.formId.isEmpty ? null : doc.formId,
+              highlightSkinId: doc.entryId,
+            ),
+          );
+        }
+      case LoreExtraSourceType.roguelike:
+        final tab = switch (doc.subType) {
+          'squad' => RoguelikeArchiveTab.squads,
+          'ending' => RoguelikeArchiveTab.endings,
+          _ => RoguelikeArchiveTab.relics,
+        };
+        unawaited(
+          _openRoguelikeArchive(
+            initialTopicId: doc.topicId.isEmpty ? null : doc.topicId,
+            initialTab: tab,
+            highlightEntryId: doc.entryId,
+          ),
+        );
+    }
   }
 
   Future<void> _ensureSearchEngineLoaded() async {
@@ -2942,6 +3085,14 @@ class _StoryLauncherState extends State<StoryLauncher> {
     _page = 5;
   });
 
+  Widget _roguelikeShortcut() => AkIconButton(
+    key: const Key('roguelike-shortcut-btn'),
+    size: AkControlSize.sm,
+    tooltip: '集成战略档案',
+    onPressed: () => unawaited(_openRoguelikeArchive()),
+    icon: Icons.explore_outlined,
+  );
+
   Widget _collectionsShortcut() => AkIconButton(
     key: const Key('collections-shortcut-btn'),
     size: AkControlSize.sm,
@@ -3003,7 +3154,7 @@ class _StoryLauncherState extends State<StoryLauncher> {
         AkPageHeader(
           key: const Key('catalog-header'),
           title: '剧情馆',
-          trailing: _headerShortcuts(),
+          trailing: _headerShortcuts(extra: [_roguelikeShortcut()]),
           bottom: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -3147,6 +3298,14 @@ class _StoryLauncherState extends State<StoryLauncher> {
                             setState(() => _storySearchEngine = engine);
                           }
                         },
+                        extraEngine: _loreExtraSearchEngine,
+                        extraEngineLoader: _loadLoreExtraSearchEngine,
+                        onExtraEngineReady: (extra) {
+                          if (mounted && _loreExtraSearchEngine != extra) {
+                            setState(() => _loreExtraSearchEngine = extra);
+                          }
+                        },
+                        onOpenExtraHit: _openExtraSearchHit,
                         onStatusChanged: (status) {
                           if (mounted) {
                             setState(() => _fulltextStatus = status);

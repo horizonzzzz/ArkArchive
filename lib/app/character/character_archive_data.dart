@@ -183,15 +183,107 @@ class CharacterProfile {
 class CharacterArtwork {
   CharacterArtwork.fromJson(Map<String, dynamic> json)
     : url = _text(json, 'url'),
+      thumbnailUrl = _text(json, 'thumbnailUrl'),
       kind = _text(json, 'kind'),
-      formId = _text(json, 'formId');
-  final String url, kind, formId;
+      formId = _text(json, 'formId'),
+      skinId = _text(json, 'skinId'),
+      title = _text(json, 'title'),
+      brand = _text(json, 'brand'),
+      dialog = _text(json, 'dialog'),
+      usage = _text(json, 'usage'),
+      description = _text(json, 'description'),
+      drawer = _text(json, 'drawer'),
+      obtain = _text(json, 'obtain');
+
+  final String url, thumbnailUrl, kind, formId;
+  final String skinId, title, brand, dialog, usage, description, drawer, obtain;
+
+  bool get isSkin => kind == 'skin';
+  bool get isRegular => kind == 'elite0' || kind == 'elite2';
+  bool get isAvg => kind == 'avg';
+
   String get label => switch (kind) {
     'elite0' => '基础立绘',
     'elite2' => '精英二立绘',
     'avatar' => '头像',
+    'skin' => title.isNotEmpty ? title : '时装',
     _ => '剧情立绘',
   };
+}
+
+class CharacterModule {
+  CharacterModule.fromJson(Map<String, dynamic> json)
+    : id = _text(json, 'id'),
+      formId = _text(json, 'formId'),
+      name = _text(json, 'name'),
+      type = _text(json, 'type'),
+      code = _text(json, 'code'),
+      desc = _text(json, 'desc'),
+      unlock = _text(json, 'unlock'),
+      missions = _strings(json['missions']);
+
+  final String id, formId, name, type, code, desc, unlock;
+  final List<String> missions;
+
+  bool get isInitial => type == 'INITIAL';
+  bool appliesTo(String targetFormId) =>
+      formId.isEmpty || targetFormId.isEmpty || formId == targetFormId;
+}
+
+class CharacterVoiceLang {
+  CharacterVoiceLang.fromJson(Map<String, dynamic> json)
+    : lang = _text(json, 'lang'),
+      label = _text(json, 'label'),
+      group = _text(json, 'group'),
+      wordKey = _text(json, 'wordKey'),
+      cv = _strings(json['cv']);
+
+  final String lang, label, group, wordKey;
+  final List<String> cv;
+
+  String get displayLabel => label.isNotEmpty ? label : lang;
+
+  /// 根据语种与 voiceId 生成候选音频 URL（优先 `.mp3`，回退 `.wav`）。
+  List<Uri> audioCandidates(String voiceId) {
+    final dir = switch (lang) {
+      'CN_MANDARIN' => 'voice_cn',
+      'JP' => 'voice',
+      'EN' => 'voice_en',
+      'KR' => 'voice_kr',
+      _ => 'voice_custom',
+    };
+    final key = wordKey.toLowerCase();
+    final id = voiceId.toLowerCase();
+    return [
+      Uri(
+        scheme: 'https',
+        host: 'torappu.prts.wiki',
+        pathSegments: ['assets', 'audio', dir, key, '$id.mp3'],
+      ),
+      Uri(
+        scheme: 'https',
+        host: 'torappu.prts.wiki',
+        pathSegments: ['assets', 'audio', dir, key, '$id.wav'],
+      ),
+    ];
+  }
+}
+
+class CharacterVoiceLine {
+  CharacterVoiceLine.fromJson(Map<String, dynamic> json)
+    : id = _text(json, 'id'),
+      formId = _text(json, 'formId'),
+      title = _text(json, 'title'),
+      text = _text(json, 'text'),
+      category = _text(json, 'category'),
+      unlock = _text(json, 'unlock'),
+      index = _integer(json, 'index');
+
+  final String id, formId, title, text, category, unlock;
+  final int index;
+
+  bool appliesTo(String targetFormId) =>
+      formId.isEmpty || targetFormId.isEmpty || formId == targetFormId;
 }
 
 class CharacterSnippet {
@@ -216,6 +308,16 @@ class CharacterAppearance {
   final List<CharacterSnippet> snippets;
 }
 
+Map<String, List<CharacterVoiceLang>> _voiceLangs(Object? value) {
+  if (value is! Map<String, dynamic>) return const {};
+  return {
+    for (final entry in value.entries)
+      entry.key: _objects(entry.value)
+          .map(CharacterVoiceLang.fromJson)
+          .toList(growable: false),
+  };
+}
+
 class CharacterDetail {
   CharacterDetail.fromJson(Map<String, dynamic> json)
     : id = _text(json, 'id'),
@@ -228,11 +330,28 @@ class CharacterDetail {
           .toList(),
       appearances = _objects(json['appearances'])
           .map(CharacterAppearance.fromJson)
+          .toList(),
+      modules = _objects(json['modules'])
+          .map(CharacterModule.fromJson)
+          .toList(),
+      voiceLangs = _voiceLangs(json['voiceLangs']),
+      voices = _objects(json['voices'])
+          .map(CharacterVoiceLine.fromJson)
           .toList();
   final String id;
   final List<CharacterProfile> profile;
   final List<CharacterArtwork> artwork;
   final List<CharacterAppearance> appearances;
+  final List<CharacterModule> modules;
+  final Map<String, List<CharacterVoiceLang>> voiceLangs;
+  final List<CharacterVoiceLine> voices;
+
+  List<CharacterVoiceLang> langsForForm(String formId) {
+    if (formId.isNotEmpty && voiceLangs.containsKey(formId)) {
+      return voiceLangs[formId]!;
+    }
+    return voiceLangs.values.firstOrNull ?? const [];
+  }
 }
 
 /// 首版读取随包发布的快照；图片由 AssetStore 的共享缓存单独管理。

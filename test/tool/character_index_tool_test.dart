@@ -11,6 +11,8 @@ import '../../tool/character_index/artwork.dart';
 import '../../tool/character_index/build.dart';
 import '../../tool/character_index/bundle.dart';
 import '../../tool/character_index/catalog.dart';
+import '../../tool/character_index/lore_extra.dart';
+import 'package:arknights_story_player/app/lore_extra/lore_extra_format.dart';
 
 Map<String, dynamic> unit(
   String name, {
@@ -895,6 +897,241 @@ void _assetTests() {
         Directory('${root.path}/out'),
       ),
       throwsFormatException,
+    );
+  });
+
+  test('合并构建支持加载模组、语音、时装并构建肉鸽与扩展倒排索引', () async {
+    final value = catalog();
+    final modulesCount = value.loadModules({
+      'equipDict': {
+        'uniequip_001_base': {
+          'uniEquipId': 'uniequip_001_base',
+          'uniEquipName': '甲证章',
+          'uniEquipDesc': '基础证章描述',
+          'type': 'INITIAL',
+          'typeName1': 'ORIGINAL',
+          'charId': 'char_001_base',
+          'tmplId': null,
+          'missionList': [],
+        },
+        'uniequip_002_base': {
+          'uniEquipId': 'uniequip_002_base',
+          'uniEquipName': '专属模组X',
+          'uniEquipDesc': '<@lv.item>专属故事</>正文',
+          'type': 'ADVANCED',
+          'typeName1': 'CCR',
+          'typeName2': 'X',
+          'charId': 'char_001_base',
+          'tmplId': null,
+          'unlockEvolvePhase': 'PHASE_2',
+          'unlockLevel': 50,
+          'missionList': ['m1'],
+        },
+        'uniequip_002_patch': {
+          'uniEquipId': 'uniequip_002_patch',
+          'uniEquipName': '升变模组',
+          'uniEquipDesc': '近卫升变专属模组故事',
+          'type': 'ADVANCED',
+          'typeName1': 'AFT',
+          'typeName2': 'Y',
+          'charId': 'char_001_base',
+          'tmplId': 'char_006_patch',
+          'missionList': [],
+        },
+      },
+      'missionList': {
+        'm1': {'desc': '完成 3 次作战'},
+      },
+    });
+    expect(modulesCount, 3);
+    final op = value.people['op:char_001_base']!;
+    // 专属模组排在默认证章前
+    expect(op.modules.first['id'], 'uniequip_002_base');
+    expect(op.modules.first['desc'], '专属故事正文');
+    expect(op.modules.first['missions'], ['完成 3 次作战']);
+    expect(op.modules[1]['id'], 'uniequip_001_base');
+    expect(op.modules[2]['formId'], 'char_006_patch');
+
+    final voicesCount = value.loadVoices({
+      'voiceLangTypeDict': {
+        'CN_MANDARIN': {'name': '中文-普通话', 'groupType': 'CN_MANDARIN'},
+        'JP': {'name': '日文', 'groupType': 'JP'},
+      },
+      'voiceLangDict': {
+        'char_001_base': {
+          'dict': {
+            'JP': {
+              'wordkey': 'char_001_base',
+              'voiceLangType': 'JP',
+              'cvName': ['声优J'],
+            },
+            'CN_MANDARIN': {
+              'wordkey': 'char_001_base',
+              'voiceLangType': 'CN_MANDARIN',
+              'cvName': ['声优C'],
+            },
+          },
+        },
+      },
+      'charWords': {
+        'w1': {
+          'wordKey': 'char_001_base',
+          'voiceId': 'CN_001',
+          'voiceTitle': '任命助理',
+          'voiceText': '博士，你好。',
+          'placeType': 'HOME_PLACE',
+          'voiceIndex': 1,
+        },
+        'w2': {
+          'wordKey': 'char_001_base',
+          'voiceId': 'CN_012',
+          'voiceTitle': '部署1',
+          'voiceText': '准备出击！',
+          'placeType': 'BATTLE_FACE',
+          'voiceIndex': 12,
+        },
+      },
+    });
+    expect(voicesCount, 2);
+    expect(op.voiceLangs['char_001_base']!.first['lang'], 'CN_MANDARIN');
+    expect(op.voices.map((v) => v['category']), ['daily', 'battle']);
+
+    final skinsCount = value.loadSkins({
+      'charSkins': {
+        'char_001_base#1': {
+          'skinId': 'char_001_base#1',
+          'charId': 'char_001_base',
+          'displaySkin': {'skinName': null},
+        },
+        'char_001_base@winter#1': {
+          'skinId': 'char_001_base@winter#1',
+          'charId': 'char_001_base',
+          'portraitId': 'char_001_base_winter#1',
+          'displaySkin': {
+            'skinName': '冬日大衣',
+            'skinGroupName': '忒斯特收藏',
+            'dialog': '温暖的大衣。',
+            'description': '雪落无声。',
+            'usage': '日常私服',
+            'drawerList': ['画师A'],
+            'obtainApproach': '活动获得',
+            'sortId': 1,
+          },
+        },
+      },
+    });
+    expect(skinsCount, 1);
+    final skinArt = op.artCandidates.singleWhere((a) => a['kind'] == 'skin');
+    expect(skinArt['title'], '冬日大衣');
+    expect(
+      skinArt['url'],
+      'https://torappu.prts.wiki/assets/char_arts/char_001_base_winter%231.png',
+    );
+
+    final extra = await buildLoreExtra(
+      catalog: value,
+      roguelikeTable: {
+        'topics': {
+          'rogue_1': {
+            'id': 'rogue_1',
+            'name': '傀影与猩红孤钻',
+            'lineText': '迷失在雾气森林。',
+          },
+        },
+        'details': {
+          'rogue_1': {
+            'items': {
+              'relic_1': {
+                'id': 'relic_1',
+                'name': '热水壶',
+                'description': '罗德岛办公室同款热水壶。',
+                'usage': '目标生命+2',
+                'iconId': 'rogue_1_relic_r01',
+                'rarity': 'NORMAL',
+              },
+            },
+            'archiveComp': {
+              'relic': {
+                'relic': {
+                  'relic_1': {
+                    'relicId': 'relic_1',
+                    'relicSortId': 1,
+                    'orderId': '001',
+                  },
+                },
+              },
+              'chat': {
+                'chat': {
+                  'chat_1': {
+                    'chatItemList': [
+                      {
+                        'floor': 1,
+                        'chatDesc': '初次碰面',
+                        'chatStoryId': 'Obt/Rogue/chat_1_1',
+                      },
+                    ],
+                  },
+                },
+              },
+              'endbook': {'endbook': <String, dynamic>{}},
+            },
+            'monthSquad': {
+              'sq_1': {
+                'id': 'sq_1',
+                'teamName': '测试小队',
+                'teamYear': '2022',
+                'teamMonth': '01',
+                'teamDes': '小队简介',
+                'chatId': 'chat_1',
+                'teamChars': [
+                  {'teamCharId': 'char_001_base', 'teamTmplId': null},
+                ],
+              },
+            },
+            'endings': {
+              'end_1': {
+                'id': 'end_1',
+                'name': '舞会终场',
+                'desc': '戏剧落幕。',
+                'priority': 0,
+              },
+            },
+          },
+        },
+      },
+      loadStoryOptional: (path) async {
+        if (path == 'obt/rogue/chat_1_1') {
+          return utf8.encode('[Dialog(head="char_001_base", delay=0)]夜色很深。');
+        }
+        return null;
+      },
+    );
+    expect(extra.statistics['roguelikeRelics'], 1);
+    expect(extra.statistics['roguelikeSquads'], 1);
+    expect(extra.statistics['roguelikeEndings'], 1);
+    final decodedIndex = LoreExtraSearchIndex.decodeCompressed(
+      extra.searchIndexBytes,
+    );
+    expect(decodedIndex.docs.length, greaterThanOrEqualTo(7));
+
+    // bundleArchive 自动同步打包 lore_extra/
+    await fixture();
+    await writeLoreExtraFiles(
+      Directory('${root.path}/source/lore_extra'),
+      extra,
+      generatedAt: 'first',
+    );
+    final outDir = Directory('${root.path}/bundle/characters');
+    final loreOutDir = Directory('${root.path}/bundle/lore_extra');
+    await bundleArchive(Directory('${root.path}/source'), outDir);
+    expect(await File('${loreOutDir.path}/manifest.json').exists(), isTrue);
+    expect(
+      await File('${loreOutDir.path}/search_index.bin.gz').exists(),
+      isTrue,
+    );
+    expect(
+      await File('${loreOutDir.path}/roguelike/rogue_1.json.gz').exists(),
+      isTrue,
     );
   });
 }

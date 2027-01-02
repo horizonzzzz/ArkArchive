@@ -34,10 +34,14 @@ class _CharacterPortraitState extends State<CharacterPortrait> {
     if (oldWidget.url != widget.url || oldWidget.store != widget.store) _load();
   }
 
+  static const _allowedHosts = {'media.prts.wiki', 'torappu.prts.wiki'};
+
   void _load() {
     final uri = Uri.tryParse(widget.url);
     _bytes =
-        uri != null && uri.scheme == 'https' && uri.host == 'media.prts.wiki'
+        uri != null &&
+            uri.scheme == 'https' &&
+            _allowedHosts.contains(uri.host)
         ? widget.store.loadShared(uri)
         : null;
   }

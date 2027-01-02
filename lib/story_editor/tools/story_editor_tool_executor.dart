@@ -1354,6 +1354,30 @@ class StoryEditorToolExecutor {
               if (item is String && item.trim().isNotEmpty) item.trim(),
           ]
         : const <String>[];
+    final rawSourceTypes = args['sourceTypes'];
+    if (rawSourceTypes != null && rawSourceTypes is! List) {
+      return _toolError('INVALID_OPERATION', 'sourceTypes 必须是字符串数组。');
+    }
+    final sourceTypes = rawSourceTypes is List
+        ? <String>[
+            for (final item in rawSourceTypes)
+              if (item is String && item.trim().isNotEmpty) item.trim(),
+          ]
+        : const <String>[];
+    for (final s in sourceTypes) {
+      if (!const {
+        'story',
+        'module',
+        'voice',
+        'skin',
+        'roguelike',
+      }.contains(s.toLowerCase())) {
+        return _toolError(
+          'INVALID_OPERATION',
+          'sourceTypes 仅支持 story / module / voice / skin / roguelike：$s',
+        );
+      }
+    }
     final sort = args['sort'] == null ? 'relevance' : _str(args['sort']);
     if (sort != 'relevance' && sort != 'storyOrder') {
       return _toolError(
@@ -1370,10 +1394,11 @@ class StoryEditorToolExecutor {
         chapter == null &&
         groupType == null &&
         speaker == null &&
-        personId == null) {
+        personId == null &&
+        sourceTypes.isEmpty) {
       return _toolError(
         'INVALID_OPERATION',
-        'lore_search 至少需要 query、chapter、groupType、speaker 或 personId 之一。',
+        'lore_search 至少需要 query、chapter、groupType、speaker、personId 或 sourceTypes 之一。',
       );
     }
     final limit = math.min(20, math.max(1, _int(args['limit']) ?? 8));
@@ -1389,6 +1414,7 @@ class StoryEditorToolExecutor {
       speaker: speaker,
       personId: personId,
       lineTypes: lineTypes,
+      sourceTypes: sourceTypes,
       sort: sort!,
       limit: limit,
       maxHitsPerStory: maxHitsPerStory,
@@ -1440,8 +1466,11 @@ class StoryEditorToolExecutor {
       return _toolError('NOT_AUTHORIZED', 'lore_read 未配置本地档案检索。');
     }
     final target = _str(args['target']);
-    if (target != 'story' && target != 'character') {
-      return _toolError('INVALID_OPERATION', 'target 必填，仅支持 story / character。');
+    if (target != 'story' && target != 'character' && target != 'roguelike') {
+      return _toolError(
+        'INVALID_OPERATION',
+        'target 必填，仅支持 story / character / roguelike。',
+      );
     }
     if (target == 'story') {
       final storyPath = _str(args['storyPath']);
@@ -1498,6 +1527,55 @@ class StoryEditorToolExecutor {
         },
       );
     }
+    if (target == 'roguelike') {
+      final topicId = _str(args['topicId']);
+      final entryId = _str(args['entryId']);
+      final section = args['section'] == null
+          ? LoreRoguelikeSection.summary
+          : switch (_str(args['section'])) {
+              'summary' => LoreRoguelikeSection.summary,
+              'relics' => LoreRoguelikeSection.relics,
+              'squads' => LoreRoguelikeSection.squads,
+              'endings' => LoreRoguelikeSection.endings,
+              _ => null,
+            };
+      if (section == null) {
+        return _toolError(
+          'INVALID_OPERATION',
+          'target=roguelike 时 section 仅支持 summary / relics / squads / endings。',
+        );
+      }
+      final cursor = math.max(0, _int(args['cursor']) ?? 0);
+      final limit = math.min(50, math.max(1, _int(args['limit']) ?? 20));
+      final request = LoreRoguelikeReadRequest(
+        topicId: topicId,
+        section: section,
+        entryId: entryId,
+        cursor: cursor,
+        limit: limit,
+      );
+      final dedupeKey = _loreDedupeKey('lore_read', args);
+      final duplicate = _duplicateLoreNotice(
+        'lore_read',
+        dedupeKey,
+        dedupeCounts,
+      );
+      if (duplicate != null) return duplicate;
+      return _executeLoreCall(
+        dedupeKey,
+        dedupeCounts: dedupeCounts,
+        isActive: isActive,
+        addCancelListener: addCancelListener,
+        removeCancelListener: removeCancelListener,
+        invoke: (token) async {
+          final result = await provider.readRoguelike(
+            request,
+            cancelToken: token,
+          );
+          return result.toJson();
+        },
+      );
+    }
     final personId = _str(args['personId']);
     if (personId == null) {
       return _toolError('INVALID_OPERATION', 'target=character 时 personId 必填。');
@@ -1508,19 +1586,24 @@ class StoryEditorToolExecutor {
             'all' => LoreCharacterSection.all,
             'profile' => LoreCharacterSection.profile,
             'appearances' => LoreCharacterSection.appearances,
+            'modules' => LoreCharacterSection.modules,
+            'voices' => LoreCharacterSection.voices,
+            'skins' => LoreCharacterSection.skins,
             _ => null,
           };
     if (section == null) {
       return _toolError(
         'INVALID_OPERATION',
-        'section 仅支持 all / profile / appearances。',
+        'section 仅支持 all / profile / appearances / modules / voices / skins。',
       );
     }
+    final formId = _str(args['formId']);
     final cursor = math.max(0, _int(args['cursor']) ?? 0);
     final limit = math.min(50, math.max(1, _int(args['limit']) ?? 20));
     final request = LoreCharacterReadRequest(
       personId: personId,
       section: section,
+      formId: formId,
       cursor: cursor,
       limit: limit,
     );

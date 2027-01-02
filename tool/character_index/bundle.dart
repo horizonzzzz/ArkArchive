@@ -7,7 +7,13 @@ import 'build.dart' show writeOutput;
 import 'catalog.dart';
 
 /// 将验收通过的快照打包为只读文本资源；不包含图片或下载缓存。
-Future<String> bundleArchive(Directory source, Directory destination) async {
+/// 若构建目录包含 `lore_extra/`，自动同步打包至 [loreExtraDestination]
+/// （缺省为与 [destination] 同级的 `lore_extra/` 目录）。
+Future<String> bundleArchive(
+  Directory source,
+  Directory destination, {
+  Directory? loreExtraDestination,
+}) async {
   Future<Map<String, dynamic>> read(String name) async => object(
     jsonDecode(await File('${source.path}/$name').readAsString()),
     name,
@@ -55,6 +61,38 @@ Future<String> bundleArchive(Directory source, Directory destination) async {
       .substring(0, 16);
   index['version'] = version;
   final indexText = jsonEncode(index);
+  final loreExtraSource = Directory('${source.path}/lore_extra');
+  final loreManifestFile = File('${loreExtraSource.path}/manifest.json');
+  Map<String, List<int>>? loreExtraBytes;
+  String? loreExtraManifestText;
+  if (await loreManifestFile.exists()) {
+    loreExtraManifestText = await loreManifestFile.readAsString();
+    final loreManifest = object(
+      jsonDecode(loreExtraManifestText),
+      'lore_extra/manifest.json',
+    );
+    final files = object(loreManifest['files'], 'lore_extra manifest files');
+    loreExtraBytes = <String, List<int>>{};
+    for (final entry in files.entries) {
+      final rel = entry.key;
+      if (rel.contains('..') ||
+          rel.startsWith('/') ||
+          rel.startsWith(r'\') ||
+          !RegExp(r'^[a-zA-Z0-9_./-]+$').hasMatch(rel)) {
+        throw FormatException('扩展档案路径不安全：$rel');
+      }
+      final file = File('${loreExtraSource.path}/$rel');
+      if (!await file.exists()) {
+        throw FormatException('扩展档案缺失文件：$rel');
+      }
+      final bytes = await file.readAsBytes();
+      final actualHash = sha256.convert(bytes).toString();
+      if (actualHash != entry.value) {
+        throw FormatException('扩展档案文件校验和不匹配：$rel');
+      }
+      loreExtraBytes[rel] = bytes;
+    }
+  }
   await writeOutput(destination, (directory) async {
     await Directory('${directory.path}/details').create();
     await File('${directory.path}/index.json').writeAsString(indexText);
@@ -73,20 +111,39 @@ Future<String> bundleArchive(Directory source, Directory destination) async {
       }),
     );
   });
+  if (loreExtraBytes != null && loreExtraManifestText != null) {
+    final targetLoreExtra =
+        loreExtraDestination ??
+        Directory('${destination.parent.path}/lore_extra');
+    await writeOutput(targetLoreExtra, (directory) async {
+      for (final entry in loreExtraBytes!.entries) {
+        final target = File('${directory.path}/${entry.key}');
+        await target.parent.create(recursive: true);
+        await target.writeAsBytes(entry.value);
+      }
+      await File(
+        '${directory.path}/manifest.json',
+      ).writeAsString(loreExtraManifestText!);
+    });
+  }
   return version;
 }
 
 Future<void> main(List<String> args) async {
-  if (args.length != 2) {
+  if (args.length != 2 && args.length != 3) {
     stderr.writeln(
-      '用法：dart run tool/character_index/bundle.dart <构建目录> <文本资源目录>',
+      '用法：dart run tool/character_index/bundle.dart <构建目录> <人物资源目录> [扩展档案目录]',
     );
     exitCode = 1;
     return;
   }
   try {
-    final version = await bundleArchive(Directory(args[0]), Directory(args[1]));
-    stdout.writeln('已打包人物档案版本 $version → ${args[1]}');
+    final version = await bundleArchive(
+      Directory(args[0]),
+      Directory(args[1]),
+      loreExtraDestination: args.length == 3 ? Directory(args[2]) : null,
+    );
+    stdout.writeln('已打包人物档案（含扩展档案）版本 $version → ${args[1]}');
   } on Object catch (error) {
     stderr.writeln('人物档案打包失败：$error');
     exitCode = 1;

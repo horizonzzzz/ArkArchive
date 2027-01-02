@@ -110,6 +110,14 @@ class _FakeLoreProvider implements EditorLoreProvider {
       lineCount: 1,
     );
   }
+
+  @override
+  Future<LoreRoguelikeReadResult> readRoguelike(
+    LoreRoguelikeReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    return LoreRoguelikeReadResult(section: request.section);
+  }
 }
 
 EditorProject _branchProject() => EditorProject(

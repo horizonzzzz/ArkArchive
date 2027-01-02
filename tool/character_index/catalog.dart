@@ -5,6 +5,7 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 
 import 'package:arknights_story_player/app/character/character_archive_paths.dart';
+import 'package:arknights_story_player/app/lore_extra/lore_extra_format.dart';
 import 'package:arknights_story_player/story_player/script.dart';
 
 const professions = <String, String>{
@@ -75,6 +76,9 @@ class ArchivePerson {
   final List<Map<String, dynamic>> profile = [];
   final List<Map<String, dynamic>> artCandidates = [];
   final List<Map<String, dynamic>> appearances = [];
+  final List<Map<String, dynamic>> modules = [];
+  final Map<String, List<Map<String, dynamic>>> voiceLangs = {};
+  final List<Map<String, dynamic>> voices = [];
 
   int get lineCount => appearances.fold(
     0,
@@ -135,6 +139,9 @@ class ArchivePerson {
     'profile': profile,
     'artCandidates': artCandidates,
     'appearances': appearances,
+    if (modules.isNotEmpty) 'modules': modules,
+    if (voiceLangs.isNotEmpty) 'voiceLangs': voiceLangs,
+    if (voices.isNotEmpty) 'voices': voices,
   };
 }
 
@@ -142,6 +149,7 @@ class ArchivePerson {
 class CharacterCatalog {
   final Map<String, ArchivePerson> people = {};
   final Map<String, String> _speakerIds = {};
+  final Map<String, String> _formToPerson = {};
   final Map<String, Map<String, dynamic>> stories = {};
   final Map<String, Map<String, dynamic>> unmatched = {};
   // 全部 avg 资源使用统计：key -> {故事篇目 Set、共现说话人计数 Map}。
@@ -257,6 +265,7 @@ class CharacterCatalog {
         'class': profession,
         'rarity': rarity,
       });
+      _formToPerson[entry.key] = person.id;
       _register(name, person.id);
       _register(displayName, person.id);
       // 英文名只用于搜索，不据此推断剧情说话人身份。
@@ -313,6 +322,333 @@ class CharacterCatalog {
     person.artCandidates
       ..clear()
       ..addAll(ordered);
+  }
+
+  /// 通过干员/升变形态 ID 查找对应人物 ID（如 `char_1001_amiya2` -> `op:char_002_amiya`）。
+  String? personIdForForm(String formId) => _formToPerson[formId];
+
+  /// 加载干员模组故事（`uniequip_table.json`）。专属模组优先，默认证章置后。
+  int loadModules(Map<String, dynamic> source) {
+    final equipDict = object(source['equipDict'], 'equipDict');
+    final rawMissions = source['missionList'];
+    final missionMap = rawMissions is Map<String, dynamic>
+        ? rawMissions
+        : const <String, dynamic>{};
+    var count = 0;
+    for (final entry in equipDict.entries) {
+      final equip = object(entry.value, 'equip ${entry.key}');
+      final charId = equip['charId'] as String? ?? '';
+      final tmplId = equip['tmplId'] as String?;
+      final formId = (tmplId != null && tmplId.isNotEmpty) ? tmplId : charId;
+      final personId = _formToPerson[formId] ?? _formToPerson[charId];
+      if (personId == null) continue;
+      final person = people[personId]!;
+      final resolvedFormId = person.forms.any((f) => f['id'] == formId)
+          ? formId
+          : charId;
+      final desc = cleanLoreRichText(equip['uniEquipDesc'] as String? ?? '');
+      if (desc.isEmpty) continue;
+      final type = equip['type'] as String? ?? 'INITIAL';
+      final typeName1 = (equip['typeName1'] as String? ?? '').trim();
+      final typeName2 = (equip['typeName2'] as String? ?? '').trim();
+      final code = typeName2.isNotEmpty
+          ? '$typeName1-$typeName2'
+          : (typeName1.isNotEmpty
+                ? typeName1
+                : (equip['typeIcon'] as String? ?? '').toUpperCase());
+      final missionIds = (equip['missionList'] as List? ?? const [])
+          .whereType<String>()
+          .toList();
+      final missions = <String>[
+        for (final mid in missionIds)
+          if (missionMap[mid] is Map &&
+              ((missionMap[mid] as Map)['desc'] as String? ?? '')
+                  .trim()
+                  .isNotEmpty)
+            cleanLoreRichText((missionMap[mid] as Map)['desc'] as String),
+      ];
+      final unlockParts = <String>[];
+      final evolve = equip['unlockEvolvePhase'] as String? ?? '';
+      final level = (equip['unlockLevel'] as num?)?.toInt() ?? 0;
+      if (evolve == 'PHASE_2') {
+        unlockParts.add(level > 0 ? '精英二 Lv.$level' : '精英二');
+      } else if (evolve == 'PHASE_1') {
+        unlockParts.add(level > 0 ? '精英一 Lv.$level' : '精英一');
+      }
+      final favor = (equip['unlockFavorPoint'] as num?)?.toInt() ?? 0;
+      if (favor > 0) {
+        final percent = favor >= 10000
+            ? 100
+            : (favor >= 25570 ? 200 : (favor / 100).round());
+        if (percent > 0) unlockParts.add('信赖 $percent%');
+      }
+      person.modules.add({
+        'id': equip['uniEquipId'] as String? ?? entry.key,
+        'formId': resolvedFormId,
+        'name': (equip['uniEquipName'] as String? ?? '').trim(),
+        'type': type,
+        'code': code,
+        'desc': desc,
+        if (unlockParts.isNotEmpty) 'unlock': unlockParts.join(' · '),
+        if (missions.isNotEmpty) 'missions': missions,
+      });
+      count++;
+    }
+    for (final person in people.values) {
+      if (person.modules.length <= 1) continue;
+      final formOrder = <String, int>{
+        for (var i = 0; i < person.forms.length; i++)
+          person.forms[i]['id'] as String: i,
+      };
+      person.modules.sort((a, b) {
+        final fa = formOrder[a['formId']] ?? 999;
+        final fb = formOrder[b['formId']] ?? 999;
+        if (fa != fb) return fa.compareTo(fb);
+        final aInit = a['type'] == 'INITIAL' ? 1 : 0;
+        final bInit = b['type'] == 'INITIAL' ? 1 : 0;
+        if (aInit != bInit) return aInit.compareTo(bInit);
+        return (a['id'] as String).compareTo(b['id'] as String);
+      });
+    }
+    return count;
+  }
+
+  static const List<String> _voiceLangOrder = [
+    'CN_MANDARIN',
+    'CN_TOPOLECT',
+    'JP',
+    'EN',
+    'KR',
+    'LINKAGE',
+  ];
+
+  static String classifyVoiceCategory(String placeType, String title) {
+    final place = placeType.toUpperCase();
+    if (title.contains('信赖提升') ||
+        title.contains('晋升') ||
+        title.contains('干员报到') ||
+        place == 'GATCHA' ||
+        place == 'EVOLVE') {
+      return 'trust';
+    }
+    if (place.startsWith('BUILDING_') ||
+        title.contains('进驻设施') ||
+        title.contains('戳一下') ||
+        title.contains('信赖触摸')) {
+      return 'base';
+    }
+    if (place.startsWith('BATTLE_') ||
+        title.contains('编入队伍') ||
+        title.contains('任命队长') ||
+        title.contains('行动出发') ||
+        title.contains('行动开始') ||
+        title.contains('选中干员') ||
+        title.contains('部署') ||
+        title.contains('作战中') ||
+        title.contains('结束行动') ||
+        title.contains('完成高难') ||
+        title.contains('行动失败')) {
+      return 'battle';
+    }
+    return 'daily';
+  }
+
+  /// 加载干员语音台词与多语种 CV（`charword_table.json`）。仅存单份中文台词文本。
+  int loadVoices(Map<String, dynamic> source) {
+    final charWords = object(source['charWords'], 'charWords');
+    final voiceLangDict = object(source['voiceLangDict'], 'voiceLangDict');
+    final rawTypeDict = source['voiceLangTypeDict'];
+    final typeDict = rawTypeDict is Map<String, dynamic>
+        ? rawTypeDict
+        : const <String, dynamic>{};
+
+    // 按 wordKey 分组台词。
+    final wordsByKey = <String, List<Map<String, dynamic>>>{};
+    for (final entry in charWords.entries) {
+      final word = object(entry.value, 'charWord ${entry.key}');
+      final wordKey = word['wordKey'] as String? ?? '';
+      final voiceId = word['voiceId'] as String? ?? '';
+      final text = cleanLoreRichText(word['voiceText'] as String? ?? '');
+      if (wordKey.isEmpty || voiceId.isEmpty || text.isEmpty) continue;
+      wordsByKey.putIfAbsent(wordKey, () => []).add(word);
+    }
+
+    var totalVoices = 0;
+    for (final person in people.values) {
+      if (person.kind != 'operator') continue;
+      for (final form in person.forms) {
+        final formId = form['id'] as String;
+        final langEntry = voiceLangDict[formId];
+        final langs = <Map<String, dynamic>>[];
+        String primaryWordKey = formId;
+        if (langEntry is Map<String, dynamic>) {
+          final dict = langEntry['dict'];
+          if (dict is Map<String, dynamic>) {
+            for (final item in dict.entries) {
+              final info = item.value;
+              if (info is! Map<String, dynamic>) continue;
+              final langCode = info['voiceLangType'] as String? ?? item.key;
+              final wordKey = info['wordkey'] as String? ?? formId;
+              final cvs = (info['cvName'] as List? ?? const [])
+                  .whereType<String>()
+                  .map((s) => s.trim())
+                  .where((s) => s.isNotEmpty)
+                  .toList();
+              final typeInfo = typeDict[langCode];
+              final label = typeInfo is Map
+                  ? (typeInfo['name'] as String? ?? langCode)
+                  : langCode;
+              final group = typeInfo is Map
+                  ? (typeInfo['groupType'] as String? ?? 'CUSTOM')
+                  : 'CUSTOM';
+              langs.add({
+                'lang': langCode,
+                'label': label,
+                'group': group,
+                'wordKey': wordKey,
+                'cv': cvs,
+              });
+            }
+          }
+        }
+        langs.sort((a, b) {
+          final ia = _voiceLangOrder.indexOf(a['lang'] as String);
+          final ib = _voiceLangOrder.indexOf(b['lang'] as String);
+          final ra = ia < 0 ? 99 : ia;
+          final rb = ib < 0 ? 99 : ib;
+          if (ra != rb) return ra.compareTo(rb);
+          return (a['lang'] as String).compareTo(b['lang'] as String);
+        });
+        if (langs.isNotEmpty) {
+          person.voiceLangs[formId] = langs;
+          final cn = langs.where((l) => l['lang'] == 'CN_MANDARIN').firstOrNull;
+          final preferred = cn ?? langs.first;
+          final candidateKey = preferred['wordKey'] as String;
+          if (wordsByKey.containsKey(candidateKey)) {
+            primaryWordKey = candidateKey;
+          }
+        }
+        final rawWords = wordsByKey[primaryWordKey] ?? wordsByKey[formId];
+        if (rawWords == null || rawWords.isEmpty) continue;
+        final sortedWords = List<Map<String, dynamic>>.of(rawWords)
+          ..sort((a, b) {
+            final ia = (a['voiceIndex'] as num?)?.toInt() ?? 9999;
+            final ib = (b['voiceIndex'] as num?)?.toInt() ?? 9999;
+            if (ia != ib) return ia.compareTo(ib);
+            return (a['voiceId'] as String).compareTo(b['voiceId'] as String);
+          });
+        final seenVoiceIds = <String>{};
+        for (final word in sortedWords) {
+          final voiceId = word['voiceId'] as String;
+          if (!seenVoiceIds.add(voiceId)) continue;
+          final title = (word['voiceTitle'] as String? ?? '').trim();
+          final text = cleanLoreRichText(word['voiceText'] as String? ?? '');
+          if (text.isEmpty) continue;
+          final placeType = word['placeType'] as String? ?? '';
+          final lockDesc = cleanLoreRichText(
+            word['lockDescription'] as String? ?? '',
+          );
+          person.voices.add({
+            'id': voiceId,
+            'formId': formId,
+            'title': title.isEmpty ? voiceId : title,
+            'text': text,
+            'category': classifyVoiceCategory(placeType, title),
+            if (lockDesc.isNotEmpty) 'unlock': lockDesc,
+            'index': (word['voiceIndex'] as num?)?.toInt() ?? 0,
+          });
+          totalVoices++;
+        }
+      }
+    }
+    return totalVoices;
+  }
+
+  /// 加载干员时装立绘与故事文案（`skin_table.json`）。过滤默认/精二立绘，只保留 `@` 时装。
+  int loadSkins(Map<String, dynamic> source) {
+    final charSkins = object(source['charSkins'], 'charSkins');
+    var count = 0;
+    final perPersonSkins = <String, List<Map<String, dynamic>>>{};
+    for (final entry in charSkins.entries) {
+      final skin = object(entry.value, 'skin ${entry.key}');
+      final skinId = skin['skinId'] as String? ?? entry.key;
+      if (!skinId.contains('@')) continue;
+      final charId = skin['charId'] as String? ?? '';
+      final tmplId = skin['tmplId'] as String?;
+      final formId = (tmplId != null && tmplId.isNotEmpty) ? tmplId : charId;
+      final personId = _formToPerson[formId] ?? _formToPerson[charId];
+      if (personId == null) continue;
+      final person = people[personId]!;
+      final resolvedFormId = person.forms.any((f) => f['id'] == formId)
+          ? formId
+          : charId;
+      final display = skin['displaySkin'];
+      if (display is! Map<String, dynamic>) continue;
+      final skinName = (display['skinName'] as String? ?? '').trim();
+      if (skinName.isEmpty) continue;
+      final rawArtId =
+          (skin['portraitId'] as String?) ??
+          (skin['illustId'] as String?)?.replaceFirst(
+            RegExp(r'^illust_'),
+            '',
+          ) ??
+          '';
+      final artId = rawArtId.trim();
+      if (artId.isEmpty ||
+          !RegExp(r'^[A-Za-z0-9_@#.\-]+$').hasMatch(artId)) {
+        continue;
+      }
+      final url = Uri(
+        scheme: 'https',
+        host: 'torappu.prts.wiki',
+        pathSegments: ['assets', 'char_arts', '$artId.png'],
+      ).toString();
+      final brand = (display['skinGroupName'] as String? ?? '').trim();
+      final dialog = cleanLoreRichText(display['dialog'] as String? ?? '');
+      final usage = cleanLoreRichText(display['usage'] as String? ?? '');
+      final description = cleanLoreRichText(
+        display['description'] as String? ?? '',
+      );
+      final drawerList = (display['drawerList'] as List? ?? const [])
+          .whereType<String>()
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      final obtain = (display['obtainApproach'] as String? ?? '').trim();
+      final sortId = (display['sortId'] as num?)?.toInt() ?? 0;
+      perPersonSkins.putIfAbsent(personId, () => []).add({
+        'formId': resolvedFormId,
+        'kind': 'skin',
+        'skinId': skinId,
+        'title': skinName,
+        if (brand.isNotEmpty) 'brand': brand,
+        if (dialog.isNotEmpty) 'dialog': dialog,
+        if (usage.isNotEmpty) 'usage': usage,
+        if (description.isNotEmpty) 'description': description,
+        if (drawerList.isNotEmpty) 'drawer': drawerList.join(' / '),
+        if (obtain.isNotEmpty) 'obtain': obtain,
+        'sortId': sortId,
+        'url': url,
+        'verified': false,
+      });
+      count++;
+    }
+    for (final entry in perPersonSkins.entries) {
+      final person = people[entry.key]!;
+      final skins = entry.value
+        ..sort((a, b) {
+          final sa = a['sortId'] as int;
+          final sb = b['sortId'] as int;
+          if (sa != sb) return sa.compareTo(sb);
+          return (a['skinId'] as String).compareTo(b['skinId'] as String);
+        });
+      for (final skin in skins) {
+        skin.remove('sortId');
+        person.artCandidates.add(skin);
+      }
+      _orderArtCandidates(person);
+    }
+    return count;
   }
 
   String _factionName(Map<String, dynamic> unit, Map<String, dynamic> teams) {

@@ -55,7 +55,13 @@ class StorySearchHubResults extends StatelessWidget {
         color: linesSelected ? c.accentFg : c.accent,
       );
     } else if (!fulltextStatus.hasNotice &&
-        fulltextStatus.matchedStories != null) {
+        (fulltextStatus.matchedStories != null ||
+            fulltextStatus.matchedExtra != null)) {
+      final storyCount = fulltextStatus.matchedStories ?? 0;
+      final extraCount = fulltextStatus.matchedExtra ?? 0;
+      final badgeText = extraCount > 0 && storyCount == 0
+          ? '$extraCount条'
+          : (extraCount > 0 ? '$storyCount幕+$extraCount' : '$storyCount幕');
       linesBadge = Container(
         key: const Key('search-scope-lines-badge'),
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
@@ -66,7 +72,7 @@ class StorySearchHubResults extends StatelessWidget {
           borderRadius: AkRadius.none,
         ),
         child: Text(
-          '${fulltextStatus.matchedStories}幕',
+          badgeText,
           style: AkTypography.tacticalCode.copyWith(
             fontSize: 10,
             fontWeight: FontWeight.w700,
@@ -100,7 +106,7 @@ class StorySearchHubResults extends StatelessWidget {
               AkSegment(
                 key: const Key('search-scope-lines'),
                 value: StorySearchScope.lines,
-                label: '台词全文',
+                label: '全文检索',
                 icon: Icons.manage_search,
                 trailing: linesBadge,
               ),

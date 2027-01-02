@@ -1,16 +1,60 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:arknights_story_player/app/theme/app_theme.dart';
 import 'package:arknights_story_player/app/character/character_archive_data.dart';
 import 'package:arknights_story_player/app/character/character_archive_paths.dart';
 import 'package:arknights_story_player/app/character/character_archive_page.dart';
 import 'package:arknights_story_player/app/character/character_detail_page.dart';
+import 'package:arknights_story_player/app/character/character_voice_player.dart';
 import 'package:arknights_story_player/story_player/data/asset_store.dart';
 
 import '../helpers/memory_cache.dart';
+
+class _FakeVoiceBackend implements CharacterVoiceBackend {
+  final _posController = StreamController<Duration>.broadcast();
+  final _doneController = StreamController<bool>.broadcast();
+  Uri? lastSource;
+  int playCount = 0;
+  int stopCount = 0;
+  bool disposed = false;
+
+  @override
+  Future<Duration?> setSource(Uri uri) async {
+    lastSource = uri;
+    return const Duration(seconds: 4);
+  }
+
+  @override
+  Future<void> play() async {
+    playCount++;
+    _posController.add(const Duration(seconds: 1));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCount++;
+  }
+
+  @override
+  Stream<Duration> get positions => _posController.stream;
+
+  @override
+  Stream<bool> get completedStream => _doneController.stream;
+
+  @override
+  void dispose() {
+    disposed = true;
+    unawaited(_posController.close());
+    unawaited(_doneController.close());
+  }
+}
 
 Map<String, dynamic> personJson({
   String id = 'op:char_002_amiya',
@@ -459,4 +503,194 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('头部精简 Tag、干员五栏与 NPC 三栏动态展示，模组/语音试听/时装画廊正常联动', (tester) async {
+    tester.view.reset();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 900);
+    addTearDown(tester.view.reset);
+
+    final requestedUris = <Uri>[];
+    final client = MockClient((request) async {
+      requestedUris.add(request.url);
+      if (request.url.path.endsWith('.mp3')) {
+        return http.Response.bytes(Uint8List.fromList([1, 2, 3, 4]), 200);
+      }
+      return http.Response('not found', 404);
+    });
+    final cache = MemoryCache();
+    final store = AssetStore(client: client, cache: cache);
+    addTearDown(store.close);
+    final backend = _FakeVoiceBackend();
+
+    final bundle = ArchiveBundle()
+      ..detail = {
+        ...detailJson(),
+        'artCandidates': [
+          {
+            'formId': 'char_002_amiya',
+            'kind': 'elite0',
+            'url': 'https://media.prts.wiki/0/00/base.png',
+            'verified': true,
+          },
+          {
+            'formId': 'char_002_amiya',
+            'kind': 'skin',
+            'skinId': 'char_002_amiya@winter#1',
+            'title': '报童',
+            'brand': '忒斯特收藏/I',
+            'dialog': '阿米娅的冬日装扮。',
+            'description': '伦蒂尼姆的天空总是灰色的。',
+            'usage': '私服之一。',
+            'drawer': '唯@W',
+            'url':
+                'https://torappu.prts.wiki/assets/char_arts/char_002_amiya_winter%231.png',
+            'verified': true,
+          },
+        ],
+        'modules': [
+          {
+            'id': 'uniequip_002_amiya',
+            'formId': 'char_002_amiya',
+            'name': 'DWDB-221E',
+            'type': 'ADVANCED',
+            'code': 'CCR-Y',
+            'desc': '专属模组故事正文。',
+            'unlock': '精英二 Lv.50',
+            'missions': ['完成 5 次作战'],
+          },
+          {
+            'id': 'uniequip_001_amiya',
+            'formId': 'char_002_amiya',
+            'name': '阿米娅证章',
+            'type': 'INITIAL',
+            'code': 'ORIGINAL',
+            'desc': '默认证章描述。',
+          },
+        ],
+        'voiceLangs': {
+          'char_002_amiya': [
+            {
+              'lang': 'CN_MANDARIN',
+              'label': '中文-普通话',
+              'group': 'CN_MANDARIN',
+              'wordKey': 'char_002_amiya',
+              'cv': ['陶典'],
+            },
+            {
+              'lang': 'JP',
+              'label': '日文',
+              'group': 'JP',
+              'wordKey': 'char_002_amiya',
+              'cv': ['黑泽朋世'],
+            },
+          ],
+        },
+        'voices': [
+          {
+            'id': 'CN_001',
+            'formId': 'char_002_amiya',
+            'title': '任命助理',
+            'text': '博士，您工作辛苦了。',
+            'category': 'daily',
+            'index': 1,
+          },
+          {
+            'id': 'CN_020',
+            'formId': 'char_002_amiya',
+            'title': '部署1',
+            'text': '请下达指令。',
+            'category': 'battle',
+            'index': 20,
+          },
+        ],
+      };
+
+    final index = CharacterIndex.fromJson(indexJson());
+    final repository = CharacterRepository(bundle: bundle);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: CharacterDetailPage(
+          person: index.people.first,
+          index: index,
+          repository: repository,
+          store: store,
+          voiceBackend: backend,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 头部精简：不显示「已识别 N 幕 · M 句」Tag
+    expect(find.textContaining('已识别 2 幕'), findsNothing);
+    expect(find.text('术师 · 5 星'), findsOneWidget);
+    expect(find.text('罗德岛'), findsOneWidget);
+
+    // 干员拥有 5 个 Tab，画廊带时装时显示「立绘与时装」
+    expect(find.byKey(const Key('character-tab-modules')), findsOneWidget);
+    expect(find.byKey(const Key('character-tab-voices')), findsOneWidget);
+    expect(find.text('立绘与时装'), findsOneWidget);
+
+    // 切到模组页
+    await tester.tap(find.byKey(const Key('character-tab-modules')));
+    await tester.pumpAndSettle();
+    expect(find.text('DWDB-221E'), findsOneWidget);
+    expect(find.text('专属模组故事正文。'), findsOneWidget);
+    expect(find.text('阿米娅证章'), findsOneWidget);
+
+    // 切到语音页并试听，验证拉取普通话 mp3 并写入共享缓存
+    await tester.tap(find.byKey(const Key('character-tab-voices')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('CV：陶典'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('voice-cat-battle')));
+    await tester.pumpAndSettle();
+    expect(find.text('部署1'), findsOneWidget);
+    expect(find.text('任命助理'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('voice-play-CN_020')));
+    await tester.pumpAndSettle();
+    expect(backend.playCount, 1);
+    expect(
+      requestedUris.any(
+        (u) =>
+            u.toString() ==
+            'https://torappu.prts.wiki/assets/audio/voice_cn/char_002_amiya/cn_020.mp3',
+      ),
+      isTrue,
+    );
+
+    // 切换日文语种，CV 同步更新
+    await tester.tap(find.byKey(const ValueKey('voice-lang-JP')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('CV：黑泽朋世'), findsOneWidget);
+
+    // 切到立绘与时装画廊，筛选时装并展示图文文案
+    await tester.tap(find.byKey(const Key('character-tab-gallery')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('gallery-filter-skin')));
+    await tester.pumpAndSettle();
+    expect(find.text('忒斯特收藏/I'), findsOneWidget);
+    expect(find.text('伦蒂尼姆的天空总是灰色的。'), findsOneWidget);
+    expect(find.text('阿米娅的冬日装扮。'), findsOneWidget);
+
+    // NPC 自动隐藏模组与语音 Tab
+    final npcBundle = ArchiveBundle()
+      ..detail = {'id': 'npc:friend', 'profile': [], 'appearances': []};
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: CharacterDetailPage(
+          person: index.people.last,
+          index: index,
+          repository: CharacterRepository(bundle: npcBundle),
+          store: store,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('character-tab-modules')), findsNothing);
+    expect(find.byKey(const Key('character-tab-voices')), findsNothing);
+    expect(find.byKey(const Key('character-tab-gallery')), findsOneWidget);
+  });
 }

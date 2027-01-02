@@ -7,8 +7,9 @@ import 'package:http/http.dart' as http;
 
 import 'catalog.dart';
 import 'artwork.dart';
+import 'lore_extra.dart';
 
-const _help = '''人物档案 P0 数据构建（不发布生产 manifest）
+const _help = '''人物档案与第一期扩展档案统一数据构建（含模组/语音/时装/集成战略/扩展索引）
 dart run tool/character_index/build.dart [选项]
   --cache DIR           下载缓存，默认 .cache/character-archive
   --stories-cache DIR   剧情缓存，默认 <cache>/stories
@@ -18,7 +19,8 @@ dart run tool/character_index/build.dart [选项]
   --concurrency N       下载并发 1–16，默认 8
   --offline             仅用缓存，缓存缺失时失败
   --refresh             重新获取上游数据，不与 --offline 同用
-  --verify-art          校验头像和立绘，离线模式复用校验缓存
+  --verify-art          校验头像、立绘、时装与集成战略藏品图标，离线模式复用校验缓存
+  --skip-lore-extra     跳过模组/语音/时装/集成战略与扩展索引构建（仅调试基础人物表）
   --help                显示帮助
 ''';
 
@@ -26,7 +28,13 @@ class BuildOptions {
   BuildOptions(List<String> args) {
     for (var i = 0; i < args.length; i++) {
       final key = args[i];
-      if (['--help', '--offline', '--refresh', '--verify-art'].contains(key)) {
+      if ([
+        '--help',
+        '--offline',
+        '--refresh',
+        '--verify-art',
+        '--skip-lore-extra',
+      ].contains(key)) {
         flags.add(key);
       } else if ([
         '--cache',
@@ -67,6 +75,7 @@ class BuildOptions {
       (limit == null ? 'build/characters' : 'build/characters-sample');
   bool get offline => flags.contains('--offline');
   bool get refresh => flags.contains('--refresh');
+  bool get skipLoreExtra => flags.contains('--skip-lore-extra');
   int get concurrency => int.parse(values['--concurrency'] ?? '8');
   int? get limit => int.tryParse(values['--limit'] ?? '');
 }
@@ -183,6 +192,15 @@ class SourceLoader {
     File('${options.storiesCache}/$path.txt'),
     storyBases.map((base) => base.resolve('$path.txt')).toList(),
   );
+
+  /// 拉取扩展短篇脚本（如肉鸽月度小队谈话/结局图鉴），单篇缺失返回 null 不中断构建。
+  Future<List<int>?> storyOptional(String path) async {
+    try {
+      return await story(path);
+    } on Object {
+      return null;
+    }
+  }
 }
 
 Future<void> parallelFor<T>(
@@ -306,6 +324,21 @@ Future<int> buildArchive(BuildOptions options, http.Client client) async {
     merges: array(await config('form_merge.json'), 'form_merge'),
     teams: await loader.excel('handbook_team_table.json'),
   );
+  var loadedModules = 0;
+  var loadedVoices = 0;
+  var loadedSkins = 0;
+  Map<String, dynamic>? roguelikeTable;
+  if (!options.skipLoreExtra) {
+    stdout.writeln('加载干员模组、语音、时装与集成战略档案…');
+    loadedModules = catalog.loadModules(
+      await loader.excel('uniequip_table.json'),
+    );
+    loadedVoices = catalog.loadVoices(
+      await loader.excel('charword_table.json'),
+    );
+    loadedSkins = catalog.loadSkins(await loader.excel('skin_table.json'));
+    roguelikeTable = await loader.excel('roguelike_topic_table.json');
+  }
   catalog.loadNpcs(await loader.npcPage());
   final aliases = object(
     await config('character_aliases.json'),
@@ -372,20 +405,43 @@ Future<int> buildArchive(BuildOptions options, http.Client client) async {
     }
   }
   catalog.sortAppearances();
-  final artwork = options.flags.contains('--verify-art')
-      ? await ArtworkVerifier(
+  final verifier = options.flags.contains('--verify-art')
+      ? ArtworkVerifier(
           client,
           File('${options.cache}/artwork.json'),
           offline: options.offline,
           refresh: options.refresh,
-        ).enrich(
+        )
+      : null;
+  final artwork = verifier != null
+      ? await verifier.enrich(
           catalog,
           concurrency: options.concurrency,
           onProgress: (done, total) => stdout.writeln('校验图片 $done/$total'),
         )
       : null;
+  LoreExtraBuildResult? loreExtra;
+  if (!options.skipLoreExtra && roguelikeTable != null) {
+    stdout.writeln('构建集成战略数据包与扩展档案倒排索引…');
+    loreExtra = await buildLoreExtra(
+      catalog: catalog,
+      roguelikeTable: roguelikeTable,
+      loadStoryOptional: loader.storyOptional,
+      verifier: verifier,
+      concurrency: options.concurrency,
+      onIconProgress: (done, total) => stdout.writeln('校验肉鸽藏品图标 $done/$total'),
+    );
+  }
   final statistics = catalog.statistics();
   if (artwork != null) statistics['artVerification'] = artwork;
+  if (loreExtra != null) {
+    statistics['loreExtra'] = {
+      'modules': loadedModules,
+      'voices': loadedVoices,
+      'skins': loadedSkins,
+      ...loreExtra.statistics,
+    };
+  }
   final complete = failures.isEmpty && paths.length == catalog.stories.length;
   final generatedAt = DateTime.now().toUtc().toIso8601String();
   final coverage = {
@@ -448,6 +504,13 @@ Future<int> buildArchive(BuildOptions options, http.Client client) async {
       'people': indexPeople,
       'stories': catalog.stories,
     });
+    if (loreExtra != null) {
+      await writeLoreExtraFiles(
+        Directory('${directory.path}/lore_extra'),
+        loreExtra,
+        generatedAt: generatedAt,
+      );
+    }
     await writeJson(File('${directory.path}/report.json'), report);
     await File('${directory.path}/unmatched_speakers.csv')
         .writeAsString(unmatchedCsv(catalog.unmatchedSpeakers));

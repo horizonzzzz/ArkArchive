@@ -28,9 +28,13 @@ class ArtworkVerifier {
     }
   }
 
+  static const _allowedHosts = {'media.prts.wiki', 'torappu.prts.wiki'};
+
   Future<bool> verify(String url) async {
     final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme != 'https' || uri.host != 'media.prts.wiki') {
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        !_allowedHosts.contains(uri.host)) {
       return false;
     }
     if (_results.containsKey(url)) return _results[url]!;
@@ -47,6 +51,32 @@ class ArtworkVerifier {
     } on Object {
       return false;
     }
+  }
+
+  /// 批量校验任意受信任图片地址集合，复用同一份磁盘校验缓存。
+  Future<Map<String, bool>> verifyUrls(
+    Iterable<String> rawUrls, {
+    int concurrency = 8,
+    void Function(int done, int total)? onProgress,
+  }) async {
+    if (concurrency < 1) throw ArgumentError.value(concurrency);
+    if (!refresh && _results.isEmpty) await load();
+    final urls = rawUrls.toSet().toList();
+    final current = <String, bool>{};
+    for (var start = 0; start < urls.length; start += concurrency) {
+      final batch = urls.skip(start).take(concurrency).toList();
+      await Future.wait(
+        batch.map((url) async {
+          current[url] = await verify(url);
+        }),
+      );
+      if ((start ~/ concurrency) % 12 == 0 ||
+          start + concurrency >= urls.length) {
+        await save();
+        onProgress?.call(current.length, urls.length);
+      }
+    }
+    return current;
   }
 
   Future<void> save() async {
@@ -83,7 +113,8 @@ class ArtworkVerifier {
       item['verified'] = current[item['url']] == true;
       if (item['verified'] == true) {
         final uri = Uri.parse(item['url'] as String);
-        item['thumbnailUrl'] = item['kind'] == 'avatar'
+        item['thumbnailUrl'] =
+            item['kind'] == 'avatar' || uri.host != 'media.prts.wiki'
             ? uri.toString()
             : mediaUri(uri.pathSegments.last, width: 240).toString();
       }

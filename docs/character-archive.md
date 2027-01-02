@@ -6,29 +6,31 @@
 
 - 主导航第二项为「人物档案」。列表支持姓名、英文名、公开别名和形态名称搜索，以及类型、职业、阵营、星级筛选和排序；职业与星级须由同一形态同时满足。
 - 页头固定，搜索和人物类型快捷切换始终可见；职业、阵营、星级集中在筛选面板，排序独立操作。应用干员条件自动切换到干员；切换到其他类型前须确认清除这些条件。空结果可分别清除搜索和筛选，筛选面板重置不改变搜索与排序。
-- 详情提供形态切换、分层档案、立绘画廊与全屏查看、按篇章分组的出场及每幕最多三条台词节选，并可通过出场区「全部台词」按钮跳转到剧情馆全文检索查看该人物的全部已识别台词。出场按人物聚合，切换形态不改变出场记录。
-- 索引和全部人物文本随应用发布，可离线搜索和阅读。详情按需解析，读取缓存最多保留 12 份；图片按需联网并复用共享缓存，缺图或加载失败显示占位。清理单篇剧情缓存不会删除内置文本。
+- 详情顶部仅保留核心身份标签（干员为 `职业 · 星级` 与 `阵营`，NPC 为 `剧情角色` 与 `阵营`），数量统一由 Tab 角标承接。干员详情提供形态切换、分层档案、模组故事（专属模组优先、默认证章置后）、多语种语音台词与按需试听（基于共享缓存）、立绘与时装画廊（支持类型筛选与全屏缩放）、按篇章分组的出场及每幕最多三条台词节选，并可通过出场区「全部台词」按钮跳转到剧情馆全文检索查看该人物的全部已识别台词。NPC 自动隐藏模组与语音栏，保持档案、立绘、出场三栏。出场按人物聚合，切换形态不改变出场记录。
+- 索引、全部人物文本（含模组、语音中文台词与时装文案）及扩展档案（集成战略数据包与倒排索引）随应用发布，可离线搜索和阅读。详情按需解析，读取缓存最多保留 12 份；立绘/时装图与多语种语音音频均按需联网并复用 `AssetStore` 共享缓存（`story_assets/_shared/`），缺图或缺语音优雅降级，不打入安装包。清理单篇剧情缓存不会删除内置文本。
 - 档案正文、别名与立绘直接展示；出场按篇章折叠导航，展开篇章即可查看全部节选。
 - 回放返回后保留列表搜索、筛选、滚动位置，以及详情形态和章节展开状态。
 
 - 人物详情页顶栏支持收藏人物，列表页顶栏提供「个人收藏与摘录」快捷入口；收藏记录除保存 `characterId` 外冗余记录姓名与别名快照，NPC 更名时自动按名称/别名回退匹配，无法匹配时保留移除入口。人物列表网格卡支持桌面右键与移动端长按快捷查看详情、收藏/取消收藏、搜索全部台词、按同阵营筛选与复制人物名；详情页立绘支持点击与右键/长按放大及切换，出场台词片段支持右键与标题栏长按（保护正文 `SelectableText` 划词）进行回放、收藏摘录与复制台词出处。
 
-当前未实现远程档案更新、外部链接、完整图片离线包、拼音搜索、皮肤/表情画廊和播放器内点击说话人进入人物页。干员在剧情中的限定形象尚未完整归入画廊。
+当前未实现远程档案更新、外部链接、完整图片/语音离线包、拼音搜索和播放器内点击说话人进入人物页。干员在剧情中的限定形象尚未完整归入画廊。
 
 ## 代码入口与数据契约
 
 | 位置 | 职责 |
 | --- | --- |
-| `lib/app/character/character_archive_data.dart` | 人物模型、包内数据读取、搜索筛选与排序 |
-| `lib/app/character/character_archive_page.dart`、`character_detail_page.dart`、`character_archive_widgets.dart` | 列表、详情和共享组件 |
+| `lib/app/character/character_archive_data.dart` | 人物模型（含模组、多语种语音与时装立绘元数据）、包内数据读取、搜索筛选与排序 |
+| `lib/app/character/character_voice_player.dart` | 干员语音单实例试听控制器（共享缓存与 `.mp3`/`.wav` 回退） |
+| `lib/app/character/character_archive_page.dart`、`character_detail_page.dart`、`character_archive_widgets.dart` | 列表、详情（含模组/语音/立绘与时装画廊）和共享组件 |
 | `lib/app/character/character_archive_paths.dart` | 客户端与构建器共用的详情路径规则 |
 | `lib/app/character/character_replay.dart` | 校验节选并定位剧情指令 |
-| `lib/app/home/story_launcher.dart`、`story_player.dart` | 导航集成、回放入口与进度保护 |
-| `tool/character_index/` | `build.dart` 构建、`catalog.dart` 归属与扫描、`artwork.dart` 图片验证、`bundle.dart` 打包、`draft_npc.dart` 起草 NPC |
-| `assets/characters/` | 已验收的包内文本快照 |
-| `test/tool/character_index_tool_test.dart`、`test/app/character_*_test.dart` | 构建、真实资源、界面与回放回归测试 |
+| `lib/app/lore_extra/` | 扩展档案索引格式（`lore_extra_format.dart`）、倒排检索引擎（`lore_extra_search.dart`）与集成战略档案模型/页面（`roguelike_archive_data.dart`、`roguelike_archive_page.dart`） |
+| `lib/app/home/story_launcher.dart`、`story_player.dart` | 导航集成、集成战略入口、回放入口与进度保护 |
+| `tool/character_index/` | `build.dart` 统一构建、`catalog.dart` 归属/模组/语音/时装与扫描、`artwork.dart` 图片验证、`lore_extra.dart` 集成战略与扩展倒排索引、`bundle.dart` 同步打包、`draft_npc.dart` 起草 NPC |
+| `assets/characters/`、`assets/lore_extra/` | 已验收的包内人物档案与集成战略/扩展索引快照 |
+| `test/tool/character_index_tool_test.dart`、`test/app/character_*_test.dart`、`test/app/lore_extra_test.dart` | 构建、真实资源、界面、扩展档案与回放回归测试 |
 
-构建输出为 `index.json`、`details/*.json`、`report.json` 及人工复核 CSV；打包只保留索引、详情和 `manifest.json`。manifest 记录索引及逐个详情的 SHA-256，版本由内容决定，与生成时间无关。报告和构建目录不是线上数据服务。
+构建脚本已将第一期扩展档案合并至同一流程：一次 `build.dart --verify-art` 同时输出 `index.json`、`details/*.json`（含 `modules`、`voiceLangs`、`voices` 与 `kind: 'skin'` 时装立绘）、`lore_extra/`（`roguelike/index.json`、`<topicId>.json.gz`、`search_index.bin.gz`、`manifest.json`）、`report.json` 及人工复核 CSV；可用 `--skip-lore-extra` 仅调试基础人物表。`bundle.dart build/characters assets/characters` 打包人物档案时会自动校验并同步打包 `lore_extra/` 到同级 `assets/lore_extra/`（也可通过第 3 参数指定扩展档案目录）。manifest 记录索引及逐个文件的 SHA-256，版本由内容决定，与生成时间无关。报告和构建目录不是线上数据服务。
 
 人物、形态和别名必须区分：一人一张卡，同体干员单位放入 `forms`，公开真名或称号用于搜索及台词归属。干员 ID 为 `op:char_...`，NPC ID 来自规范化名称的 URI 编码。NPC 详情文件名使用 ID 的完整 SHA-256（`npc_<hash>.json`），避免 Flutter 再次转义后超过 Windows 文件名限制；客户端必须读取索引的 `detailFile`，不能自行拼接路径。NPC 更名可能改变 ID，新增收藏或外部链接前须设计迁移映射。
 
@@ -38,7 +40,7 @@
 
 ## 数据来源与人工维护
 
-元数据来自 `torappu.prts.wiki`：`character_table`、`char_patch_table`、`handbook_info_table`、`handbook_team_table` 和 `story_review_table`。NPC 资料来自 PRTS「剧情角色一览」的 MediaWiki API；脚本复用剧情仓库的主源及 jsDelivr、GitHub raw 回退。具体请求地址和输入 SHA-256 写入构建报告。
+元数据来自 `torappu.prts.wiki`：`character_table`、`char_patch_table`、`handbook_info_table`、`handbook_team_table`、`story_review_table`、`uniequip_table`、`charword_table`、`skin_table` 和 `roguelike_topic_table`；集成战略月度小队谈话与结局图鉴短文本复用剧情脚本源。NPC 资料来自 PRTS「剧情角色一览」的 MediaWiki API；脚本复用剧情仓库的主源及 jsDelivr、GitHub raw 回退。具体请求地址和输入 SHA-256 写入构建报告。
 
 | 文件 | 维护内容 |
 | --- | --- |
@@ -106,12 +108,12 @@ dart run tool/character_index/build.dart --help
 
 构建元数据异常会失败；部分脚本失败时写入 `<out>-failed`、返回退出码 1，并保留上次成功输出。生成器先写临时目录再替换，失败时恢复备份；这不是并发读取事务，同一缓存或输出目录不能同时构建。打包器只接受完整、通过验收、索引与报告属于同一批次的数据，并校验详情引用和人物 ID。
 
-截至 2026-12-04，随包数据版本为 `61810f2b61809cc1`：1,092 人（403 位干员、689 位 NPC），443 个干员形态，扫描 2,084 篇剧情；整体具名台词匹配率 73.75%，高频称呼匹配率 94.85%，标准形态立绘覆盖 403/403。数量及覆盖率是该批次构建结果，上游更新后须重新验收；界面应使用「已识别出场」，不能宣称完整出场统计。
+当前随包数据版本为 `fae4cd4b8a2eddd8`：1,089 人（403 位干员、686 位 NPC），443 个干员形态，扫描 2,084 篇剧情；整体具名台词匹配率 75.33%，高频称呼匹配率 94.85%，标准形态立绘覆盖 403/403；同步内置 910 份干员模组故事、16,663 条干员语音台词、539 套干员时装文案/立绘及 6 期集成战略档案（1,611 件收藏品及图标校验、47 支月度小队谈话、27 个结局记录，共 19,797 条扩展文档倒排索引）。数量及覆盖率是该批次构建结果，上游更新后须重新验收；界面应使用「已识别出场」，不能宣称完整出场统计。
 
 ## 回归检查与后续开发
 
 ```sh
-flutter test test/tool/character_index_tool_test.dart test/app/character_archive_test.dart test/app/character_replay_test.dart
+flutter test test/tool/character_index_tool_test.dart test/app/character_archive_test.dart test/app/character_replay_test.dart test/app/lore_extra_test.dart
 flutter analyze --fatal-infos
 ```
 

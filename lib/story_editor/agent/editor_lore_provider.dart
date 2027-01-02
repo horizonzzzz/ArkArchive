@@ -53,7 +53,9 @@ enum LoreSearchScope { all, dialogue, story, character }
 
 enum LoreStoryReadView { text, raw }
 
-enum LoreCharacterSection { all, profile, appearances }
+enum LoreCharacterSection { all, profile, appearances, modules, voices, skins }
+
+enum LoreRoguelikeSection { summary, relics, squads, endings }
 
 enum LoreRawAnchorStatus { exact, relocated, approximate }
 
@@ -68,6 +70,7 @@ class LoreSearchRequest {
     this.speaker,
     this.personId,
     this.lineTypes = const <String>[],
+    this.sourceTypes = const <String>[],
     this.sort = 'relevance',
     this.limit = 8,
     this.maxHitsPerStory = 3,
@@ -80,6 +83,7 @@ class LoreSearchRequest {
   final String? speaker;
   final String? personId;
   final List<String> lineTypes;
+  final List<String> sourceTypes;
   final String sort;
   final int limit;
   final int maxHitsPerStory;
@@ -113,12 +117,30 @@ class LoreCharacterReadRequest {
   const LoreCharacterReadRequest({
     required this.personId,
     this.section = LoreCharacterSection.all,
+    this.formId,
     this.cursor = 0,
     this.limit = 20,
   });
 
   final String personId;
   final LoreCharacterSection section;
+  final String? formId;
+  final int cursor;
+  final int limit;
+}
+
+class LoreRoguelikeReadRequest {
+  const LoreRoguelikeReadRequest({
+    this.topicId,
+    this.section = LoreRoguelikeSection.summary,
+    this.entryId,
+    this.cursor = 0,
+    this.limit = 20,
+  });
+
+  final String? topicId;
+  final LoreRoguelikeSection section;
+  final String? entryId;
   final int cursor;
   final int limit;
 }
@@ -281,6 +303,48 @@ class LoreDialogueStoryGroup {
   };
 }
 
+class LoreExtraHitItem {
+  const LoreExtraHitItem({
+    required this.sourceType,
+    required this.entryId,
+    required this.title,
+    required this.excerpt,
+    this.subtitle = '',
+    this.subType = '',
+    this.personId = '',
+    this.personName = '',
+    this.formId = '',
+    this.topicId = '',
+    this.topicName = '',
+  });
+
+  final String sourceType;
+  final String entryId;
+  final String title;
+  final String excerpt;
+  final String subtitle;
+  final String subType;
+  final String personId;
+  final String personName;
+  final String formId;
+  final String topicId;
+  final String topicName;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'sourceType': sourceType,
+    'entryId': entryId,
+    'title': title,
+    if (subtitle.isNotEmpty) 'subtitle': subtitle,
+    if (subType.isNotEmpty) 'subType': subType,
+    if (personId.isNotEmpty) 'personId': personId,
+    if (personName.isNotEmpty) 'personName': personName,
+    if (formId.isNotEmpty) 'formId': formId,
+    if (topicId.isNotEmpty) 'topicId': topicId,
+    if (topicName.isNotEmpty) 'topicName': topicName,
+    'excerpt': excerpt,
+  };
+}
+
 class LoreSearchResult {
   const LoreSearchResult({
     required this.scope,
@@ -289,6 +353,7 @@ class LoreSearchResult {
     this.characters = const <LoreCharacterHit>[],
     this.stories = const <LoreStoryHit>[],
     this.dialogues = const <LoreDialogueStoryGroup>[],
+    this.extraHits = const <LoreExtraHitItem>[],
     this.truncated = false,
     this.notices = const <String>[],
   });
@@ -299,6 +364,7 @@ class LoreSearchResult {
   final List<LoreCharacterHit> characters;
   final List<LoreStoryHit> stories;
   final List<LoreDialogueStoryGroup> dialogues;
+  final List<LoreExtraHitItem> extraHits;
   final bool truncated;
   final List<String> notices;
 
@@ -312,6 +378,8 @@ class LoreSearchResult {
       'stories': [for (final item in stories) item.toJson()],
     if (dialogues.isNotEmpty)
       'dialogues': [for (final item in dialogues) item.toJson()],
+    if (extraHits.isNotEmpty)
+      'extraHits': [for (final item in extraHits) item.toJson()],
     'truncated': truncated,
     if (notices.isNotEmpty) 'notices': List<String>.of(notices),
   };
@@ -497,6 +565,11 @@ class LoreCharacterReadResult {
     required this.lineCount,
     this.profile = const <LoreCharacterProfileEntry>[],
     this.appearances = const <LoreCharacterAppearanceItem>[],
+    this.modules = const <Map<String, Object?>>[],
+    this.voiceLangs = const <Map<String, Object?>>[],
+    this.voices = const <Map<String, Object?>>[],
+    this.skins = const <Map<String, Object?>>[],
+    this.extraCounts,
     this.nextCursor,
     this.truncated = false,
     this.notices = const <String>[],
@@ -515,6 +588,11 @@ class LoreCharacterReadResult {
   final int lineCount;
   final List<LoreCharacterProfileEntry> profile;
   final List<LoreCharacterAppearanceItem> appearances;
+  final List<Map<String, Object?>> modules;
+  final List<Map<String, Object?>> voiceLangs;
+  final List<Map<String, Object?>> voices;
+  final List<Map<String, Object?>> skins;
+  final Map<String, int>? extraCounts;
   final int? nextCursor;
   final bool truncated;
   final List<String> notices;
@@ -533,10 +611,60 @@ class LoreCharacterReadResult {
     ],
     'storyCount': storyCount,
     'lineCount': lineCount,
+    if (extraCounts != null && extraCounts!.isNotEmpty)
+      'extraCounts': Map<String, int>.of(extraCounts!),
     if (profile.isNotEmpty)
       'profile': [for (final entry in profile) entry.toJson()],
     if (appearances.isNotEmpty)
       'appearances': [for (final item in appearances) item.toJson()],
+    if (modules.isNotEmpty)
+      'modules': [for (final item in modules) Map<String, Object?>.of(item)],
+    if (voiceLangs.isNotEmpty)
+      'voiceLangs': [
+        for (final item in voiceLangs) Map<String, Object?>.of(item),
+      ],
+    if (voices.isNotEmpty)
+      'voices': [for (final item in voices) Map<String, Object?>.of(item)],
+    if (skins.isNotEmpty)
+      'skins': [for (final item in skins) Map<String, Object?>.of(item)],
+    if (nextCursor != null) 'nextCursor': nextCursor,
+    'truncated': truncated,
+    if (notices.isNotEmpty) 'notices': List<String>.of(notices),
+  };
+}
+
+class LoreRoguelikeReadResult {
+  const LoreRoguelikeReadResult({
+    this.topicId,
+    this.topicName,
+    this.lineText,
+    required this.section,
+    this.topics = const <Map<String, Object?>>[],
+    this.items = const <Map<String, Object?>>[],
+    this.nextCursor,
+    this.truncated = false,
+    this.notices = const <String>[],
+  });
+
+  final String? topicId;
+  final String? topicName;
+  final String? lineText;
+  final LoreRoguelikeSection section;
+  final List<Map<String, Object?>> topics;
+  final List<Map<String, Object?>> items;
+  final int? nextCursor;
+  final bool truncated;
+  final List<String> notices;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    if (topicId != null) 'topicId': topicId,
+    if (topicName != null) 'topicName': topicName,
+    if (lineText != null && lineText!.isNotEmpty) 'lineText': lineText,
+    'section': section.name,
+    if (topics.isNotEmpty)
+      'topics': [for (final t in topics) Map<String, Object?>.of(t)],
+    if (items.isNotEmpty)
+      'items': [for (final item in items) Map<String, Object?>.of(item)],
     if (nextCursor != null) 'nextCursor': nextCursor,
     'truncated': truncated,
     if (notices.isNotEmpty) 'notices': List<String>.of(notices),
@@ -557,6 +685,11 @@ abstract interface class EditorLoreProvider {
 
   Future<LoreCharacterReadResult> readCharacter(
     LoreCharacterReadRequest request, {
+    LoreCancelToken? cancelToken,
+  });
+
+  Future<LoreRoguelikeReadResult> readRoguelike(
+    LoreRoguelikeReadRequest request, {
     LoreCancelToken? cancelToken,
   });
 }

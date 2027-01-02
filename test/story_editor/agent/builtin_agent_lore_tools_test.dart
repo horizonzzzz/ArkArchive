@@ -69,6 +69,13 @@ class _FakeLoreProvider implements EditorLoreProvider {
     return onCharacterRead?.call(request, cancelToken) ??
         Future.value(characterResult);
   }
+  @override
+  Future<LoreRoguelikeReadResult> readRoguelike(
+    LoreRoguelikeReadRequest request, {
+    LoreCancelToken? cancelToken,
+  }) async {
+    return LoreRoguelikeReadResult(section: request.section);
+  }
 }
 
 LoreSnapshotMeta _snapshot() =>

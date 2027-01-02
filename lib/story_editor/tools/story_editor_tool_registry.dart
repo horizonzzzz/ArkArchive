@@ -162,12 +162,21 @@ abstract final class StoryEditorToolRegistry {
       specs.addAll([
         _spec(
           'lore_search',
-          '检索明日方舟原作剧情、人物档案与台词（只读）。用于查证原作剧情、人物设定、台词口吻或官方演出参考；不读取当前作品（用 story_read），也不查素材键（用 asset_search）。query 与 chapter/groupType/speaker/personId 至少填一项。',
+          '检索明日方舟原作剧情、人物档案、模组故事、干员语音、时装文案与集成战略档案（只读）。用于查证原作剧情、人物设定、台词口吻或官方演出参考；不读取当前作品（用 story_read），也不查素材键（用 asset_search）。query 与 chapter/groupType/speaker/personId/sourceTypes 至少填一项。',
           properties: const {
             'scope': {
               'type': 'string',
               'enum': ['all', 'dialogue', 'story', 'character'],
               'description': '检索范围，默认 all',
+            },
+            'sourceTypes': {
+              'type': 'array',
+              'items': {
+                'type': 'string',
+                'enum': ['story', 'module', 'voice', 'skin', 'roguelike'],
+              },
+              'description':
+                  '可选来源过滤：story（AVG剧情）/ module（干员模组）/ voice（干员语音）/ skin（时装文案）/ roguelike（集成战略）',
             },
             'query': {'type': 'string', 'description': '关键词'},
             'chapter': {'type': 'string', 'description': '章节过滤'},
@@ -193,13 +202,13 @@ abstract final class StoryEditorToolRegistry {
         ),
         _spec(
           'lore_read',
-          '展开读取原作剧情文本/原始脚本或人物档案（只读）。target="story" 读取 storyPath 对应剧情：view="text" 查看正文与台词，view="raw" 查看官方的分镜、运镜、转场、音轨节奏或核对原始指令；target="character" 读取人物档案与出场片段。',
+          '展开读取原作剧情文本/原始脚本、人物档案（含模组/语音/时装）或集成战略档案（只读）。target="story" 读取 storyPath 对应剧情；target="character" 读取人物档案（默认 section="all" 仅返回 profile 与 appearances，按需传 section="modules"/"voices"/"skins"）；target="roguelike" 读取集成战略主题清单或收藏品/月度小队/结局。',
           required: const ['target'],
           properties: const {
             'target': {
               'type': 'string',
-              'enum': ['story', 'character'],
-              'description': '读取目标：story 或 character',
+              'enum': ['story', 'character', 'roguelike'],
+              'description': '读取目标：story、character 或 roguelike',
             },
             'storyPath': {
               'type': 'string',
@@ -237,18 +246,42 @@ abstract final class StoryEditorToolRegistry {
             'limit': {
               'type': 'integer',
               'description':
-                  '返回上限：text 默认 40、上限 100；raw 默认 60、上限 120；character 默认 20、上限 50',
+                  '返回上限：text 默认 40、上限 100；raw 默认 60、上限 120；character/roguelike 默认 20、上限 50',
             },
             'personId': {
               'type': 'string',
               'description': 'target=character 时的人物 ID',
             },
+            'formId': {
+              'type': 'string',
+              'description': 'target=character 时可选形态 ID 过滤',
+            },
+            'topicId': {
+              'type': 'string',
+              'description': 'target=roguelike 时的主题 ID（如 rogue_1）；省略返回主题清单',
+            },
+            'entryId': {
+              'type': 'string',
+              'description': 'target=roguelike 时可选条目 ID 精准读取',
+            },
             'section': {
               'type': 'string',
-              'enum': ['all', 'profile', 'appearances'],
-              'description': '人物档案读取范围，默认 all',
+              'enum': [
+                'all',
+                'profile',
+                'appearances',
+                'modules',
+                'voices',
+                'skins',
+                'summary',
+                'relics',
+                'squads',
+                'endings',
+              ],
+              'description':
+                  '读取分区：character 支持 all/profile/appearances/modules/voices/skins；roguelike 支持 summary/relics/squads/endings',
             },
-            'cursor': {'type': 'integer', 'description': '人物出场分页游标，默认 0'},
+            'cursor': {'type': 'integer', 'description': '分页游标，默认 0'},
           },
         ),
       ]);

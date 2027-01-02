@@ -1,0 +1,642 @@
+import 'dart:convert';
+import 'dart:io' show gzip;
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:arknights_story_player/app/character/character_archive_data.dart';
+import 'package:arknights_story_player/app/character/character_archive_paths.dart';
+import 'package:arknights_story_player/app/lore_extra/lore_extra_format.dart';
+import 'package:arknights_story_player/app/lore_extra/lore_extra_search.dart';
+import 'package:arknights_story_player/app/lore_extra/roguelike_archive_data.dart';
+import 'package:arknights_story_player/app/lore_extra/roguelike_archive_page.dart';
+import 'package:arknights_story_player/app/story_index/app_lore_provider.dart';
+import 'package:arknights_story_player/app/story_index/story_fulltext_panel.dart';
+import 'package:arknights_story_player/app/story_index/story_index_format.dart';
+import 'package:arknights_story_player/app/theme/app_theme.dart';
+import 'package:arknights_story_player/story_editor/tools/story_editor_tool_executor.dart';
+import 'package:arknights_story_player/story_player/data/asset_store.dart';
+import 'package:arknights_story_player/story_player/data/story_repository.dart';
+
+import '../helpers/memory_cache.dart';
+import '../helpers/story_index_fixtures.dart';
+
+class _MemoryBundle extends CachingAssetBundle {
+  _MemoryBundle(this.strings, this.bytes);
+
+  final Map<String, String> strings;
+  final Map<String, Uint8List> bytes;
+
+  @override
+  Future<String> loadString(String key, {bool cache = true}) async {
+    final value = strings[key];
+    if (value == null) throw FlutterError('missing string asset: $key');
+    return value;
+  }
+
+  @override
+  Future<ByteData> load(String key) async {
+    final data = bytes[key];
+    if (data == null) throw FlutterError('missing binary asset: $key');
+    return ByteData.sublistView(data);
+  }
+}
+
+LoreExtraSearchEngine _createExtraEngine() {
+  final index = LoreExtraSearchIndex.build(const [
+    LoreExtraDoc(
+      docId: 0,
+      source: LoreExtraSourceType.module,
+      personId: 'op:char_003_kalts',
+      personName: '凯尔希',
+      formId: 'char_003_kalts',
+      subType: 'ADVANCED',
+      entryId: 'uniequip_002_kalts',
+      title: 'Mon2tr',
+      subtitle: 'PHY-X',
+      text: '流沙盘旋于顶，凯尔希行走在失落的文明荒墟之上。',
+    ),
+    LoreExtraDoc(
+      docId: 1,
+      source: LoreExtraSourceType.voice,
+      personId: 'op:char_002_amiya',
+      personName: '阿米娅',
+      formId: 'char_002_amiya',
+      subType: 'daily',
+      entryId: 'CN_001',
+      title: '任命助理',
+      text: '博士，您工作辛苦了，请保持全神贯注。',
+    ),
+    LoreExtraDoc(
+      docId: 2,
+      source: LoreExtraSourceType.skin,
+      personId: 'op:char_002_amiya',
+      personName: '阿米娅',
+      formId: 'char_002_amiya',
+      subType: 'skin',
+      entryId: 'char_002_amiya@winter#1',
+      title: '报童',
+      subtitle: '忒斯特收藏/I',
+      text: '伦蒂尼姆的天空总是灰色的。',
+    ),
+    LoreExtraDoc(
+      docId: 3,
+      source: LoreExtraSourceType.roguelike,
+      topicId: 'rogue_1',
+      topicName: '傀影与猩红孤钻',
+      subType: 'relic',
+      entryId: 'rogue_1_relic_r01',
+      title: '热水壶',
+      subtitle: '001',
+      text: '罗德岛办公室里的同款热水壶，适合煮速食面。',
+    ),
+  ]);
+  return LoreExtraSearchEngine(
+    LoreExtraSearchIndex.decodeCompressed(index.encodeCompressed()),
+  );
+}
+
+_MemoryBundle _createRoguelikeBundle() {
+  final indexJson = jsonEncode({
+    'schema': 1,
+    'topics': [
+      {
+        'id': 'rogue_1',
+        'name': '傀影与猩红孤钻',
+        'lineText': '迷失在雾气森林的古堡。',
+        'relicCount': 1,
+        'squadCount': 1,
+        'endingCount': 1,
+        'file': 'rogue_1.json.gz',
+      },
+      {
+        'id': 'rogue_2',
+        'name': '水月与深蓝之树',
+        'lineText': '海风从肩旁吹过。',
+        'relicCount': 1,
+        'squadCount': 0,
+        'endingCount': 0,
+        'file': 'rogue_2.json.gz',
+      },
+    ],
+  });
+  final rogue1Gz = Uint8List.fromList(
+    gzip.encode(
+      utf8.encode(
+        jsonEncode({
+          'id': 'rogue_1',
+          'name': '傀影与猩红孤钻',
+          'lineText': '迷失在雾气森林的古堡。',
+          'relics': [
+            {
+              'id': 'rogue_1_relic_r01',
+              'orderId': '001',
+              'name': '热水壶',
+              'description': '罗德岛办公室里的同款热水壶。',
+              'usage': '目标生命+2，希望+1',
+              'rarity': 'NORMAL',
+              'iconId': 'rogue_1_relic_r01',
+              'iconUrl':
+                  'https://torappu.prts.wiki/assets/roguelike_topic_itempic/rogue_1_relic_r01.png',
+              'verified': true,
+            },
+          ],
+          'squads': [
+            {
+              'id': 'month_team_1',
+              'name': '卡兹戴尔联谊会',
+              'year': '2022',
+              'month': '01',
+              'description': '友谊和对生活的热爱。',
+              'members': [
+                {
+                  'charId': 'char_311_mudrok',
+                  'personId': 'op:char_311_mudrok',
+                  'name': '泥岩',
+                },
+              ],
+              'chats': [
+                {
+                  'floor': 1,
+                  'desc': '古堡入口',
+                  'lines': [
+                    {
+                      'kind': 'dialogue',
+                      'speaker': '泥岩',
+                      'personId': 'op:char_311_mudrok',
+                      'text': '我了解了。',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          'endings': [
+            {
+              'id': 'ro_ending_1',
+              'name': '舞会终场',
+              'description': '戏剧落幕，演员自舞台上走下。',
+              'entries': [
+                {'id': 'eb_1', 'title': '幕间记录', 'text': '猩红剧团的余响。'},
+              ],
+            },
+          ],
+        }),
+      ),
+    ),
+  );
+  final rogue2Gz = Uint8List.fromList(
+    gzip.encode(
+      utf8.encode(
+        jsonEncode({
+          'id': 'rogue_2',
+          'name': '水月与深蓝之树',
+          'lineText': '海风从肩旁吹过。',
+          'relics': [
+            {
+              'id': 'rogue_2_relic_1',
+              'orderId': '001',
+              'name': '深蓝之种',
+              'description': '来自伊比利亚海岸的样本。',
+              'usage': '攻击速度+10',
+              'rarity': 'RARE',
+            },
+          ],
+          'squads': [],
+          'endings': [],
+        }),
+      ),
+    ),
+  );
+  return _MemoryBundle(
+    {'assets/lore_extra/roguelike/index.json': indexJson},
+    {
+      'assets/lore_extra/roguelike/rogue_1.json.gz': rogue1Gz,
+      'assets/lore_extra/roguelike/rogue_2.json.gz': rogue2Gz,
+    },
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('LoreExtraSearchEngine', () {
+    test('支持多词 AND、短语、排除词以及按来源和人物过滤', () {
+      final engine = _createExtraEngine();
+      final byKeyword = engine.search(
+        const LoreExtraSearchQuery(rawQuery: '热水壶 速食面'),
+      );
+      expect(byKeyword.hits.single.doc.source, LoreExtraSourceType.roguelike);
+
+      final excluded = engine.search(
+        const LoreExtraSearchQuery(rawQuery: '热水壶 -速食面'),
+      );
+      expect(excluded.hits, isEmpty);
+
+      final byPerson = engine.search(
+        const LoreExtraSearchQuery(personId: 'op:char_002_amiya'),
+      );
+      expect(
+        byPerson.hits.map((h) => h.doc.source).toSet(),
+        {LoreExtraSourceType.voice, LoreExtraSourceType.skin},
+      );
+
+      final onlyModule = engine.search(
+        const LoreExtraSearchQuery(
+          rawQuery: '文明',
+          sourceTypes: {LoreExtraSourceType.module},
+        ),
+      );
+      expect(onlyModule.hits.single.doc.entryId, 'uniequip_002_kalts');
+    });
+  });
+
+  group('RoguelikeArchivePage', () {
+    testWidgets('展示收藏品、月度小队谈话跳转人物、结局记录及主题切换', (tester) async {
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      final repo = RoguelikeRepository(bundle: _createRoguelikeBundle());
+      String? openedCharacter;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: RoguelikeArchivePage(
+            repository: repo,
+            store: store,
+            initialTopicId: 'rogue_1',
+            onOpenCharacter: (id) => openedCharacter = id,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 收藏品正文与数值效果
+      expect(find.text('热水壶'), findsOneWidget);
+      expect(find.text('罗德岛办公室里的同款热水壶。'), findsOneWidget);
+      expect(find.text('目标生命+2，希望+1'), findsOneWidget);
+
+      // 切换到月度小队谈话并点击干员芯片跳转
+      await tester.tap(find.byKey(const Key('roguelike-tab-squads')));
+      await tester.pumpAndSettle();
+      expect(find.text('卡兹戴尔联谊会'), findsOneWidget);
+      expect(find.text('泥岩：我了解了。'), findsOneWidget);
+      await tester.tap(find.widgetWithText(AkChip, '泥岩'));
+      await tester.pumpAndSettle();
+      expect(openedCharacter, 'op:char_311_mudrok');
+
+      // 切换到结局记录
+      await tester.tap(find.byKey(const Key('roguelike-tab-endings')));
+      await tester.pumpAndSettle();
+      expect(find.text('舞会终场'), findsOneWidget);
+      expect(find.text('戏剧落幕，演员自舞台上走下。'), findsOneWidget);
+
+      // 切换主题到水月与深蓝之树
+      await tester.tap(find.byKey(const Key('roguelike-topic-select')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('水月与深蓝之树').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('roguelike-tab-relics')));
+      await tester.pumpAndSettle();
+      expect(find.text('深蓝之种'), findsOneWidget);
+    });
+  });
+
+  group('统一全文检索联邦查询', () {
+    testWidgets('StoryFulltextPanel 支持按来源芯片筛选扩展档案并回调直达', (tester) async {
+      final storyEngine = await openTestStorySearchEngine(
+        meta: const StoryIndexMeta(
+          version: storyIndexFormatVersion,
+          bucketCount: 4,
+          storiesPerChunk: 24,
+          stories: [
+            IndexedStoryMeta(
+              storyId: 0,
+              path: 'main/01',
+              groupType: 'MAINLINE',
+              chapter: '序章',
+              code: '0-1',
+              name: '苏醒',
+              tag: '',
+              scriptHash: 'h0',
+              chunkId: 0,
+              lineCount: 1,
+            ),
+          ],
+          speakers: [
+            SpeakerEntry(id: 0, rawName: '阿米娅', personId: 'op:char_002_amiya'),
+          ],
+        ),
+        blocks: const [
+          IndexedStoryBlock(
+            storyId: 0,
+            lines: [
+              IndexedLine(
+                commandIndex: 0,
+                line: 1,
+                type: StoryLineType.dialogue,
+                speakerId: 0,
+                text: '博士，准备出发。',
+              ),
+            ],
+          ),
+        ],
+      );
+      final extraEngine = _createExtraEngine();
+      LoreExtraHit? opened;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: StoryFulltextPanel(
+              query: '博士',
+              engine: storyEngine,
+              extraEngine: extraEngine,
+              onQuerySuggestionTap: (_) {},
+              onReplay: (_) async {},
+              onOpenExtraHit: (hit) => opened = hit,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 全部来源同时显示 AVG 剧情命中和扩展档案命中
+      expect(find.text('0-1 苏醒'), findsOneWidget);
+      expect(find.text('扩展档案命中'), findsOneWidget);
+      expect(find.text('任命助理'), findsOneWidget);
+
+      // 切到干员语音来源，仅展示扩展命中
+      await tester.tap(find.byKey(const ValueKey('fulltext-source-voice')));
+      await tester.pumpAndSettle();
+      expect(find.text('0-1 苏醒'), findsNothing);
+      expect(find.text('任命助理'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('fulltext-extra-voice-CN_001')),
+      );
+      await tester.pumpAndSettle();
+      expect(opened?.doc.entryId, 'CN_001');
+    });
+  });
+
+  group('AppLoreProvider 与 Agent 工具扩展契约', () {
+    test('lore_search 支持 sourceTypes，lore_read 支持模组/语音/时装与肉鸽读取', () async {
+      final storyEngine = await openTestStorySearchEngine(
+        meta: const StoryIndexMeta(
+          version: storyIndexFormatVersion,
+          bucketCount: 4,
+          storiesPerChunk: 24,
+          stories: [
+            IndexedStoryMeta(
+              storyId: 0,
+              path: 'main/01',
+              groupType: 'MAINLINE',
+              chapter: '序章',
+              code: '0-1',
+              name: '苏醒',
+              tag: '',
+              scriptHash: 'h0',
+              chunkId: 0,
+              lineCount: 1,
+            ),
+          ],
+          speakers: [
+            SpeakerEntry(id: 0, rawName: '阿米娅', personId: 'op:char_002_amiya'),
+          ],
+        ),
+        blocks: const [
+          IndexedStoryBlock(
+            storyId: 0,
+            lines: [
+              IndexedLine(
+                commandIndex: 0,
+                line: 1,
+                type: StoryLineType.dialogue,
+                speakerId: 0,
+                text: '博士，你好。',
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final charBundle = _MemoryBundle({
+        'assets/characters/index.json': jsonEncode({
+          'schema': 1,
+          'version': 'v1',
+          'generatedAt': '2026-12-01T00:00:00Z',
+          'coverage': {'complete': true},
+          'people': [
+            {
+              'id': 'op:char_002_amiya',
+              'name': '阿米娅',
+              'kind': 'operator',
+              'appellation': 'Amiya',
+              'aliases': [],
+              'class': '术师',
+              'rarity': 5,
+              'faction': '罗德岛',
+              'forms': [
+                {
+                  'id': 'char_002_amiya',
+                  'label': '阿米娅',
+                  'class': '术师',
+                  'rarity': 5,
+                },
+              ],
+              'storyCount': 1,
+              'lineCount': 1,
+              'detailFile': characterDetailFilename('op:char_002_amiya'),
+            },
+          ],
+          'stories': {},
+        }),
+        'assets/characters/details/op_char_002_amiya.json': jsonEncode({
+          'id': 'op:char_002_amiya',
+          'profile': [
+            {'formId': 'char_002_amiya', 'title': '基础档案', 'text': '档案正文'},
+          ],
+          'artCandidates': [
+            {
+              'formId': 'char_002_amiya',
+              'kind': 'skin',
+              'skinId': 'char_002_amiya@winter#1',
+              'title': '报童',
+              'brand': '忒斯特收藏/I',
+              'description': '伦蒂尼姆的天空总是灰色的。',
+              'url': 'https://torappu.prts.wiki/assets/char_arts/demo.png',
+              'verified': true,
+            },
+          ],
+          'appearances': [],
+          'modules': [
+            {
+              'id': 'uniequip_002_amiya',
+              'formId': 'char_002_amiya',
+              'name': 'DWDB-221E',
+              'type': 'ADVANCED',
+              'code': 'CCR-Y',
+              'desc': '模组正文内容',
+            },
+          ],
+          'voiceLangs': {
+            'char_002_amiya': [
+              {
+                'lang': 'CN_MANDARIN',
+                'label': '中文-普通话',
+                'group': 'CN_MANDARIN',
+                'wordKey': 'char_002_amiya',
+                'cv': ['陶典'],
+              },
+            ],
+          },
+          'voices': [
+            {
+              'id': 'CN_001',
+              'formId': 'char_002_amiya',
+              'title': '任命助理',
+              'text': '博士，您工作辛苦了。',
+              'category': 'daily',
+              'index': 1,
+            },
+          ],
+        }),
+      }, const {});
+
+      final store = AssetStore(cache: MemoryCache());
+      addTearDown(store.close);
+      final provider = AppLoreProvider(
+        storyEngineLoader: () async => storyEngine,
+        characterRepository: CharacterRepository(bundle: charBundle),
+        storyRepository: StoryRepository(store),
+        extraSearchEngineLoader: () async => _createExtraEngine(),
+        roguelikeRepository: RoguelikeRepository(
+          bundle: _createRoguelikeBundle(),
+        ),
+      );
+
+      // 1. lore_search 按 sourceTypes 检索肉鸽与模组
+      final searchRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_search',
+        arguments: {
+          'query': '热水壶',
+          'sourceTypes': ['roguelike'],
+        },
+      );
+      expect(searchRes.isError, isFalse);
+      final extraHits = searchRes.payload['extraHits'] as List;
+      expect(extraHits.single['entryId'], 'rogue_1_relic_r01');
+
+      // 2. lore_read(target=character, section=all) 不展开大段模组/语音正文，只附 extraCounts
+      final allRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {'target': 'character', 'personId': 'op:char_002_amiya'},
+      );
+      expect(allRes.isError, isFalse);
+      expect(allRes.payload['modules'], isNull);
+      expect(allRes.payload['voices'], isNull);
+      expect(allRes.payload['extraCounts'], {
+        'modules': 1,
+        'voices': 1,
+        'skins': 1,
+      });
+
+      // 3. 按需读取 modules / voices / skins
+      final modRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:char_002_amiya',
+          'section': 'modules',
+          'formId': 'char_002_amiya',
+        },
+      );
+      expect((modRes.payload['modules'] as List).single['name'], 'DWDB-221E');
+
+      final voiceRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:char_002_amiya',
+          'section': 'voices',
+        },
+      );
+      expect((voiceRes.payload['voices'] as List).single['id'], 'CN_001');
+      expect(
+        ((voiceRes.payload['voiceLangs'] as List).single['cv'] as List),
+        ['陶典'],
+      );
+
+      final skinRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'character',
+          'personId': 'op:char_002_amiya',
+          'section': 'skins',
+        },
+      );
+      expect((skinRes.payload['skins'] as List).single['title'], '报童');
+
+      // 4. lore_read(target=roguelike)
+      final rlListRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {'target': 'roguelike'},
+      );
+      expect((rlListRes.payload['topics'] as List).length, 2);
+
+      final rlRelicRes = await StoryEditorToolExecutor.executeLoreTool(
+        loreProvider: provider,
+        toolName: 'lore_read',
+        arguments: {
+          'target': 'roguelike',
+          'topicId': 'rogue_1',
+          'section': 'relics',
+          'entryId': 'rogue_1_relic_r01',
+        },
+      );
+      expect((rlRelicRes.payload['items'] as List).single['name'], '热水壶');
+    });
+  });
+
+  group('真实随包扩展资源校验', () {
+    test('随包集成战略数据与扩展倒排索引可完整离线加载检索', () async {
+      final rlRepo = RoguelikeRepository();
+      final rlIndex = await rlRepo.loadIndex();
+      expect(rlIndex.topics.length, greaterThanOrEqualTo(6));
+      final firstTopic = await rlRepo.loadTopic(rlIndex.topics.first.id);
+      expect(firstTopic.relics, isNotEmpty);
+      expect(firstTopic.squads, isNotEmpty);
+      expect(firstTopic.endings, isNotEmpty);
+
+      final extraEngine = await LoreExtraSearchEngine.open();
+      expect(extraEngine.docCount, greaterThan(10000));
+      final relicHits = extraEngine.search(
+        const LoreExtraSearchQuery(
+          rawQuery: '热水壶',
+          sourceTypes: {LoreExtraSourceType.roguelike},
+        ),
+      );
+      expect(relicHits.hits, isNotEmpty);
+
+      final charRepo = CharacterRepository();
+      final charIndex = await charRepo.loadIndex();
+      final amiya = charIndex.people.singleWhere(
+        (p) => p.id == 'op:char_002_amiya',
+      );
+      final detail = await charRepo.loadDetail(amiya);
+      expect(detail.modules, isNotEmpty);
+      expect(detail.voices, isNotEmpty);
+      expect(detail.langsForForm('char_002_amiya'), isNotEmpty);
+      expect(detail.artwork.where((a) => a.isSkin), isNotEmpty);
+    });
+  });
+}

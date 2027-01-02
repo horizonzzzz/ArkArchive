@@ -8,6 +8,8 @@ import 'package:arknights_story_player/app/collections/collections_model.dart';
 import 'package:arknights_story_player/app/collections/collections_store.dart';
 import 'package:arknights_story_player/app/collections/quote_editor_dialog.dart';
 import 'package:arknights_story_player/app/collections/quote_share_dialog.dart';
+import 'package:arknights_story_player/app/lore_extra/lore_extra_format.dart';
+import 'package:arknights_story_player/app/lore_extra/lore_extra_search.dart';
 import 'package:arknights_story_player/app/story_index/asset_bundle_reader.dart';
 import 'package:arknights_story_player/app/story_index/story_index_format.dart';
 import 'package:arknights_story_player/app/story_index/story_line_replay.dart';
@@ -22,6 +24,7 @@ class StoryFulltextStatus {
     this.searching = false,
     this.matchedStories,
     this.matchedLines,
+    this.matchedExtra,
     this.hasNotice = false,
     this.loadError,
   });
@@ -30,6 +33,7 @@ class StoryFulltextStatus {
   final bool searching;
   final int? matchedStories;
   final int? matchedLines;
+  final int? matchedExtra;
   final bool hasNotice;
   final Object? loadError;
 
@@ -40,6 +44,7 @@ class StoryFulltextStatus {
       other.searching == searching &&
       other.matchedStories == matchedStories &&
       other.matchedLines == matchedLines &&
+      other.matchedExtra == matchedExtra &&
       other.hasNotice == hasNotice &&
       other.loadError == loadError;
 
@@ -49,6 +54,7 @@ class StoryFulltextStatus {
     searching,
     matchedStories,
     matchedLines,
+    matchedExtra,
     hasNotice,
     loadError,
   );
@@ -69,6 +75,10 @@ class StoryFulltextPanel extends StatefulWidget {
     this.engine,
     this.engineLoader,
     this.onEngineReady,
+    this.extraEngine,
+    this.extraEngineLoader,
+    this.onExtraEngineReady,
+    this.onOpenExtraHit,
     this.onStatusChanged,
     this.collections,
     this.doctorName = '博士',
@@ -89,6 +99,10 @@ class StoryFulltextPanel extends StatefulWidget {
   final StorySearchEngine? engine;
   final Future<StorySearchEngine> Function()? engineLoader;
   final ValueChanged<StorySearchEngine>? onEngineReady;
+  final LoreExtraSearchEngine? extraEngine;
+  final Future<LoreExtraSearchEngine?> Function()? extraEngineLoader;
+  final ValueChanged<LoreExtraSearchEngine>? onExtraEngineReady;
+  final ValueChanged<LoreExtraHit>? onOpenExtraHit;
   final ValueChanged<StoryFulltextStatus>? onStatusChanged;
   final CollectionsStore? collections;
   final String doctorName;
@@ -98,6 +112,15 @@ class StoryFulltextPanel extends StatefulWidget {
 }
 
 class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
+  static const _sourceOptions = <(String, String)>[
+    ('all', '全部来源'),
+    ('story', 'AVG 剧情'),
+    ('module', '干员模组'),
+    ('voice', '干员语音'),
+    ('skin', '干员时装'),
+    ('roguelike', '集成战略'),
+  ];
+
   static const _groupOptions = <(String, String)>[
     ('', '全部分类'),
     ('MAINLINE', '主线'),
@@ -120,6 +143,9 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
   static const _narrowBreakpoint = 720.0;
 
   StorySearchEngine? _engine;
+  LoreExtraSearchEngine? _extraEngine;
+  LoreExtraSearchResult? _extraResult;
+  String _selectedSource = 'all';
   Object? _loadError;
   bool _loadingEngine = true;
   bool _searching = false;
@@ -148,6 +174,12 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
       _speakerFilter = widget.speakerFilter!;
       _speakerController.text = _speakerFilter;
     }
+    if (widget.extraEngine != null) {
+      _extraEngine = widget.extraEngine;
+    } else if (widget.extraEngineLoader != null ||
+        (widget.engine == null && widget.engineLoader == null)) {
+      unawaited(_initExtraEngine());
+    }
     if (widget.engine != null) {
       _engine = widget.engine;
       _loadingEngine = false;
@@ -171,6 +203,9 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
       _engine = widget.engine;
       _loadingEngine = false;
       _loadError = null;
+    }
+    if (widget.extraEngine != null && widget.extraEngine != _extraEngine) {
+      _extraEngine = widget.extraEngine;
     }
     var needImmediateSearch = false;
     var needDebouncedSearch = false;
@@ -221,20 +256,77 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
     super.dispose();
   }
 
+  Future<void> _initExtraEngine() async {
+    try {
+      final loader = widget.extraEngineLoader ?? LoreExtraSearchEngine.open;
+      final extra = await loader();
+      if (!mounted || extra == null) return;
+      setState(() => _extraEngine = extra);
+      widget.onExtraEngineReady?.call(extra);
+      if (widget.query.trim().isNotEmpty || _hasActiveFilters) {
+        _runExtraSearchOnly();
+      }
+    } catch (_) {
+      // 扩展档案索引缺失时保持原有 AVG 全文检索可用。
+    }
+  }
+
+  void _runExtraSearchOnly() {
+    final extra = _extraEngine;
+    if (extra == null || _selectedSource == 'story') {
+      if (_extraResult != null) {
+        setState(() => _extraResult = null);
+        _reportStatus();
+      }
+      return;
+    }
+    final raw = widget.query.trim();
+    final hasPerson = widget.personId != null && widget.personId!.isNotEmpty;
+    if (raw.isEmpty && !hasPerson) {
+      if (_extraResult != null) {
+        setState(() => _extraResult = null);
+        _reportStatus();
+      }
+      return;
+    }
+    final parsedSource = LoreExtraSourceType.tryParse(_selectedSource);
+    final res = extra.search(
+      LoreExtraSearchQuery(
+        rawQuery: raw,
+        sourceTypes: parsedSource == null ? const {} : {parsedSource},
+        personId: widget.personId,
+        limit: 40,
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _extraResult = res);
+    _reportStatus();
+  }
+
   void _reportStatus() {
     final callback = widget.onStatusChanged;
     if (callback == null) return;
     final result = _result;
+    final extraCount = _selectedSource == 'story'
+        ? null
+        : _extraResult?.totalMatches;
     final status = StoryFulltextStatus(
       loadingEngine: _loadingEngine,
       searching: _searching,
       matchedStories: result == null || result.diagnostics.notice != null
           ? null
-          : result.diagnostics.matchedStories,
+          : (_selectedSource != 'all' && _selectedSource != 'story'
+                ? 0
+                : result.diagnostics.matchedStories),
       matchedLines: result == null || result.diagnostics.notice != null
           ? null
-          : result.diagnostics.matchedLines,
-      hasNotice: result?.diagnostics.notice != null,
+          : (_selectedSource != 'all' && _selectedSource != 'story'
+                ? 0
+                : result.diagnostics.matchedLines),
+      matchedExtra: extraCount,
+      hasNotice:
+          result?.diagnostics.notice != null &&
+          (extraCount == null || extraCount == 0),
       loadError: _loadError,
     );
     if (status == _lastReportedStatus) return;
@@ -289,6 +381,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
 
   int get _activeFilterCount {
     var count = 0;
+    if (_selectedSource != 'all') count++;
     if (_selectedGroup.isNotEmpty) count++;
     if (_selectedLineType != null) count++;
     if (_speakerFilter.trim().isNotEmpty) count++;
@@ -304,6 +397,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
         setState(() {
           _searching = false;
           _result = null;
+          _extraResult = null;
         });
         _reportStatus();
       }
@@ -328,9 +422,37 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
         setState(() {
           _searching = false;
           _result = null;
+          _extraResult = null;
         });
         _reportStatus();
       }
+      return;
+    }
+
+    final extraEngine = _extraEngine;
+    final includeStory = _selectedSource == 'all' || _selectedSource == 'story';
+    final includeExtra = extraEngine != null && _selectedSource != 'story';
+    LoreExtraSearchResult? nextExtra;
+    if (includeExtra) {
+      final parsedSource = LoreExtraSourceType.tryParse(_selectedSource);
+      nextExtra = extraEngine.search(
+        LoreExtraSearchQuery(
+          rawQuery: raw,
+          sourceTypes: parsedSource == null ? const {} : {parsedSource},
+          personId: widget.personId,
+          limit: 40,
+        ),
+      );
+    }
+
+    if (!includeStory) {
+      if (!mounted || epoch != _searchEpoch) return;
+      setState(() {
+        _searching = false;
+        _result = null;
+        _extraResult = nextExtra;
+      });
+      _reportStatus();
       return;
     }
 
@@ -361,6 +483,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
     setState(() {
       _searching = false;
       _result = result;
+      _extraResult = nextExtra;
     });
     _reportStatus();
   }
@@ -569,95 +692,120 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
             if (showExpandedFilters) const SizedBox(height: 8),
           ],
           if (showExpandedFilters) ...[
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                for (final (code, label) in _groupOptions)
-                  AkButton(
-                    key: ValueKey(
-                      'fulltext-group-${code.isEmpty ? 'all' : code}',
+            if (_extraEngine != null) ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final (code, label) in _sourceOptions)
+                    AkChip(
+                      key: ValueKey('fulltext-source-$code'),
+                      label: label,
+                      selected: _selectedSource == code,
+                      onTap: () {
+                        if (_selectedSource == code) return;
+                        setState(() {
+                          _selectedSource = code;
+                          _visibleStories = _pageSize;
+                        });
+                        _runSearch();
+                      },
                     ),
-                    variant: _selectedGroup == code
-                        ? AkButtonVariant.primary
-                        : AkButtonVariant.outline,
-                    size: AkControlSize.xs,
-                    label: label,
-                    onPressed: () {
-                      if (_selectedGroup == code) return;
-                      setState(() {
-                        _selectedGroup = code;
-                        _visibleStories = _pageSize;
-                      });
-                      _runSearch();
-                    },
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (_selectedSource == 'all' || _selectedSource == 'story') ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final (code, label) in _groupOptions)
+                    AkButton(
+                      key: ValueKey(
+                        'fulltext-group-${code.isEmpty ? 'all' : code}',
+                      ),
+                      variant: _selectedGroup == code
+                          ? AkButtonVariant.primary
+                          : AkButtonVariant.outline,
+                      size: AkControlSize.xs,
+                      label: label,
+                      onPressed: () {
+                        if (_selectedGroup == code) return;
+                        setState(() {
+                          _selectedGroup = code;
+                          _visibleStories = _pageSize;
+                        });
+                        _runSearch();
+                      },
+                    ),
+                  Container(width: 1, height: 16, color: c.border),
+                  for (final (type, label) in _lineTypeOptions)
+                    AkButton(
+                      key: ValueKey('fulltext-type-${type?.name ?? 'all'}'),
+                      variant: _selectedLineType == type
+                          ? AkButtonVariant.primary
+                          : AkButtonVariant.ghost,
+                      size: AkControlSize.xs,
+                      label: label,
+                      onPressed: () {
+                        if (_selectedLineType == type) return;
+                        setState(() {
+                          _selectedLineType = type;
+                          _visibleStories = _pageSize;
+                        });
+                        _runSearch();
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: AkInput(
+                      key: const Key('fulltext-speaker-filter'),
+                      controller: _speakerController,
+                      compact: true,
+                      prefixIcon: Icons.person_outline,
+                      hintText: '按说话人筛选（可选，如 凯尔希 / 阿米娅）',
+                      suffix: _speakerFilter.isEmpty
+                          ? null
+                          : AkIconButton(
+                              size: AkControlSize.xs,
+                              tooltip: '清除说话人筛选',
+                              icon: Icons.close,
+                              onPressed: () {
+                                _speakerController.clear();
+                                setState(() {
+                                  _speakerFilter = '';
+                                  _visibleStories = _pageSize;
+                                });
+                                _runSearch();
+                              },
+                            ),
+                      onChanged: (value) {
+                        setState(() {
+                          _speakerFilter = value;
+                          _visibleStories = _pageSize;
+                        });
+                        _scheduleSearch();
+                      },
+                    ),
                   ),
-                Container(width: 1, height: 16, color: c.border),
-                for (final (type, label) in _lineTypeOptions)
+                  const SizedBox(width: 8),
                   AkButton(
-                    key: ValueKey('fulltext-type-${type?.name ?? 'all'}'),
-                    variant: _selectedLineType == type
-                        ? AkButtonVariant.primary
-                        : AkButtonVariant.ghost,
-                    size: AkControlSize.xs,
-                    label: label,
-                    onPressed: () {
-                      if (_selectedLineType == type) return;
-                      setState(() {
-                        _selectedLineType = type;
-                        _visibleStories = _pageSize;
-                      });
-                      _runSearch();
-                    },
+                    key: const Key('fulltext-sort-toggle'),
+                    variant: AkButtonVariant.outline,
+                    size: AkControlSize.sm,
+                    icon: Icons.swap_vert,
+                    label: _sort.label,
+                    onPressed: _toggleSort,
                   ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: AkInput(
-                    key: const Key('fulltext-speaker-filter'),
-                    controller: _speakerController,
-                    compact: true,
-                    prefixIcon: Icons.person_outline,
-                    hintText: '按说话人筛选（可选，如 凯尔希 / 阿米娅）',
-                    suffix: _speakerFilter.isEmpty
-                        ? null
-                        : AkIconButton(
-                            size: AkControlSize.xs,
-                            tooltip: '清除说话人筛选',
-                            icon: Icons.close,
-                            onPressed: () {
-                              _speakerController.clear();
-                              setState(() {
-                                _speakerFilter = '';
-                                _visibleStories = _pageSize;
-                              });
-                              _runSearch();
-                            },
-                          ),
-                    onChanged: (value) {
-                      setState(() {
-                        _speakerFilter = value;
-                        _visibleStories = _pageSize;
-                      });
-                      _scheduleSearch();
-                    },
-                  ),
-                ),
-                const SizedBox(width: 8),
-                AkButton(
-                  key: const Key('fulltext-sort-toggle'),
-                  variant: AkButtonVariant.outline,
-                  size: AkControlSize.sm,
-                  icon: Icons.swap_vert,
-                  label: _sort.label,
-                  onPressed: _toggleSort,
-                ),
-              ],
-            ),
+                ],
+              ),
+            ],
           ],
         ],
       ),
@@ -1057,6 +1205,109 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
     );
   }
 
+  Widget _extraHitCard(BuildContext context, LoreExtraHit hit) {
+    final c = AkControlTheme.colorsOf(context);
+    final doc = hit.doc;
+    final ownerLabel = doc.source == LoreExtraSourceType.roguelike
+        ? doc.topicName
+        : doc.personName;
+    final sourceSummary = [
+      ownerLabel,
+      doc.title,
+      if (doc.subtitle.isNotEmpty) doc.subtitle,
+    ].where((s) => s.isNotEmpty).join(' · ');
+    return Container(
+      key: ValueKey('fulltext-extra-${doc.source.code}-${doc.entryId}'),
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: c.bgSurface,
+        border: Border.all(color: c.border),
+      ),
+      child: InkWell(
+        onTap: widget.onOpenExtraHit == null
+            ? null
+            : () => widget.onOpenExtraHit!(hit),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        AkTag(doc.source.label, tone: AkTagTone.accentSoft),
+                        if (ownerLabel.isNotEmpty)
+                          AkTag(ownerLabel, tone: AkTagTone.subtle),
+                        if (doc.subtitle.isNotEmpty)
+                          AkTag(doc.subtitle, tone: AkTagTone.outline),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      doc.title,
+                      style: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.base,
+                        fontWeight: FontWeight.w700,
+                        color: c.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    _HighlightedText(
+                      text: hit.excerpt,
+                      terms: hit.matchedTerms,
+                      baseStyle: TextStyle(
+                        fontFamily: AkTypography.sans,
+                        fontSize: AkTypography.sm,
+                        color: c.fgSecondary,
+                        height: 1.5,
+                      ),
+                      highlightBg: c.accentSubtle,
+                      highlightFg: c.accent,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AkIconButton(
+                    size: AkControlSize.xs,
+                    tooltip: '复制出处',
+                    icon: Icons.copy_outlined,
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: '【$sourceSummary】\n${doc.text}'),
+                      );
+                      if (context.mounted) {
+                        AkToast.show(
+                          context,
+                          '已复制内容与出处',
+                          tone: AkToastTone.success,
+                        );
+                      }
+                    },
+                  ),
+                  if (widget.onOpenExtraHit != null) ...[
+                    const SizedBox(height: 2),
+                    Icon(Icons.chevron_right, size: 16, color: c.fgMuted),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = AkControlTheme.colorsOf(context);
@@ -1088,19 +1339,40 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
     }
 
     final result = _result;
+    final extraResult = _extraResult;
     final allGroups = result?.groups ?? const <StorySearchGroup>[];
+    final extraHits = extraResult?.hits ?? const <LoreExtraHit>[];
     final shownCount = _visibleStories.clamp(0, allGroups.length);
     final hasMoreLocal = shownCount < allGroups.length;
     final filterCount = _activeFilterCount;
+    final hasAnyResult = result != null || extraResult != null;
+    final totalExtraMatches = extraResult?.totalMatches ?? 0;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final narrow = constraints.maxWidth < _narrowBreakpoint;
+        final statusTextParts = <String>[
+          if (result != null && result.diagnostics.notice == null)
+            '命中 ${result.diagnostics.matchedStories} 幕 · 共 ${result.diagnostics.matchedLines} 句'
+                '（${(result.diagnostics.elapsedMicros / 1000).toStringAsFixed(1)} ms）',
+          if (extraResult != null && totalExtraMatches > 0)
+            '扩展档案 $totalExtraMatches 条',
+        ];
+        final showExtraSectionHeader =
+            allGroups.isNotEmpty && extraHits.isNotEmpty;
+        final totalListItems =
+            shownCount +
+            (hasMoreLocal ? 1 : 0) +
+            (showExtraSectionHeader ? 1 : 0) +
+            extraHits.length;
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _filterBar(context, narrow: narrow),
-            if (result != null && result.diagnostics.notice != null)
+            if (result != null &&
+                result.diagnostics.notice != null &&
+                extraHits.isEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
                 child: AkNotice(
@@ -1108,7 +1380,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
                   tone: AkNoticeTone.warning,
                 ),
               ),
-            if ((result != null && result.diagnostics.notice == null) || narrow)
+            if (statusTextParts.isNotEmpty || narrow)
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -1117,12 +1389,10 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
                 color: c.bgCanvas,
                 child: Row(
                   children: [
-                    if (result != null && result.diagnostics.notice == null)
+                    if (statusTextParts.isNotEmpty)
                       Flexible(
                         child: Text(
-                          '命中 ${result.diagnostics.matchedStories} 幕 · '
-                          '共 ${result.diagnostics.matchedLines} 句'
-                          '（${(result.diagnostics.elapsedMicros / 1000).toStringAsFixed(1)} ms）',
+                          statusTextParts.join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1134,8 +1404,7 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
                       )
                     else
                       const Spacer(),
-                    if (result != null && result.diagnostics.notice == null)
-                      const Spacer(),
+                    if (statusTextParts.isNotEmpty) const Spacer(),
                     if (_searching) ...[
                       Text(
                         '检索中…',
@@ -1164,42 +1433,77 @@ class _StoryFulltextPanelState extends State<StoryFulltextPanel> {
                 ),
               ),
             Expanded(
-              child: result == null
+              child: !hasAnyResult
                   ? _idleGuide(context)
-                  : allGroups.isEmpty
+                  : (allGroups.isEmpty && extraHits.isEmpty)
                   ? Center(
                       child: AkEmpty(
                         icon: Icons.search_off,
-                        title: '未找到匹配的剧情台词',
+                        title: '未找到匹配的档案文本',
                         message: '尝试缩短关键词、更换同义词或清除筛选条件。',
                       ),
                     )
                   : ListView.builder(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                      itemCount: shownCount + (hasMoreLocal ? 1 : 0),
+                      itemCount: totalListItems,
                       itemBuilder: (context, index) {
-                        if (index == shownCount) {
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Center(
-                              child: AkButton(
-                                key: const Key('fulltext-load-more'),
-                                variant: AkButtonVariant.outline,
-                                size: AkControlSize.sm,
-                                label:
-                                    '加载更多幕次（已显示 $shownCount / ${allGroups.length}）',
-                                onPressed: () {
-                                  setState(() => _visibleStories += _pageSize);
-                                },
-                              ),
-                            ),
+                        if (index < shownCount) {
+                          return _groupCard(
+                            context,
+                            allGroups[index],
+                            result!.terms.includes,
                           );
                         }
-                        return _groupCard(
-                          context,
-                          allGroups[index],
-                          result.terms.includes,
-                        );
+                        var offset = index - shownCount;
+                        if (hasMoreLocal) {
+                          if (offset == 0) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Center(
+                                child: AkButton(
+                                  key: const Key('fulltext-load-more'),
+                                  variant: AkButtonVariant.outline,
+                                  size: AkControlSize.sm,
+                                  label:
+                                      '加载更多幕次（已显示 $shownCount / ${allGroups.length}）',
+                                  onPressed: () {
+                                    setState(
+                                      () => _visibleStories += _pageSize,
+                                    );
+                                  },
+                                ),
+                              ),
+                            );
+                          }
+                          offset--;
+                        }
+                        if (showExtraSectionHeader) {
+                          if (offset == 0) {
+                            return Padding(
+                              padding: const EdgeInsets.fromLTRB(0, 12, 0, 8),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    '扩展档案命中',
+                                    style: TextStyle(
+                                      fontFamily: AkTypography.sans,
+                                      fontSize: AkTypography.sm,
+                                      fontWeight: FontWeight.w700,
+                                      color: c.fgSecondary,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  AkTag(
+                                    '$totalExtraMatches 条',
+                                    tone: AkTagTone.accentSoft,
+                                  ),
+                                ],
+                              ),
+                            );
+                          }
+                          offset--;
+                        }
+                        return _extraHitCard(context, extraHits[offset]);
                       },
                     ),
             ),
